@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
@@ -20,7 +23,7 @@ func boundInventory(l live, scope Scope, report *agentwire.Observation) bool {
 		proof.SessionId == scope.Session && bytes.Equal(proof.SessionChallenge, l.checkpoint.SessionChallenge)
 }
 
-func (g *Gateway) inventory(ctx context.Context, s stream, l live, report *agentwire.Observation) error {
+func (g *Gateway) inventory(ctx context.Context, s stream, l live, report *agentwire.Observation, now time.Time) error {
 	scope := l.scope()
 	if !boundInventory(l, scope, report) {
 		return agentwire.Denied()
@@ -29,16 +32,12 @@ func (g *Gateway) inventory(ctx context.Context, s stream, l live, report *agent
 	if !ok || agentwire.VerifyInventorySignature(report, key) != nil {
 		return agentwire.Denied()
 	}
-	if err := g.check(ctx, l.peer); err != nil {
-		return err
-	}
-	snapshot, err := agentwire.ParseInventory(report, time.Now())
-	if err != nil {
-		g.rejectInventory(ctx, scope, "invalid observation")
-		return nil
-	}
-	if skipped := len(report.KubernetesInventory.Nodes) - len(snapshot.Nodes); skipped > 0 {
-		slog.WarnContext(ctx, "Kubernetes inventory nodes skipped", "agent_id", scope.Agent, "nodes", skipped, "reason", "label limit")
+	if _, err := agentwire.ParseInventory(report, now); err != nil {
+		reason := runtime.InventoryInvalidObservation
+		if errors.Is(err, agentwire.ErrInventoryTime) {
+			reason = runtime.InventoryObservationTime
+		}
+		return g.rejectInventory(ctx, l.peer, scope, reason, now)
 	}
 	encoded, err := agentwire.Encode(report)
 	if err != nil {
@@ -46,8 +45,10 @@ func (g *Gateway) inventory(ctx context.Context, s stream, l live, report *agent
 	}
 	frame, err := agentwire.InventoryInboxFrame(s.transport.cert.SerialNumber.Bytes(), encoded)
 	if err != nil {
-		g.rejectInventory(ctx, scope, "inbox frame limit")
-		return nil
+		return g.rejectInventory(ctx, l.peer, scope, runtime.InventoryInboxLimit, now)
+	}
+	if err := g.check(ctx, l.peer); err != nil {
+		return err
 	}
 	if err := g.Inbox.Insert(ctx, scope, frame); err != nil {
 		return agentwire.Unavailable()
@@ -55,7 +56,19 @@ func (g *Gateway) inventory(ctx context.Context, s stream, l live, report *agent
 	return nil
 }
 
-func (g *Gateway) rejectInventory(ctx context.Context, scope Scope, reason string) {
-	err := g.Inbox.Insert(ctx, scope, agentwire.InventoryRejectionFrame())
-	slog.WarnContext(ctx, "Kubernetes inventory rejected", "agent_id", scope.Agent, "reason", reason, "audit_enqueue_error", err)
+func (g *Gateway) rejectInventory(ctx context.Context, peer Peer, scope Scope, reason runtime.InventoryRejectionReason, now time.Time) error {
+	if !g.inventoryLimits.audit(scope, now) {
+		return nil
+	}
+	if err := g.check(ctx, peer); err != nil {
+		return err
+	}
+	agent, err := work.ParseID(scope.Agent)
+	if err != nil || agent == (work.ID{}) {
+		return agentwire.Denied()
+	}
+	frame := agentwire.InventoryRejectionFrame(runtime.InventoryRejection{Agent: agent, Reason: reason})
+	err = g.Inbox.Insert(ctx, scope, frame)
+	slog.WarnContext(ctx, "Kubernetes inventory rejected", "agent_id", scope.Agent, "reason", reason.String(), "audit_enqueue_error", err)
+	return nil
 }

@@ -39,6 +39,11 @@ func (tx *tenantTx) explainFleetPlacement(ctx context.Context, query ports.Place
 	if err != nil {
 		return result, requiredLookupError(err)
 	}
+	if query.Server != (work.ID{}) {
+		if err := validateSpecReference(ctx, tx, "Server", query.Server); err != nil {
+			return result, err
+		}
+	}
 	result.Runtime, result.BasisGeneration = string(placement.Runtime), placement.BasisGeneration
 	rows, err := tx.queries.ReadFleetPlacementCandidates(ctx, sqlgen.ReadFleetPlacementCandidatesParams{
 		OrgID: tx.org(), EnvironmentID: postgresID(ref.EnvironmentID), GroupID: placement.GroupID,

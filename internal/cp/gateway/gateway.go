@@ -72,19 +72,20 @@ type Rotation interface {
 }
 
 type Gateway struct {
-	Authority     Authority
-	Inbox         ReceiptInbox
-	Relay         Relay
-	Logs          LogAuthority
-	LogGrants     func(context.Context, Scope) <-chan *agentwire.DataStreamGrant
-	Renewal       Renewal
-	Rotation      Rotation
-	Quarantine    ports.IdentityQuarantineIngress
-	Compatibility agentwire.Compatibility
-	Actions       map[work.ActionKind]agentwire.ActionRequirement
-	mu            sync.Mutex
-	active        map[sessionIdentity]*connection
-	quarantined   map[ports.IdentityQuarantineRef]ports.IdentityQuarantine
+	Authority       Authority
+	Inbox           ReceiptInbox
+	Relay           Relay
+	Logs            LogAuthority
+	LogGrants       func(context.Context, Scope) <-chan *agentwire.DataStreamGrant
+	Renewal         Renewal
+	Rotation        Rotation
+	Quarantine      ports.IdentityQuarantineIngress
+	Compatibility   agentwire.Compatibility
+	Actions         map[work.ActionKind]agentwire.ActionRequirement
+	mu              sync.Mutex
+	active          map[sessionIdentity]*connection
+	quarantined     map[ports.IdentityQuarantineRef]ports.IdentityQuarantine
+	inventoryLimits inventoryLimits
 }
 
 type connection struct {

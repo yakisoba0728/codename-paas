@@ -195,6 +195,7 @@ type relayState struct {
 	logs          <-chan *agentwire.DataStreamGrant
 	started       bool
 	leaseSequence uint64
+	inventory     inventorySession
 }
 
 func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
@@ -202,6 +203,7 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 	frames, stopped := receive(ctx, s)
 	defer func() { cancel(); _ = s.transport.stopRead(); <-stopped }()
 	var state relayState
+	defer g.flushInventoryDrops(ctx, l, &state.inventory)
 	for {
 		select {
 		case <-ctx.Done():
@@ -232,6 +234,12 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 func (g *Gateway) relayInput(ctx context.Context, s stream, l live, state *relayState, in incoming) error {
 	if in.err != nil {
 		return in.err
+	}
+	if report, ok := in.message.(*agentwire.Observation); ok && report.KubernetesInventory != nil {
+		allowed, err := g.admitInventory(ctx, l, &state.inventory)
+		if !allowed {
+			return err
+		}
 	}
 	if err := g.handle(ctx, s, l, in.message, &state.leaseSequence); err != nil {
 		return err
@@ -301,7 +309,7 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 		return g.receipt(ctx, s, l, message)
 	case *agentwire.Observation:
 		if message.KubernetesInventory != nil {
-			return g.inventory(ctx, s, l, message)
+			return g.inventory(ctx, s, l, message, time.Now())
 		}
 		return g.Relay.Observe(ctx, l.scope(), message)
 	case *agentwire.SealingKeyRotationRequest:

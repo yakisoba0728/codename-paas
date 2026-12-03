@@ -11208,7 +11208,7 @@ components:
           type: integer
           minimum: 0
         available:
-          description: 적격 슬롯 수.
+          description: 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수로, delegation.eligibleNodeCount와 같다.
           type: integer
           minimum: 0
         runtime:

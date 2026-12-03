@@ -26,6 +26,9 @@ func (s *strictServer) explainPlacement(ctx context.Context, req server.ExplainP
 	}
 	if scheduling := body.Scheduling; scheduling != nil {
 		query.Server = uidValue(scheduling.ServerRef)
+		if scheduling.ServerRef != nil && query.Server == (work.ID{}) {
+			return nil, errcode.RES001
+		}
 		if scheduling.Require != nil {
 			query.Labels = *scheduling.Require
 		}
