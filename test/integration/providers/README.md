@@ -9,9 +9,9 @@
 | Tailscale | OAuth 범위·tailnet, 단회 가입 키와 노드 결속, 과권한 키 회수, 429·503과 Retry-After, 발급 응답 유실, 접수 뒤 중복 발급 방지 |
 | 실제 PostgreSQL 역할 | 발급 전 시각 커밋, 리스 유실 뒤 `Held(result-unknown)`, 660초 경계, 같은 승인 버전 재개, 접수 멱등·잘못된 단계/버전·암호문 거부 |
 | 공통 HTTPS | 같은 출처의 리다이렉트도 거부, 미신뢰 CA와 SNI 이름 불일치 거부, 오류·구조화 로그·감사 입력의 합성 카나리와 파생 표현 검사 |
-| Pebble | 실제 ACME 디렉터리의 TLS 신뢰, Traefik HTTP-01 발급, DNS 실패 중 기존 인증서 유지, DNS 복구 뒤 갱신과 WSS 유지 |
+| Pebble | 실제 ACME 디렉터리의 TLS 신뢰, Traefik HTTP-01 발급, WSS와 키 로그 비노출 |
 
-실제 역할 시험은 단계 행의 시각을 조정해 11분 경계를 확인한다. Traefik이 ACME 발급과 갱신을 수행하며, Pebble 디렉터리를 읽는 별도 요청에서 공통 egress를 확인한다.
+실제 역할 시험은 단계 행의 시각을 조정해 11분 경계를 확인한다. Traefik이 ACME 발급을 수행하며, Pebble 디렉터리를 읽는 별도 요청에서 공통 egress를 확인한다. 장시간 DNS 장애와 갱신 복구는 IR-5 라우팅 게이트의 `TestPebbleHTTP01Renewal`이 계속 확인한다.
 
 ```sh
 go test -tags=integration -race -count=1 ./test/integration/providers

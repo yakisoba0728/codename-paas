@@ -40,7 +40,17 @@ const pebbleConfig = `{"pebble":{
 	"profiles":{"default":{"description":"Codename HTTP-01 renewal fixture","validityPeriod":900}}
 }}`
 
-func TestPebbleHTTP01Renewal(t *testing.T) {
+type acmeLab struct {
+	lab        *lab
+	dns        challengeDNS
+	edge       testcontainers.Container
+	probe      acmeProbe
+	storageDir string
+	active     routing.DockerRouteEvidence
+}
+
+func startACMELab(t *testing.T) acmeLab {
+	t.Helper()
 	l := openLab(t)
 	network := l.network("acme", true)
 	dns, issuer := l.startACMEAuthorities(network)
@@ -54,9 +64,22 @@ func TestPebbleHTTP01Renewal(t *testing.T) {
 	spec.backend.Endpoints[0] = application
 	spec.claim = proveTXT(t, spec.spec)
 	active := apply(t, routing.NewDockerRoutes(renderer, nil), spec, routing.DockerRouteEvidence{}, routing.TraefikACME)
+	return acmeLab{lab: l, dns: dns, edge: edge, probe: probe, storageDir: storageDir, active: active}
+}
+
+func TestPebbleHTTP01Provider(t *testing.T) {
+	f := startACMELab(t)
+	f.probe.sample(t.Context(), t)
+	checkWebSocket(t, f.probe.openWebSocket(t))
+	f.lab.assertACMELogsRedacted(f.edge, f.storageDir)
+}
+
+func TestPebbleHTTP01Renewal(t *testing.T) {
+	f := startACMELab(t)
+	l, dns, edge, probe, storageDir := f.lab, f.dns, f.edge, f.probe, f.storageDir
 	before := probe.sample(t.Context(), t)
 	t.Logf("터널 경유 HTTP-01 발급 확인, 일련번호=%x 만료=%s 세대=%d", before.cert.SerialNumber,
-		before.cert.NotAfter.Format(time.RFC3339), active.Route.Resource.Generation)
+		before.cert.NotAfter.Format(time.RFC3339), f.active.Route.Resource.Generation)
 
 	socket := probe.openWebSocket(t)
 	checkWebSocket(t, socket)

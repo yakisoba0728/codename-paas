@@ -120,7 +120,7 @@ test_providers() (
     local goose work adapter pebble
     goose=$("$install_tool" goose)
     work=$(mktemp -d /tmp/cn-providers.XXXXXXXX)
-    ./deploy/lab/access/run.sh -run '^TestPebbleHTTP01Renewal$' >"$evidence/pebble.log" 2>&1 &
+    ./deploy/lab/access/run.sh -run '^TestPebbleHTTP01Provider$' >"$evidence/pebble.log" 2>&1 &
     pebble=$!
     trap 'status=$?; wait "$pebble" || status=$?; cat "$evidence/pebble.log"; rm -rf -- "$work"; exit "$status"' EXIT
     python3 -I "$quality/executable-paths.py" "$work"
