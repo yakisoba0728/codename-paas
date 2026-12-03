@@ -49,7 +49,7 @@ func TestRootlessOCI(t *testing.T) {
 		t.Fatal(err)
 	}
 	builder, err := buildkit.New(buildkit.Config{
-		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifactDir, ResourcePrefix: "cn-r4a-",
+		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifactDir, ResourcePrefix: cacheFixturePrefix(t, docker, "cn-r4a"),
 		Egress: buildkit.EgressConfig{
 			DNS: netip.MustParseAddr("1.1.1.1"),
 			Protected: []netip.Prefix{
@@ -65,7 +65,7 @@ func TestRootlessOCI(t *testing.T) {
 	input := docker.fixture(t, ctx)
 	token := secretvalue.New([]byte("test-only"))
 	t.Cleanup(token.Destroy)
-	request := buildkit.Request{Trusted: true, ContextDir: input, Secrets: map[string]secretvalue.Value{"fixture": token}}
+	request := buildkit.Request{Trusted: true, ContextDir: input, CacheScope: fixtureCacheScope(), Secrets: map[string]secretvalue.Value{"fixture": token}}
 
 	t.Run("exports digest with an ephemeral secret mount", func(t *testing.T) {
 		testOCIExport(t, ctx, builder, request, artifactDir)
@@ -89,12 +89,14 @@ RUN wget -O /tmp/APKINDEX.tar.gz https://dl-cdn.alpinelinux.org/alpine/latest-st
 	})
 	t.Run("fails closed without a required secret", func(t *testing.T) {
 		writeDockerfile(t, input, dockerBase+`RUN --mount=type=secret,id=fixture,required=true ["/busybox", "true"]`+"\n")
-		if _, err := builder.Build(ctx, buildkit.Request{Trusted: true, ContextDir: input}); !errors.Is(err, buildkit.ErrBuild) {
+		withoutSecret := request
+		withoutSecret.Secrets = nil
+		if _, err := builder.Build(ctx, withoutSecret); !errors.Is(err, buildkit.ErrBuild) {
 			t.Fatalf("required secret policy: %v", err)
 		}
 		assertEmpty(t, artifactDir)
 	})
-	t.Run("kills a running build and removes its volume", func(t *testing.T) {
+	t.Run("kills a running build and releases its state volume", func(t *testing.T) {
 		testCancelBuild(t, ctx, docker, builder, request, false)
 		assertEmpty(t, artifactDir)
 	})
@@ -289,8 +291,8 @@ func testCancelBuild(t *testing.T, ctx context.Context, docker dockerLab, builde
 	if got := docker.must(t, ctx, "container", "ls", "-aq", "--filter=id="+id); got != "" {
 		t.Fatalf("container survived cancellation: %s", got)
 	}
-	if got := docker.must(t, ctx, "volume", "ls", "-q", "--filter=name="+volume); got != "" {
-		t.Fatalf("volume survived cancellation: %s", got)
+	if got := docker.must(t, ctx, "container", "ls", "-aq", "--filter=volume="+volume); got != "" {
+		t.Fatalf("container still holds the scoped state after cancellation: %s", got)
 	}
 }
 
