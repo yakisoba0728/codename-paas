@@ -1,0 +1,238 @@
+//go:build linux && integration
+
+package e2e
+
+import (
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"testing"
+
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/requestproof"
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+const r6Intake = "/run/codename/r6-supply/intake.sock"
+
+type r6Installation struct {
+	*fullStack
+	peers                        *r6Lab
+	orgPath, environment         string
+	source, registry, keyVersion work.ID
+	pool, group                  work.ID
+}
+
+func startR6Installation(t *testing.T) *r6Installation {
+	t.Helper()
+	r := &r6Installation{}
+	r.fullStack = startFullStackWithLab(t, func(s *fullStack) {
+		r.peers = startR6Peers(s.ctx, s.lab)
+		dir := filepath.Join(s.dir, "run", "r6-supply")
+		require(t, os.Mkdir(dir, 0o750))
+		require(t, os.Chmod(dir, os.ModeSetgid|0o750))
+		s.apiEnv["CODENAME_SUPPLY_INTAKE"] = "1"
+		s.apiEnv["CODENAME_GITHUB_INTAKE_SOCKET"] = r6Intake
+		s.apiEnv["CODENAME_GITHUB_WORKER_UID"] = strconv.Itoa(workerUID)
+		s.apiMounts = []string{"-v", dir + ":" + filepath.Dir(r6Intake)}
+	})
+	r.orgPath = "/api/v1/organizations/" + r.org
+	return r
+}
+
+func (r *r6Installation) planApply(t *testing.T, path string, body any) server.Operation {
+	t.Helper()
+	reply := r.api.call(t, http.MethodPost, path, r.owner.session, body, idempotent())
+	var approved server.ChangePlan
+	decode(t, reply, http.StatusCreated, "R6 plan", &approved)
+	headers := idempotent()
+	headers["If-Match"] = reply.etag
+	if approved.Status != nil && slices.ContainsFunc(approved.Status.Conditions, func(c server.Condition) bool {
+		return c.Type == "ApplyStepUpRequired" && c.Status == "True"
+	}) {
+		digest, err := requestproof.ApplyDigest(approved.Status.Digest, "")
+		require(t, err)
+		challenge := map[string]any{"operation": "applyChangePlan", "orgRef": r.org,
+			"targetRef": approved.Spec.SubjectRef.Uid, "requestDigest": "sha256:" + digest.String()}
+		if approved.Metadata.Project != nil {
+			challenge["projectRef"] = approved.Metadata.Project
+		}
+		if approved.Metadata.Environment != nil {
+			challenge["environmentRef"] = approved.Metadata.Environment
+		}
+		headers["Codename-Step-Up"] = r.proveR6Apply(t, challenge)
+	}
+	var operation server.Operation
+	decode(t, r.api.call(t, http.MethodPost, "/api/v1/change-plans/"+work.ID(approved.Metadata.Uid).String()+"/apply",
+		r.owner.session, map[string]any{}, headers), http.StatusAccepted, "R6 apply", &operation)
+	return operation
+}
+
+func (r *r6Installation) proveR6Apply(t *testing.T, challenge map[string]any) string {
+	t.Helper()
+	code := r.owner.totp.code(t)
+	var issued server.StepUpChallenge
+	decode(t, r.api.call(t, http.MethodPost, "/api/v1/auth/step-up/challenge", r.owner.session, challenge, nil),
+		http.StatusOK, "R6 apply challenge", &issued)
+	var proof server.StepUpProofIssued
+	body := map[string]string{"challengeId": work.ID(issued.ChallengeId).String(), "totp": code}
+	decode(t, r.api.call(t, http.MethodPost, "/api/v1/auth/step-up/verify", r.owner.session, body, nil),
+		http.StatusOK, "R6 apply proof", &proof)
+	r.canary("R6 apply proof", []byte(proof.Proof))
+	return proof.Proof
+}
+
+func (r *r6Installation) storeSecret(t *testing.T, key, purpose string, raw []byte) work.ID {
+	t.Helper()
+	r.canary(purpose, raw)
+	before := r.planApply(t, r.orgPath+"/secret-refs/value/plan", map[string]any{
+		"key": key, "purpose": purpose, "value": string(raw), "baseGeneration": 0,
+	})
+	// The API uses the applied secret plan's UID for the version it creates.
+	if before.Spec.PlanRef == nil || before.Status == nil || before.Status.Phase != server.OperationPhaseSucceeded {
+		t.Fatal("the secret plan did not commit its version")
+	}
+	return work.ID(*before.Spec.PlanRef)
+}
+
+func (r *r6Installation) registerGit(t *testing.T) {
+	t.Helper()
+	appKey, err := os.ReadFile(r.peers.appKeyFile)
+	require(t, err)
+	defer clear(appKey)
+	push := r.storeSecret(t, "R6_REGISTRY_PUSH", "registry-push", []byte(r6RegistryUser+":"+r.peers.registryPassword))
+	r.keyVersion = r.storeSecret(t, "R6_GITHUB_KEY", "source-key", appKey)
+	hook := r.storeSecret(t, "R6_GITHUB_HOOK", "webhook", []byte(newWorkID(t).String()))
+	r.planApply(t, r.orgPath+"/sources/github/plan", map[string]any{
+		"name": "r6-source", "baseGeneration": 0, "appId": r6App, "installationId": strconv.Itoa(r6Install),
+		"repositoryId": strconv.Itoa(r6Repository), "approvedBranch": "main", "privateKeyRef": r.keyVersion, "webhookSecretRef": hook,
+	})
+	r.source = r.supplyUID(t, r.orgPath+"/sources", "r6-source")
+
+	r.planApply(t, r.orgPath+"/registries/plan", map[string]any{
+		"name": "r6-registry", "baseGeneration": 0, "origin": r.peers.registryOrigin(), "repository": r6RegistryRepo,
+		"pushCredentialRef": push,
+	})
+	r.registry = r.supplyUID(t, r.orgPath+"/registries", "r6-registry")
+}
+
+func (r *r6Installation) enableGitWorker(t *testing.T) {
+	t.Helper()
+	appKey, err := os.ReadFile(r.peers.appKeyFile)
+	require(t, err)
+	defer clear(appKey)
+
+	r.stopRole("worker")
+	r.own(os.Geteuid(), "worker")
+	require(t, os.Remove(filepath.Join(r.dir, "worker", "server.json")))
+	r.write("worker/github-app.pem", appKey, 0o400)
+	require(t, os.Remove(r.peers.appKeyFile))
+	r.startWorkerWith(map[string]any{"GitHub": map[string]any{
+		"AppID": r6App, "Organization": r.org, "PrivateKeyVersion": r.keyVersion,
+		"PrivateKeyFile": "/etc/codename/worker/github-app.pem", "Intake": endpoint{r6Intake, os.Geteuid()},
+	}}, []string{"-v", filepath.Join(r.dir, "run", "r6-supply") + ":" + filepath.Dir(r6Intake) + ":ro"})
+	r.wait("the approved GitHub branch head", "worker", func() bool {
+		var commit string
+		err := r.admin.QueryRow(r.ctx, "SELECT head_sha FROM codename.trigger_observation_heads WHERE org_id=$1 AND source_id=$2 AND source_ref='refs/heads/main'",
+			r.org, r.source).Scan(&commit)
+		return err == nil && commit == r6Commit
+	})
+}
+
+func (r *r6Installation) supplyUID(t *testing.T, path, name string) work.ID {
+	t.Helper()
+	var page struct {
+		Items []struct {
+			Name string
+			UID  work.ID
+		}
+	}
+	decode(t, r.api.call(t, http.MethodGet, path, r.owner.session, nil, nil), http.StatusOK, "R6 supply list", &page)
+	for _, item := range page.Items {
+		if item.Name == name {
+			return item.UID
+		}
+	}
+	t.Fatalf("R6 resource %q is missing from %s", name, path)
+	return work.ID{}
+}
+
+func (r *r6Installation) configureDeployment(t *testing.T) {
+	t.Helper()
+	r.planApply(t, r.orgPath+"/projects/plan", map[string]any{"name": "r6-project", "baseGeneration": 0})
+	project := r.namedUID(t, r.orgPath+"/projects", "r6-project")
+	projectPath := r.orgPath + "/projects/" + project.String()
+	r.planApply(t, projectPath+"/environments/plan", map[string]any{"name": "r6-env", "baseGeneration": 0, "protected": true})
+	env := r.namedUID(t, projectPath+"/environments", "r6-env")
+	r.environment = projectPath + "/environments/" + env.String()
+
+	builder := newServerPlan("r6-builder")
+	spec := maps.Clone(builder["spec"].(map[string]any))
+	spec["roles"] = []string{"builder"}
+	builder["spec"] = spec
+	r.planApply(t, r.orgPath+"/servers/plan", builder)
+	builderID := r.namedUID(t, r.orgPath+"/servers", "r6-builder")
+	r.planApply(t, r.orgPath+"/build-pools/plan", map[string]any{"name": "r6-pool", "baseGeneration": 0,
+		"spec": map[string]any{"serverRefs": []work.ID{builderID}, "architecture": runtime.GOARCH, "maxConcurrent": 1}})
+	r.pool = r.namedUID(t, r.orgPath+"/build-pools", "r6-pool")
+	node := r.enrollNode(t, "r6-workload", r.daemons()[0])
+	group := groupPlan("r6-group", node.server.String())
+	r.applyDeclaration(t, "PlacementGroup", "r6-group", group["spec"])
+	r.group = r.namedUID(t, r.orgPath+"/placement-groups", "r6-group")
+}
+
+func (r *r6Installation) namedUID(t *testing.T, path, name string) work.ID {
+	t.Helper()
+	for _, item := range r.listed(t, path) {
+		if item.Metadata.Name == name {
+			return parseID(t, item.Metadata.UID)
+		}
+	}
+	t.Fatalf("R6 resource %q is missing from %s", name, path)
+	return work.ID{}
+}
+
+func (r *r6Installation) declareGitApp(t *testing.T, name, claim string) work.ID {
+	t.Helper()
+	r.applyDeclaration(t, "Application", name, map[string]any{
+		"source": map[string]any{"git": map[string]any{"url": claim, "ref": "main", "sourceRef": r.source}},
+		"build":  map[string]any{"strategy": "dockerfile", "registryRef": r.registry},
+		"services": map[string]any{"web": map[string]any{"type": "web", "availability": "replicated",
+			"ports": []map[string]any{{"name": "http", "port": 8080, "protocol": "http"}}}},
+		"placements": []map[string]any{{"name": "default", "service": "web", "groupRef": r.group, "replicas": 1}},
+	})
+	return r.namedUID(t, r.environment+"/applications", name)
+}
+
+func (r *r6Installation) applyDeclaration(t *testing.T, kind, name string, spec any) {
+	t.Helper()
+	document := map[string]any{
+		"kind": kind, "apiVersion": "codename.example/v1alpha1", "metadata": map[string]string{"name": name}, "spec": spec,
+	}
+	r.planApply(t, r.environment+"/spec/plan", map[string]any{
+		"documents": []any{document}, "baseGenerations": map[string]int{kind + "/" + name: 0},
+	})
+}
+
+// TestR6ReleasePreparation verifies the released control plane through Git deployment planning.
+func TestR6ReleasePreparation(t *testing.T) {
+	if os.Getenv("CODENAME_TEST_BUILDKIT") != "1" {
+		t.Skip("set CODENAME_TEST_BUILDKIT=1 to prepare the R6 release installation")
+	}
+	r := startR6Installation(t)
+	r.registerGit(t)
+	r.configureDeployment(t)
+	app := r.declareGitApp(t, "r6-app", "https://github.com/"+r6Repo)
+	r.enableGitWorker(t)
+	r.plan(t, r.environment+"/applications/"+app.String()+"/releases/plan", map[string]any{
+		"baseGeneration": 1, "git": map[string]any{"sourceSha": r6Commit, "buildPoolRef": r.pool},
+	})
+	t.Log("the shipped API planned a Git release from the branch head the worker observed and the node answered its first checkpoint")
+	if leaks := r.leakedCanaries(t); len(leaks) != 0 {
+		t.Fatalf("credential appears on %v", leaks)
+	}
+}

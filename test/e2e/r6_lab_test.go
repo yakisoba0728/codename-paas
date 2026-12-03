@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -43,6 +44,7 @@ type r6Lab struct {
 	*labNetwork
 	githubIP         netip.Addr
 	appKeyFile       string
+	peerBinary       string
 	registryPassword string
 	builderDir       string
 	builderSocket    string
@@ -50,11 +52,17 @@ type r6Lab struct {
 
 func startR6Lab(ctx context.Context, lab *labNetwork) *r6Lab {
 	lab.t.Helper()
-	r := &r6Lab{labNetwork: lab, githubIP: lab.subnet.Addr().Next().Next().Next()}
-	lab.hosts["registry"] = r.githubIP.Next()
+	r := startR6Peers(ctx, lab)
+	r.startBuilder(ctx)
+	return r
+}
+
+func startR6Peers(ctx context.Context, lab *labNetwork) *r6Lab {
+	lab.t.Helper()
+	r := &r6Lab{labNetwork: lab, githubIP: lab.subnet.Addr().Next().Next().Next().Next().Next()}
+	lab.addresses[r6GitHubHost], lab.addresses["registry"] = r.githubIP, r.githubIP.Next()
 	r.startGitHub(ctx)
 	r.startRegistry(ctx)
-	r.startBuilder(ctx, lab.hosts["registry"].Next())
 	return r
 }
 
@@ -65,14 +73,15 @@ func (r *r6Lab) registryOrigin() string {
 func (r *r6Lab) startGitHub(ctx context.Context) {
 	r.t.Helper()
 	dir := r.peerDirectory("github", r6GitHubHost)
+	r.stageRuntimeFiles(ctx, dir)
 	appKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require(r.t, err)
 	r.appKeyFile = filepath.Join(r.dir, "github-app-key.pem")
 	require(r.t, os.WriteFile(r.appKeyFile, pemBlock("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(appKey)), 0o600))
 	require(r.t, os.WriteFile(filepath.Join(dir, "app-public.pem"),
 		pemBlock("RSA PUBLIC KEY", x509.MarshalPKCS1PublicKey(&appKey.PublicKey)), 0o644))
-	binary := filepath.Join(dir, "github-peer")
-	if _, err := execargv.RunProductFixtureGo(ctx, "test", "-c", "-tags=integration", "-o", binary, "."); err != nil {
+	r.peerBinary = filepath.Join(dir, "github-peer")
+	if _, err := execargv.RunProductFixtureGo(ctx, "test", "-c", "-tags=integration", "-o", r.peerBinary, "."); err != nil {
 		r.t.Fatalf("build lab GitHub peer: %v", err)
 	}
 	r.startContainer(ctx, "github", r.githubIP, &container.Config{
@@ -88,7 +97,7 @@ func (r *r6Lab) startRegistry(ctx context.Context) {
 	hash, err := bcrypt.GenerateFromPassword([]byte(r.registryPassword), bcrypt.DefaultCost)
 	require(r.t, err)
 	require(r.t, os.WriteFile(filepath.Join(dir, "htpasswd"), append([]byte(r6RegistryUser+":"+string(hash)), '\n'), 0o600))
-	r.startContainer(ctx, "registry", r.hosts["registry"], &container.Config{
+	r.startContainer(ctx, "registry", r.addresses["registry"], &container.Config{
 		Image: testkit.AuthenticatedRegistryImage,
 		Env: []string{"REGISTRY_HTTP_TLS_CERTIFICATE=/peer/server.pem", "REGISTRY_HTTP_TLS_KEY=/peer/server-key.pem",
 			"REGISTRY_AUTH=htpasswd", "REGISTRY_AUTH_HTPASSWD_PATH=/peer/htpasswd", "REGISTRY_AUTH_HTPASSWD_REALM=r6",
@@ -96,7 +105,7 @@ func (r *r6Lab) startRegistry(ctx context.Context) {
 	}, &container.HostConfig{Mounts: []mount.Mount{r6Bind(dir, "/peer", true)}})
 }
 
-func (r *r6Lab) startBuilder(ctx context.Context, address netip.Addr) {
+func (r *r6Lab) startBuilder(ctx context.Context) {
 	r.t.Helper()
 	// The DinD entrypoint mounts its own /tmp, so share the builder files outside it.
 	var err error
@@ -104,7 +113,7 @@ func (r *r6Lab) startBuilder(ctx context.Context, address netip.Addr) {
 	require(r.t, err)
 	r.t.Cleanup(func() { require(r.t, os.RemoveAll(r.builderDir)) })
 	r.builderSocket = filepath.Join(r.builderDir, "docker.sock")
-	r.startContainer(ctx, "builder", address, &container.Config{
+	r.startContainer(ctx, "builder", netip.Addr{}, &container.Config{
 		Image: buildkit.NetworkImage, Cmd: []string{"dockerd", "--host=unix://" + r.builderSocket, "--group=" +
 			strconv.Itoa(os.Getgid()), "--storage-driver=native"},
 		Env: []string{"DOCKER_TLS_CERTDIR="},
@@ -137,20 +146,21 @@ func (r *r6Lab) peerDirectory(service, host string) string {
 	return dir
 }
 
-func (r *r6Lab) startContainer(ctx context.Context, service string, address netip.Addr, config *container.Config, host *container.HostConfig) {
+func (r *r6Lab) startContainer(ctx context.Context, service string, address netip.Addr, config *container.Config, host *container.HostConfig) string {
 	r.t.Helper()
 	name := r.name + "-" + service
-	config.Labels = map[string]string{"codename.example/e2e-lab": r.name}
-	if gate := os.Getenv("CODENAME_IR0_GATE_ID"); gate != "" {
-		config.Labels["codename.example/ir0-gate"] = gate
-	}
-	host.NetworkMode = container.NetworkMode(r.name)
+	config.Labels = maps.Clone(r.labels)
+	config.Labels["codename.example/e2e-lab"] = r.name
+	host.NetworkMode = "none"
 	host.LogConfig = container.LogConfig{Type: "none"}
-	created, err := r.docker.ContainerCreate(ctx, client.ContainerCreateOptions{Name: name, Config: config, HostConfig: host,
-		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+	options := client.ContainerCreateOptions{Name: name, Config: config, HostConfig: host}
+	if address.IsValid() {
+		host.NetworkMode = container.NetworkMode(r.name)
+		options.NetworkingConfig = &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
 			r.name: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: address}},
-		}},
-	})
+		}}
+	}
+	created, err := r.docker.ContainerCreate(ctx, options)
 	require(r.t, err)
 	r.t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -178,6 +188,7 @@ func (r *r6Lab) startContainer(ctx context.Context, service string, address neti
 	})
 	_, err = r.docker.ContainerStart(ctx, created.ID, client.ContainerStartOptions{})
 	require(r.t, err)
+	return created.ID
 }
 
 func (r *r6Lab) wait(ctx context.Context, service string, probe func(context.Context) bool) {

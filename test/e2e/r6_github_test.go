@@ -19,6 +19,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +35,13 @@ const (
 	r6Repository = 34
 	r6Commit     = "b9270511f153627ba7e530b68cbae86e6ed54f00"
 	r6Tree       = "15d25a1d891c610adf94c2aa2278b911489f7341"
-	r6Dockerfile = "FROM scratch\nCOPY hello.txt /hello.txt\n"
+	r6Dockerfile = `FROM scratch
+ADD shell.tar.gz /
+ADD loader.tar.gz /
+COPY hello.txt /hello.txt
+EXPOSE 8080
+ENTRYPOINT ["/bin/busybox", "nc", "-lk", "-p", "8080", "-e", "/reply"]
+`
 	r6BuildInput = "codename R6 fixture\n"
 )
 
@@ -46,9 +53,8 @@ type r6GitHub struct {
 	tokens map[string]time.Time
 }
 
-func newR6GitHub(appKey *rsa.PublicKey) *r6GitHub {
+func newR6GitHub(appKey *rsa.PublicKey, files map[string]string) *r6GitHub {
 	peer := &r6GitHub{appKey: appKey, blobs: map[string]string{}, tokens: map[string]time.Time{}}
-	files := map[string]string{"Dockerfile": r6Dockerfile, "hello.txt": r6BuildInput}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		content := files[name]
 		// The Git Data API uses the Git blob object identifier.
@@ -203,7 +209,13 @@ func TestR6GitHubPeer(t *testing.T) {
 	}
 	key, err := x509.ParsePKCS1PublicKey(block.Bytes)
 	require(t, err)
-	server := &http.Server{Addr: ":443", Handler: newR6GitHub(key), ReadHeaderTimeout: 2 * time.Second,
+	files := map[string]string{"Dockerfile": r6Dockerfile, "hello.txt": r6BuildInput}
+	for _, name := range []string{"shell.tar.gz", "loader.tar.gz"} {
+		raw, err := os.ReadFile(filepath.Join("/peer", name))
+		require(t, err)
+		files[name] = string(raw)
+	}
+	server := &http.Server{Addr: ":443", Handler: newR6GitHub(key, files), ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second,
 		MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	require(t, server.ListenAndServeTLS("/peer/server.pem", "/peer/server-key.pem"))

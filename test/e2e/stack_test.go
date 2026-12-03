@@ -103,10 +103,11 @@ type fullStack struct {
 
 	prefix string
 	// labels are what the stack's containers and networks carry; engine lists, inspects and removes them.
-	labels   map[string]string
-	engine   *client.Client
-	commands map[string][]string
-	apiEnv   map[string]string
+	labels    map[string]string
+	engine    *client.Client
+	commands  map[string][]string
+	apiEnv    map[string]string
+	apiMounts []string
 	// tokenKey is the enrollment token key the signer and the API share.
 	tokenKey [32]byte
 
@@ -127,6 +128,11 @@ type fullStack struct {
 // signer, worker, gateway and API, checks that the roles reach the lab and nothing else, and approves the owner. It
 // skips where the PostgreSQL fixture is not enabled.
 func startFullStack(t *testing.T) *fullStack {
+	t.Helper()
+	return startFullStackWithLab(t, nil)
+}
+
+func startFullStackWithLab(t *testing.T, configure func(*fullStack)) *fullStack {
 	t.Helper()
 	_, adminDSN := testkit.Postgres(t)
 	if os.Geteuid() == 0 {
@@ -150,6 +156,9 @@ func startFullStack(t *testing.T) *fullStack {
 	token := s.initialize()
 	s.canary("setup token", []byte(token))
 	s.secretKeys()
+	if configure != nil {
+		configure(s)
+	}
 	s.startRoleNetwork(databaseAddress(t, adminDSN))
 	s.startSigner()
 	s.startWorker()
@@ -464,6 +473,11 @@ func (s *fullStack) startSigner() {
 // and the local executor's base path, and the checkpoint credentials the checkpoint command leaves.
 func (s *fullStack) startWorker() {
 	s.t.Helper()
+	s.startWorkerWith(nil, nil)
+}
+
+func (s *fullStack) startWorkerWith(config map[string]any, mounts []string) {
+	s.t.Helper()
 	s.own(workerUID, "run/registry-inspection", "run/backup-probe")
 	api := strconv.Itoa(os.Geteuid())
 	options := []string{"-v", s.dir + "/run/sign:/run/codename/sign:ro",
@@ -478,9 +492,13 @@ func (s *fullStack) startWorker() {
 	} {
 		options = append(options, "-e", name+"="+value)
 	}
-	s.startConfigured("worker", workerUID, map[string]any{
+	settings := map[string]any{
 		"WorkerPrincipal": newWorkID(s.t).String(), "WorkerSocket": endpoint{workSocket, signerUID}, "ReleaseRollouts": true,
-	}, options...)
+	}
+	for key, value := range config {
+		settings[key] = value
+	}
+	s.startConfigured("worker", workerUID, settings, append(options, mounts...)...)
 	s.wait("the worker's database sessions and the sockets it serves", "worker", func() bool {
 		_, inspection := os.Stat(filepath.Join(s.dir, "run/registry-inspection/worker.sock"))
 		_, probe := os.Stat(filepath.Join(s.dir, "run/backup-probe/worker.sock"))
@@ -542,7 +560,7 @@ func (s *fullStack) startAPI() {
 	for name, value := range env {
 		options = append(options, "-e", name+"="+value)
 	}
-	s.runRole("api", os.Geteuid(), options...)
+	s.runRole("api", os.Geteuid(), append(options, s.apiMounts...)...)
 	socket := env["CODENAME_BOOTSTRAP_SOCKET"]
 	s.api = newManagementClient(s.t, controlPlaneReady{Origin: s.origin(), CA: filepath.Join(api, "ca.pem"), Socket: socket})
 	// Every reply the stack reads passes the same credential scan as the role logs.
