@@ -10,7 +10,10 @@ import (
 func TestFallbackVolumeRequiresPrivateOwnedDirectory(t *testing.T) {
 	parent := t.TempDir()
 	shared := filepath.Join(parent, "shared")
-	if err := os.Mkdir(shared, 0o755); err != nil {
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if v, err := openFallback(shared, "fixture"); !errors.Is(err, ErrVolume) || v != nil {

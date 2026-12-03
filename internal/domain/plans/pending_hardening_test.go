@@ -12,15 +12,12 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 )
-
-type pendingFixtureClock struct{ time.Time }
-
-func (c pendingFixtureClock) Now() time.Time { return c.Time }
 
 func TestPendingApprovalRequiresEveryBindingAndExpiry(t *testing.T) {
 	now := time.Unix(100, 0)
-	s := Service{clock: pendingFixtureClock{now}}
+	s := Service{clock: testkit.NewClock(now)}
 	for _, tc := range []struct {
 		name   string
 		change func(*model.ChangePlan, *Approval)
