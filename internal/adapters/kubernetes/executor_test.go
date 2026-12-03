@@ -335,7 +335,7 @@ func (a *apiFixture) ServeHTTP(response http.ResponseWriter, request *http.Reque
 }
 
 const (
-	admissionAPIPath = "/apis/admissionregistration.k8s.io/v1"
+	admissionAPIPath = admissionAPI
 	authAPIPath      = "/apis/authorization.k8s.io/v1"
 	selfReviewPath   = "/apis/authentication.k8s.io/v1/selfsubjectreviews"
 	workloadPolicy   = "fixture-connector-workload"
@@ -343,6 +343,7 @@ const (
 )
 
 func (a *apiFixture) seedAdmission() {
+	a.objects[admissionAPIPath] = `{"apiVersion":"v1","kind":"APIResourceList","groupVersion":"admissionregistration.k8s.io/v1","resources":[{"name":"validatingadmissionpolicies"},{"name":"validatingadmissionpolicybindings"}]}`
 	for _, item := range []struct{ name, group, resource string }{
 		{workloadPolicy, "apps", "deployments"}, {servicePolicy, "", "services"},
 	} {

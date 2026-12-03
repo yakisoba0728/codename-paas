@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"time"
 
@@ -22,6 +23,15 @@ const gatewayAPI = "/apis/gateway.networking.k8s.io"
 func (e *Executor) Capabilities(ctx context.Context, target runtime.TargetRef) (runtime.CapabilitySet, error) {
 	capability, _, err := e.capabilities(ctx, target, true)
 	return capability, err
+}
+
+// VerifyCluster reports whether the configured connector can deploy to the target.
+func (e *Executor) VerifyCluster(ctx context.Context, target runtime.TargetRef) (runtime.CapabilitySet, error) {
+	capability, err := e.Capabilities(ctx, target)
+	if err != nil || len(capability.Diagnostics) == 0 {
+		return capability, err
+	}
+	return capability, fmt.Errorf("%w: %w: %s", errcode.RUN002, runtime.ErrObservationOnly, capability.Diagnostics[0].Field)
 }
 
 func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef, verifyAdmission bool) (runtime.CapabilitySet, *gateway.Gateway, error) {

@@ -18,6 +18,7 @@ func TestAdmissionCapabilityFailsClosed(t *testing.T) {
 		change      func(*apiFixture)
 	}{
 		{"below support floor", "kubernetes_version", func(api *apiFixture) { api.put("/version", `{"gitVersion":"v1.29.14+k3s1"}`) }},
+		{"missing VAP API", "admission_api", func(api *apiFixture) { api.put(admissionAPIPath, "") }},
 		{"missing policy", "admission_policy", func(api *apiFixture) { api.put(workload, "") }},
 		{"ignore failures", "admission_policy", func(api *apiFixture) {
 			api.put(workload, strings.Replace(api.objects[workload], `"failurePolicy":"Fail"`, `"failurePolicy":"Ignore"`, 1))
@@ -34,8 +35,8 @@ func TestAdmissionCapabilityFailsClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			executor, api := fixtureExecutor(t, runtime.ProfileGateway)
 			tc.change(api)
-			capability, err := executor.Capabilities(t.Context(), executor.config.Target)
-			if err != nil || !slices.ContainsFunc(capability.Diagnostics, func(d runtime.Diagnostic) bool { return d.Field == tc.field }) {
+			capability, err := executor.VerifyCluster(t.Context(), executor.config.Target)
+			if !errors.Is(err, errcode.RUN002) || !slices.ContainsFunc(capability.Diagnostics, func(d runtime.Diagnostic) bool { return d.Field == tc.field }) {
 				t.Fatalf("expected %q diagnostic, got %+v, %v", tc.field, capability.Diagnostics, err)
 			}
 			receipt, err := executor.Apply(t.Context(), bound(t, executor, guardedRevision()))

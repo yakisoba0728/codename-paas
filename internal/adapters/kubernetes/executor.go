@@ -186,12 +186,12 @@ func reject(ref runtime.ResourceRef, err error) (runtime.Receipt, error) {
 
 func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, host runtime.ApprovedHostname, apply func(context.Context) error) (runtime.Receipt, error) {
 	retried, err := retryConflict(ctx, func(ctx context.Context) error {
-		capability, err := e.Capabilities(ctx, e.config.Target)
+		capability, err := e.VerifyCluster(ctx, e.config.Target)
 		if err != nil {
+			if errors.Is(err, errcode.RUN002) {
+				return err
+			}
 			return fmt.Errorf("%w: %w: %w", errcode.RUN002, runtime.ErrObservationOnly, err)
-		}
-		if len(capability.Diagnostics) > 0 {
-			return fmt.Errorf("%w: %w: %s", errcode.RUN002, runtime.ErrObservationOnly, capability.Diagnostics[0].Field)
 		}
 		if host != "" && !capability.AllowsKubernetesHostname(host) {
 			return fmt.Errorf("%w: %w: gateway_hostname", errcode.RUN002, runtime.ErrObservationOnly)

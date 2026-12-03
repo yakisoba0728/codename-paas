@@ -156,6 +156,9 @@ func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesR
 	if err != nil {
 		return err
 	}
+	if hasService && !allowedService(&active.Spec) {
+		return errcode.RUN002
+	}
 	if hasService && active.Annotations[switchKey] != "" {
 		if matchesStamp(active, stamp) && active.Spec.Selector[revisionKey] == action.RevisionID.String() {
 			return nil
@@ -219,6 +222,10 @@ func (e *Executor) checkRevisionFence(ctx context.Context, stamp meta.ObjectMeta
 func revisionDeploymentName(resource, revision runtime.ID) string {
 	digest := sha256.Sum256(append(resource[:], revision[:]...))
 	return fmt.Sprintf("cn-%x", digest[:20])
+}
+
+func allowedService(spec *core.ServiceSpec) bool {
+	return spec.Type == core.ServiceTypeClusterIP && len(spec.ExternalIPs) == 0
 }
 
 func (e *Executor) allowedPod(spec *core.PodSpec) bool {
@@ -331,7 +338,7 @@ func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRout
 	if err != nil {
 		return err
 	}
-	if !exists {
+	if !exists || !allowedService(&backend.Spec) {
 		return ErrBackend
 	}
 	if action.RevisionID != (runtime.ID{}) && (backend.Spec.Selector[revisionKey] != action.RevisionID.String() ||

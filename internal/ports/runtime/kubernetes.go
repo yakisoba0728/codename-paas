@@ -20,8 +20,6 @@ var (
 	ErrUnsupported      = errors.New("unsupported")
 	ErrInvalidPlacement = errors.New("invalid runtime placement")
 	ErrObservationOnly  = errors.New("runtime is observation-only")
-
-	repositoryName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+$`)
 )
 
 type KubernetesObservation struct {

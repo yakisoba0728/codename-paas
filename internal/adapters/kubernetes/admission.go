@@ -22,6 +22,7 @@ import (
 const (
 	admissionGroup = "admissionregistration.k8s.io"
 	namespaceLabel = "kubernetes.io/metadata.name"
+	admissionAPI   = "/apis/" + admissionGroup + "/v1"
 )
 
 // The v1 admission API became GA with Kubernetes 1.30.
@@ -31,6 +32,10 @@ func supportedVersion(gitVersion string) bool {
 }
 
 func (e *Executor) checkAdmission(ctx context.Context, c *runtime.CapabilitySet) {
+	if !e.hasAPIs(ctx, admissionAPI, "validatingadmissionpolicies", "validatingadmissionpolicybindings") {
+		unverified(c, "admission_api")
+		return
+	}
 	names, ok := e.checkPolicies(ctx)
 	switch {
 	case !ok:
@@ -116,7 +121,9 @@ func (e *Executor) admissionPermissionsRestricted(ctx context.Context) bool {
 	}
 	for _, resource := range resources {
 		for _, rule := range rules.Status.ResourceRules {
-			if includes(rule.APIGroups, resource.group) && includes(rule.Resources, resource.name) &&
+			if includes(rule.APIGroups, resource.group) && slices.ContainsFunc(rule.Resources, func(name string) bool {
+				return name == "*" || name == resource.name || strings.HasPrefix(name, resource.name+"/")
+			}) &&
 				slices.ContainsFunc(mutations, func(verb string) bool { return includes(rule.Verbs, verb) }) {
 				return false
 			}
