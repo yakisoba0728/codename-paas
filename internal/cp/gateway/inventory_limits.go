@@ -121,13 +121,17 @@ func (g *Gateway) admitInventory(ctx context.Context, l live, state *inventorySe
 	return allowed, nil
 }
 
-func (g *Gateway) flushInventoryDrops(ctx context.Context, scope Scope, now time.Time) {
+func (g *Gateway) flushInventoryDrops(ctx context.Context, l live, session *inventorySession) {
+	if session.strikes == 0 {
+		return
+	}
+	scope := l.scope()
 	g.inventoryLimits.mu.Lock()
 	agent := g.inventoryLimits.agents[inventoryKey{scope.Organization, scope.Agent}]
 	if agent == nil {
 		agent = &g.inventoryLimits.overflow
 	}
-	dropped := agent.flushDrops(now)
+	dropped := agent.flushDrops(time.Now())
 	g.inventoryLimits.mu.Unlock()
 	logInventoryDrops(ctx, scope, dropped)
 }

@@ -197,11 +197,7 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 	frames, stopped := receive(ctx, s)
 	defer func() { cancel(); _ = s.transport.stopRead(); <-stopped }()
 	var state relayState
-	defer func() {
-		if state.inventory.strikes != 0 {
-			g.flushInventoryDrops(ctx, l.scope(), time.Now())
-		}
-	}()
+	defer g.flushInventoryDrops(ctx, l, &state.inventory)
 	for {
 		select {
 		case <-ctx.Done():

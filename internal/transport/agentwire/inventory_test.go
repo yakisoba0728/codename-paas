@@ -2,6 +2,7 @@ package agentwire
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 )
 
@@ -11,7 +12,7 @@ func TestInventoryInboxSerialLengthBoundaries(t *testing.T) {
 		report := []byte{2}
 		frame, err := InventoryInboxFrame(serial, report)
 		if length == 0 || length > 20 {
-			if err != ErrFrame {
+			if !errors.Is(err, ErrFrame) {
 				t.Fatalf("serial length %d: err = %v, want ErrFrame", length, err)
 			}
 			continue
