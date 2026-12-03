@@ -24,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/client/cli"
+	restclient "github.com/codename-dev/codename/internal/client/rest"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/domain/identity"
@@ -44,7 +45,6 @@ type supplyFixture struct {
 	backend                                                           *postgres.IdentityStore
 	auth                                                              *identity.Service
 	clock                                                             *testClock
-	session                                                           ports.HumanSession
 	bearer                                                            string
 	orgPath, envPath                                                  string
 	installation, other, project, environment, app, builder, registry work.ID
@@ -72,7 +72,7 @@ func TestPostgresSupplyREST(t *testing.T) {
 
 func startSupplyFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, dsns map[string]string) *supplyFixture {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	require(t, err)
 	address := listener.Addr().String()
 	require(t, listener.Close())
@@ -135,12 +135,16 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 		cancel()
 		require(t, api.Wait())
 	})
-	dialer := net.Dialer{}
-	local := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "unix", socket)
-	}}
-	t.Cleanup(local.CloseIdleConnections)
-	f.local = &http.Client{Transport: local, Timeout: 5 * time.Second}
+	setup := secretvalue.New([]byte(f.setupToken))
+	t.Cleanup(setup.Destroy)
+	local, closeLocal, err := restclient.New(restclient.Options{Server: "unix://" + socket, Credential: setup})
+	require(t, err)
+	t.Cleanup(closeLocal)
+	transport, ok := local.ClientInterface.(*client.Client)
+	if !ok {
+		t.Fatal("bootstrap client did not expose the generated transport")
+	}
+	f.local = &http.Client{Transport: supplyBootstrapTransport{transport.Client}, Timeout: 5 * time.Second}
 	f.waitReady(t)
 	f.bootstrap(t)
 	f.clock.now = time.Unix(f.step*30, 0)
@@ -153,6 +157,12 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 	f.bearer = issued.SessionToken
 	f.seedSupply(t)
 	return f
+}
+
+type supplyBootstrapTransport struct{ client.HttpRequestDoer }
+
+func (transport supplyBootstrapTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport.Do(request)
 }
 
 func fixtureSupplySealer(t *testing.T, store *postgres.Store, key secretvalue.Value) func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error {
