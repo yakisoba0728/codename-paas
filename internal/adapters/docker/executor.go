@@ -4,6 +4,8 @@ package docker
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +24,31 @@ type Executor struct {
 }
 
 var _ runtime.RuntimeExecutor = (*Executor)(nil)
+
+func OpenUnixSocket(path string, installation work.ID, target work.TargetRef) (*Executor, error) {
+	if !filepath.IsAbs(path) {
+		return nil, policy()
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return nil, policy()
+	}
+	engine, err := client.New(client.WithHost("unix://" + path))
+	if err != nil {
+		return nil, err
+	}
+	executor, err := New(engine, installation, target)
+	if err != nil {
+		_ = engine.Close()
+		return nil, err
+	}
+	return executor, nil
+}
+
+func (e *Executor) Close() error { return e.engine.Close() }
 
 // New binds one executor to the local Engine and to the enrolled target.
 func New(engine *client.Client, installation work.ID, target work.TargetRef) (*Executor, error) {
