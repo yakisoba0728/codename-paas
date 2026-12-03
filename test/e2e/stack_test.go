@@ -90,9 +90,10 @@ type fullStack struct {
 	nodeCA  []byte
 	workKey ed25519.PublicKey
 
-	prefix   string
-	commands map[string][]string
-	apiEnv   map[string]string
+	prefix      string
+	commands    map[string][]string
+	roleOptions map[string][]string
+	apiEnv      map[string]string
 	// tokenKey is the enrollment token key the signer and the API share.
 	tokenKey [32]byte
 
@@ -110,7 +111,7 @@ type fullStack struct {
 
 // startFullStack builds the shipped binaries, prepares PostgreSQL and the installation, starts signer, worker, gateway and API
 // and approves the owner. It skips where the PostgreSQL fixture is not enabled.
-func startFullStack(t *testing.T) *fullStack {
+func startFullStack(t *testing.T, prepare ...func(*fullStack)) *fullStack {
 	t.Helper()
 	_, adminDSN := testkit.Postgres(t)
 	if os.Geteuid() == 0 {
@@ -127,6 +128,9 @@ func startFullStack(t *testing.T) *fullStack {
 	token := s.initialize()
 	s.canary([]byte(token))
 	s.secretKeys()
+	for _, setup := range prepare {
+		setup(s)
+	}
 	s.startSigner()
 	s.startWorker()
 	s.startGateway()
@@ -569,6 +573,7 @@ func (s *fullStack) runRole(role string, uid int, options ...string) {
 		"--security-opt", "no-new-privileges", "--user", fmt.Sprintf("%d:%d", uid, uid), "--group-add", strconv.Itoa(os.Getegid()),
 		"-v", s.binary("codename-server") + ":/codename-server:ro"}
 	args = append(args, options...)
+	args = append(args, s.roleOptions[role]...)
 	s.commands[role] = append(args, "--entrypoint", "/codename-server", testkit.OCIImage, "--role", role)
 	s.t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
