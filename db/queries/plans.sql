@@ -77,17 +77,31 @@ SET request_count = rate_buckets.request_count + 1
 RETURNING request_count;
 
 -- name: CountAIRequest :one
-INSERT INTO rate_buckets (org_id,principal_id,purpose,bucket_start,request_count)
-VALUES ($1,$2,$3,date_trunc('minute', statement_timestamp()),1)
-ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE
-SET request_count = rate_buckets.request_count + 1
-WHERE rate_buckets.request_count < sqlc.arg(request_limit)::int
-RETURNING request_count;
-
--- name: PruneAIRequestBuckets :exec
-DELETE FROM rate_buckets
-WHERE org_id = $1 AND principal_id = $2 AND purpose = $3
-AND bucket_start < date_trunc('minute', statement_timestamp()) - interval '1 minute';
+-- The tenant write lock serializes rollover with the other API counters.
+WITH current_minute AS (
+    SELECT date_trunc('minute', statement_timestamp()) AS starts_at
+), rolled AS (
+    UPDATE rate_buckets b
+    SET bucket_start = m.starts_at, request_count = 1
+    FROM current_minute m
+    WHERE b.org_id = sqlc.arg(org_id) AND b.principal_id = sqlc.arg(principal_id) AND b.purpose = sqlc.arg(purpose)
+      AND b.bucket_start < m.starts_at
+      AND b.bucket_start = (
+          SELECT max(previous.bucket_start) FROM rate_buckets previous
+          WHERE (previous.org_id, previous.principal_id, previous.purpose) = (b.org_id, b.principal_id, b.purpose)
+            AND previous.bucket_start <= m.starts_at
+      )
+    RETURNING b.request_count
+), counted AS (
+    INSERT INTO rate_buckets (org_id,principal_id,purpose,bucket_start,request_count)
+    SELECT sqlc.arg(org_id),sqlc.arg(principal_id),sqlc.arg(purpose),m.starts_at,1
+    FROM current_minute m WHERE NOT EXISTS (SELECT FROM rolled)
+    ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE
+    SET request_count = rate_buckets.request_count + 1
+    WHERE rate_buckets.request_count < sqlc.arg(request_limit)::int
+    RETURNING request_count
+)
+SELECT request_count FROM rolled UNION ALL SELECT request_count FROM counted;
 
 -- name: RecordOperationAcceptance :execrows
 UPDATE organizations o SET operation_acceptance_sequence = operation_acceptance_sequence + 1

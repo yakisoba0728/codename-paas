@@ -84,6 +84,7 @@ components:
     - internal/platform/id
     - internal/platform/log
     - internal/platform/redact
+    - internal/platform/requestproof
     - internal/platform/retry
     - internal/platform/secretvalue
     - internal/platform/validate

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,10 +23,13 @@ import (
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func (s *surfaces) aiWriteGate(t *testing.T) {
@@ -81,6 +85,22 @@ func (s *surfaces) aiRateLimits(t *testing.T) {
 	ai := s.issue(t, identity.TokenSpec{Kind: identity.TokenAI, Scope: s.refAtOrg(),
 		Permissions: []string{"organizations:read", "projects:write"}, Toolsets: []string{"read", "config"},
 		Risk: model.RiskChange, IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+	var principal string
+	require(t, s.admin.QueryRow(s.ctx, "SELECT id::text FROM codename.api_tokens WHERE org_id=$1 AND kind='ai' ORDER BY created_at DESC LIMIT 1",
+		s.orgID()).Scan(&principal))
+	_, err := s.admin.Exec(s.ctx, `INSERT INTO codename.rate_buckets (org_id, principal_id, purpose, bucket_start, request_count)
+VALUES ($1,$2,'ai-read',date_trunc('minute',clock_timestamp()) - interval '2 minutes',120)`, s.orgID(), principal)
+	require(t, err)
+	s.call(t, false, "GET", s.org, ai, nil, 200, nil)
+	var buckets, count int
+	var canDelete bool
+	require(t, s.admin.QueryRow(s.ctx, `SELECT count(*),coalesce(max(request_count),0),
+has_table_privilege('codename_api','codename.rate_buckets','DELETE')
+FROM codename.rate_buckets WHERE org_id=$1 AND principal_id=$2 AND purpose='ai-read'`,
+		s.orgID(), principal).Scan(&buckets, &count, &canDelete))
+	if buckets != 1 || count != 1 || canDelete {
+		t.Errorf("읽기 버킷 교체 뒤 행 %d, 요청 %d, API DELETE 권한 %v", buckets, count, canDelete)
+	}
 	s.assertRate(t, ai, "ai-read", 120, s.ops["getOrg"], "")
 	s.assertRate(t, ai, "ai-plan", 20, s.ops["planProjectCreate"], `{"name":"rate-limit","baseGeneration":0}`)
 }
@@ -93,7 +113,8 @@ func (s *surfaces) assertRate(t *testing.T, token, purpose string, limit int, op
 		s.orgID()).Scan(&principal))
 	_, err := s.admin.Exec(s.ctx, `INSERT INTO codename.rate_buckets (org_id, principal_id, purpose, bucket_start, request_count)
 SELECT $1,$2,$3,date_trunc('minute',clock_timestamp()) + offset_minute * interval '1 minute',$4
-FROM generate_series(0,1) AS offset_minute`, s.orgID(), principal, purpose, limit-1)
+FROM generate_series(0,1) AS offset_minute
+ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE SET request_count = excluded.request_count`, s.orgID(), principal, purpose, limit-1)
 	require(t, err)
 	first, _ := s.rest(t, op, token, body, rand.Text())
 	second, _, _ := s.cli(t, op, token, body, rand.Text())
@@ -115,30 +136,43 @@ func (s *surfaces) aiKillSwitchRace(t *testing.T) {
 	payload := server.BaseGeneration{BaseGeneration: generation}
 	approver := addPlanApprover(t, s.apiFixture, s.admin, s.installation, s.key)
 	approver.login(t, s.apiFixture, time.Now().Unix()/30)
-	execute(t, s.ctx, s.admin, `CREATE FUNCTION codename.delay_racing_ai_plan()
+	execute(t, s.ctx, s.admin, `CREATE FUNCTION codename.pause_ai_transaction()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_sleep(2.2);
+    PERFORM set_config('lock_timeout', '5s', true);
+    PERFORM pg_advisory_xact_lock(6380052);
     RETURN NEW;
 END
 $$`)
-	execute(t, s.ctx, s.admin, `CREATE TRIGGER test_racing_ai_plan AFTER INSERT ON codename.change_plans
+	defer execute(t, s.ctx, s.admin, "DROP FUNCTION codename.pause_ai_transaction()")
+	t.Run("CreateFirst", func(t *testing.T) {
+		s.aiPlanBeforeStop(t, writer, racer, approver.token, payload, plan)
+	})
+	t.Run("StopFirst", func(t *testing.T) { s.aiStopBeforePlan(t, racer, approver.token, payload) })
+	t.Run("S2PlansFirst", func(t *testing.T) { s.aiStopNegativeControl(t, pgx.ReadCommitted) })
+	t.Run("S3RepeatableRead", func(t *testing.T) { s.aiStopNegativeControl(t, pgx.RepeatableRead) })
+}
+
+func (s *surfaces) aiPlanBeforeStop(t *testing.T, writer, racer, disabler string, payload server.BaseGeneration, plan server.ChangePlan) {
+	t.Helper()
+	execute(t, s.ctx, s.admin, `CREATE TRIGGER test_racing_ai_plan BEFORE INSERT ON codename.change_plans
 FOR EACH ROW WHEN (NEW.actor_kind = 'ai' AND NEW.typed_input->>'name' = 'racing-switch')
-EXECUTE FUNCTION codename.delay_racing_ai_plan()`)
+EXECUTE FUNCTION codename.pause_ai_transaction()`)
 	defer execute(t, s.ctx, s.admin, "DROP TRIGGER test_racing_ai_plan ON codename.change_plans")
-	result := make(chan apiResult, 1)
-	go func() {
-		result <- s.send(s.ctx, false, "POST", s.org+"/projects/plan", racer,
-			server.NamedPlan{Name: "racing-switch"}, map[string]string{"Idempotency-Key": rand.Text()})
-	}()
-	s.waitForPlanInsert(t)
-	var off server.AIDisabled
-	s.callHeaders(t, false, "POST", s.org+"/ai/disable", approver.token, payload,
-		map[string]string{"Idempotency-Key": rand.Text()}, 200, &off)
-	created := <-result
+	release := s.holdAITransaction(t)
+	defer release()
+	create := s.asyncAIMutation("/projects/plan", racer, server.NamedPlan{Name: "racing-switch"})
+	s.waitForDBLock(t, "%INSERT INTO change_plans%")
+	stop := s.asyncAIMutation("/ai/disable", disabler, payload)
+	s.waitForDBLock(t, "%SELECT pg_advisory_xact_lock(hashtextextended%")
+	// Hold the overlapping requests beyond the ordinary one-second lock timeout.
+	time.Sleep(1100 * time.Millisecond)
+	release()
+	s.requireAIStopped(t, <-stop, payload)
+	created := <-create
 	require(t, created.err)
-	if created.status != 201 || !off.Disabled || off.PolicyGeneration != int64(generation) {
-		t.Fatalf("중지와 겹친 계획 생성 %d, 중지 응답 %+v", created.status, off)
+	if created.status != 201 {
+		t.Fatalf("중지보다 앞선 계획 생성 HTTP %d", created.status)
 	}
 	var raced server.ChangePlan
 	require(t, json.Unmarshal(created.body, &raced))
@@ -151,6 +185,60 @@ EXECUTE FUNCTION codename.delay_racing_ai_plan()`)
 			t.Fatalf("중지 중 계획 상태 %s", read.Status.Phase)
 		}
 	}
+	s.enableAIForRace(t, payload)
+	s.apply(t, plan, writer, "", nil, 409)
+}
+
+func (s *surfaces) aiStopBeforePlan(t *testing.T, racer, disabler string, payload server.BaseGeneration) {
+	t.Helper()
+	execute(t, s.ctx, s.admin, `CREATE TRIGGER test_racing_ai_stop AFTER UPDATE OF ai_write_disabled ON codename.organizations
+FOR EACH ROW WHEN (NEW.ai_write_disabled AND NOT OLD.ai_write_disabled)
+EXECUTE FUNCTION codename.pause_ai_transaction()`)
+	defer execute(t, s.ctx, s.admin, "DROP TRIGGER test_racing_ai_stop ON codename.organizations")
+	release := s.holdAITransaction(t)
+	defer release()
+	stop := s.asyncAIMutation("/ai/disable", disabler, payload)
+	s.waitForDBLock(t, "%UPDATE organizations SET ai_write_disabled%")
+	create := s.asyncAIMutation("/projects/plan", racer, server.NamedPlan{Name: "plan-after-stop-lock"})
+	s.waitForDBLock(t, "%SELECT pg_advisory_xact_lock(hashtextextended%")
+	release()
+	s.requireAIStopped(t, <-stop, payload)
+	denied := <-create
+	require(t, denied.err)
+	var problem server.Problem
+	require(t, json.Unmarshal(denied.body, &problem))
+	if denied.status != 403 || string(problem.Code) != string(errcode.AI001) {
+		t.Fatalf("중지가 잠근 뒤 시작된 계획: HTTP %d, 코드 %s", denied.status, problem.Code)
+	}
+	s.enableAIForRace(t, payload)
+}
+
+func (s *surfaces) holdAITransaction(t *testing.T) func() {
+	t.Helper()
+	execute(t, s.ctx, s.admin, "SELECT pg_advisory_lock(6380052)")
+	return sync.OnceFunc(func() { execute(t, s.ctx, s.admin, "SELECT pg_advisory_unlock(6380052)") })
+}
+
+func (s *surfaces) asyncAIMutation(path, token string, body any) <-chan apiResult {
+	result := make(chan apiResult, 1)
+	go func() {
+		result <- s.send(s.ctx, false, "POST", s.org+path, token, body, map[string]string{"Idempotency-Key": rand.Text()})
+	}()
+	return result
+}
+
+func (s *surfaces) requireAIStopped(t *testing.T, result apiResult, payload server.BaseGeneration) {
+	t.Helper()
+	require(t, result.err)
+	var off server.AIDisabled
+	require(t, json.Unmarshal(result.body, &off))
+	if result.status != 200 || !off.Disabled || off.PolicyGeneration != int64(payload.BaseGeneration) {
+		t.Fatalf("AI 중지 HTTP %d, 응답 %+v", result.status, off)
+	}
+}
+
+func (s *surfaces) enableAIForRace(t *testing.T, payload server.BaseGeneration) {
+	t.Helper()
 	body, err := json.Marshal(payload)
 	require(t, err)
 	intent := ports.ActionIntent{Action: "enableAI", Digest: sha256.Sum256(body),
@@ -159,22 +247,95 @@ EXECUTE FUNCTION codename.delay_racing_ai_plan()`)
 	if on.Body.(map[string]any)["disabled"] != false {
 		t.Fatal("AI 쓰기 해제 실패")
 	}
-	s.apply(t, plan, writer, "", nil, 409)
 }
 
-func (s *surfaces) waitForPlanInsert(t *testing.T) {
+func (s *surfaces) waitForDBLock(t *testing.T, queryPattern string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var paused bool
 		require(t, s.admin.QueryRow(s.ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
-WHERE wait_event = 'PgSleep' AND query LIKE '%INSERT INTO change_plans%')`).Scan(&paused))
+WHERE wait_event_type = 'Lock' AND query LIKE $1)`, queryPattern).Scan(&paused))
 		if paused {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("시험 트리거에서 계획 생성 거래가 대기하지 않음")
+	t.Fatalf("PostgreSQL 잠금 대기 없음: %s", queryPattern)
+}
+
+func (s *surfaces) aiStopNegativeControl(t *testing.T, isolation pgx.TxIsoLevel) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+	defer cancel()
+	org := pgtype.UUID{Bytes: s.other, Valid: true}
+	plan := newFixtureID(t)
+	create := s.beginAIControlTx(t, ctx, pgx.ReadCommitted)
+	defer create.Rollback(ctx)
+	createQueries := sqlgen.New(create)
+	state, err := createQueries.LockTokenScope(ctx, sqlgen.LockTokenScopeParams{
+		OrgID: org, InstallationID: pgtype.UUID{Bytes: s.installation, Valid: true},
+	})
+	require(t, err)
+	if state.AiWriteDisabled {
+		t.Fatal("음성 대조군의 조직이 이미 중지됨")
+	}
+	_, err = create.Exec(ctx, `INSERT INTO change_plans
+(org_id,id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,plan_digest,
+ typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
+VALUES ($1,$2,$2,'ai','planProjectCreate','Organization',$1,sha256('input'),sha256('diff'),sha256('plan'),
+ '{}','[]',0,1,1,'change','instant',1,'Planned',clock_timestamp()+interval '5 minutes')`, org, plan)
+	require(t, err)
+
+	stop := s.beginAIControlTx(t, ctx, isolation)
+	defer stop.Rollback(ctx)
+	stopQueries := sqlgen.New(stop)
+	if isolation == pgx.ReadCommitted {
+		require(t, stopQueries.StaleDisabledAIPlans(ctx, org))
+	}
+	updated := make(chan struct{})
+	var updateErr error
+	go func() {
+		defer close(updated)
+		_, updateErr = stopQueries.SetOrganizationAI(ctx, sqlgen.SetOrganizationAIParams{
+			OrgID: org, BaseGeneration: state.OPolicyGeneration, Disabled: true,
+		})
+	}()
+	defer func() {
+		_ = create.Rollback(ctx)
+		<-updated
+	}()
+	s.waitForDBLock(t, "%UPDATE organizations SET ai_write_disabled%")
+	require(t, create.Commit(ctx))
+	<-updated
+	require(t, updateErr)
+	if isolation == pgx.RepeatableRead {
+		require(t, stopQueries.StaleDisabledAIPlans(ctx, org))
+	}
+	require(t, stop.Commit(ctx))
+	defer func() {
+		_, err := s.admin.Exec(s.ctx, "UPDATE codename.organizations SET ai_write_disabled=false WHERE id=$1", org)
+		require(t, err)
+	}()
+	var phase string
+	require(t, s.admin.QueryRow(ctx, "SELECT phase FROM codename.change_plans WHERE org_id=$1 AND id=$2", org, plan).Scan(&phase))
+	if phase != "Planned" {
+		t.Fatalf("음성 대조군 %s에서 겹친 계획 상태 %s, want Planned", isolation, phase)
+	}
+}
+
+func (s *surfaces) beginAIControlTx(t *testing.T, ctx context.Context, isolation pgx.TxIsoLevel) pgx.Tx {
+	t.Helper()
+	connection := connect(t, ctx, s.apiDSN)
+	tx, err := connection.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
+	require(t, err)
+	_, err = tx.Exec(ctx, "SET LOCAL ROLE codename_api")
+	require(t, err)
+	_, err = tx.Exec(ctx, "SET LOCAL search_path = codename, pg_catalog")
+	require(t, err)
+	_, err = tx.Exec(ctx, "SELECT set_config('app.org_id',$1,true)", s.other.String())
+	require(t, err)
+	return tx
 }
 
 func (s *surfaces) approvedProject(t *testing.T, token, name string) server.ChangePlan {

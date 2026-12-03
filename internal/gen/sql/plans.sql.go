@@ -73,12 +73,30 @@ func (q *Queries) ConsumePlanApproval(ctx context.Context, arg ConsumePlanApprov
 }
 
 const countAIRequest = `-- name: CountAIRequest :one
-INSERT INTO rate_buckets (org_id,principal_id,purpose,bucket_start,request_count)
-VALUES ($1,$2,$3,date_trunc('minute', statement_timestamp()),1)
-ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE
-SET request_count = rate_buckets.request_count + 1
-WHERE rate_buckets.request_count < $4::int
-RETURNING request_count
+WITH current_minute AS (
+    SELECT date_trunc('minute', statement_timestamp()) AS starts_at
+), rolled AS (
+    UPDATE rate_buckets b
+    SET bucket_start = m.starts_at, request_count = 1
+    FROM current_minute m
+    WHERE b.org_id = $1 AND b.principal_id = $2 AND b.purpose = $3
+      AND b.bucket_start < m.starts_at
+      AND b.bucket_start = (
+          SELECT max(previous.bucket_start) FROM rate_buckets previous
+          WHERE (previous.org_id, previous.principal_id, previous.purpose) = (b.org_id, b.principal_id, b.purpose)
+            AND previous.bucket_start <= m.starts_at
+      )
+    RETURNING b.request_count
+), counted AS (
+    INSERT INTO rate_buckets (org_id,principal_id,purpose,bucket_start,request_count)
+    SELECT $1,$2,$3,m.starts_at,1
+    FROM current_minute m WHERE NOT EXISTS (SELECT FROM rolled)
+    ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE
+    SET request_count = rate_buckets.request_count + 1
+    WHERE rate_buckets.request_count < $4::int
+    RETURNING request_count
+)
+SELECT request_count FROM rolled UNION ALL SELECT request_count FROM counted
 `
 
 type CountAIRequestParams struct {
@@ -88,6 +106,7 @@ type CountAIRequestParams struct {
 	RequestLimit int32
 }
 
+// The tenant write lock serializes rollover with the other API counters.
 func (q *Queries) CountAIRequest(ctx context.Context, arg CountAIRequestParams) (int32, error) {
 	row := q.db.QueryRow(ctx, countAIRequest,
 		arg.OrgID,
@@ -650,23 +669,6 @@ func (q *Queries) PlanPresentation(ctx context.Context, arg PlanPresentationPara
 		&i.ApprovalID,
 	)
 	return i, err
-}
-
-const pruneAIRequestBuckets = `-- name: PruneAIRequestBuckets :exec
-DELETE FROM rate_buckets
-WHERE org_id = $1 AND principal_id = $2 AND purpose = $3
-AND bucket_start < date_trunc('minute', statement_timestamp()) - interval '1 minute'
-`
-
-type PruneAIRequestBucketsParams struct {
-	OrgID       pgtype.UUID
-	PrincipalID pgtype.UUID
-	Purpose     string
-}
-
-func (q *Queries) PruneAIRequestBuckets(ctx context.Context, arg PruneAIRequestBucketsParams) error {
-	_, err := q.db.Exec(ctx, pruneAIRequestBuckets, arg.OrgID, arg.PrincipalID, arg.Purpose)
-	return err
 }
 
 const putPlanIdempotency = `-- name: PutPlanIdempotency :exec
