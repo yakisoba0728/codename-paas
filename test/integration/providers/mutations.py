@@ -53,7 +53,7 @@ MUTATIONS = {
         "TestTailscaleRetriesAndRetryAfter",
     ),
     "tailnet-outcome": (
-        "internal/adapters/tailscale/client.go", "write := method != ", "write := false && method != ",
+        "internal/adapters/tailscale/client.go", "unknown: write}", "unknown: false}",
         "TestTailscaleDoesNotRepeatUnconfirmedMint",
     ),
     "tailnet-one-off": (
@@ -152,9 +152,55 @@ MUTATIONS = {
     ),
 }
 
+APPROVAL_MUTATIONS = {
+    "RM1-tailscale-send-gate": (
+        "internal/adapters/tailscale/client.go", "if write {\n\t\tvar cancel context.CancelFunc",
+        "if false {\n\t\tvar cancel context.CancelFunc", "TestTailscaleMintRequiresSendApproval",
+    ),
+    "RM2-cloudflare-send-gate": (
+        "internal/adapters/cloudflare/client.go", 'if method != "GET" || strings.HasSuffix(path, "/token") {',
+        "if false {", "TestCloudflareDNSWriteRequiresSendApproval",
+    ),
+    "RM3-blocked-after-send-known": (
+        "internal/ports/provider_send.go", "OutcomeUnknown() bool    { return e.PreviouslySent }",
+        "OutcomeUnknown() bool    { return false }", "TestCloudflareBlockedAfterPatchRemainsUncertain",
+    ),
+    "RM4-bootstrap-connector-cap": (
+        "internal/cp/bootstrap/provider_effects.go", "if approved.Step.Fence.Attempt > ports.MaxConnectorAttempts {",
+        "if false {", "TestCloudflareRotationStopsAtRetryLimit",
+    ),
+    "RM5-constant-backoff": (
+        "internal/ports/provider_send.go", "return 30 * time.Second << min(max(attempt, 1)-1, MaxConnectorAttempts-1)",
+        "return 30 * time.Second", "TestConnectorRetryBackoff",
+    ),
+    "RM6-tunnel-unsent-not-cleared": (
+        "internal/cp/bootstrap/tunnel_worker.go", "if errors.As(err, &blocked) && !blocked.PreviouslySent {",
+        "if false && errors.As(err, &blocked) && !blocked.PreviouslySent {",
+        "TestPostgresEdgeProviderWork", "./test/integration/postgres",
+    ),
+}
+
+APPROVAL_DATABASE_MUTATIONS = {
+    "DM1-liveness-ignored": (
+        "internal/adapters/postgres/provider_send.go", "if err == nil && connected && bounded.Err() == nil",
+        "if err == nil && bounded.Err() == nil",
+    ),
+    "DM2-deadline-300s": (
+        "internal/adapters/postgres/provider_send.go", "a.deadline = time.Now().Add(providerSendWindow)",
+        "a.deadline = time.Now().Add(30 * providerSendWindow)",
+    ),
+    "DM3-db-connector-cap": (
+        "internal/adapters/postgres/provider_attempts.go", "if attempt >= ports.MaxConnectorAttempts {", "if false {",
+    ),
+    "DM4-no-shared-trust-lock": (
+        "internal/adapters/postgres/provider_material.go", "if err := tx.queries.ShareTrustLock(ctx, install); err != nil {",
+        "if err := error(nil); err != nil {",
+    ),
+}
+
 
 def run_mutation(name, directory):
-    path, old, new, test, *package = MUTATIONS[name]
+    path, old, new, test, *package = (MUTATIONS | APPROVAL_MUTATIONS)[name]
     source = ROOT / path
     contents = source.read_text()
     if contents.count(old) != 1:
@@ -163,12 +209,20 @@ def run_mutation(name, directory):
     mutated.write_text(contents.replace(old, new))
     overlay = directory / "overlay.json"
     overlay.write_text(json.dumps({"Replace": {str(source): str(mutated)}}))
+    run = f"^{test}$"
+    assertion = rf"^--- FAIL: {test} \("
+    env = os.environ.copy()
+    if name.startswith("RM6-"):
+        run += "/^Tunnel$"
+        assertion = r"blocked tunnel creation retained the unsent attempt"
+        env.update(TESTCONTAINERS_RYUK_DISABLED="true", CODENAME_TEST_POSTGRES="1",
+                   CN_TEST_GOOSE=str(fixture_goose(directory)))
     result = subprocess.run(
-        ["go", "test", "-vet=off", "-tags=integration", "-count=1", "-timeout=40s", f"-overlay={overlay}",
-         "-run", f"^{test}$", package[0] if package else SUITE],
-        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
+        ["go", "test", "-vet=off", "-tags=integration", "-count=1", "-timeout=90s", f"-overlay={overlay}",
+         "-run", run, package[0] if package else SUITE],
+        cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
     )
-    if result.returncode != 1 or not re.search(rf"^--- FAIL: {test} \(", result.stdout, re.M):
+    if result.returncode != 1 or not re.search(assertion, result.stdout, re.M):
         raise RuntimeError(f"{name}: 보호 제거 후 지정 시험 실패를 확인할 수 없습니다.\n{result.stdout}")
     print(f"{name}: {test} 실패 검출", flush=True)
 
@@ -189,8 +243,16 @@ DATABASE_MUTATIONS = {
 }
 
 
+def fixture_goose(directory):
+    goose = subprocess.check_output(["./scripts/ci/install-tool", "goose"], cwd=ROOT, text=True).strip()
+    runner = directory / "goose"
+    shutil.copyfile(goose, runner)
+    runner.chmod(0o700)
+    return runner
+
+
 def run_database_mutation(name, directory):
-    path, old, new = DATABASE_MUTATIONS[name]
+    path, old, new = (DATABASE_MUTATIONS | APPROVAL_DATABASE_MUTATIONS)[name]
     source = ROOT / path
     contents = source.read_text()
     if contents.count(old) != 1:
@@ -203,10 +265,7 @@ def run_database_mutation(name, directory):
     subprocess.run(["go", "test", "-vet=off", "-c", f"-overlay={overlay}", "-o", binary, "./internal/adapters/postgres"],
                    cwd=ROOT, check=True)
     binary.chmod(0o700)
-    goose = subprocess.check_output(["./scripts/ci/install-tool", "goose"], cwd=ROOT, text=True).strip()
-    runner = directory / "goose"
-    shutil.copyfile(goose, runner)
-    runner.chmod(0o700)
+    runner = fixture_goose(directory)
     evidence = directory / "provider-assertion"
     evidence.unlink(missing_ok=True)
     env = {**os.environ, "CN_TEST_PROVIDER_MUTATION_EVIDENCE": str(evidence), "TESTCONTAINERS_RYUK_DISABLED": "true", "CODENAME_TEST_POSTGRES": "1",
@@ -228,13 +287,16 @@ def main():
     database = parser.add_mutually_exclusive_group()
     database.add_argument("--database", action="store_true")
     database.add_argument("--database-only", action="store_true")
+    database.add_argument("--approval", action="store_true")
     args = parser.parse_args()
-    names = () if args.database_only else args.mutation or MUTATIONS
+    names = args.mutation or (APPROVAL_MUTATIONS if args.approval else MUTATIONS)
+    if args.database_only:
+        names = ()
     with tempfile.TemporaryDirectory(prefix="cn-ir5-mutations-") as work:
         for name in names:
             run_mutation(name, Path(work))
-        if args.database or args.database_only:
-            for name in DATABASE_MUTATIONS:
+        if args.approval or args.database or args.database_only:
+            for name in APPROVAL_DATABASE_MUTATIONS if args.approval else DATABASE_MUTATIONS:
                 run_database_mutation(name, Path(work))
 
 

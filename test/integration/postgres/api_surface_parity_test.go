@@ -111,6 +111,7 @@ func TestSurfaceParity(t *testing.T) {
 			t.Run("MCPReadTools", s.readTools)
 			t.Run("VerificationCases", func(t *testing.T) { s.verificationCases(t, failing) })
 		})
+		t.Run("TailnetJoinUnavailable", s.tailnetJoinUnavailable)
 		t.Run("HumanCommands", s.humanCommands)
 		t.Run("EnrollmentToken", func(t *testing.T) { s.enrollmentToken(t, dsns["signer"]) })
 		t.Run("ProductionVerification", s.productionVerification)
@@ -580,6 +581,27 @@ func (s *surfaces) exposedOperations(t *testing.T) {
 	}
 	if want := len(s.exposed) - len(special); len(observed) != want {
 		t.Fatalf("REST·CLI 대조 %d건, 예상 %d건", len(observed), want)
+	}
+}
+
+func (s *surfaces) tailnetJoinUnavailable(t *testing.T) {
+	op := s.ops["issueTailnetJoin"]
+	before := s.effects(t)
+	body := fmt.Sprintf(`{"operationRef":%q}`, s.id(t, "operationId"))
+	rest, status := s.rest(t, op, s.token, body, strings.ToLower(rand.Text()))
+	if rest.code() != "E-RES-001" || !registered(rest, status, -1) || s.effects(t) != before {
+		t.Fatalf("비활성 Tailnet 가입 요청: REST %s (HTTP %d)", rest, status)
+	}
+
+	var output, diagnostics bytes.Buffer
+	options := s.cliOptions(s.token, strings.NewReader(""), &output, &diagnostics)
+	args := []string{"server", "add", "--network", "tailscale", "--org-id", s.orgID().String(),
+		"--server-id", s.id(t, "serverId"), "--join-operation", s.id(t, "operationId"), "-o", "json"}
+	exit := cli.Run(s.ctx, args, options)
+	result := decodeOutcome(t, exit == 0, output.Bytes())
+	change := s.effects(t).minus(before)
+	if result.code() != "E-CLI-001" || !registered(result, -1, exit) || change.Plans != 0 || change.Operations != 0 {
+		t.Fatalf("비활성 Tailnet 가입 요청: CLI %s (종료 %d), 효과 %+v", result, exit, change)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 type effectLease struct {
@@ -59,7 +60,7 @@ func TestUnconfirmedTunnelCreationRequiresOperator(t *testing.T) {
 			}, nil
 		},
 	}
-	requireOK(t, dispatch.Handle(t.Context(), ports.DispatchNotice{
+	requireOK(t, dispatch.Handle(testkit.ProviderContext(t), ports.DispatchNotice{
 		DispatchRef: ports.DispatchRef{OrganizationID: fence.Key.OrganizationID},
 		OperationID: fence.Key.OperationID, Step: fence.Key.Step, TrustGeneration: fence.Key.TrustGeneration,
 	}))
@@ -85,7 +86,7 @@ func TestProviderDenialCanaries(t *testing.T) {
 		reply(t, w, http.StatusForbidden, map[string]any{"success": false, "errors": []string{cfCredential}})
 	}}
 	client := newCloudflare(t, replay(t, cfHost, denied))
-	_, err := client.DNS().CheckAccess(t.Context(), account, zone)
+	_, err := client.DNS().CheckAccess(testkit.ProviderContext(t), account, zone)
 	if !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatal("provider denial lost its safe error kind")
 	}
@@ -94,11 +95,11 @@ func TestProviderDenialCanaries(t *testing.T) {
 	requireOK(t, problemErr)
 	sink := &auditSink{}
 	service := audit.New(sink, func(action model.Action) bool { return action == "verifyProvider" })
-	requireOK(t, service.AppendDenied(t.Context(), ports.DeniedAudit{
+	requireOK(t, service.AppendDenied(testkit.ProviderContext(t), ports.DeniedAudit{
 		AuditRecord: ports.AuditRecord{RequestID: request, Action: "verifyProvider", Code: string(errcode.Of(err))},
 	}))
 	raw := ports.DeniedAudit{AuditRecord: ports.AuditRecord{RequestID: request, Action: "verifyProvider", Code: cfCredential}}
-	if !errors.Is(service.AppendDenied(t.Context(), raw), errcode.REQ006) {
+	if !errors.Is(service.AppendDenied(testkit.ProviderContext(t), raw), errcode.REQ006) {
 		t.Fatal("provider text was accepted as an audit decision")
 	}
 	if len(sink.records) != 1 {

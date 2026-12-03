@@ -25,6 +25,7 @@ import (
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
@@ -143,7 +144,7 @@ func TestCloudflareRotationLostResponseAndIntakeReplay(t *testing.T) {
 		}),
 	}
 	rotate := func() error {
-		return effect.RotateConnector(client, approved.Target, connectorBinding())(t.Context(), approved.Step)
+		return effect.RotateConnector(client, approved.Target, connectorBinding())(testkit.ProviderContext(t), approved.Step)
 	}
 	err := rotate()
 	var retry interface{ RetryAfter() time.Duration }
@@ -227,15 +228,15 @@ func TestProviderApprovalAndConnectorClaims(t *testing.T) {
 	}.Connector(tunnel, approved.Target, cfTunnel)
 	wrong := approved.Step
 	wrong.Fence.Token++
-	if !errors.Is(effect(t.Context(), wrong), errcode.SECRET001) {
+	if !errors.Is(effect(testkit.ProviderContext(t), wrong), errcode.SECRET001) {
 		t.Fatal("stale fence was not rejected")
 	}
 	approved.Account[0]++
-	if !errors.Is(effect(t.Context(), approved.Step), errcode.SECRET001) {
+	if !errors.Is(effect(testkit.ProviderContext(t), approved.Step), errcode.SECRET001) {
 		t.Fatal("connector from another account was authorized")
 	}
 	approved.Account = account
-	if !errors.Is(effect(t.Context(), approved.Step), errcode.SECRET001) {
+	if !errors.Is(effect(testkit.ProviderContext(t), approved.Step), errcode.SECRET001) {
 		t.Fatal("connector token for a different tunnel was accepted")
 	}
 }
@@ -264,13 +265,13 @@ func TestTailscaleCommittedIntakeReplaysWithoutMinting(t *testing.T) {
 			}),
 		}
 	}
-	err := newWorker().Tailnet(client, approved.Target, tags)(t.Context(), approved.Step)
+	err := newWorker().Tailnet(client, approved.Target, tags)(testkit.ProviderContext(t), approved.Step)
 	if !errors.As(err, new(ports.ProviderMaterialRetry)) {
 		t.Fatal("lost commit response did not stay unconfirmed")
 	}
 	approved.Step.Fence.Attempt++
 	approved.Step.Fence.Token++
-	requireOK(t, newWorker().Tailnet(client, approved.Target, tags)(t.Context(), approved.Step))
+	requireOK(t, newWorker().Tailnet(client, approved.Target, tags)(testkit.ProviderContext(t), approved.Step))
 	if commits != 1 {
 		t.Fatal("retry minted another key after the version was already committed")
 	}
@@ -317,7 +318,7 @@ func TestTailscaleUncertainMintSchedulesAutomaticHold(t *testing.T) {
 					held = retry.At
 					return nil
 				}}
-			err := dispatch.Handle(t.Context(), ports.DispatchNotice{})
+			err := dispatch.Handle(testkit.ProviderContext(t), ports.DispatchNotice{})
 			if !errors.As(err, new(ports.ProviderMaterialRetry)) || !held.Equal(approved.AttemptStartedAt.Add(11*time.Minute)) || lease.result != 0 {
 				t.Fatalf("uncertain mint did not schedule the automatic hold: %v", err)
 			}
@@ -352,7 +353,7 @@ func TestTailscaleKeyExpiryRespectsApproval(t *testing.T) {
 			return approved.Version, nil
 		}),
 	}
-	requireOK(t, material.Tailnet(client, approved.Target, tags)(t.Context(), approved.Step))
+	requireOK(t, material.Tailnet(client, approved.Target, tags)(testkit.ProviderContext(t), approved.Step))
 }
 
 func TestCloudflareRotationRetriesUnverifiableToken(t *testing.T) {
@@ -373,7 +374,7 @@ func TestCloudflareRotationRetriesUnverifiableToken(t *testing.T) {
 			return ports.SecretVersionRef{}, errcode.SECRET001
 		}),
 	}
-	err := material.RotateConnector(client, approved.Target, connectorBinding())(t.Context(), approved.Step)
+	err := material.RotateConnector(client, approved.Target, connectorBinding())(testkit.ProviderContext(t), approved.Step)
 	if !errors.As(err, new(ports.ProviderMaterialRetry)) {
 		t.Fatalf("unverifiable token was not scheduled for overwrite: %v", err)
 	}
@@ -397,11 +398,11 @@ func TestCloudflareRotationStopsAtRetryLimit(t *testing.T) {
 	}
 	rotate := material.RotateConnector(client, approved.Target, connectorBinding())
 	var unknown interface{ OutcomeUnknown() bool }
-	if err := rotate(t.Context(), approved.Step); !errors.As(err, &unknown) || !unknown.OutcomeUnknown() {
+	if err := rotate(testkit.ProviderContext(t), approved.Step); !errors.As(err, &unknown) || !unknown.OutcomeUnknown() {
 		t.Fatalf("exhausted rotation was not held for operator review: %v", err)
 	}
 	approved.Recorded = true
-	requireOK(t, rotate(t.Context(), approved.Step))
+	requireOK(t, rotate(testkit.ProviderContext(t), approved.Step))
 }
 
 func TestCloudflareRotationDoesNotPatchAfterApprovalIsBlocked(t *testing.T) {
@@ -420,8 +421,16 @@ func TestCloudflareRotationDoesNotPatchAfterApprovalIsBlocked(t *testing.T) {
 			return ports.SecretVersionRef{}, errcode.SECRET001
 		}),
 	}
-	err := material.RotateConnector(client, approved.Target, connectorBinding())(t.Context(), approved.Step)
+	err := material.RotateConnector(client, approved.Target, connectorBinding())(testkit.ProviderContext(t), approved.Step)
 	if !errors.Is(err, ports.ProviderSendBlocked{}) {
 		t.Fatalf("blocked rotation did not report an unsent attempt: %v", err)
+	}
+}
+
+func TestConnectorRetryBackoff(t *testing.T) {
+	for i, want := range []time.Duration{30, 60, 120, 240} {
+		if delay := ports.ConnectorRetryDelay(uint32(i + 1)); delay != want*time.Second {
+			t.Fatalf("connector retry %d waits %s, want %s", i+1, delay, want*time.Second)
+		}
 	}
 }
