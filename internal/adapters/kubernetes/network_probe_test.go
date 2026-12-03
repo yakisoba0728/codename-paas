@@ -2,7 +2,10 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
+	"path"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -120,6 +123,35 @@ func TestConnectorProbesNetworkPolicy(t *testing.T) {
 	}
 }
 
+func TestConnectorProbeCleanupFailureInvalidatesEvidence(t *testing.T) {
+	for _, verb := range []string{"list", "delete"} {
+		t.Run(verb, func(t *testing.T) {
+			cluster, executor := newProbeCluster(t, probeScenario{server: true, client: true})
+			var attempted int
+			cluster.client.PrependReactor(verb, "deployments", func(action k8stesting.Action) (bool, kuberuntime.Object, error) {
+				if len(cluster.created) != 2 {
+					return false, nil, nil
+				}
+				attempted++
+				if verb == "delete" && action.(k8stesting.DeleteAction).GetName() != "codename-network-probe-client" {
+					return false, nil, nil
+				}
+				return true, nil, errors.New("probe cleanup failed")
+			})
+			if executor.networkPolicyEnforced(t.Context()) {
+				t.Fatal("the connector proved enforcement after cleanup failed")
+			}
+			want := 1
+			if verb == "delete" {
+				want = 2
+			}
+			if attempted != want {
+				t.Fatalf("cleanup %s attempts = %d, want %d", verb, attempted, want)
+			}
+		})
+	}
+}
+
 // checkProbeWorkloadPolicy fails unless a probe runs under the workload
 // ServiceAccount and the Pod Security limits of an application revision.
 func checkProbeWorkloadPolicy(t *testing.T, deployment *apps.Deployment) {
@@ -182,11 +214,12 @@ func TestConnectorProbeWithoutProofIsNotEnforcement(t *testing.T) {
 
 // Only a probe image pinned by digest configures the connector.
 func TestConnectorProbeImageIsPinned(t *testing.T) {
+	repository, digest, _ := strings.Cut(networkProbeImage, "@")
 	for image, valid := range map[string]bool{
-		"":                               true,
-		networkProbeImage:                true,
-		"docker.io/library/busybox:1.37": false,
-		"busybox@sha256:" + networkProbeImage[len(networkProbeImage)-64:]: false,
+		"":                                   true,
+		networkProbeImage:                    true,
+		repository + ":1.37.0":               false,
+		path.Base(repository) + "@" + digest: false,
 	} {
 		config := fixtureConfig(runtime.ProfileGateway)
 		config.NetworkProbeImage = image

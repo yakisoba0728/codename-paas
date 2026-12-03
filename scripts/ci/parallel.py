@@ -234,9 +234,8 @@ def combine_coverage(destination, units, live):
 
 
 def verify_postgres_coverage(reference, results, destination):
-    shards = ("postgres", "postgres-labs", "postgres-r2")
-    profiles = [results[job["id"]] / name for job in reference["jobs"] if job["id"] in shards
-                for name in job["files"] if name.endswith("-coverage.out")]
+    profiles = [results[job["id"]] / name for job in reference["jobs"] for name in job.get("files", ())
+                if name.startswith("postgres-") and name.endswith("-coverage.out")]
     coverage = destination / "postgres-coverage.out"
     combine_coverage(coverage, [], profiles)
     command(sys.executable, "-I", QUALITY / "check-coverage.py", coverage)

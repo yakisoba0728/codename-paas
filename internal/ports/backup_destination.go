@@ -1,9 +1,13 @@
 package ports
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 )
+
+// ErrCheckpointListingIntegrity means the destination responded with an invalid object listing.
+var ErrCheckpointListingIntegrity = errors.New("invalid checkpoint object listing")
 
 var (
 	backupBucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)

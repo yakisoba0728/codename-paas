@@ -176,14 +176,14 @@ VALUES ($1,$2,sha256(convert_to($3,'UTF8')),1,1,now(),now(),now(),now()+interval
 	statements = append(statements,
 		seedStatement{`INSERT INTO codename.volume_claims (org_id,project_id,environment_id,id,name,server_id,size_bytes)
 VALUES ($1,$2,$3,$4,$5,$6,1073741824)`, []any{o, seed.Project, seed.Environment, seed.Volume, label + "-data", app.Server}},
-		// D-014 binds the route to the Docker edge target that belongs to the placement group.
+		// The route's group binds its edge server through a Docker target that belongs to the same group.
 		seedStatement{"INSERT INTO codename.servers (org_id,id,name,roles,network_provider) VALUES ($1,$2,$3,'{edge}','byo')",
 			[]any{o, ids["edge"], label + "-edge"}},
 		seedStatement{"INSERT INTO codename.targets (org_id,id,runtime,server_id) VALUES ($1,$2,'docker',$3)",
 			[]any{o, ids["edgeTarget"], ids["edge"]}},
+		seedStatement{"UPDATE codename.placement_groups SET edge_server_id=$3 WHERE org_id=$1 AND id=$2", []any{o, app.Group, ids["edge"]}},
 		seedStatement{"INSERT INTO codename.placement_group_targets (org_id,group_id,target_id,runtime) VALUES ($1,$2,$3,'docker')",
 			[]any{o, app.Group, ids["edgeTarget"]}},
-		seedStatement{"UPDATE codename.placement_groups SET edge_server_id=$3 WHERE org_id=$1 AND id=$2", []any{o, app.Group, ids["edge"]}},
 		seedStatement{`INSERT INTO codename.routes (org_id,project_id,environment_id,application_id,service_id,id,host,port_name,exposure_mode,
 dns_mode,routing_mode,selected_group_id,name) VALUES ($1,$2,$3,$4,$5,$6,$7,'http','edge','manual','single',$8,$9)`,
 			[]any{o, seed.Project, seed.Environment, app.ID, app.Service, seed.Route, seed.Host, app.Group, label + "-route"}},

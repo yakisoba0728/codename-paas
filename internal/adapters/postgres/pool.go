@@ -62,6 +62,9 @@ func open(ctx context.Context, dsn string, role Role, maxConns int32, installati
 		settings["lock_timeout"] = "1s"
 		settings["idle_in_transaction_session_timeout"] = "15s"
 	}
+	if role == Migrator {
+		settings["lock_timeout"] = ports.MigrationLockTimeout
+	}
 	queueInstallation := ""
 	if installation != (ports.ID{}) {
 		queueInstallation = installation.String()

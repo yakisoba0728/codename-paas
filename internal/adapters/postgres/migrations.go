@@ -3,7 +3,9 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/codename-dev/codename/db"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -20,9 +22,17 @@ type Migrations struct {
 	conn  *pgxpool.Conn
 }
 
+// leftSessionGrace is how long LockMigrations waits for the other sessions of
+// the migrator login to end, which covers a run that is still closing its
+// connections.
+const leftSessionGrace = time.Second
+
 // LockMigrations takes the executor lock without waiting in PostgreSQL. A
 // waiting statement keeps a snapshot that a running CREATE INDEX CONCURRENTLY
 // waits for, a deadlock that PostgreSQL does not detect (D-058, B.13.5).
+// The run is also in progress while another session of the migrator login
+// stays in the database: goose's backend outlives a killed executor until its
+// statement ends, and DDL behind it would wait (FV-R6D-002).
 func LockMigrations(ctx context.Context, dsn string) (*Migrations, error) {
 	store, err := Open(ctx, dsn, Migrator, 3)
 	if err != nil {
@@ -41,7 +51,43 @@ func LockMigrations(ctx context.Context, dsn string) (*Migrations, error) {
 		}
 		return nil, ports.ErrMigrationBusy
 	}
+	if err := m.awaitOtherSessions(ctx); err != nil {
+		m.Close(ctx)
+		return nil, err
+	}
 	return m, nil
+}
+
+// awaitOtherSessions reports the run busy while another session of the
+// migrator login stays in the database past leftSessionGrace. It only reads
+// pg_stat_activity and never ends a backend.
+func (m *Migrations) awaitOtherSessions(ctx context.Context) error {
+	own := []uint32{m.conn.Conn().PgConn().PID()}
+	deadline := time.Now().Add(leftSessionGrace)
+	for {
+		for _, idle := range m.store.pool.AcquireAllIdle(ctx) {
+			own = append(own, idle.Conn().PgConn().PID())
+			idle.Release()
+		}
+		rows, err := m.conn.Query(ctx, `SELECT pid FROM pg_catalog.pg_stat_activity
+WHERE datname = pg_catalog.current_database() AND usename = session_user AND pid <> ALL($1::int4[]) ORDER BY pid`, own)
+		if err != nil {
+			return databaseError("could not list the migrator sessions", err)
+		}
+		others, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+		if err != nil || len(others) == 0 {
+			return databaseError("could not list the migrator sessions", err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w: sessions %v of the migrator login are still in the database, such as the backend of a "+
+				"killed run's goose that keeps its statement until the statement ends", ports.ErrMigrationBusy, others)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // Pool lets queue.Migrate run as the migrator role.

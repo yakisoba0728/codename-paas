@@ -33,6 +33,25 @@ type edgeConnector struct {
 	apply        func(context.Context, runtime.VerifiedEnvelope, workcodec.TunnelConnectorAction, secretvalue.Value) ([]runtime.TunnelConnectorObservation, error)
 }
 
+// withReturnedKey opens tunnel tokens with the sealing key that the node's return
+// registered, to which the CP seals them from then on (D-069).
+func (e *edgeConnector) withReturnedKey(raw []byte) (*edgeConnector, error) {
+	identity, public, err := secretfiles.ScalarIdentity(raw)
+	if err != nil {
+		return nil, errcode.AGENT001
+	}
+	defer identity.Destroy()
+	returned := *e
+	if err := identity.Reveal(func(encoded []byte) error {
+		var parseErr error
+		returned.key, parseErr = secretfiles.ParseConnectorKey(public, encoded)
+		return parseErr
+	}); err != nil {
+		return nil, errcode.AGENT001
+	}
+	return &returned, nil
+}
+
 func (e edgeConnector) bind(ctx context.Context, wire *workcodec.SignedEnvelope, verify func(context.Context, string, []byte, []byte) error) (runtime.VerifiedEnvelope, error) {
 	binder := executor.TunnelConnectorBinder{Target: e.target, Installation: e.installation, Verify: verify}
 	verified, err := binder.Bind(ctx, wire)

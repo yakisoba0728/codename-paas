@@ -235,6 +235,88 @@ func TestUPINV06TerminalAuditOnce(t *testing.T) {
 	}
 }
 
+// FV-R6D-001 on the production SQL fence: the driver dies after recording a
+// partial expand's terminal transaction and before COMMIT, and an operator
+// then releases the hold with SQL. Every run reports the mismatch and changes
+// nothing. With the hold set back, the next run closes the attempt once and
+// --revert releases the failed lock.
+func TestUPINV06FenceChangedOutsideTheTool(t *testing.T) {
+	f := setup(t, "river")
+	store, err := postgres.Open(f.ctx, f.dsns["recovery"], postgres.Recovery, 2)
+	must(t, err)
+	defer store.Close()
+	fence := upgrade.DatabaseFence{Store: store, Installation: installation}
+	journal := upgradeCrashJournal(t, f, "record")
+	run := upgrade.Coordinator{Host: &fileHost{upgradeHost: &upgradeHost{active: installed,
+		migrator: rawPool(t, f.ctx, f.dsns["migrator"], "migrator")}, path: journal}, Fence: fence, Now: time.Now}
+	release := fixtureRelease{update.Release{Version: "v1.1.0", MinSafeVersion: installed, CompatibleUntil: time.Now().Add(time.Hour)}}
+	pending, err := os.ReadFile(journal)
+	must(t, err)
+	exec(t, f.ctx, f.admin, "UPDATE installations SET upgrade_failed_locked=false WHERE id=$1", installation.String())
+	for name, call := range map[string]func() error{
+		"apply":  func() error { return run.Apply(f.ctx, release, false) },
+		"revert": func() error { return run.Revert(f.ctx, release) },
+	} {
+		err := untilSettled(call)
+		raw, readErr := os.ReadFile(journal)
+		locked, lockErr := fence.Locked(f.ctx)
+		if !errors.Is(err, upgrade.ErrFenceMismatch) || readErr != nil || string(raw) != string(pending) || lockErr != nil || locked ||
+			!slices.Equal(upgradeTrail(t, f), []string{"started@backup"}) {
+			t.Fatalf("%s while the hold differs: %v; locked=%v %v; trail %v", name, err, locked, lockErr, upgradeTrail(t, f))
+		}
+	}
+	exec(t, f.ctx, f.admin, "UPDATE installations SET upgrade_failed_locked=true WHERE id=$1", installation.String())
+	expect(t, run.Apply(f.ctx, release, false), upgrade.ErrLocked)
+	must(t, run.Revert(f.ctx, release))
+	if trail := upgradeTrail(t, f); !slices.Equal(trail, []string{"started@backup", "failed@expand", "started@revert", "rolled_back@revert"}) {
+		t.Fatalf("audit trail after the hold was set back: %v", trail)
+	}
+}
+
+// upgradeCrashJournal runs the crash driver until it dies at point and returns
+// the journal that the killed run left.
+func upgradeCrashJournal(t *testing.T, f *fixture, point string) string {
+	t.Helper()
+	path := privateTestExecutable(t)
+	args := []string{"-test.run=^TestUpgradeCrashDriver$", "-queue-upgrade-crash-driver"}
+	driver, err := execargv.Approve(execargv.Policy{
+		Path: path, Directory: filepath.Dir(path), Timeout: 30 * time.Second, MaxOutput: 8192,
+		AllowArgs: func(candidate []string) bool { return slices.Equal(candidate, args) },
+	})
+	must(t, err)
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700))
+	journal := filepath.Join(dir, "transition.json")
+	input, err := json.Marshal(upgradeCrashInput{Point: point, Journal: journal, RecoveryDSN: f.dsns["recovery"], MigratorDSN: f.dsns["migrator"]})
+	must(t, err)
+	if _, err := driver.Run(f.ctx, input, args...); !execargv.ExitedByKill(err) {
+		t.Fatalf("%s: the driver was not killed: %v", point, err)
+	}
+	return journal
+}
+
+// untilSettled repeats a run while the killed driver's fence transaction is
+// still open, until PostgreSQL notices the closed connection.
+func untilSettled(call func() error) error {
+	err := call()
+	for deadline := time.Now().Add(10 * time.Second); errors.Is(err, upgrade.ErrInProgress) && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		err = call()
+	}
+	return err
+}
+
+// upgradeTrail lists the installation's upgrade audit events as action@stage.
+func upgradeTrail(t *testing.T, f *fixture) []string {
+	t.Helper()
+	rows, err := f.admin.Query(f.ctx, `SELECT replace(action, 'example.codename.upgrade.', '') || '@' || (safe_fields->>'stage')
+		FROM installation_audit WHERE installation_id=$1 AND action LIKE 'example.codename.upgrade.%' ORDER BY id`, installation.String())
+	must(t, err)
+	trail, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	must(t, err)
+	return trail
+}
+
 func TestUpgradeCrashDriver(t *testing.T) {
 	if !*upgradeCrashDriver {
 		t.Skip("subprocess fixture")

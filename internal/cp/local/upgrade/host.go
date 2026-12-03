@@ -168,7 +168,7 @@ func (h SystemHost) Expand(ctx context.Context, target Target) error {
 			return ports.ErrMigrationBusy
 		}
 		if !notified {
-			_, _ = fmt.Fprintln(h.waiting, "upgrade: another migration run is in progress; waiting for it to end (interrupt to stop)")
+			_, _ = fmt.Fprintln(h.waiting, "upgrade: another migration run, or a database session that an interrupted run left, is in progress; waiting for it to end (interrupt to stop)")
 		}
 		select {
 		case <-ctx.Done():

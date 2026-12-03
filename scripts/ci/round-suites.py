@@ -313,9 +313,28 @@ def product_selection(required):
     return "^(" + "|".join(re.escape(test) for test in required) + ")$"
 
 
-def product_test(path, selection, tags="integration"):
+def product_test(path, selection, tags="integration", profile=None):
+    coverage = ["-covermode=atomic", "-coverpkg=./internal/adapters/postgres", f"-coverprofile={profile}"] if profile else []
     return ["go", "test", f"-tags={tags}", "-race", "-count=1", "-json",
-            "-timeout=12m", "-p=2", "-run", selection, f"./{path}"]
+            "-timeout=12m", "-p=2", "-run", selection, *coverage, f"./{path}"]
+
+
+def product_advisories(evidence, name, path, tags, required, labs, env=None, profile=None):
+    package = go_package(path)
+    ledger = json.loads(Path("test/security/rc/cases.json").read_text())
+    cells = [cell["test"] for entries in ledger.values() for cell in entries
+             if cell["package"] == package and cell.get("tags") == tags.split(",")
+             and cell.get("test", "").partition("/")[0] in required]
+    if not cells:
+        raise RuntimeError(f"RC 원장에 {name} 셀이 없습니다.")
+    command = product_test(path, product_selection(required), tags, profile)
+    return execute(evidence, name, command, package, labs, required + cells, extra_env=env)
+
+
+def product_cp(evidence, name, suite):
+    profile = (evidence / "postgres-cp-coverage.out").resolve()
+    return product_advisories(evidence, f"{name}-cp", suite["path"], "e2e,integration",
+                              suite["cp_required"], ("postgres",), profile=profile)
 
 
 def product_e2e(evidence, name, suite, scratch):
@@ -325,27 +344,17 @@ def product_e2e(evidence, name, suite, scratch):
     source = scratch / "goose"
     shutil.copyfile(goose, source)
     source.chmod(0o700)
-    package = go_package(suite["path"])
-    ledger = json.loads(Path("test/security/rc/cases.json").read_text())
-    checks = (
-        (name, "integration", suite["required"], suite["labs"], {"CN_TEST_GOOSE": str(source)}),
-        (f"{name}-cp", "e2e,integration", suite["cp_required"], ("postgres",), {}),
-    )
-    results = []
-    for check_name, tags, required, labs, env in checks:
-        cells = [cell["test"] for entries in ledger.values() for cell in entries
-                 if cell["package"] == package and cell.get("tags") == tags.split(",")
-                 and cell.get("test", "").partition("/")[0] in required]
-        if not cells:
-            raise RuntimeError(f"RC 원장에 {check_name} 셀이 없습니다.")
-        command = product_test(suite["path"], product_selection(required), tags)
-        results.append(execute(evidence, check_name, command, package, labs, required + cells, extra_env=env))
-    return all(results)
+    runtime = product_advisories(evidence, name, suite["path"], "integration", suite["required"], suite["labs"],
+                                 env={"CN_TEST_GOOSE": str(source)})
+    cp = product_cp(evidence, name, suite)
+    return runtime and cp
 
 
-def run_product(evidence, name):
+def run_product(evidence, name, cp_only=False):
     jobs = json.loads(Path("scripts/ci/jobs.json").read_text())
     suite = next(job["product"] for job in jobs if job["id"] == name)
+    if cp_only:
+        return product_cp(evidence, name, suite)
     path = suite["path"]
     package = go_package(path)
     required = list(suite["required"])
@@ -377,7 +386,8 @@ def run_product(evidence, name):
                 flags.append("-skip=" + skip)
             env.update(CODENAME_TEST_K3S_PRODUCT="1", R3B_TEST_RUN=selection, GOFLAGS=" ".join(flags).strip())
         elif runner == "runbuild":
-            command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection]
+            profile = (evidence / "postgres-runbuild-coverage.out").resolve()
+            command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection, str(profile)]
         elif runner == "e2e-runtime":
             return product_e2e(evidence, name, suite, Path(scratch))
         return execute(evidence, name, command, package, suite["labs"], required, extra_env=env, profiles=profiles)
@@ -474,6 +484,8 @@ if __name__ == "__main__":
             print(highest_round())
         elif mode == "--product":
             sys.exit(0 if run_product(Path(args[0]), args[1]) else 1)
+        elif mode == "--product-cp":
+            sys.exit(0 if run_product(Path(args[0]), "product-runtime-e2e", cp_only=True) else 1)
         else:
             sys.exit(0 if run_round(Path(mode), int(args[0]), args[1:]) else 1)
     except ERRORS as err:

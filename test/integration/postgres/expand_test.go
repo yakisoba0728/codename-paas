@@ -7,14 +7,13 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	local "github.com/codename-dev/codename/internal/cp/local/upgrade"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 )
@@ -22,7 +21,8 @@ import (
 // R6DV-008, 12 §4.4: the candidate's migration executor runs as the migrator,
 // gives up instead of waiting for another run inside PostgreSQL, refuses a
 // schema outside its embedded migrations before any DDL and leaves every
-// migration recorded once.
+// migration recorded once. FV-R6D-002: goose's session and the executor's
+// wait for a lock at most ports.MigrationLockTimeout.
 func TestPostgresExpandSchema(t *testing.T) {
 	ctx, adminDSN := testkit.Postgres(t)
 	admin := connect(t, ctx, adminDSN)
@@ -31,41 +31,14 @@ func TestPostgresExpandSchema(t *testing.T) {
 	dsns := provision(t, ctx, admin, adminDSN)
 	goose := os.Getenv("CN_TEST_GOOSE")
 	expand := func(dsn string) error { return bootstrap.ExpandSchema(ctx, dsn, goose) }
-	history := func() map[int64]int {
-		t.Helper()
-		recorded := map[int64]int{}
-		var exists bool
-		require(t, admin.QueryRow(ctx, "SELECT to_regclass('codename_migrations.goose_db_version') IS NOT NULL").Scan(&exists))
-		if !exists {
-			return recorded
-		}
-		rows, err := admin.Query(ctx, "SELECT version_id FROM codename_migrations.goose_db_version WHERE version_id > 0 AND is_applied")
-		require(t, err)
-		versions, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-		require(t, err)
-		for _, version := range versions {
-			recorded[version]++
-		}
-		return recorded
-	}
+	history := func() map[int64]int { return migrationHistory(t, ctx, admin) }
 	queued := func() bool {
 		t.Helper()
 		var exists bool
 		require(t, admin.QueryRow(ctx, "SELECT to_regclass('codename_queue.river_job') IS NOT NULL").Scan(&exists))
 		return exists
 	}
-	names, err := filepath.Glob(filepath.Join(root, "db/migrations/*.sql"))
-	require(t, err)
-	embedded, partial := map[int64]int{}, map[int64]int{}
-	for _, name := range names {
-		prefix, _, _ := strings.Cut(filepath.Base(name), "_")
-		version, err := strconv.ParseInt(prefix, 10, 64)
-		require(t, err)
-		embedded[version] = 1
-		if version <= 6 {
-			partial[version] = 1
-		}
-	}
+	embedded, partial := embeddedHistory(t, root, 0), embeddedHistory(t, root, 6)
 
 	if err := expand(dsns["api"]); !errors.Is(err, postgres.ErrRoleConnection) {
 		t.Fatalf("expand as the API role: %v", err)
@@ -95,5 +68,21 @@ func TestPostgresExpandSchema(t *testing.T) {
 		if got := history(); !maps.Equal(got, embedded) || !queued() {
 			t.Fatalf("expand recorded %v; want %v", got, embedded)
 		}
+	}
+
+	gooseDSN, err := local.GooseDSN(dsns["migrator"], string(postgres.Migrator))
+	require(t, err)
+	session, err := pgx.Connect(ctx, gooseDSN)
+	require(t, err)
+	var role, gooseBound, executorBound string
+	err = session.QueryRow(ctx, "SELECT current_user, current_setting('lock_timeout')").Scan(&role, &gooseBound)
+	require(t, errors.Join(err, session.Close(ctx)))
+	lock, err := postgres.LockMigrations(ctx, dsns["migrator"])
+	require(t, err)
+	err = lock.Pool().QueryRow(ctx, "SELECT current_setting('lock_timeout')").Scan(&executorBound)
+	lock.Close(ctx)
+	require(t, err)
+	if role != string(postgres.Migrator) || gooseBound != ports.MigrationLockTimeout || executorBound != ports.MigrationLockTimeout {
+		t.Fatalf("migration sessions: goose as %s waits %s, the executor waits %s", role, gooseBound, executorBound)
 	}
 }

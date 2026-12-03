@@ -8,8 +8,10 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/agent/journal"
@@ -35,6 +37,10 @@ type runtimeSessionConfig struct {
 	CPPublicKey          string  `json:"cpPublicKey"`
 	KeyID                string  `json:"keyId"`
 	Version              string  `json:"version"`
+	// EnrollmentAddress and ReturnDirectory, both or neither, let the agent prove the
+	// return of its expired certificate and keep what the return issued (D-028 5항).
+	EnrollmentAddress string `json:"enrollmentAddress"`
+	ReturnDirectory   string `json:"returnDirectory"`
 }
 
 func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, components RuntimeComponents) (RuntimeComponents, error) {
@@ -43,6 +49,16 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 		s.CPKeyID == "" || s.KeyID == "" || s.Version == "" {
 		return components, errcode.AGENT001
 	}
+	configured := s
+	returning, err := s.returnSession(config)
+	if err != nil {
+		return components, err
+	}
+	s, seal, err := s.withReturn(returning)
+	if err != nil {
+		return components, err
+	}
+	defer clear(seal)
 	pins, err := s.loadPins()
 	if err != nil {
 		return components, err
@@ -70,10 +86,10 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 		}
 		components.Journal = local
 	}
-	if config.Role == work.RoleBuilder {
-		if err := bindBuilderMaterial(s, config, &components); err != nil {
-			return components, err
-		}
+	// A return binds the session again from these components.
+	base := components
+	if err := s.bindSealing(config, &components, seal); err != nil {
+		return components, err
 	}
 	runner.Journal = local
 	engine := executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
@@ -98,11 +114,68 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 		runner.ReconnectConnector = components.connector.reconnect(local, runner.Verify)
 	}
 	runner.Executor = engine
-	components.session = &configuredSession{runner: runner, pins: pins}
+	components.session = &configuredSession{runner: runner, pins: pins, returning: returning}
+	if returning != nil {
+		components.session.rebind = func(ctx context.Context) (RuntimeComponents, error) {
+			return configured.bind(ctx, config, base)
+		}
+	}
 	if config.Role != work.RoleBuilder {
 		components.session.reports = runtimeReportSource{local, components.Executor, config.Target}
 	}
 	return components, nil
+}
+
+// withReturn applies the newest committed return to the session: its enrollment generation, its
+// certificate and the sealing key that it registered, which is nil before any return.
+func (s runtimeSessionConfig) withReturn(returning *sessionConfig) (runtimeSessionConfig, []byte, error) {
+	if returning == nil {
+		return s, nil, nil
+	}
+	current, seal, err := returning.returnedSession()
+	if err != nil {
+		return s, nil, errcode.New(errcode.AGENT001, err)
+	}
+	s.EnrollmentGeneration, s.CertificateFile = current.EnrollmentGeneration, current.Certificate
+	return s, seal, nil
+}
+
+// bindSealing opens sealed deliveries, build material and tunnel tokens, with the key that the CP
+// seals them to: the provisioned key until a return registers the next one (D-069).
+func (s runtimeSessionConfig) bindSealing(config RuntimeConfig, components *RuntimeComponents, seal []byte) error {
+	if config.Role == work.RoleBuilder {
+		if err := bindBuilderMaterial(s, config, components, seal); err != nil {
+			return err
+		}
+	}
+	if seal == nil || components.connector == nil {
+		return nil
+	}
+	connector, err := components.connector.withReturnedKey(seal)
+	if err != nil {
+		return err
+	}
+	components.connector = connector
+	return nil
+}
+
+// returnSession is the view of the session that proves the node's return: nil unless the
+// session names an enrollment address and a return directory, both or neither.
+func (s runtimeSessionConfig) returnSession(config RuntimeConfig) (*sessionConfig, error) {
+	if s.EnrollmentAddress == "" && s.ReturnDirectory == "" {
+		return nil, nil
+	}
+	returning := &sessionConfig{
+		Identity: s.KeyFile, Certificate: s.CertificateFile, CA: s.RootFile, CAFingerprint: s.RootFingerprint,
+		InstallationID: config.Installation, OrganizationID: s.Organization, AgentID: config.Target.AgentID, TargetID: config.Target.TargetID,
+		EnrollmentGeneration: s.EnrollmentGeneration, TrustGeneration: s.TrustGeneration,
+		SigningKeyID: s.CPKeyID, SigningPublicKey: s.CPPublicKey,
+		EnrollmentAddress: s.EnrollmentAddress, ReturnDirectory: s.ReturnDirectory,
+	}
+	if !returning.valid() {
+		return nil, errcode.AGENT001
+	}
+	return returning, nil
 }
 
 func configureClusterVerification(runner *session.Session, config RuntimeConfig, executor runtime.RuntimeExecutor, org work.ID) {
@@ -131,22 +204,67 @@ type configuredSession struct {
 	runner  session.Session
 	pins    sessionPins
 	reports runtimeReportSource
+	// returning proves the node's return once its certificate expired, and rebind binds
+	// the session to what the return issued (D-028 5항). Both are nil without a return.
+	returning *sessionConfig
+	rebind    func(context.Context) (RuntimeComponents, error)
 }
 
 func (s *configuredSession) run(ctx context.Context, gateway string) error {
-	client, err := agentwire.NewClient(gateway, s.pins.root, s.pins.fingerprint, s.pins.identity)
+	current, release, err := s.returned(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	client, err := agentwire.NewClient(gateway, current.pins.root, current.pins.fingerprint, current.pins.identity)
 	if err != nil {
 		return err
 	}
 	defer client.CloseIdleConnections()
-	runner := s.runner
+	runner := current.runner
 	runner.Client = client
 	reportContext, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if s.reports.executor != nil {
-		runner.Reports = s.reports.start(reportContext)
+	if current.reports.executor != nil {
+		runner.Reports = current.reports.start(reportContext)
 	}
 	return runner.Run(ctx)
+}
+
+// returned is the session that the node's newest credentials bind. Once the certificate
+// expired, the node proves its return and waits until a person approves it; the session
+// that binds the returned certificate and sealing key then replaces this one, and
+// release closes the build material vault that it opened.
+func (s *configuredSession) returned(ctx context.Context) (*configuredSession, func(), error) {
+	for s.returning != nil {
+		node, err := s.returning.credentials(ctx)
+		clear(node.sealingKey)
+		if err == nil && node.config.EnrollmentGeneration == s.runner.Identity.EnrollmentGeneration {
+			break
+		}
+		if err == nil {
+			bound, err := s.rebind(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			release := func() {}
+			if builder, ok := bound.Executor.(builderWork); ok {
+				release = func() { _ = builder.Close() }
+			}
+			return bound.session, release, nil
+		}
+		if !errors.Is(err, errReturnPending) {
+			return nil, nil, err
+		}
+		timer := time.NewTimer(5 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return s, func() {}, nil
 }
 
 func sessionAction(config RuntimeConfig, hello *workcodec.Hello, verify session.Verify) (executor.Bind, work.ActionKind) {

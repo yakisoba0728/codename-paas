@@ -21,6 +21,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/pki"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/releases"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -78,13 +79,16 @@ type connectorLedger struct {
 // step's connector.
 func TestConnectorLedger(t *testing.T) {
 	lab := newConnectorLedger(t)
+	lab.exec(`UPDATE codename.applications SET spec=jsonb_set(spec, '{placements,0,rollout}',
+    '{"minReadySeconds":12,"drainTimeout":21}'::jsonb) WHERE id='` + connectorApp + `'`)
 	service, revision := mustID(t, connectorService), mustID(t, ledgerRevision)
 	target, agent := mustID(t, connectorTarget), mustID(t, connectorAgent)
 	want := postgres.KubernetesStep{
 		Project: mustID(t, "00000000-0000-4000-8000-0000000000a2"), Environment: mustID(t, "00000000-0000-4000-8000-0000000000a3"),
 		Application: mustID(t, connectorApp), Service: service, Revision: revision, Placement: mustID(t, connectorPlacement),
 		Target: target, Agent: agent, Namespace: "ledger-workload", Repository: "docker.io/traefik/whoami", Port: 80,
-		ImageDigest: lab.image, Policy: 1, Generation: 1, Enrollment: 2, DrainTimeout: 4 * time.Second,
+		ImageDigest: lab.image, Policy: 1, Generation: 1, Enrollment: 2,
+		Limits: releases.Limits{MinReady: 12 * time.Second, DrainTimeout: 21 * time.Second},
 	}
 	if step, err := lab.probe(); err != nil || !reflect.DeepEqual(step, want) {
 		t.Fatalf("worker reading = %+v, %v; want %+v", step, err, want)
@@ -106,7 +110,7 @@ func TestConnectorLedger(t *testing.T) {
 	})
 	if evidence.Namespace != want.Namespace || evidence.Retire || evidence.Service != service || evidence.Resource != service ||
 		evidence.Revision != revision || evidence.Target != target || evidence.Agent != agent ||
-		evidence.Repository != want.Repository || evidence.Port != 80 || evidence.ImageDigest != lab.image ||
+		evidence.Repository != want.Repository || evidence.Port != 80 || evidence.ImageDigest != lab.image || evidence.Limits != want.Limits ||
 		evidence.Fence != 1 || evidence.Enrollment != 2 || !bytes.Equal(evidence.Input, prepare) || len(evidence.Signature) != 0 ||
 		evidence.Lease.Token != fence.Token || evidence.Lease.Key.HolderID != lab.holder || evidence.Lease.WorkDigest != sha256.Sum256(prepare) {
 		t.Fatalf("signer evidence = %+v", evidence)
@@ -169,7 +173,7 @@ func TestConnectorLedger(t *testing.T) {
 		{"an application generation after the proposal",
 			"UPDATE codename.applications SET generation = generation + 1 WHERE id = '" + connectorApp + "'",
 			"UPDATE codename.applications SET generation = generation - 1 WHERE id = '" + connectorApp + "'",
-			nil, postgres.ErrNotFound},
+			errcode.WORK001, postgres.ErrNotFound},
 	} {
 		lab.exec(change.apply)
 		_, proposed := lab.probe()
@@ -179,6 +183,8 @@ func TestConnectorLedger(t *testing.T) {
 			t.Fatalf("%s: worker %v, signer %v; want %v, %v", change.name, proposed, signed, change.worker, change.signer)
 		}
 	}
+	t.Run("ApprovedRollback", func(t *testing.T) { lab.checkApprovedRollback(t) })
+
 	// A target has one live connector. When it is replaced after the proposal,
 	// the signer stays bound to the revoked connector the proposal named while
 	// a new proposal addresses the replacement.
@@ -265,10 +271,10 @@ WHERE id = '00000000-0000-4000-8000-0000000001c7'`, previousArtifact, previousIm
 		t.Fatalf("return of the selector: worker %+v, %v; signer %+v, %v", step, proposed, placed, signed)
 	}
 	pinned := `UPDATE codename.revisions SET immutable_spec = jsonb_set(immutable_spec, '{source,image}', to_jsonb($1::text)) WHERE id = $2`
-	lab.exec(pinned, "docker.io/traefik/whoami@sha256:"+strings.Repeat("0", 64), previous)
+	lab.exec(pinned, want.Repository+"@sha256:"+strings.Repeat("0", 64), previous)
 	_, proposed = lab.returning(previous)
 	_, signed = placedBySigner(previous)
-	lab.exec(pinned, "docker.io/traefik/whoami:v1.11", previous)
+	lab.exec(pinned, want.Repository+"@sha256:"+hex.EncodeToString(previousImage[:]), previous)
 	if !errors.Is(proposed, errcode.WORK001) || !errors.Is(signed, postgres.ErrNotFound) {
 		t.Fatalf("a revision pinned to another image: worker %v, signer %v", proposed, signed)
 	}
@@ -450,6 +456,46 @@ func (lab *connectorLedger) step(n work.StepNumber) ports.StepKey {
 }
 
 // probe reads the connector step the worker would propose, without recording it.
+func (lab *connectorLedger) checkApprovedRollback(t *testing.T) {
+	t.Helper()
+	prefix := "UPDATE codename.change_plans SET action='planReleaseRollback', typed_input="
+	plan := func(fields string) {
+		lab.exec(prefix + fields + " WHERE id='" + ledgerPlan + "'")
+	}
+	op := "UPDATE codename.operations SET action="
+	lab.exec(op + "'planReleaseRollback' WHERE id='" + ledgerOperation + "'")
+	defer lab.exec(op + "'planAppDeploy' WHERE id='" + ledgerOperation + "'")
+	defer lab.exec("UPDATE codename.change_plans SET action='planAppDeploy', typed_input=" +
+		"jsonb_build_object('placementRefs',jsonb_build_array('" + connectorPlacement + "'),'revisionRef','" + ledgerRevision + "') WHERE id='" + ledgerPlan + "'")
+	for _, tc := range []struct {
+		name, placement, revision string
+		allowed                   bool
+	}{
+		{"selected revision", connectorPlacement, ledgerRevision, true},
+		{"default release revision", connectorPlacement, "", true},
+		{"different placement", connectorApp, ledgerRevision, false},
+		{"different revision", connectorPlacement, connectorApp, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := "jsonb_build_object('placementRef','" + tc.placement + "')"
+			if tc.revision != "" {
+				fields += " || jsonb_build_object('revisionRef','" + tc.revision + "')"
+			}
+			plan(fields)
+			proposed, workerErr := lab.probe()
+			signerErr := lab.signable(0)
+			if tc.allowed {
+				require(t, errors.Join(workerErr, signerErr))
+				if proposed.Revision != mustID(t, ledgerRevision) {
+					t.Fatalf("worker loaded the wrong rollback revision: %s", proposed.Revision)
+				}
+			} else if !errors.Is(workerErr, errcode.WORK001) || !errors.Is(signerErr, postgres.ErrNotFound) {
+				t.Fatalf("unapproved rollback: worker=%v signer=%v", workerErr, signerErr)
+			}
+		})
+	}
+}
+
 func (lab *connectorLedger) probe() (postgres.KubernetesStep, error) {
 	return lab.returning(ports.ID{})
 }

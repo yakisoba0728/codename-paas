@@ -1,9 +1,11 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"errors"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -44,12 +46,14 @@ func (s *S3) VerifyCheckpointAccess(ctx context.Context) (deleteAllowed bool, er
 	return err == nil, err
 }
 
+var errCheckpointListing = errors.Join(ErrStorage, ports.ErrCheckpointListingIntegrity)
+
 func (s *S3) CheckpointEnd(ctx context.Context) (uint64, error) {
 	var end uint64
 	err := s.visitCheckpointObjects(ctx, "checkpoints", func(value string) error {
 		sequence, err := strconv.ParseUint(value, 10, 63)
 		if err != nil || sequence == 0 || strconv.FormatUint(sequence, 10) != value {
-			return ErrStorage
+			return errCheckpointListing
 		}
 		end = max(end, sequence)
 		return nil
@@ -79,6 +83,7 @@ func (s *S3) visitCheckpointObjects(ctx context.Context, collection string, visi
 		return ErrStorage
 	}
 	prefix := s.config.Prefix + "/" + collection + "/"
+	continuations := make(map[string]struct{})
 	for token := ""; ; {
 		page, err := s.listCheckpoints(ctx, scope, collection, token)
 		if err != nil {
@@ -87,7 +92,7 @@ func (s *S3) visitCheckpointObjects(ctx context.Context, collection string, visi
 		for _, object := range page.Contents {
 			value, found := strings.CutPrefix(object.Key, prefix)
 			if !found {
-				return ErrStorage
+				return errCheckpointListing
 			}
 			if err := visit(value); err != nil {
 				return err
@@ -96,10 +101,14 @@ func (s *S3) visitCheckpointObjects(ctx context.Context, collection string, visi
 		if !page.IsTruncated {
 			return nil
 		}
-		if page.NextContinuationToken == "" || page.NextContinuationToken == token || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return ErrStorage
 		}
 		token = page.NextContinuationToken
+		if _, seen := continuations[token]; token == "" || seen {
+			return errCheckpointListing
+		}
+		continuations[token] = struct{}{}
 	}
 }
 
@@ -119,10 +128,32 @@ func (s *S3) listCheckpoints(ctx context.Context, scope ports.ApprovedDestinatio
 	response, err := s.egress.Do(ctx, scope, ports.BoundedRequest{
 		Method: "GET", URL: signed.URL, Header: signed.SignedHeader,
 	})
-	if err != nil || response.Status != 200 || xml.Unmarshal(response.Body, &page) != nil {
+	if err != nil || response.Status != 200 {
 		return page, ErrStorage
 	}
+	decoder := xml.NewDecoder(bytes.NewReader(response.Body))
+	if decoder.Decode(&page) != nil || !checkpointListingEnded(decoder) {
+		return page, errCheckpointListing
+	}
 	return page, nil
+}
+
+func checkpointListingEnded(decoder *xml.Decoder) bool {
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return errors.Is(err, io.EOF)
+		}
+		switch token := token.(type) {
+		case xml.Comment, xml.ProcInst:
+		case xml.CharData:
+			if len(bytes.TrimSpace(token)) != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
 }
 
 func (s *S3) presignCheckpointList(ctx context.Context, credentials aws.Credentials, collection, token string) (*v4.PresignedHTTPRequest, error) {

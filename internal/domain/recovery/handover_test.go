@@ -2,6 +2,7 @@ package recovery_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -12,11 +13,13 @@ import (
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 type recoveryBucket struct {
 	replica
 	intents []recovery.Handover
+	endErr  error
 }
 
 func (r recoveryBucket) CheckpointEnd(context.Context) (uint64, error) {
@@ -24,7 +27,7 @@ func (r recoveryBucket) CheckpointEnd(context.Context) (uint64, error) {
 	for sequence := range r.replica {
 		end = max(end, sequence)
 	}
-	return end, nil
+	return end, r.endErr
 }
 func (r recoveryBucket) ListHandovers(context.Context) (map[string][]byte, error) {
 	objects := make(map[string][]byte, len(r.intents))
@@ -290,5 +293,159 @@ func TestCheckpointRepairRejectsDivergenceAndDoesNotWriteFallback(t *testing.T) 
 				t.Fatal("a damaged prefix or fallback location was written")
 			}
 		})
+	}
+}
+
+// A set retried at the same head leaves several intents at T. The destination that proves the move
+// decides T whichever way the source lists the attempts; another attempt's destination that is gone,
+// emptied or never committed does not block the restore. A readable destination that does not
+// authenticate against the backup head or branches from the chain refuses it even beside the proof,
+// and so do two proven moves.
+func TestSameHeadHandoverAttemptsAreJudgedTogether(t *testing.T) {
+	f := newCheckpointHandoverFixture(t)
+	// One sibling sorts before b and one after it, so both judging orders run.
+	for _, order := range []struct {
+		name    string
+		sibling work.Digest
+	}{{"SiblingFirst", work.Digest{0, 9}}, {"SiblingLast", work.Digest{3}}} {
+		for _, tc := range []struct {
+			name, sibling string
+			proven        bool
+			head          work.Digest
+			saved         recovery.Head
+			wantErr       bool
+		}{
+			{name: "ProvenBesideUnreachable", sibling: "removed", proven: true},
+			{name: "ProvenBesideUnavailableListing", sibling: "unavailable-listing", proven: true},
+			{name: "ProvenBesideInvalidListing", sibling: "invalid-listing", proven: true, wantErr: true},
+			{name: "ProvenBesideEmptied", sibling: "emptied", proven: true},
+			{name: "ProvenBesideUncommitted", sibling: "uncommitted", proven: true},
+			{name: "ProvenTwiceForOneDestination", sibling: "same", proven: true},
+			{name: "UncommittedBesideUnreachable", sibling: "removed", wantErr: true},
+			{name: "ForkedMoves", sibling: "forked", proven: true, wantErr: true},
+			{name: "SiblingNamesAnotherHead", sibling: "uncommitted", proven: true, head: work.Digest{7}, wantErr: true},
+			{name: "ProvenBesideBranchAtBackupHead", sibling: "branch-at-head", proven: true, wantErr: true},
+			{name: "ProvenBesideBranchAfterBackupHead", sibling: "branch-after-head", proven: true, wantErr: true},
+			{name: "ProvenBesideForgedMove", sibling: "forged", proven: true, wantErr: true},
+			{name: "ProvenBesideCopyBelowBackupHead", sibling: "truncated", proven: true, saved: f.revocation.Head, wantErr: true},
+		} {
+			t.Run(order.name+"/"+tc.name, func(t *testing.T) {
+				lookup := f.sameHeadAttempts(t, tc.proven, tc.sibling, order.sibling, cmp.Or(tc.head, f.revocation.Digest))
+				f.requireSameHeadRestore(t, lookup, cmp.Or(tc.saved, f.first.Head), tc.wantErr)
+			})
+		}
+	}
+}
+
+// sameHeadAttempts publishes the source with the fixture's intent to b and a second attempt at the
+// same sequence. b proves the move when proven; the second attempt names sibling, or b for "same".
+func (f checkpointHandoverFixture) sameHeadAttempts(t *testing.T, proven bool, kind string, sibling, head work.Digest) recovery.HandoverLookup {
+	t.Helper()
+	a, b := f.intent.Source, f.intent.Destination
+	stores := map[work.Digest]recoveryBucket{b: f.publish(t, f.revocation.Sequence)}
+	if proven {
+		stores[b] = f.publish(t, f.moved.Sequence)
+	}
+	switch kind {
+	case "same":
+		sibling = b
+	case "unavailable-listing":
+		stores[sibling] = recoveryBucket{endErr: errors.New("listing unavailable")}
+	case "invalid-listing":
+		stores[sibling] = recoveryBucket{endErr: ports.ErrCheckpointListingIntegrity}
+	case "emptied":
+		stores[sibling] = recoveryBucket{replica: replica{}}
+	case "uncommitted":
+		stores[sibling] = f.publish(t, f.revocation.Sequence)
+	case "forked":
+		stores[sibling] = f.forkedMove(t, sibling)
+	case "branch-at-head":
+		stores[sibling] = f.branchedCopy(t, 0, sibling)
+	case "branch-after-head":
+		stores[sibling] = f.branchedCopy(t, 1, sibling)
+	case "forged":
+		stores[sibling] = f.forgedMove(t, sibling)
+	case "truncated":
+		stores[sibling] = f.publish(t, f.first.Sequence)
+	}
+	second, err := recovery.SignHandover(recovery.Handover{Installation: installation, Attempt: work.ID{2}, Source: a,
+		Destination: sibling, CredentialGeneration: 2, Sequence: f.revocation.Sequence, HeadDigest: head}, f.sign)
+	must(t, err)
+	old := f.publish(t, f.revocation.Sequence)
+	old.intents = []recovery.Handover{f.intent, second}
+	stores[a] = old
+	return func(id work.Digest) (recovery.HandoverReplica, error) {
+		if remote, ok := stores[id]; ok {
+			return remote, nil
+		}
+		return nil, errors.New("destination removed")
+	}
+}
+
+// forkedMove publishes a chain whose entry after the head moves to destination instead of b.
+func (f checkpointHandoverFixture) forkedMove(t *testing.T, destination work.Digest) recoveryBucket {
+	t.Helper()
+	subject, err := (recovery.SubjectKey{Kind: recovery.SubjectDestination, ID: installation, Destination: destination}).Ref()
+	must(t, err)
+	moved, err := recovery.SignCheckpoint(f.revocation.Head, installation, 1, recovery.DestinationMoved, subject, now, f.sign)
+	must(t, err)
+	remote := recoveryBucket{replica: replica{}}
+	_, err = recovery.Replicate(t.Context(), remote, installation, recovery.Head{}, moved.Head,
+		[]recovery.Checkpoint{f.first, f.revocation, moved}, f.key)
+	must(t, err)
+	return remote
+}
+
+// branchedCopy publishes a chain signed with the fixture's key that keeps the fixture's first keep
+// entries, then holds a different entry and a move to destination after it.
+func (f checkpointHandoverFixture) branchedCopy(t *testing.T, keep int, destination work.Digest) recoveryBucket {
+	t.Helper()
+	chain := []recovery.Checkpoint{f.first, f.revocation}
+	var head recovery.Head
+	if keep > 0 {
+		head = chain[keep-1].Head
+	}
+	replaced := chain[keep]
+	branch, err := recovery.SignCheckpoint(head, installation, replaced.Generation, replaced.Kind, replaced.Subject,
+		replaced.At.Add(time.Second), f.sign)
+	must(t, err)
+	subject, err := (recovery.SubjectKey{Kind: recovery.SubjectDestination, ID: installation, Destination: destination}).Ref()
+	must(t, err)
+	moved, err := recovery.SignCheckpoint(branch.Head, installation, 1, recovery.DestinationMoved, subject, now, f.sign)
+	must(t, err)
+	remote := recoveryBucket{replica: replica{}}
+	_, err = recovery.Replicate(t.Context(), remote, installation, recovery.Head{}, moved.Head,
+		append(chain[:keep:keep], branch, moved), f.key)
+	must(t, err)
+	return remote
+}
+
+// forgedMove publishes the chain up to the head and a move to destination whose signature does not verify.
+func (f checkpointHandoverFixture) forgedMove(t *testing.T, destination work.Digest) recoveryBucket {
+	t.Helper()
+	remote := f.forkedMove(t, destination)
+	var entry recovery.Checkpoint
+	must(t, json.Unmarshal(remote.replica[f.moved.Sequence], &entry))
+	entry.Signature = bytes.Clone(entry.Signature)
+	entry.Signature[0] ^= 1
+	body, err := json.Marshal(entry)
+	must(t, err)
+	remote.replica[f.moved.Sequence] = body
+	return remote
+}
+
+func (f checkpointHandoverFixture) requireSameHeadRestore(t *testing.T, lookup recovery.HandoverLookup, saved recovery.Head, wantErr bool) {
+	t.Helper()
+	// The source lists its intents as a map; repeat so every listing order is met.
+	for range 32 {
+		trail, err := recovery.FollowHandovers(t.Context(), lookup, f.intent.Source, work.Digest{}, installation, saved, f.key, nil)
+		if wantErr {
+			requireError(t, err, recovery.ErrCheckpoint)
+			continue
+		}
+		must(t, err)
+		if trail.Final != f.intent.Destination || trail.Head != f.moved.Head || len(trail.Entries) != int(f.moved.Sequence-saved.Sequence) {
+			t.Fatalf("restore did not follow the proven move: %+v", trail)
+		}
 	}
 }

@@ -8,10 +8,11 @@ import (
 // The API schema bounds a placement's rollout limits and names no defaults.
 // A drain may not outlast the validity of the single envelope that carries it.
 const (
-	DefaultMinReady     = 10 * time.Second
-	DefaultDrainTimeout = 10 * time.Second
-	MaxMinReady         = 600 * time.Second
-	MaxDrainTimeout     = 15 * time.Second
+	DefaultMinReady          = 10 * time.Second
+	DefaultDrainTimeout      = 10 * time.Second
+	MaxMinReady              = 600 * time.Second
+	MaxDrainTimeout          = 15 * time.Second
+	MaxConnectorDrainTimeout = 300 * time.Second
 )
 
 // Limits are the approved traffic-gated limits of one placement.
@@ -19,8 +20,8 @@ type Limits struct {
 	MinReady, DrainTimeout time.Duration
 }
 
-func (l Limits) Valid() bool {
-	return l.MinReady >= 0 && l.MinReady <= MaxMinReady && l.DrainTimeout >= time.Second && l.DrainTimeout <= MaxDrainTimeout
+func (l Limits) Valid(maxDrain time.Duration) bool {
+	return l.MinReady >= 0 && l.MinReady <= MaxMinReady && l.DrainTimeout >= time.Second && l.DrainTimeout <= maxDrain
 }
 
 // Readiness is the sustained-readiness rule for one candidate instance.

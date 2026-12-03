@@ -86,9 +86,13 @@ func (a agentAuthorityTx) trustIdentity() (trust.Identity, error) {
 	if err != nil {
 		return trust.Identity{}, err
 	}
+	kind, role, ok := sessionRole(a.row.RoleNames)
+	if !ok {
+		return trust.Identity{}, cpipc.ErrDenied
+	}
 	return trust.Identity{
-		Target:  trust.Target{InstallationID: a.scope.Installation, OrganizationID: a.scope.Org, TargetID: a.row.Target, Kind: trust.Server},
-		AgentID: a.scope.Agent, Roles: []work.AgentRole{work.RoleWorkload},
+		Target:  trust.Target{InstallationID: a.scope.Installation, OrganizationID: a.scope.Org, TargetID: a.row.Target, Kind: kind},
+		AgentID: a.scope.Agent, Roles: []work.AgentRole{role},
 		EnrollmentGeneration: work.Generation(a.row.Enrollment), TrustGeneration: work.Generation(a.row.Trust),
 		PublicKey: a.row.PublicKey, SealingKeyID: a.row.SealID, Current: current,
 	}, nil

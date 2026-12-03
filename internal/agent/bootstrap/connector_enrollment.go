@@ -75,6 +75,7 @@ func (r *runtimeRegistration) loadConnectorEnrollment() error {
 		Organization: c.OrganizationID, EnrollmentGeneration: c.EnrollmentGeneration, TrustGeneration: c.TrustGeneration,
 		CertificateFile: c.Certificate, KeyFile: c.Identity, RootFile: c.CA, RootFingerprint: c.CAFingerprint,
 		CPKeyID: c.SigningKeyID, CPPublicKey: c.SigningPublicKey, KeyID: keyID, Version: "0.1.0",
+		EnrollmentAddress: c.EnrollmentAddress, ReturnDirectory: c.ReturnDirectory,
 	}
 	return nil
 }

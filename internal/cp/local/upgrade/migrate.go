@@ -13,14 +13,16 @@ import (
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 // ErrMigrationDSN reports a migrator DSN that goose cannot receive unchanged.
 var ErrMigrationDSN = errors.New(`the migrator DSN must be a postgres URL without spaces, quotes, '#', '$' or '\'`)
 
 // GooseDSN returns the migrator URL that goose reads from a dotenv file. The
-// role goes into the startup options, and characters that dotenv interprets
-// are refused instead of escaped.
+// role goes into the startup options and the migration lock wait bound into
+// the startup parameters, replacing any that the DSN names. Characters that
+// dotenv interprets are refused instead of escaped.
 func GooseDSN(dsn, role string) (string, error) {
 	parsed, err := url.Parse(dsn)
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || strings.ContainsAny(dsn, " \t\r\n'\"`#$\\") {
@@ -28,6 +30,7 @@ func GooseDSN(dsn, role string) (string, error) {
 	}
 	query := parsed.Query()
 	query.Set("options", "-crole="+role)
+	query.Set("lock_timeout", ports.MigrationLockTimeout)
 	base, _, _ := strings.Cut(dsn, "?")
 	return base + "?" + query.Encode(), nil
 }

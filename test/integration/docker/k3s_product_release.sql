@@ -31,3 +31,4 @@ INSERT INTO codename.release_placements (org_id,project_id,environment_id,applic
 SELECT org_id,project_id,environment_id,application_id,'RELEASE_OPERATION',id
 FROM codename.placements WHERE id='00000000-0000-4000-8000-0000000001c5';
 UPDATE codename.operations SET release_id=id WHERE id='RELEASE_OPERATION';
+UPDATE codename.applications SET generation=RELEASE_GENERATION WHERE id='00000000-0000-4000-8000-0000000001d0';

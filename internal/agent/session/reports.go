@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/transport/agentwire"
@@ -140,11 +141,22 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 	if observation == nil {
 		return agentwire.ErrFrame
 	}
+	frame := workcodec.Clone(observation)
+	if l.hello.GetTargetKind() == workcodec.ServerTarget && slices.Contains(l.hello.GetRoles(), workcodec.WorkloadRole) {
+		observed := frame.GetObservedAt()
+		if observed.CheckValid() != nil {
+			return nil
+		}
+		adjusted, safe := l.time.observationTime(observed.AsTime(), time.Now())
+		if !safe {
+			return nil
+		}
+		frame.ObservedAt = workcodec.Timestamp(adjusted)
+	}
 	head, err := l.Journal.Snapshot(ctx)
 	if err != nil {
 		return err
 	}
-	frame := workcodec.Clone(observation)
 	frame.Sequence = l.sequence.Add(1)
 	if frame.KubernetesInventory != nil {
 		frame.ObservedGeneration = frame.Sequence

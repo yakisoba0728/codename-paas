@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -55,11 +54,8 @@ func (a agentAuthority) Return(ctx context.Context, req *agentwire.ReturnRequest
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(row.RoleNames, []string{"workload"}) || row.Trust != identity.TrustGeneration {
-			return cpipc.ErrDenied
-		}
 		active := agentAuthorityTx{authority: a, scope: scope, tx: db, row: row, now: time.Now().UTC()}
-		node, err := active.trustIdentity()
+		node, err := active.returningNode(identity.TrustGeneration)
 		if err != nil {
 			return err
 		}
@@ -77,6 +73,15 @@ func (a agentAuthority) Return(ctx context.Context, req *agentwire.ReturnRequest
 		return nil, cpipc.ErrDenied
 	}
 	return response, err
+}
+
+// returningNode is the identity with which an expired node returns: every agent role returns
+// with the same agent ID and identity key under its trust generation (D-028 5항, A20).
+func (a agentAuthorityTx) returningNode(trustGeneration uint64) (trust.Identity, error) {
+	if a.row.Trust != trustGeneration {
+		return trust.Identity{}, cpipc.ErrDenied
+	}
+	return a.trustIdentity()
 }
 
 // errReturnRecorded reports a verified return without an approval whose request now waits for a person.

@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -37,11 +38,12 @@ func TestCheckpointEndUsesNumericTailAndScopedPagination(t *testing.T) {
 		wantError error
 	}{
 		{"two pages", first, last, 200, nil},
-		{"unexpected prefix", list("<Contents><Key>other/checkpoints/9</Key></Contents>"), nil, 200, ErrStorage},
-		{"noncanonical sequence", list("<Contents><Key>scope/checkpoints/09</Key></Contents>"), nil, 200, ErrStorage},
-		{"missing continuation", list("<IsTruncated>true</IsTruncated>"), nil, 200, ErrStorage},
-		{"repeated continuation", first, first, 200, ErrStorage},
-		{"unrelated response", []byte("<NoSuchBucket/>"), nil, 200, ErrStorage},
+		{"unexpected prefix", list("<Contents><Key>other/checkpoints/9</Key></Contents>"), nil, 200, ports.ErrCheckpointListingIntegrity},
+		{"noncanonical sequence", list("<Contents><Key>scope/checkpoints/09</Key></Contents>"), nil, 200, ports.ErrCheckpointListingIntegrity},
+		{"missing continuation", list("<IsTruncated>true</IsTruncated>"), nil, 200, ports.ErrCheckpointListingIntegrity},
+		{"repeated continuation", first, first, 200, ports.ErrCheckpointListingIntegrity},
+		{"unrelated response", []byte("<NoSuchBucket/>"), nil, 200, ports.ErrCheckpointListingIntegrity},
+		{"extra root", append(bytes.Clone(first), last...), nil, 200, ports.ErrCheckpointListingIntegrity},
 		{"denied listing", nil, nil, 403, ErrStorage},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -61,6 +63,9 @@ func TestCheckpointEndUsesNumericTailAndScopedPagination(t *testing.T) {
 			})
 			end, err := checkpointStorage(t, outbound).CheckpointEnd(t.Context())
 			requireError(t, err, test.wantError)
+			if errors.Is(test.wantError, ErrStorage) && errors.Is(err, ports.ErrCheckpointListingIntegrity) {
+				t.Fatal("an unavailable listing was treated as an integrity failure")
+			}
 			if test.wantError == nil && end != 10 {
 				t.Fatalf("checkpoint end %d, want 10", end)
 			}

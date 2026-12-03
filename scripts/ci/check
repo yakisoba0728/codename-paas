@@ -124,11 +124,13 @@ test_migrations() (
     fi
 
     phase_time test-migrations.r2 test/integration/docker/r2-coverage "$evidence" --collect
+    phase_time test-migrations.runbuild python3 -I scripts/ci/round-suites.py --product "$evidence" product-runbuild
+    phase_time test-migrations.cp python3 -I scripts/ci/round-suites.py --product-cp "$evidence"
     local profile="$evidence/postgres-coverage.out" component
     awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
          END { print "mode: atomic"; for (block in statements) print block, statements[block], hits[block] }' \
-        "$evidence"/postgres-{adapter,integration,api,backup,restore,routing,queue,r2}-coverage.out >"$profile"
-    for component in adapter integration api backup restore routing queue r2; do
+        "$evidence"/postgres-{adapter,integration,api,backup,restore,routing,queue,r2,runbuild,cp}-coverage.out >"$profile"
+    for component in adapter integration api backup restore routing queue r2 runbuild cp; do
         python3 -I "$quality/check-coverage.py" "$evidence/postgres-$component-coverage.out" \
             >"$evidence/postgres-$component-coverage.txt" || true
     done

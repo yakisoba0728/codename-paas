@@ -33,16 +33,16 @@ func TestSustainedReadinessRequiresFreshUnbrokenWindow(t *testing.T) {
 }
 
 func TestRolloutLimitsEnforceEnvelopeBudget(t *testing.T) {
-	if !((Limits{DefaultMinReady, DefaultDrainTimeout}).Valid()) ||
-		!((Limits{MaxMinReady, MaxDrainTimeout}).Valid()) ||
-		!((Limits{0, time.Second}).Valid()) {
+	if !((Limits{DefaultMinReady, DefaultDrainTimeout}).Valid(MaxDrainTimeout)) ||
+		!((Limits{MaxMinReady, MaxDrainTimeout}).Valid(MaxDrainTimeout)) ||
+		!((Limits{0, time.Second}).Valid(MaxDrainTimeout)) {
 		t.Fatal("valid default or boundary limits denied")
 	}
 	for _, invalid := range []Limits{
 		{-time.Second, time.Second}, {MaxMinReady + time.Second, time.Second},
 		{DefaultMinReady, 0}, {DefaultMinReady, MaxDrainTimeout + time.Second},
 	} {
-		if invalid.Valid() {
+		if invalid.Valid(MaxDrainTimeout) {
 			t.Fatalf("accepted unsupported rollout limits: %+v", invalid)
 		}
 	}

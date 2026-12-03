@@ -109,6 +109,11 @@ func TestK3sProductRollout(t *testing.T) {
 	t.Log("최초 결속: PREPARE -> SHIFT(기대 리비전 없음) -> SHIFT 재검증, 안정 Service가 첫 리비전을 서빙")
 
 	lab.seedRelease(second)
+	// The accepted application policy can differ from the retained revision snapshot.
+	lab.sql(`UPDATE applications SET (spec,spec_digest)=
+    (SELECT spec,sha256(convert_to(spec::text,'UTF8'))
+     FROM (SELECT jsonb_set(applications.spec,'{placements,0,rollout,drainTimeout}','6') AS spec) AS updated)
+WHERE id=$1`, k3sApp)
 	// The signer derives the serving revision from node receipts. Rows the worker can write must not move it.
 	f.sql(`INSERT INTO release_placement_states (org_id,project_id,environment_id,application_id,placement_id,active_revision_id,last_healthy_revision_id)
 SELECT org_id,project_id,environment_id,application_id,id,$2,$2 FROM placements WHERE id=$1
@@ -143,7 +148,10 @@ ON CONFLICT (org_id,placement_id) DO UPDATE SET active_revision_id=excluded.acti
 	}
 	t.Log("리비전 전환: signer가 직전 SHIFT 영수증에서 기대 리비전을 정해 서명, 전환 뒤 이전 리비전 회수, 모든 서명 작업에 Completed 영수증")
 	t.Log("커넥터 세션: 첫 SHIFT 뒤 끊기지 않음, 서명된 관측이 자원당 한 행으로 기록되고 현재 리비전을 가리킴")
-	lab.assertK3sRestart(second)
+	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
+	api, _, _ := lab.startR4REST(work.Digest(must(hex.DecodeString(k3sImage))))
+	lab.assertK3sRestart(api, second)
+	lab.assertK3sRollback(api, first, second)
 }
 
 func (lab *k3sLab) assertK3sDrain(operation string) {
@@ -152,15 +160,35 @@ func (lab *k3sLab) assertK3sDrain(operation string) {
 	lab.query("SELECT canonical_input FROM step_signing_intents WHERE operation_id=$1 AND authorized_action='RetireRevision'", &input, operation)
 	retirement := must(agentwire.DecodeEnvelopeInput(input)).GetRetireRevision()
 	var waited bool
-	lab.query(`SELECT i.issued_at >= r.committed_at+interval '4 seconds'
+	lab.query(`SELECT i.issued_at >= r.committed_at+interval '6 seconds'
 FROM step_signing_intents i JOIN work_receipts r USING (org_id,operation_id)
 WHERE i.operation_id=$1 AND i.authorized_action='RetireRevision' AND r.step_no=3 AND r.phase='Completed'`, &waited, operation)
-	if retirement.GetDrainTimeoutSeconds() != 4 || !waited {
+	if retirement.GetDrainTimeoutSeconds() != 6 || !waited {
 		lab.t.Fatalf("retirement did not honor the approved drain: seconds=%d waited=%t", retirement.GetDrainTimeoutSeconds(), waited)
 	}
 }
 
-func (lab *k3sLab) assertK3sRestart(release k3sRelease) {
+func (lab *k3sLab) assertK3sRollback(api r4REST, previous, current k3sRelease) {
+	lab.t.Helper()
+	path := r4RESTEnv + "/applications/" + k3sApp
+	var app server.Application
+	api.call(http.MethodGet, path, nil, "", http.StatusOK, &app)
+	rollback := api.apply(api.plan(path+"/releases/rollback/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "placementRef": k3sPlacement, "revisionRef": previous.revision,
+	}))
+	release := k3sRelease{operation: work.ID(rollback.Metadata.Uid).String(), revision: previous.revision}
+	lab.waitSucceeded(release)
+	lab.assertServing(previous.revision)
+	lab.assertSigned(release, []k3sStage{
+		{"EnsureRevision", runtime.KubernetesPrepare, previous.revision, ""},
+		{"EnsureRevision", runtime.KubernetesShift, previous.revision, current.revision},
+		{"EnsureRevision", runtime.KubernetesShift, previous.revision, previous.revision},
+		{"RetireRevision", 0, current.revision, ""},
+	})
+	lab.assertK3sDrain(release.operation)
+}
+
+func (lab *k3sLab) assertK3sRestart(api r4REST, release k3sRelease) {
 	lab.t.Helper()
 	lab.wait("the signer has a writable connector restart lease", 30*time.Second, func() bool {
 		var valid bool
@@ -168,8 +196,6 @@ func (lab *k3sLab) assertK3sRestart(release k3sRelease) {
 FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &valid, k3sAgent)
 		return valid
 	})
-	lab.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
-	api, _, _ := lab.startR4REST(work.Digest(must(hex.DecodeString(k3sImage))))
 	path := r4RESTEnv + "/applications/" + k3sApp
 	var app server.Application
 	api.call(http.MethodGet, path, nil, "", http.StatusOK, &app)
