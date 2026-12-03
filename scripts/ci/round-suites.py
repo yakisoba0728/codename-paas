@@ -309,15 +309,48 @@ def run_suite(evidence, name, suite):
     return execute(evidence, name, [scripts[runner]], go_package(path), labs, required, extra_env=env)
 
 
+def product_selection(required):
+    return "^(" + "|".join(re.escape(test) for test in required) + ")$"
+
+
+def product_test(path, selection, tags="integration"):
+    return ["go", "test", f"-tags={tags}", "-race", "-count=1", "-json",
+            "-timeout=12m", "-p=2", "-run", selection, f"./{path}"]
+
+
+def product_e2e(evidence, name, suite, scratch):
+    if os.geteuid() == 0:
+        raise RuntimeError("출시 스택 시험은 비루트 러너가 필요합니다.")
+    goose = subprocess.check_output(["./scripts/ci/install-tool", "goose"], text=True).strip()
+    source = scratch / "goose"
+    shutil.copyfile(goose, source)
+    source.chmod(0o700)
+    package = go_package(suite["path"])
+    ledger = json.loads(Path("test/security/rc/cases.json").read_text())
+    checks = (
+        (name, "integration", suite["required"], suite["labs"], {"CN_TEST_GOOSE": str(source)}),
+        (f"{name}-cp", "e2e,integration", suite["cp_required"], ("postgres",), {}),
+    )
+    results = []
+    for check_name, tags, required, labs, env in checks:
+        cells = [cell["test"] for entries in ledger.values() for cell in entries
+                 if cell["package"] == package and cell.get("tags") == tags.split(",")
+                 and cell.get("test", "").partition("/")[0] in required]
+        if not cells:
+            raise RuntimeError(f"RC 원장에 {check_name} 셀이 없습니다.")
+        command = product_test(suite["path"], product_selection(required), tags)
+        results.append(execute(evidence, check_name, command, package, labs, required + cells, extra_env=env))
+    return all(results)
+
+
 def run_product(evidence, name):
     jobs = json.loads(Path("scripts/ci/jobs.json").read_text())
     suite = next(job["product"] for job in jobs if job["id"] == name)
     path = suite["path"]
     package = go_package(path)
     required = list(suite["required"])
-    selection = "^(" + "|".join(re.escape(test) for test in required) + ")$"
-    command = ["go", "test", "-tags=integration", "-race", "-count=1", "-json",
-               "-timeout=12m", "-p=2", "-run", selection, f"./{path}"]
+    selection = product_selection(required)
+    command = product_test(path, selection)
     env = dict(suite.get("env", {}))
     profiles = ()
     runner = suite.get("runner")
@@ -343,20 +376,7 @@ def run_product(evidence, name):
         elif runner == "runbuild":
             command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection]
         elif runner == "e2e-runtime":
-            if os.geteuid() == 0:
-                raise RuntimeError("출시 스택 시험은 비루트 러너가 필요합니다.")
-            ledger = json.loads(Path("test/security/rc/cases.json").read_text())
-            cells = [cell["test"] for entries in ledger.values() for cell in entries
-                     if cell["package"] == package and cell.get("tags") == ["integration"]
-                     and cell.get("test", "").startswith("TestRuntimeAdvisories/")]
-            if not cells:
-                raise RuntimeError("RC 원장에 integration 런타임 셀이 없습니다.")
-            required.extend(cells)
-            goose = subprocess.check_output(["./scripts/ci/install-tool", "goose"], text=True).strip()
-            source = Path(scratch) / "goose"
-            shutil.copyfile(goose, source)
-            source.chmod(0o700)
-            env["CN_TEST_GOOSE"] = str(source)
+            return product_e2e(evidence, name, suite, Path(scratch))
         return execute(evidence, name, command, package, suite["labs"], required, extra_env=env, profiles=profiles)
 
 
