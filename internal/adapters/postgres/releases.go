@@ -332,16 +332,17 @@ func affected(message string, count int64, err error) error {
 // ApprovalOrganizations locates eligible organizations through the caller's
 // own membership view. Each approval is then resolved in its tenant scope.
 func (s *Store) ApprovalOrganizations(ctx context.Context, install work.ID, actor ports.Principal) ([]work.ID, error) {
-	if s.role != API || actor.Kind() != model.SubjectHuman {
-		return nil, errcode.RES001
-	}
-	scope, err := model.NewTenantScope(actor, work.ScopeInstallation, model.ScopeRef{InstallationID: install})
-	if err != nil {
+	if s.role != API || actor.Kind() != model.SubjectHuman || install == (work.ID{}) {
 		return nil, errcode.RES001
 	}
 	var result []work.ID
-	err = s.InTenantTx(ctx, scope, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
-		organizations, err := tx.(*tenantTx).queries.OwnApprovalOrganizations(ctx, postgresID(work.ID(actor.ID())))
+	err := s.inTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		q := sqlgen.New(tx)
+		user := postgresID(work.ID(actor.ID()))
+		if err := q.SetTenantScope(ctx, sqlgen.SetTenantScopeParams{SubjectID: user}); err != nil {
+			return databaseError("could not bind approval membership lookup", err)
+		}
+		organizations, err := q.OwnApprovalOrganizations(ctx, user)
 		for _, organization := range organizations {
 			result = append(result, organization.Bytes)
 		}
