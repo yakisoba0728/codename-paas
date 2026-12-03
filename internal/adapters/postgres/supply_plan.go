@@ -10,10 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/codename-dev/codename/internal/adapters/github"
-	"github.com/codename-dev/codename/internal/adapters/registry"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/policy"
+	"github.com/codename-dev/codename/internal/domain/supply"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -196,7 +195,7 @@ func (tx *tenantTx) supplyCredential(ctx context.Context, ref *work.ID, purpose 
 }
 
 func (tx *tenantTx) planRegistry(ctx context.Context, id pgtype.UUID, input ports.SupplyRegistryPlan, review *PlanEvaluation) (supplyEffect, error) {
-	if _, err := registry.New(input.Origin, input.Repository, nil); err != nil {
+	if _, ok := supply.RegistryRepository(input.Origin, input.Repository); !ok {
 		return nil, errcode.REQ006
 	}
 	pull, err := tx.supplyCredential(ctx, input.PullCredentialRef, "registry-pull")
@@ -227,7 +226,7 @@ func (tx *tenantTx) planRegistry(ctx context.Context, id pgtype.UUID, input port
 }
 
 func (tx *tenantTx) planSource(ctx context.Context, id pgtype.UUID, input ports.SupplySourcePlan, review *PlanEvaluation) (supplyEffect, error) {
-	if !github.ValidBranch(input.ApprovedBranch) {
+	if !supply.ValidBranch(input.ApprovedBranch) {
 		return nil, errcode.REQ006
 	}
 	key, err := tx.supplyCredential(ctx, &input.PrivateKeyRef, "source-key")

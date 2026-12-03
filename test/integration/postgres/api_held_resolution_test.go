@@ -51,7 +51,7 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 			if issued != 0 {
 				t.Fatal("effect ran before held resolution approval")
 			}
-			step := f.step + 15 + int64(2*i)
+			step := max(f.step+15+int64(3*i), clock.now.Unix()/30+1)
 			child := f.approveHeldExecution(t, ctx, backend, auth, scope, session, clock, original, resolution, token, step)
 			require(t, dispatch(ctx, notice(model.OperationID(child.Metadata.Uid))))
 			f.assertResolvedHeld(t, token, original, child, resolution, issued, appPath, healthy, placement)
@@ -108,38 +108,40 @@ func (f *apiFixture) approveHeldExecution(t *testing.T, ctx context.Context, bac
 	}
 	planID := model.PlanID(plan.Metadata.Uid)
 	applyPath := "/api/v1/change-plans/" + work.ID(planID).String() + "/apply"
-	approval := f.approveHeldPlan(t, ctx, auth, scope, session, clock, plan, token, step)
+	approval := f.heldApprovalID(t, scope, planID, token)
 	body := map[string]string{"approvalRef": approval.String()}
+	beforeApproval := f.proveHeldResolutionApply(t, ctx, backend, auth, scope, session, clock, planID, approval, step)
+	defer beforeApproval.Destroy()
+	f.callHeaders(t, false, "POST", applyPath, token, body, heldProofHeaders(t, plan, beforeApproval), 403, nil)
+	f.approveHeldPlan(t, ctx, auth, scope, session, clock, plan, approval, token, step+1)
 	f.callHeaders(t, false, "POST", applyPath, token, body, applyTag(plan), 403, nil)
-	proof := f.proveHeldResolutionApply(t, ctx, backend, auth, scope, session, clock, planID, approval, step+1)
+	proof := f.proveHeldResolutionApply(t, ctx, backend, auth, scope, session, clock, planID, approval, step+2)
 	defer proof.Destroy()
-	headers := applyTag(plan)
-	require(t, proof.Reveal(func(raw []byte) error {
-		headers["Codename-Step-Up"] = strings.TrimPrefix(string(raw), "cdn_step_")
-		return nil
-	}))
+	headers := heldProofHeaders(t, plan, proof)
 	var child server.Operation
 	f.callHeaders(t, false, "POST", applyPath, token, body, headers, 202, &child)
 	return child
 }
 
-func (f *apiFixture) approveHeldPlan(t *testing.T, ctx context.Context, auth *identity.Service, scope model.TenantScope,
-	session ports.HumanSession, clock *testClock, plan server.ChangePlan, token string, step int64) work.ID {
+func (f *apiFixture) heldApprovalID(t *testing.T, scope model.TenantScope, planID model.PlanID, token string) work.ID {
 	t.Helper()
 	org := "/api/v1/organizations/" + scope.Ref().OrganizationID.String()
 	var list server.ApprovalPage
 	f.call(t, false, "GET", org+"/approvals", token, nil, 200, &list)
-	planID := model.PlanID(plan.Metadata.Uid)
-	var approval work.ID
 	for _, item := range list.Items {
 		if model.PlanID(item.Spec.PlanRef) == planID {
-			approval = work.ID(item.Metadata.Uid)
-			break
+			return work.ID(item.Metadata.Uid)
 		}
 	}
-	if approval == (work.ID{}) {
-		t.Fatal("resolution did not create an approval")
-	}
+	t.Fatal("resolution did not create an approval")
+	return work.ID{}
+}
+
+func (f *apiFixture) approveHeldPlan(t *testing.T, ctx context.Context, auth *identity.Service, scope model.TenantScope,
+	session ports.HumanSession, clock *testClock, plan server.ChangePlan, approval work.ID, token string, step int64) {
+	t.Helper()
+	org := "/api/v1/organizations/" + scope.Ref().OrganizationID.String()
+	planID := model.PlanID(plan.Metadata.Uid)
 	digest, err := plans.ParseIfMatch(applyTag(plan)["If-Match"])
 	require(t, err)
 	intent, err := plans.ApprovalIntent(scope.Ref(), []plans.ApprovalItem{{ID: approval, PlanID: planID, Digest: digest}}, false)
@@ -147,14 +149,19 @@ func (f *apiFixture) approveHeldPlan(t *testing.T, ctx context.Context, auth *id
 	clock.now = time.Unix(step*30, 0)
 	proof := f.proveIntent(t, ctx, auth, session, intent, step)
 	defer proof.Destroy()
+	headers := heldProofHeaders(t, plan, proof)
+	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", token,
+		server.ApprovalDecision{}, headers, 200, nil)
+}
+
+func heldProofHeaders(t *testing.T, plan server.ChangePlan, proof ports.StepUpToken) map[string]string {
+	t.Helper()
 	headers := applyTag(plan)
 	require(t, proof.Reveal(func(raw []byte) error {
 		headers["Codename-Step-Up"] = strings.TrimPrefix(string(raw), "cdn_step_")
 		return nil
 	}))
-	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", token,
-		server.ApprovalDecision{}, headers, 200, nil)
-	return approval
+	return headers
 }
 
 func (f *apiFixture) assertResolvedHeld(t *testing.T, token string, original model.OperationID, child server.Operation,

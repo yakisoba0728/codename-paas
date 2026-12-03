@@ -192,7 +192,13 @@ func (f deploymentSupplyFixture) checkGit(t *testing.T, store *postgres.Store, w
 		t.Fatalf("wrong draft for a triggered Git build: %v", job)
 	}
 	evidence := f.seedSupplyReceipt(t, *job, host)
-	rev, err := f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: ref, VerifiedBuild: evidence})
+	result := ports.SupplyResult{Ref: ref, VerifiedBuild: evidence}
+	update := "UPDATE codename.verified_builder_evidence SET verified_commit=$1 WHERE org_id=$2 AND id=$3"
+	f.exec(t, update, strings.Repeat("7", 40), org, evidence.String())
+	_, err = f.intake.Finalize(f.ctx, result)
+	expectCode(t, err, errcode.WORK001)
+	f.exec(t, update, head.Revision.Commit, org, evidence.String())
+	rev, err := f.intake.Finalize(f.ctx, result)
 	require(t, err)
 	var sha, proof string
 	require(t, f.admin.QueryRow(f.ctx, "SELECT source_sha, verified_build_ref::text FROM codename.revisions WHERE org_id=$1 AND id=$2",

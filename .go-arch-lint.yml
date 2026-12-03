@@ -569,6 +569,9 @@ deps:
     - yaml
   postgres:
     mayDependOn:
+    - domain-observability
+    - domain-secrets
+    - domain-supply
     - domain-releases
     - domain-placement
     - domain-inventory
@@ -635,10 +638,12 @@ deps:
     - exec
   github:
     mayDependOn:
+    - domain-supply
     - ports
     - model
   registry:
     mayDependOn:
+    - domain-supply
     - ports
     - model
   secrets:
@@ -713,6 +718,7 @@ deps:
     - runtime-ports
   integration:
     mayDependOn:
+    - cp-rest
     - cp-ipc
     - cp-worker
     - runtime-conformance
@@ -778,6 +784,7 @@ deps:
     - node-network
     - node-secrets
     canUse:
+    - crypto
     - testcontainers
     - docker-sdk
     - kube-sdk
