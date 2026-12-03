@@ -49,6 +49,7 @@ func TestAgentVectors(t *testing.T) {
 		"enrollment-poll":                   &agentv1.EnrollmentPoll{},
 		"trust-transition":                  &agentv1.TrustTransition{},
 		"work-receipt":                      &agentv1.WorkReceipt{},
+		"observation-kubernetes-inventory":  &agentv1.Observation{},
 		"observation":                       &agentv1.Observation{},
 		"observation-route-address":         &agentv1.Observation{},
 		"observation-two-unsorted-slots":    &agentv1.Observation{},
@@ -116,6 +117,14 @@ func encodeVector(t *testing.T, name string, vector agentVector, message proto.M
 			t.Fatal(err)
 		}
 	case *agentv1.Observation:
+		if name == "observation-kubernetes-inventory" {
+			nodes := msg.KubernetesInventory.Nodes
+			node := nodes[0]
+			nodes[0], nodes[1] = nodes[1], nodes[0]
+			node.Labels[0], node.Labels[1] = node.Labels[1], node.Labels[0]
+			node.Taints[0], node.Taints[1] = node.Taints[1], node.Taints[0]
+			node.Allocatable[0], node.Allocatable[1] = node.Allocatable[1], node.Allocatable[0]
+		}
 		if name == "observation-route-address" {
 			ips := msg.Resources[1].RouteAddressEvidence.PublicIps
 			ips[0], ips[1] = ips[1], ips[0]

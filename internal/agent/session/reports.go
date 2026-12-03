@@ -141,6 +141,9 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 	}
 	frame := workcodec.Clone(observation)
 	frame.Sequence = l.sequence.Add(1)
+	if frame.KubernetesInventory != nil {
+		frame.ObservedGeneration = frame.Sequence
+	}
 	frame.ReportProof = l.reportProof(head.Counter, frame.Sequence)
 	return l.sendReport(ctx, frame, frame.ReportProof)
 }

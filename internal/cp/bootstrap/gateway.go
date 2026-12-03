@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"slices"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/gateway"
@@ -50,6 +51,9 @@ func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 	store, err := postgres.Open(ctx, config.DatabaseDSN, postgres.Gateway, 2)
 	if err != nil {
 		return nil, err
+	}
+	if !slices.Contains(config.Compatibility.Capabilities, agentwire.KubernetesInventoryCapability) {
+		config.Compatibility.Capabilities = append(slices.Clone(config.Compatibility.Capabilities), agentwire.KubernetesInventoryCapability)
 	}
 	service := gateway.Gateway{
 		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Logs: deps.Logs, LogGrants: deps.LogGrants,

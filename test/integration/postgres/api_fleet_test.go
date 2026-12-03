@@ -40,6 +40,7 @@ type fleetFixture struct {
 	clock      *testClock
 	human, pat string
 	otherOrg   work.ID
+	gatewayDSN string
 }
 
 type fleetIDs struct {
@@ -235,6 +236,8 @@ func (f fleetFixture) checkKubernetesExplanation(t *testing.T, ids fleetIDs, clu
 		(*result.Delegation.Constraints.NodeSelector)["zone"] != "east" {
 		t.Fatalf("unexpected delegated placement result: %+v", result)
 	}
+	assertInventoryUnverified(t, result)
+	f.checkFleetNodeInventory(t, cluster, path, input)
 	input.Scheduling.ServerRef = new(server.UID(ids.server))
 	result = server.PlacementExplanation{}
 	f.call(t, false, "POST", path, f.human, input, 200, &result)

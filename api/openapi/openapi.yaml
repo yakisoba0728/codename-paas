@@ -10959,6 +10959,29 @@ components:
         eligibleNodeCount:
           type: integer
           minimum: 0
+          description: 최근 관측에서 준비 상태와 라벨 제약을 만족한 노드 수.
+        nodes:
+          type: array
+          description: 유효한 노드 관측에서 계산한 노드별 판정.
+          items:
+            $ref: '#/components/schemas/PlacementNodeDecision'
+    PlacementNodeDecision:
+      type: object
+      additionalProperties: false
+      required: [name, targetRef, eligible, reasons]
+      properties:
+        name:
+          $ref: '#/components/schemas/Hostname'
+        targetRef:
+          $ref: '#/components/schemas/UID'
+        eligible:
+          type: boolean
+        reasons:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+            maxLength: 128
     Verification:
       type: object
       additionalProperties: false

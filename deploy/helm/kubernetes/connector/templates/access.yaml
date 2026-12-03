@@ -83,6 +83,9 @@ metadata:
   name: {{ $name }}
 rules:
   - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
+  - apiGroups: [""]
     resources: ["namespaces"]
     resourceNames: [{{ .Release.Namespace | quote }}]
     verbs: ["get"]

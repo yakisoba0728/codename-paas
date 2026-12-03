@@ -106,3 +106,12 @@ func recordResult(result *workcodec.Receipt, report runtime.Receipt, err error) 
 		result.ResourceIds = []string{report.Resource.ID.String()}
 	}
 }
+
+// KubernetesNodes exposes inventory without granting the session a runtime client.
+func (e Executor) KubernetesNodes(ctx context.Context) ([]runtime.KubernetesNode, error) {
+	reader, ok := e.Runtime.(runtime.KubernetesInventoryReader)
+	if !ok {
+		return nil, runtime.ErrObservationOnly
+	}
+	return reader.KubernetesNodes(ctx)
+}

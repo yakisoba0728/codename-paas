@@ -17,7 +17,7 @@ case "${1:-}" in
     ;;
   isolated)
     case "${2:-}" in
-      gateway|ingress)
+      gateway|ingress|inventory)
         exec timeout --signal=TERM --kill-after=20s 280s "$script_dir/run.sh" isolated-job "$2"
         ;;
       "")
@@ -28,9 +28,9 @@ case "${1:-}" in
     esac
     ;;
   isolated-job) profile=${2:?} ;;
-  *) printf '사용법: %s host|isolated [gateway|ingress]\n' "$0" >&2; exit 2 ;;
+  *) printf '사용법: %s host|isolated [gateway|ingress|inventory]\n' "$0" >&2; exit 2 ;;
 esac
-[[ "$profile" == ingress || "$profile" == gateway ]]
+[[ "$profile" == ingress || "$profile" == gateway || "$profile" == inventory ]]
 [[ -z "${DOCKER_HOST:-}" && "$(docker context show)" == default ]]
 snapshotter=${CODENAME_K3S_SNAPSHOTTER:-${K3S_SNAPSHOTTER:-overlayfs}}
 [[ "$snapshotter" == native || "$snapshotter" == overlayfs ]]
@@ -42,12 +42,14 @@ subnet=$((16#${hash:0:2}))
 tmp=$(mktemp -d)
 net=
 id=
+agent=
 volumes=
 cleanup() {
   local rc=$? failed=0
   trap - EXIT
   trap '' INT TERM
   set +e
+  if [[ -n "$agent" ]]; then docker rm -fv "$agent" || failed=1; fi
   if [[ -n "$id" ]]; then
     docker rm -fv "$id" || failed=1
     for volume in $volumes; do
@@ -68,11 +70,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+k3s_image=docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
 net=$(docker network create --label "$label" "$name")
 id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 \
-  docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332 server \
+  "$k3s_image" server \
   --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller \
-  --node-name="$name" --snapshotter="$snapshotter" --cluster-cidr="10.68.$subnet.0/24" \
+  --node-name="$name" --tls-san="$name" --snapshotter="$snapshotter" --cluster-cidr="10.68.$subnet.0/24" \
   --service-cidr="10.69.$subnet.0/24" --cluster-dns="10.69.$subnet.10" --secrets-encryption)
 volumes=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$id")
 docker start "$id" >/dev/null
@@ -90,6 +93,23 @@ for ((attempt=0; attempt<120; attempt++)); do
 done
 (( attempt < 120 ))
 kubectl wait "node/$name" --for=condition=Ready --timeout=90s
+if [[ "$profile" == inventory ]]; then
+  docker exec "$id" cat /var/lib/rancher/k3s/server/node-token > "$tmp/node-token"
+  agent=$(docker create --privileged --cgroupns private --name "$name-agent" --label "$label" --network "$net" \
+    --mount "type=bind,src=$tmp/node-token,dst=/run/k3s-token,readonly" -e K3S_TOKEN_FILE=/run/k3s-token \
+    "$k3s_image" agent --server="https://$name:6443" --node-name="$name-agent" --snapshotter="$snapshotter")
+  volumes+=" $(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$agent")"
+  docker start "$agent" >/dev/null
+  kubectl wait "node/$name-agent" --for=create --timeout=75s
+  kubectl wait "node/$name-agent" --for=condition=Ready --timeout=75s
+  kubectl label "node/$name" codename.example/placement-inventory=east
+  (
+    cd ../../..
+    R3B_INVENTORY_NODE="$name" go test -tags=integration -p 4 -count=1 -timeout=30s -v \
+      -run '^TestNodeInventoryOnK3s$' ./test/integration/kubernetes
+  )
+  exit
+fi
 if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
   archives=$(realpath -e "$CODENAME_K3S_IMAGE_ARCHIVE_DIR")
   shopt -s nullglob

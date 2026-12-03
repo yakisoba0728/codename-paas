@@ -85,7 +85,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	}
 	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
 		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
-	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
+	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier, Inventory: ProcessKubernetesInventoryFrame}
 	loop := worker.Worker{
 		Dispatcher: dispatcher, Outbox: store, Handle: handle, Interval: config.ScanInterval,
 		ProcessReceipts: func(ctx context.Context, org ports.ID) error {
