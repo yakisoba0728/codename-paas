@@ -111,8 +111,8 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 		ReadJoinTOTP:  options.joinTOTPPrompt(),
 		ReadTOTP:      func(ctx context.Context) (string, error) { return options.actionTOTPPrompt(ctx) },
 		ClearSession: func(context.Context) {
-			if credentials.delete != nil && store.selected.CredentialRef != "" {
-				_ = credentials.delete(credentialService, store.selected.account())
+			if err := credentials.forgetSession(store.selected); err != nil {
+				_, _ = fmt.Fprintln(options.Stderr, options.text("auth.keyring-delete-failed"))
 			}
 		},
 		LoadCredential: func(ctx context.Context, ref string) (secretvalue.Value, error) {
