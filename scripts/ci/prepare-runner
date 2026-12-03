@@ -96,14 +96,15 @@ prepare_k3s_images() (
 )
 
 prepare_k3s_go() (
-    local profile=$1 scratch
+    local profile=$1 scratch tags=integration
     case "$profile" in
-        gateway|ingress) ;;
+        gateway) tags+=,k3s_inventory ;;
+        ingress) ;;
         *) return 2 ;;
     esac
     scratch=$(mktemp -d)
     trap 'rm -rf -- "$scratch"' EXIT
-    go test -mod=readonly -tags=integration -p 2 -race \
+    go test -mod=readonly -tags="$tags" -p 2 -race \
         -coverpkg=./internal/adapters/kubernetes -c -o "$scratch/runtime.test" ./test/integration/kubernetes
     if [[ $profile == gateway ]]; then
         go test -mod=readonly -tags=integration -p 2 -race \

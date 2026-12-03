@@ -103,7 +103,7 @@ listen=$(docker port "$id" 6443/tcp)
 printf '일회용 k3s 프로필=%s 실행=%s 네트워크=%s API=%s snapshotter=%s\n' \
   "$profile" "$name" "$net" "$listen" "$snapshotter"
 export KUBECONFIG="$tmp/kubeconfig" R3B_DISPOSABLE_PROFILE=1
-unset R3B_HOST_PROFILE R3B_SHARED_CERT_MANAGER
+unset R3B_HOST_PROFILE R3B_SHARED_CERT_MANAGER R3B_INVENTORY_NODE R3B_INVENTORY_AGENT
 for ((attempt=0; attempt<120; attempt++)); do
   if docker exec "$id" cat /etc/rancher/k3s/k3s.yaml > "$tmp/server-config" 2>/dev/null; then
     sed "s|https://127.0.0.1:6443|https://$listen|" "$tmp/server-config" > "$KUBECONFIG"
@@ -139,7 +139,8 @@ if [[ "$profile" == inventory ]]; then
   kubectl label "node/$name" codename.example/placement-inventory=east
   (
     cd ../../..
-    R3B_INVENTORY_NODE="$name" go test -tags=integration -p 4 -count=1 -timeout=30s -v \
+    R3B_INVENTORY_NODE="$name" R3B_INVENTORY_AGENT="$name-agent" \
+      go test -tags=integration,k3s_inventory -p 4 -count=1 -timeout=30s -v \
       -run '^TestNodeInventoryOnK3s$' ./test/integration/kubernetes
   )
   exit
@@ -204,6 +205,8 @@ if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
     printf 'k3s 에이전트 Flannel 준비 시간이 초과됐습니다. %s\n' "$R3B_MATCH_NODE" >&2
     exit 1
   fi
+  kubectl label "node/$name" codename.example/placement-inventory=east
+  export R3B_INVENTORY_NODE="$name" R3B_INVENTORY_AGENT="$R3B_MATCH_NODE"
 fi
 if [[ -n ${R3B_REVISION_FIXTURE_ARCHIVE:-} ]]; then
   read -r build fixture_tag digest < <(awk -F '|' '$1 == "fixture-image" && $2 == "codename-revision-fixture-v1" {print $2, $3, $4}' ../../../tools/versions.lock)
