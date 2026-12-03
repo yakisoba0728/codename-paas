@@ -82,6 +82,23 @@ type reply struct {
 }
 
 func (l *lab) request(ctx context.Context, host runtime.ApprovedHostname) (reply, error) {
+	var result reply
+	status, revision, err := probe.TraefikRoute(func() (string, error) {
+		state, err := testkit.DockerExecOutput(ctx, l.engine, l.edge, "wget", "-qO-", "http://127.0.0.1:8080/api/http/routers")
+		if err != nil {
+			return "", err
+		}
+		return probe.TraefikRevision(bytes.NewReader(state), string(host))
+	}, func() (int, error) {
+		var err error
+		result, err = l.requestTraffic(ctx, host)
+		return result.StatusCode, err
+	})
+	result.StatusCode, result.Revision = status, revision
+	return result, err
+}
+
+func (l *lab) requestTraffic(ctx context.Context, host runtime.ApprovedHostname) (reply, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+l.address+"/", nil)
 	if err != nil {
 		return reply{}, err
@@ -96,13 +113,7 @@ func (l *lab) request(ctx context.Context, host runtime.ApprovedHostname) (reply
 		readErr = errors.Join(readErr, errors.New("public revision header was injected"))
 	}
 	closeErr := res.Body.Close()
-	state, err := testkit.DockerExecOutput(ctx, l.engine, l.edge, "wget", "-qO-", "http://127.0.0.1:8080/api/http/routers")
-	if err != nil {
-		return reply{}, errors.Join(readErr, closeErr, err)
-	}
-	revision, err := probe.TraefikRevision(bytes.NewReader(state), string(host))
-	return reply{ProbeResponse: traefik.ProbeResponse{StatusCode: res.StatusCode, Revision: revision},
-		body: string(body)}, errors.Join(readErr, closeErr, err)
+	return reply{ProbeResponse: traefik.ProbeResponse{StatusCode: res.StatusCode}, body: string(body)}, errors.Join(readErr, closeErr)
 }
 
 func (l *lab) apply(intent runtime.RouteIntent, ready bool) {
@@ -211,12 +222,12 @@ func sample(ctx context.Context, l *lab, started chan struct{}, done chan<- samp
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for range ticker.C {
-		response, err := l.request(ctx, routeHost)
+		response, err := l.requestTraffic(ctx, routeHost)
 		if ctx.Err() != nil {
 			break
 		}
 		switch {
-		case err != nil || response.StatusCode != 200 || response.Revision == "":
+		case err != nil || response.StatusCode != 200:
 			tally.abnormal++
 		case response.body == "old":
 			tally.old++

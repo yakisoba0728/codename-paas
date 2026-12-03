@@ -57,11 +57,12 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 		probeTimeout = 2 * time.Minute
 	}
 	renderer, err := traefik.New(ctx, edge.Directory, func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-		status, _, err := routeProbe(ctx, listener, string(host), "")
-		if err != nil {
-			return traefik.ProbeResponse{}, err
-		}
-		revision, err := probe.LocalTraefikRevision(ctx, management, string(host))
+		status, revision, err := probe.TraefikRoute(func() (string, error) {
+			return probe.LocalTraefikRevision(ctx, management, string(host))
+		}, func() (int, error) {
+			status, _, err := routeProbe(ctx, listener, string(host), "")
+			return status, err
+		})
 		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
 	}, traefik.Options{
 		Target: config.Target, Installation: config.Installation,

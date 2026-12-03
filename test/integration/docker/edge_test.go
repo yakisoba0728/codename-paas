@@ -193,32 +193,36 @@ func fixtureRouteProbe(t *testing.T, engine *client.Client, edge, address string
 	transport := &http.Transport{DisableKeepAlives: true}
 	client := &http.Client{Transport: transport, Timeout: time.Second}
 	return func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/", nil)
-		if err != nil {
-			return traefik.ProbeResponse{}, err
-		}
-		req.Host = string(host)
-		response, err := client.Do(req)
-		if err != nil {
-			return traefik.ProbeResponse{}, err
-		}
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, 1024))
-		closeErr := response.Body.Close()
-		if response.StatusCode == 200 && string(body) != fixtureBody {
-			return traefik.ProbeResponse{}, fmt.Errorf("unexpected backend body %q", body)
-		}
-		if readErr != nil || closeErr != nil {
-			return traefik.ProbeResponse{}, fmt.Errorf("incomplete reply: %w", errors.Join(readErr, closeErr))
-		}
-		if response.Header.Get("X-Codename-Route-Revision") != "" {
-			return traefik.ProbeResponse{}, errors.New("public route injected a revision header")
-		}
-		state, err := testkit.DockerExecOutput(ctx, engine, edge, "wget", "-qO-", "http://127.0.0.1:8080/api/http/routers")
-		if err != nil {
-			return traefik.ProbeResponse{}, err
-		}
-		revision, err := probe.TraefikRevision(bytes.NewReader(state), string(host))
-		return traefik.ProbeResponse{StatusCode: response.StatusCode, Revision: revision}, err
+		status, revision, err := probe.TraefikRoute(func() (string, error) {
+			state, err := testkit.DockerExecOutput(ctx, engine, edge, "wget", "-qO-", "http://127.0.0.1:8080/api/http/routers")
+			if err != nil {
+				return "", err
+			}
+			return probe.TraefikRevision(bytes.NewReader(state), string(host))
+		}, func() (int, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/", nil)
+			if err != nil {
+				return 0, err
+			}
+			req.Host = string(host)
+			response, err := client.Do(req)
+			if err != nil {
+				return 0, err
+			}
+			body, readErr := io.ReadAll(io.LimitReader(response.Body, 1024))
+			closeErr := response.Body.Close()
+			if response.StatusCode == 200 && string(body) != fixtureBody {
+				return 0, fmt.Errorf("unexpected backend body %q", body)
+			}
+			if readErr != nil || closeErr != nil {
+				return 0, fmt.Errorf("incomplete reply: %w", errors.Join(readErr, closeErr))
+			}
+			if response.Header.Get("X-Codename-Route-Revision") != "" {
+				return 0, errors.New("public route injected a revision header")
+			}
+			return response.StatusCode, nil
+		})
+		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
 	}
 }
 
