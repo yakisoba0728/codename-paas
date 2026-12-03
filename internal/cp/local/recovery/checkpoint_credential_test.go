@@ -10,7 +10,11 @@ import (
 )
 
 func TestCheckpointCredentialRotationAndPermission(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "checkpoint-credential")
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "checkpoint-credential")
 	uid := os.Geteuid()
 	if uid == 0 {
 		t.Skip("requires a non-root worker fixture UID")
@@ -58,7 +62,7 @@ func TestCheckpointCredentialRotationAndPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(filepath.Dir(path), "other")
-	if err := os.Symlink(path, link); err != nil {
+	if err := os.Symlink(filepath.Base(path), link); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReadCheckpointCredential(link, uid); !errors.Is(err, ErrCheckpointCredential) {

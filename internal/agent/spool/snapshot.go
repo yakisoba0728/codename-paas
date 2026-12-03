@@ -15,6 +15,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/redact"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
@@ -141,16 +142,13 @@ func (s *Spool) restore(scope Scope) error {
 }
 
 func (s *Spool) load() (snapshot, error) {
-	info, err := s.root.Lstat(snapshotFile)
+	file, info, err := validate.OpenRegular(s.root, snapshotFile)
 	if err != nil {
 		return snapshot{}, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() > int64(s.capacity+binary.Size(header{})) {
+	if info.Mode().Perm() != 0o600 || info.Size() > int64(s.capacity+binary.Size(header{})) {
+		_ = file.Close()
 		return snapshot{}, ErrStorage
-	}
-	file, err := s.root.Open(snapshotFile)
-	if err != nil {
-		return snapshot{}, err
 	}
 	saved, err := readSnapshot(file, s.capacity)
 	return saved, errors.Join(err, file.Close())

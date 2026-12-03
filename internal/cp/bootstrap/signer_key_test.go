@@ -14,6 +14,9 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 		t.Skip("requires non-root UID")
 	}
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	seed := bytes.Repeat([]byte{7}, 32)
 	write := func(name string, data []byte, mode os.FileMode) string {
 		path := filepath.Join(dir, name)
@@ -63,6 +66,22 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 		if _, err := readSigningKey(path); err == nil {
 			t.Errorf("%s accepted", name)
 		}
+	}
+	dirLink := filepath.Join(dir, "dir-link")
+	if err := os.Symlink("sub", dirLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "key"), seed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSigningKey(filepath.Join(dirLink, "key")); err == nil {
+		t.Error("symlinked directory accepted")
+	}
+	if err := os.Chmod(sub, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSigningKey(filepath.Join(sub, "key")); err == nil {
+		t.Error("group-writable directory accepted")
 	}
 	t.Run("FIFO", func(t *testing.T) {
 		if _, err := readSigningKey(testkit.MakeFIFO(t)); err == nil {

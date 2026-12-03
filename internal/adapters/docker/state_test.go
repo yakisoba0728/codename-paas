@@ -58,6 +58,26 @@ func TestFenceSurvivesRetirement(t *testing.T) {
 	}
 }
 
+func TestFenceRejectsRelativeLink(t *testing.T) {
+	e := fakeExecutor(t)
+	root, lock, err := e.lock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close(); _ = lock.Close() }()
+	in := testPlacement()
+	if err := writeFence(root, "other", resourceFence{Resource: in.Resource}); err != nil {
+		t.Fatal(err)
+	}
+	name := e.fencePath(in.Resource.ID)
+	if err := root.Symlink("other", name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.readFence(root, in.Resource.ID); errcode.Of(err) != errcode.WORK002 {
+		t.Fatalf("fence relative link returned %v", err)
+	}
+}
+
 func TestEngineLockHonorsContext(t *testing.T) {
 	e := fakeExecutor(t)
 	root, lock, err := e.lock(t.Context())
