@@ -189,6 +189,13 @@ func (lab *connectorLab) history() connectorHistory {
 
 func (lab *connectorLab) active() (work.ID, error) { return lab.history().activeRevision() }
 
+// sameHold reports whether err refuses the work as want does: denied, and held
+// with want's code or with none.
+func sameHold(err, want error) bool {
+	return errors.Is(err, want) && errors.Is(err, trust.ErrDenied) &&
+		errors.Is(err, errcode.WORK002) == errors.Is(want, errcode.WORK002) && errors.Is(err, errcode.RUN002) == errors.Is(want, errcode.RUN002)
+}
+
 // input returns the stage and expected revision the signer would sign now.
 func (lab *connectorLab) input() (agentwire.ConnectorRevision, error) {
 	lab.t.Helper()
@@ -268,6 +275,17 @@ func TestConnectorExpectedRevisionComesFromNodeReports(t *testing.T) {
 		{name: "a forged report of the former connector is refused", err: trust.ErrDenied, build: func(lab *connectorLab) {
 			lab.former(first, completed).Signature[0] ^= 1
 		}},
+		{name: "a report of the former connector stored with another phase is refused", err: trust.ErrDenied, build: func(lab *connectorLab) {
+			lab.former(first, completed).Phase = rejected
+		}},
+		{name: "a retry in flight after the former connector rejected it holds", err: errcode.WORK002, build: func(lab *connectorLab) {
+			lab.former(first, rejected)
+			lab.shift(0x11, first, work.ID{}, unanswered, "")
+		}},
+		{name: "a retry in flight after the former connector completed it holds", err: errcode.WORK002, build: func(lab *connectorLab) {
+			lab.former(first, completed)
+			lab.shift(0x11, first, work.ID{}, unanswered, "")
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lab := newConnectorLab(t)
@@ -276,7 +294,7 @@ func TestConnectorExpectedRevisionComesFromNodeReports(t *testing.T) {
 			if test.err == nil && (err != nil || active != test.want) {
 				t.Fatalf("serving revision = %s, %v; want %s", active, err, test.want)
 			}
-			if test.err != nil && (!errors.Is(err, test.err) || !errors.Is(err, trust.ErrDenied) || active != (work.ID{})) {
+			if test.err != nil && (!sameHold(err, test.err) || active != (work.ID{})) {
 				t.Fatalf("serving revision = %s, %v; want a hold with %s", active, err, test.err)
 			}
 		})
@@ -302,6 +320,11 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 	}
 	earlier := restartEvidenceID(0x13)
 	earlierChallenge := work.SessionChallenge(earlier)
+	proof := func(sequence, counter uint64) func(*agentwire.Observation) {
+		return func(report *agentwire.Observation) {
+			report.Sequence, report.ReportProof.ReportSequence, report.ReportProof.JournalCounter = sequence, sequence, counter
+		}
+	}
 	for _, test := range []struct {
 		name  string
 		build func(*connectorLab)
@@ -391,6 +414,28 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 			lab.former(first, unanswered)
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
 		}},
+		{name: "a retry in flight after the former connector rejected it holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
+			lab.former(first, rejected)
+			lab.shift(0x11, first, work.ID{}, unanswered, "")
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+		}},
+		{name: "reports of the latest sequence naming different revisions hold", err: errcode.RUN002, build: func(lab *connectorLab) {
+			observed(proof(2, 2))(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first, proof(2, 2))
+		}},
+		{name: "a report of a later journal entry at an earlier sequence holds", err: errcode.RUN002, build: func(lab *connectorLab) {
+			observed(proof(1, 3))(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first, proof(2, 2))
+		}},
+		{name: "reports of the latest sequence at different journal entries hold", err: errcode.RUN002, build: func(lab *connectorLab) {
+			observed(proof(2, 3))(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second, proof(2, 2))
+		}},
+		{name: "the latest report stored twice decides", want: second, build: func(lab *connectorLab) {
+			observed(proof(2, 2))(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first, proof(1, 1))
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second, proof(2, 2))
+		}},
 		{name: "a stored report no certified key verifies holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
 			lab.shift(0x11, first, work.ID{}, completed, "").Enrollment = 1
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
@@ -411,7 +456,7 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 			if test.err == nil && (err != nil || serving != test.want) {
 				t.Fatalf("serving revision = %s, %v; want %s", serving, err, test.want)
 			}
-			if test.err != nil && (!errors.Is(err, test.err) || !errors.Is(err, trust.ErrDenied) || serving != (work.ID{})) {
+			if test.err != nil && (!sameHold(err, test.err) || serving != (work.ID{})) {
 				t.Fatalf("serving revision = %s, %v; want a hold with %s", serving, err, test.err)
 			}
 		})
