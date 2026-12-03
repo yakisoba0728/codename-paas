@@ -987,8 +987,8 @@ FROM codename.services WHERE org_id=$4 AND application_id=$5 ORDER BY id LIMIT 1
 	if result := session.call("org_show", foreign); !restResult.OK || otherREST.OK || !reflect.DeepEqual(result, otherREST) {
 		t.Fatalf("다른 조직 조회 범위: REST %s, MCP %s", otherREST, result)
 	}
-	if result := session.call("app_logs", map[string]any{"orgId": s.orgID().String(), "projectId": s.ref.ProjectID.String(),
-		"environmentId": s.ref.EnvironmentID.String(), "appId": s.app.String(), "scope": "installation"}); result.code() != "E-MCP-001" {
+	// event_list's REST operation takes scope as a query, so only the server derivation refuses it here.
+	if result := session.call("event_list", map[string]any{"scope": "installation"}); result.code() != "E-MCP-001" {
 		t.Fatalf("서버 파생 범위 입력 수락: %s", result)
 	}
 }
