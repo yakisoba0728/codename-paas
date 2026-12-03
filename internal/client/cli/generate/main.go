@@ -168,7 +168,7 @@ func emitBinding(out *bytes.Buffer, op operation, call *ast.FuncType, types map[
 	out.WriteString("call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {\n")
 	emitDecode(out, "params", params, "input.params")
 	if body != "" {
-		method = strings.TrimSuffix(method, "WithResponse") + "WithBodyWithResponse"
+		method += "WithBody"
 	}
 	fmt.Fprintf(out, "response, err := api.%s(%s)\n", method, strings.Join(args, ", "))
 	out.WriteString("if err != nil { return reply{}, err }; return reply{response.StatusCode, response.Header.Get(\"Content-Type\"), response.Body}, nil\n},")

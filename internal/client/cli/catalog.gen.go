@@ -16,7 +16,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.ApproveApprovalWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.ApproveApprovalWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -28,7 +28,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.ApproveApprovalBatchWithBodyWithResponse(ctx, &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.ApproveApprovalBatchWithBody(ctx, &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -40,7 +40,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.ApproveEnrollmentWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.ApproveEnrollmentWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -54,7 +54,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.CreateTokenWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.CreateTokenWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -66,7 +66,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.DenyApprovalWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.DenyApprovalWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -78,7 +78,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.DiffSpecWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.DiffSpecWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -90,7 +90,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.DisableAIWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.DisableAIWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -102,7 +102,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.EnableAIWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.EnableAIWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -114,7 +114,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.ExplainPlacementWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.ExplainPlacementWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -898,7 +898,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.LogoutWithBodyWithResponse(ctx, &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.LogoutWithBody(ctx, &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -910,7 +910,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanAppDeleteWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanAppDeleteWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -922,7 +922,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanAppDeployWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanAppDeployWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -934,7 +934,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanAppRestartWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanAppRestartWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -946,7 +946,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanAppScaleWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanAppScaleWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -958,7 +958,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanArtifactSubmitWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanArtifactSubmitWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -970,7 +970,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanBackupCreateWithBodyWithResponse(ctx, &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanBackupCreateWithBody(ctx, &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -982,7 +982,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanBackupDestinationWithBodyWithResponse(ctx, &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanBackupDestinationWithBody(ctx, &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -994,7 +994,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanBackupPolicySetWithBodyWithResponse(ctx, &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanBackupPolicySetWithBody(ctx, &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1006,7 +1006,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanBackupVerifyWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanBackupVerifyWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1018,7 +1018,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanBuildPoolSetWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanBuildPoolSetWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1030,7 +1030,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanClusterConnectWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanClusterConnectWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1042,7 +1042,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanEnvironmentAIPolicyWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanEnvironmentAIPolicyWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1054,7 +1054,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanEnvironmentCreateWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanEnvironmentCreateWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1066,7 +1066,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanImportBundleWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanImportBundleWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1078,7 +1078,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanNotificationSetWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanNotificationSetWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1090,7 +1090,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanNotificationTestWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanNotificationTestWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1102,7 +1102,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanOperationCancelWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanOperationCancelWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1114,7 +1114,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanPlacementGroupSetWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanPlacementGroupSetWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1126,7 +1126,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanProjectCreateWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanProjectCreateWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1138,7 +1138,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanProviderAccountConnectWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanProviderAccountConnectWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1150,7 +1150,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanRegistrySetWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanRegistrySetWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1162,7 +1162,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanReleaseRollbackWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanReleaseRollbackWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1174,7 +1174,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanResolveHeldOperationWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanResolveHeldOperationWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1186,7 +1186,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanRouteDeleteWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanRouteDeleteWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1198,7 +1198,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanRouteSetWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanRouteSetWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1210,7 +1210,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanSecretBindWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanSecretBindWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1222,7 +1222,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanSecretRevokeWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanSecretRevokeWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1235,7 +1235,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanServerAddWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanServerAddWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1247,7 +1247,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanServerEditWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanServerEditWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1259,7 +1259,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanServerRemoveWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanServerRemoveWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1271,7 +1271,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanSourceConnectWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanSourceConnectWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1283,7 +1283,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanSpecApplyWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanSpecApplyWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1295,7 +1295,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanTunnelConnectWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanTunnelConnectWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1307,7 +1307,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanTunnelDeleteWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanTunnelDeleteWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1319,7 +1319,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.PlanTunnelRotateWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.PlanTunnelRotateWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1333,7 +1333,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.RevokeTokenWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.RevokeTokenWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1359,7 +1359,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.ValidateSpecWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.ValidateSpecWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1371,7 +1371,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.VerifyBackupDestinationWithBodyWithResponse(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.VerifyBackupDestinationWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1383,7 +1383,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.VerifyClusterWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.VerifyClusterWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1395,7 +1395,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.VerifyProviderAccountWithBodyWithResponse(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.VerifyProviderAccountWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1407,7 +1407,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			response, err := api.VerifyRouteWithBodyWithResponse(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
+			response, err := api.VerifyRouteWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
