@@ -54,20 +54,7 @@ func newS3Mock(t *testing.T) *httptest.Server {
 		}
 		switch r.Method {
 		case http.MethodPut:
-			if r.Header.Get("If-None-Match") != "*" || !strings.Contains(query.Get("X-Amz-SignedHeaders"), "if-none-match") {
-				t.Error("conditional write is not signed")
-			}
-			if _, exists := objects[r.URL.Path]; exists {
-				w.WriteHeader(http.StatusPreconditionFailed)
-				return
-			}
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			objects[r.URL.Path] = body
+			writeS3Object(t, w, r, objects)
 		case http.MethodGet:
 			body, exists := objects[r.URL.Path]
 			if !exists {
@@ -81,6 +68,24 @@ func newS3Mock(t *testing.T) *httptest.Server {
 			t.Error("unexpected S3 operation")
 		}
 	}))
+}
+
+func writeS3Object(t *testing.T, w http.ResponseWriter, r *http.Request, objects memoryObjects) {
+	t.Helper()
+	if r.Header.Get("If-None-Match") != "*" || !strings.Contains(r.URL.Query().Get("X-Amz-SignedHeaders"), "if-none-match") {
+		t.Error("conditional write is not signed")
+	}
+	if _, exists := objects[r.URL.Path]; exists {
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Error(err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	objects[r.URL.Path] = body
 }
 
 func TestS3ScopedImmutableObjects(t *testing.T) {
@@ -98,6 +103,7 @@ func TestS3ScopedImmutableObjects(t *testing.T) {
 	client, err := backup.NewS3(s3MockEgress{server, t}, config)
 	must(t, err)
 	ctx := t.Context()
+	must(t, client.Verify(ctx))
 	entry := []byte("signed checkpoint")
 	must(t, client.PutCheckpoint(ctx, 1, entry))
 	must(t, client.PutCheckpoint(ctx, 1, entry))
