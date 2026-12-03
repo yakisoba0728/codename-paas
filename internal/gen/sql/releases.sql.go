@@ -224,16 +224,27 @@ func (q *Queries) ReadReleaseTargets(ctx context.Context, arg ReadReleaseTargets
 }
 
 const readReleases = `-- name: ReadReleases :many
-SELECT r.id, r.revision_id, r.generation::bigint AS generation,
-    r.observed_generation::bigint AS observed_generation, r.phase, r.created_at
-FROM releases r
-WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4
-    AND ($5::uuid IS NULL OR r.id = $5)
-    AND r.created_at <= $6
-    AND ($7::timestamptz IS NULL OR
-        (r.created_at, r.id) < ($7, $8::uuid))
-ORDER BY r.created_at DESC, r.id DESC
-LIMIT $9
+WITH history AS NOT MATERIALIZED (
+    SELECT r.id, r.revision_id, r.generation::bigint AS generation,
+        r.observed_generation::bigint AS observed_generation, r.phase, r.created_at
+    FROM releases r
+    WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4
+        AND ($6::uuid IS NULL OR r.id = $6)
+)
+(
+    SELECT id, revision_id, generation, observed_generation, phase, created_at FROM history
+    WHERE created_at = $7::timestamptz AND id < $8::uuid
+        AND $7::timestamptz <= $9::timestamptz
+    ORDER BY created_at DESC, id DESC LIMIT $5
+)
+UNION ALL
+(
+    SELECT id, revision_id, generation, observed_generation, phase, created_at FROM history
+    WHERE created_at <= least($9::timestamptz,
+        $7::timestamptz - interval '1 microsecond')
+    ORDER BY created_at DESC, id DESC LIMIT $5
+)
+ORDER BY created_at DESC, id DESC LIMIT $5
 `
 
 type ReadReleasesParams struct {
@@ -241,11 +252,11 @@ type ReadReleasesParams struct {
 	ProjectID     pgtype.UUID
 	EnvironmentID pgtype.UUID
 	ApplicationID pgtype.UUID
+	PageLimit     int32
 	RowID         pgtype.UUID
-	AsOf          pgtype.Timestamptz
 	BeforeTime    pgtype.Timestamptz
 	BeforeID      pgtype.UUID
-	PageLimit     int32
+	AsOf          pgtype.Timestamptz
 }
 
 type ReadReleasesRow struct {
@@ -263,11 +274,11 @@ func (q *Queries) ReadReleases(ctx context.Context, arg ReadReleasesParams) ([]R
 		arg.ProjectID,
 		arg.EnvironmentID,
 		arg.ApplicationID,
+		arg.PageLimit,
 		arg.RowID,
-		arg.AsOf,
 		arg.BeforeTime,
 		arg.BeforeID,
-		arg.PageLimit,
+		arg.AsOf,
 	)
 	if err != nil {
 		return nil, err
@@ -295,19 +306,30 @@ func (q *Queries) ReadReleases(ctx context.Context, arg ReadReleasesParams) ([]R
 }
 
 const readRevisions = `-- name: ReadRevisions :many
-SELECT r.id, ('sha256:' || encode(r.spec_digest, 'hex'))::text AS spec_digest, r.source_sha, r.created_at,
-    ARRAY(SELECT ra.artifact_id FROM revision_artifacts ra
-          WHERE ra.org_id = r.org_id AND ra.revision_id = r.id ORDER BY ra.artifact_id)::uuid[] AS artifacts,
-    ARRAY(SELECT DISTINCT rs.version_id FROM revision_secrets rs
-          WHERE rs.org_id = r.org_id AND rs.revision_id = r.id ORDER BY rs.version_id)::uuid[] AS secrets
-FROM revisions r
-WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4
-    AND ($5::uuid IS NULL OR r.id = $5)
-    AND r.created_at <= $6
-    AND ($7::timestamptz IS NULL OR
-        (r.created_at, r.id) < ($7, $8::uuid))
-ORDER BY r.created_at DESC, r.id DESC
-LIMIT $9
+WITH history AS NOT MATERIALIZED (
+    SELECT r.id, ('sha256:' || encode(r.spec_digest, 'hex'))::text AS spec_digest, r.source_sha, r.created_at,
+        ARRAY(SELECT ra.artifact_id FROM revision_artifacts ra
+              WHERE ra.org_id = r.org_id AND ra.revision_id = r.id ORDER BY ra.artifact_id)::uuid[] AS artifacts,
+        ARRAY(SELECT DISTINCT rs.version_id FROM revision_secrets rs
+              WHERE rs.org_id = r.org_id AND rs.revision_id = r.id ORDER BY rs.version_id)::uuid[] AS secrets
+    FROM revisions r
+    WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4
+        AND ($6::uuid IS NULL OR r.id = $6)
+)
+(
+    SELECT id, spec_digest, source_sha, created_at, artifacts, secrets FROM history
+    WHERE created_at = $7::timestamptz AND id < $8::uuid
+        AND $7::timestamptz <= $9::timestamptz
+    ORDER BY created_at DESC, id DESC LIMIT $5
+)
+UNION ALL
+(
+    SELECT id, spec_digest, source_sha, created_at, artifacts, secrets FROM history
+    WHERE created_at <= least($9::timestamptz,
+        $7::timestamptz - interval '1 microsecond')
+    ORDER BY created_at DESC, id DESC LIMIT $5
+)
+ORDER BY created_at DESC, id DESC LIMIT $5
 `
 
 type ReadRevisionsParams struct {
@@ -315,11 +337,11 @@ type ReadRevisionsParams struct {
 	ProjectID     pgtype.UUID
 	EnvironmentID pgtype.UUID
 	ApplicationID pgtype.UUID
+	PageLimit     int32
 	RowID         pgtype.UUID
-	AsOf          pgtype.Timestamptz
 	BeforeTime    pgtype.Timestamptz
 	BeforeID      pgtype.UUID
-	PageLimit     int32
+	AsOf          pgtype.Timestamptz
 }
 
 type ReadRevisionsRow struct {
@@ -331,17 +353,18 @@ type ReadRevisionsRow struct {
 	Secrets    []pgtype.UUID
 }
 
+// Keep the cursor's timestamp and its same-timestamp IDs independently indexable under RLS.
 func (q *Queries) ReadRevisions(ctx context.Context, arg ReadRevisionsParams) ([]ReadRevisionsRow, error) {
 	rows, err := q.db.Query(ctx, readRevisions,
 		arg.OrgID,
 		arg.ProjectID,
 		arg.EnvironmentID,
 		arg.ApplicationID,
+		arg.PageLimit,
 		arg.RowID,
-		arg.AsOf,
 		arg.BeforeTime,
 		arg.BeforeID,
-		arg.PageLimit,
+		arg.AsOf,
 	)
 	if err != nil {
 		return nil, err
