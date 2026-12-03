@@ -140,7 +140,7 @@ func runnableOperation(state sqlgen.LockStepOperationRow) error {
 
 func stepParams(key ports.StepKey) sqlgen.LockStepParams {
 	return sqlgen.LockStepParams{
-		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: int32(key.Step),
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: signedStepNumber(uint32(key.Step)),
 	}
 }
 
@@ -215,10 +215,13 @@ func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key port
 	}
 	row, err := q.AcquireStep(ctx, sqlgen.AcquireStepParams{
 		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
-		StepNo: int32(key.Step), HolderID: postgresID(key.HolderID), TtlMicros: float64(store.leaseTTL.Microseconds()),
+		StepNo: signedStepNumber(uint32(key.Step)), HolderID: postgresID(key.HolderID), TtlMicros: float64(store.leaseTTL.Microseconds()),
 	})
 	if err != nil {
 		return ports.LeaseFence{}, databaseError("could not acquire work step", err)
+	}
+	if row.LeaseFence <= 0 || row.Attempt <= 0 {
+		return ports.LeaseFence{}, ErrFenceLost
 	}
 	return ports.LeaseFence{
 		Key: key, Token: work.ResourceFence(row.LeaseFence), Attempt: uint32(row.Attempt),
@@ -229,8 +232,8 @@ func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key port
 func sameLease(step sqlgen.LockStepRow, fence ports.LeaseFence) bool {
 	return step.LeaseLive && fence.Token > 0 && fence.Token <= math.MaxInt64 &&
 		fence.Attempt > 0 && fence.Attempt <= math.MaxInt32 &&
-		step.LeaseHolder == postgresID(fence.Key.HolderID) && step.LeaseFence == int64(fence.Token) &&
-		step.Attempt == int32(fence.Attempt) && step.LeaseExpiresAt.Time.Equal(fence.ExpiresAt) &&
+		step.LeaseHolder == postgresID(fence.Key.HolderID) && step.LeaseFence == signedStepGeneration(uint64(fence.Token)) &&
+		step.Attempt == signedStepNumber(fence.Attempt) && step.LeaseExpiresAt.Time.Equal(fence.ExpiresAt) &&
 		ports.Digest(step.WorkDigest) == fence.WorkDigest
 }
 
@@ -245,8 +248,8 @@ func (store *Store) renewStep(ctx context.Context, q *sqlgen.Queries, fence port
 	}
 	expiry, err := q.RenewStep(ctx, sqlgen.RenewStepParams{
 		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
-		StepNo: int32(key.Step), HolderID: postgresID(key.HolderID), Fence: int64(fence.Token),
-		Attempt: int32(fence.Attempt), Digest: fence.WorkDigest[:], ExpiresAt: pgtype.Timestamptz{Time: fence.ExpiresAt, Valid: true},
+		StepNo: signedStepNumber(uint32(key.Step)), HolderID: postgresID(key.HolderID), Fence: signedStepGeneration(uint64(fence.Token)),
+		Attempt: signedStepNumber(fence.Attempt), Digest: fence.WorkDigest[:], ExpiresAt: pgtype.Timestamptz{Time: fence.ExpiresAt, Valid: true},
 		TtlMicros: float64(store.leaseTTL.Microseconds()),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -280,7 +283,7 @@ func finishStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, 
 	}
 	count, err := q.FinishStep(ctx, sqlgen.FinishStepParams{
 		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
-		StepNo: int32(key.Step), HolderID: postgresID(key.HolderID), Fence: int64(fence.Token), Attempt: int32(fence.Attempt),
+		StepNo: signedStepNumber(uint32(key.Step)), HolderID: postgresID(key.HolderID), Fence: signedStepGeneration(uint64(fence.Token)), Attempt: signedStepNumber(fence.Attempt),
 		Digest: fence.WorkDigest[:], ExpiresAt: pgtype.Timestamptz{Time: fence.ExpiresAt, Valid: true},
 		Finished: outcome == runtime.OutcomeObserved,
 	})
@@ -303,4 +306,19 @@ func settleStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, phase
 		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
 		Phase: phase, Reason: pgtype.Text{String: reason, Valid: reason != ""},
 	}))
+}
+
+// Negative values never match the PostgreSQL constraints on steps and fences.
+func signedStepNumber(number uint32) int32 {
+	if number > math.MaxInt32 {
+		return -1
+	}
+	return int32(number)
+}
+
+func signedStepGeneration(generation uint64) int64 {
+	if generation > math.MaxInt64 {
+		return -1
+	}
+	return int64(generation)
 }

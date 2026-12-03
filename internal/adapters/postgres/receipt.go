@@ -97,7 +97,7 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 	}
 	committed, lookupErr := tx.queries.FindCommittedReceipt(ctx, sqlgen.FindCommittedReceiptParams{
 		OrgID: postgresID(org), OperationID: postgresID(ports.ID(key.OperationID)),
-		StepNo: int32(key.Step), EnvelopeSequence: int64(envelopeSequence), Phase: phase,
+		StepNo: signedStepNumber(uint32(key.Step)), EnvelopeSequence: int64(envelopeSequence), Phase: phase,
 	})
 	switch {
 	case lookupErr == nil:
@@ -118,9 +118,9 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 		return errcode.AGENT003
 	}
 	count, err := tx.queries.RecordVerifiedReceipt(ctx, sqlgen.RecordVerifiedReceiptParams{
-		OrgID: postgresID(org), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: int32(key.Step),
-		Attempt: int32(fence.Attempt), Fence: int64(fence.Token), Digest: fence.WorkDigest[:],
-		TrustGeneration: int64(key.TrustGeneration), AgentID: step.AgentID,
+		OrgID: postgresID(org), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: signedStepNumber(uint32(key.Step)),
+		Attempt: signedStepNumber(fence.Attempt), Fence: signedStepGeneration(uint64(fence.Token)), Digest: fence.WorkDigest[:],
+		TrustGeneration: signedStepGeneration(uint64(key.TrustGeneration)), AgentID: step.AgentID,
 		EnrollmentGeneration: int64(report.Session.EnrollmentGeneration), SessionID: postgresID(report.Session.SessionID),
 		TargetID: postgresID(targetID), EnvelopeSequence: int64(envelopeSequence),
 		ResourceID: postgresID(receipt.Result.Resource.ID), ResourceFence: int64(receipt.Result.Resource.Fence),
