@@ -35,6 +35,14 @@ var exposedOperations = map[string]exposure{
 	"GetApproval":              {management, "getApproval"},
 	"ApproveApproval":          {management, "approveApproval"},
 	"DenyApproval":             {management, "denyApproval"},
+	"GetRoute":                 {management, "getRoute"},
+	"ListRoute":                {management, "listRoute"},
+	"GetTunnel":                {management, "getTunnel"},
+	"ListTunnel":               {management, "listTunnel"},
+	"GetProviderAccount":       {management, "getProviderAccount"},
+	"ListProviderAccount":      {management, "listProviderAccount"},
+	"GetNotification":          {management, "getNotification"},
+	"ListNotification":         {management, "listNotification"},
 	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
 	"BootstrapBegin":           {unix, "bootstrapBegin"},
 	"BootstrapComplete":        {unix, "bootstrapComplete"},
@@ -117,6 +125,30 @@ func (s *strictServer) ApproveApproval(ctx context.Context, request server.Appro
 }
 func (s *strictServer) DenyApproval(ctx context.Context, request server.DenyApprovalRequestObject) (server.DenyApprovalResponseObject, error) {
 	return s.denyApproval(ctx, request)
+}
+func (s *strictServer) GetRoute(ctx context.Context, request server.GetRouteRequestObject) (server.GetRouteResponseObject, error) {
+	return s.getRoute(ctx, request)
+}
+func (s *strictServer) ListRoute(ctx context.Context, request server.ListRouteRequestObject) (server.ListRouteResponseObject, error) {
+	return s.listRoute(ctx, request)
+}
+func (s *strictServer) GetTunnel(ctx context.Context, request server.GetTunnelRequestObject) (server.GetTunnelResponseObject, error) {
+	return s.getTunnel(ctx, request)
+}
+func (s *strictServer) ListTunnel(ctx context.Context, request server.ListTunnelRequestObject) (server.ListTunnelResponseObject, error) {
+	return s.listTunnel(ctx, request)
+}
+func (s *strictServer) GetProviderAccount(ctx context.Context, request server.GetProviderAccountRequestObject) (server.GetProviderAccountResponseObject, error) {
+	return s.getProviderAccount(ctx, request)
+}
+func (s *strictServer) ListProviderAccount(ctx context.Context, request server.ListProviderAccountRequestObject) (server.ListProviderAccountResponseObject, error) {
+	return s.listProviderAccount(ctx, request)
+}
+func (s *strictServer) GetNotification(ctx context.Context, request server.GetNotificationRequestObject) (server.GetNotificationResponseObject, error) {
+	return s.getNotification(ctx, request)
+}
+func (s *strictServer) ListNotification(ctx context.Context, request server.ListNotificationRequestObject) (server.ListNotificationResponseObject, error) {
+	return s.listNotification(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

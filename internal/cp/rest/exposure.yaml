@@ -25,6 +25,14 @@ management:
   - getApproval
   - approveApproval
   - denyApproval
+  - getRoute
+  - listRoute
+  - getTunnel
+  - listTunnel
+  - getProviderAccount
+  - listProviderAccount
+  - getNotification
+  - listNotification
 unix:
   - getOnboardingStatus
   - bootstrapBegin

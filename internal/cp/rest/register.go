@@ -57,7 +57,7 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 		return nil, err
 	}
 	for key, op := range operations {
-		if (isReleasePolicy(op.policy) && deps.Releases == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
+		if (edgeOperation(op.id) && deps.Edge == nil) || (isReleasePolicy(op.policy) && deps.Releases == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
 			(isApprovalOperation(op.id) && (deps.Releases == nil || deps.PlanOperations == nil || deps.Identity == nil)) {
 			delete(operations, key)
 		}
@@ -127,7 +127,7 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
 			policy == "credentials" || policy == "login-proof" ||
 			policy == "human-mfa" || isReleasePolicy(policy) || isPlanPolicy(policy) ||
-			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy)) {
+			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || edgeOperation(entry.id)) {
 			return nil
 		}
 	case webhook:

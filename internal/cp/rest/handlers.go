@@ -27,6 +27,7 @@ type AccessState struct {
 }
 
 type Dependencies struct {
+	Edge                  *EdgeServices
 	ReceiveWebhook        ReceiveWebhook
 	Releases              *release.Service
 	PlanOperations        *release.PlanOperations
