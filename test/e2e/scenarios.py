@@ -5,7 +5,7 @@
 SCENARIOS = {
     "E2E-01": ("새 VM 설치·로컬 승인", ("boot", "install-preflight", "postgres", "identity", "vm-install"), "IR-1 C·IR-6 D 설치 및 CP 신원 조립", ("CODENAME_E2E_VM",)),
     "E2E-02": ("노드 등록·mTLS", ("enrollment", "agent-wire", "runtime-probe"), "IR-2 C·D 실제 에이전트/게이트웨이 진입점 배선", ()),
-    "E2E-03": ("Git·CI 배포", ("supply",), "IR-4 A·C 공개 계획/승인 및 Git 이벤트 작업 연결", ()),
+    "E2E-03": ("Git·CI 배포", ("supply", "plans"), "IR-4 A·C 공개 계획/승인 및 Git 이벤트 작업 연결", ()),
     "E2E-04": ("OCI·HTTPS·WebSocket", ("docker", "k3s-namespace", "k3s-routes", "routing"), "IR-3 B·IR-5 B 공개 배포부터 실제 발급과 WebSocket 확인까지", ()),
     "E2E-05": ("Docker 백엔드 장애·복구", ("docker", "edge-load"), "IR-4 B·IR-5 B CP 배치·결손 상태 및 수동 재배치 배선", ()),
     "E2E-06": ("빌더·레지스트리·별도 노드", ("supply",), "IR-4 C 승인 빌드, 배포·GC 보호 연결", ()),
@@ -27,5 +27,5 @@ SCENARIOS = {
     "E2E-22": ("export·import", (), "IR-5 E 자체 export/import 조립", ()),
     "E2E-23": ("만료 인증서 노드 복귀", ("enrollment", "agent-wire"), "IR-2 A·C·D 운영자 승인부터 실제 에이전트 복귀까지 배선", ()),
     "E2E-24": ("NAT·폴링·실계정 터널", ("supply", "routing", "providers-contract"), "IR-4 C·IR-5 C 터널·DNS 회전/철거 및 NAT VM 사용자 여정", ("CODENAME_E2E_VM", "CODENAME_E2E_CLOUDFLARE", "CODENAME_E2E_TAILSCALE")),
-    "E2E-25": ("REST·CLI·MCP 패리티", ("management", "identity", "mcp-contract"), "IR-4 A·B·IR-5 D 공개 작업 조회·변경 및 감사 저장소 배선", ()),
+    "E2E-25": ("REST·CLI·MCP 패리티", ("management", "identity", "plans", "mcp-contract"), "IR-4 A·B·IR-5 D 공개 작업 조회·변경 및 감사 저장소 배선", ()),
 }

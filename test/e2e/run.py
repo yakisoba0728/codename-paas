@@ -144,7 +144,7 @@ class Suite:
     def k3s_routes(self):
         log = self.evidence / "k3s-routes.log"
         code = command(["test/integration/kubernetes/run.sh", "isolated"], self.env, log, timeout=1000)
-        check(not code and log.read_text().count("--- PASS: TestRuntimeOnK3s") == 2, "k3s Ingress·Gateway 중 필수 시험 미통과")
+        check(not code and log.read_text().count("--- PASS: TestRuntimeOnK3s (") == 2, "k3s Ingress·Gateway 중 필수 시험 미통과")
         return {"log": log.name}
 
     def optional(self, name, condition, reason, run):
@@ -217,15 +217,19 @@ COMPONENTS = (
                   "TestE2E25AutomationCannotAuthorizeHumanEvidence"),
      ("./internal/domain/identity", "./test/integration/api", "./test/integration/identity", "./test/security/identity")),
     ("enrollment", ("TestEnrollmentRequiresBothProofsAndExactApproval", "TestTokenScopeExpiryAndAtomicConsumption",
+                    "TestEnrollmentPollBindsRequestChallengeAndCSRKey",
                     "TestExpiredReturnRequiresApprovedNewKey", "TestCertificateRenewalOverlapAndRevocation"),
      ("./test/integration/pki",)),
     ("agent-wire", ("TestEnrollmentListenerIsPinnedLimitedAndSeparate", "TestOperationsListenerRequiresClientCertificate",
                     "TestBothDirectionsAndOrderReversal", "TestIdleRevocationClosesStream", "TestAckLostBeforeAndAfterCommit"),
      ("./test/integration/agent",)),
+    ("queue", ("TestDispatcherConformance",), ("./test/integration/queue",)),
     ("docker", ("TestDinD",), ("./test/integration/docker",)),
     ("k3s-namespace", ("TestK3s_NamespaceBoundary",), ("./internal/testkit",)),
     ("rollout", ("TestDinDRollout",), ("./test/integration/rollout",)),
-    ("queue", ("TestDispatcherConformance",), ("./test/integration/queue",)),
+    ("plans", ("TestIR4C01ApplyRechecksReviewedBoundary", "TestIR4C01ConfirmationRaceAcrossPlans",
+               "TestIR4C01IrreversibleAIRequiresHumanApproval", "TestIR4C01EscalationHoldsUntilFreshHumanMFA"),
+     ("./test/integration/plans",)),
     ("supply", ("TestGitHubPollAndCommitVerification", "TestOCIRegistryPinsManifest"), ("./test/integration/supply",)),
     ("backup-recovery", ("TestArchiveVerifiesBeforeRestore", "TestRecoveryFencesOldGenerationAfterCheckpointReplay",
                          "TestBreakGlassRequiresMFAAndReissuance", "TestCheckpointReplicaRejectsTamperAndMissingSuffix"),
