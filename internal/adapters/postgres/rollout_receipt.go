@@ -179,7 +179,7 @@ func (release *rolloutReceipt) matches(cmd releases.Command, fence ports.LeaseFe
 }
 
 func matchesReceiptTarget(cmd releases.Command, target, agent work.ID) bool {
-	if cmd.Token.Target.Kind == work.RuntimeDocker && cmd.Token.Phase == releases.Shift && cmd.Receipt != nil {
+	if cmd.Token.Phase == releases.Shift && cmd.Receipt != nil {
 		return cmd.Receipt.Target == target && cmd.Receipt.Agent == agent
 	}
 	return cmd.Token.Target.TargetID == target && cmd.Token.Target.AgentID == agent

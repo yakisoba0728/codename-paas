@@ -132,6 +132,10 @@ func TestKubernetesShiftReceiptRequiresItsConnector(t *testing.T) {
 	if _, err := release.result(fence, receipt, target.TargetID, work.ID{6}, now); !errors.Is(err, errcode.AGENT003) {
 		t.Fatalf("다른 커넥터의 전환 영수증 결과: %v", err)
 	}
+	if _, err := release.result(fence, receipt, target.TargetID, target.AgentID, now); !errors.Is(err, errcode.AGENT003) {
+		t.Fatalf("대상과 커넥터에 결속되지 않은 전환 영수증 결과: %v", err)
+	}
+	binding.Target, binding.Agent = target.TargetID, target.AgentID
 	result, err := release.result(fence, receipt, target.TargetID, target.AgentID, now)
 	if err != nil || result.Token != token || result.Effect != releases.Succeeded {
 		t.Fatalf("서명된 커넥터의 전환 영수증 결과: %+v, %v", result, err)

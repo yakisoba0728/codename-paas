@@ -51,7 +51,7 @@ func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollou
 			return nil, work.Digest{}, errcode.WORK001
 		}
 		raw, digest, err := prepareKubernetesInput(scope.InstallationID, key, step, action, stage, revision)
-		binding = releases.ReceiptBinding{Step: key.Step, Digest: digest, ResourceID: step.Service,
+		binding = releases.ReceiptBinding{Target: step.Target, Agent: step.Agent, Step: key.Step, Digest: digest, ResourceID: step.Service,
 			Generation: work.Generation(step.Generation), RestartOrdinal: cmd.Ordinal}
 		return raw, digest, err
 	})
