@@ -13,8 +13,10 @@ func KubernetesRevisionInput(action runtime.KubernetesRevision, namespace string
 	if action.Kind() == 0 || namespace == "" || spec.Replicas != 1 || spec.Stage == 0 {
 		return nil, errcode.REQ006
 	}
-	stage := agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_PREPARE
+	var stage agentv1.KubernetesRevisionStage
 	switch spec.Stage {
+	case runtime.KubernetesPrepare:
+		stage = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_PREPARE
 	case runtime.KubernetesShift:
 		stage = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_SHIFT
 	case runtime.KubernetesRestart:

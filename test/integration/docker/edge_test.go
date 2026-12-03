@@ -142,7 +142,8 @@ func configureFixtureUplinks(t *testing.T, ctx context.Context, host *client.Cli
 	for i := range nodes {
 		private := must(host.ContainerInspect(ctx, labs[i].Name, client.ContainerInspectOptions{})).Container.NetworkSettings.Networks[edgeName].IPAddress
 		nodes[i].executor = must(dockerexec.New(nodes[i].engine, installationID, nodes[i].target, dockerexec.Options{
-			Uplink: &dockerexec.UplinkOptions{Address: private, Peers: peers, Image: fixtureRepo + "@sha256:" + digest.String(), Executable: executable},
+			Uplink:    &dockerexec.UplinkOptions{Address: private, Peers: peers, Image: fixtureRepo + "@sha256:" + digest.String(), Executable: executable},
+			Readiness: fixtureWorkloadReadiness(nodes[i].engine),
 		}))
 		if i >= len(replicas) {
 			continue

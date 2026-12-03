@@ -287,7 +287,10 @@ func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
 				return
 			case <-ticker.C:
 				started := time.Now()
-				identity, err := sampleRequest(probe)
+				identity, err := sampleRequest(ctx, probe)
+				if ctx.Err() != nil {
+					return
+				}
 				result := trafficSample{started: started, completed: time.Now(), reply: identity, err: err}
 				select {
 				case results <- result:
@@ -300,8 +303,8 @@ func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
 	return results
 }
 
-func sampleRequest(probe httpsProbe) (fixtureIdentity, error) {
-	req, err := http.NewRequest(http.MethodGet, probe.endpoint, nil)
+func sampleRequest(ctx context.Context, probe httpsProbe) (fixtureIdentity, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probe.endpoint, nil)
 	if err != nil {
 		return fixtureIdentity{}, err
 	}
