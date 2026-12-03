@@ -195,10 +195,10 @@ run() {
         check-generated) api/generate.sh --check ;;
         check-contracts) test/contract/check.sh ;;
         sync-postgres)
-            db/migrations/sync-blueprint sync "${BLUEPRINT_DIR:-$PWD/../final/blueprint}"
+            db/migrations/sync-blueprint sync
             run gen-sql
             ;;
-        check-postgres-source) db/migrations/sync-blueprint check "${BLUEPRINT_DIR:-$PWD/../final/blueprint}" ;;
+        check-postgres-source) db/migrations/sync-blueprint check ;;
         gen-sql) test/integration/postgres/sqlc generate ;;
         check-sql-generated) test/integration/postgres/sqlc check ;;
         test-migrations) test_migrations ;;
