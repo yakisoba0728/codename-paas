@@ -319,7 +319,7 @@ func dockerDispatch(installation, holder work.ID) func(ports.StepLeases, cpipc.S
 			key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, Step: notice.Step,
 				TrustGeneration: notice.TrustGeneration, HolderID: holder}
 			fence, err := store.PrepareDockerStep(ctx, key, func(s postgres.DockerStep) ([]byte, work.Digest, error) {
-				return prepareDockerInput(installation, key, s)
+				return prepareDockerInput(installation, key, s, retiredInstance{})
 			})
 			if errors.Is(err, postgres.ErrLeaseBusy) {
 				fence, err = store.LiveDockerStep(ctx, key)
@@ -343,11 +343,30 @@ type signingRetry struct{ error }
 
 func (signingRetry) RetryAfter() time.Duration { return 5 * time.Second }
 
-func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.DockerStep) ([]byte, work.Digest, error) {
-	input, raw, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
-		Application: s.Application, Service: s.Service, Revision: s.Revision, Placement: s.Placement,
-		Slot: s.Slot, Repository: s.Repository, ImageDigest: s.ImageDigest, Port: s.Port, RestartOrdinal: s.RestartOrdinal,
-	})
+// retiredInstance names the previous instance a drain stage removes.
+type retiredInstance struct {
+	Revision work.ID
+	Ordinal  uint64
+}
+
+func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.DockerStep, retired retiredInstance) ([]byte, work.Digest, error) {
+	var input agentwire.SignerInput
+	var raw []byte
+	var err error
+	switch {
+	case s.Stage == postgres.StagePrepare && retired == (retiredInstance{}):
+		input, raw, err = agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
+			Application: s.Application, Service: s.Service, Revision: s.Revision, Placement: s.Placement,
+			Slot: s.Slot, Repository: s.Repository, ImageDigest: s.ImageDigest, Port: s.Port, RestartOrdinal: s.RestartOrdinal,
+		})
+	case s.Stage == postgres.StageDrain && retired.Revision != (work.ID{}):
+		input, raw, err = agentwire.PrepareDockerRetirement(agentwire.DockerRetirementInput{
+			Application: s.Application, Service: s.Service, Revision: retired.Revision,
+			RestartOrdinal: retired.Ordinal, DrainTimeout: s.Limits.DrainTimeout,
+		})
+	default:
+		err = errcode.WORK001
+	}
 	if err != nil {
 		return nil, work.Digest{}, err
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 type rolloutWorkloadEvidenceRows interface {
-	RecordRolloutWorkloadEvidence(context.Context, runtime.WorkloadEvidence, string, func([32]byte) (work.Digest, error)) error
+	RecordRolloutWorkloadEvidence(context.Context, runtime.WorkloadEvidence, string, []byte, func([32]byte) ([]byte, error)) error
 }
 
 func processRuntimeReportFrame(ctx context.Context, tx ports.TenantTx, frame []byte) (bool, error) {
@@ -35,11 +35,12 @@ func processRuntimeReportFrame(ctx context.Context, tx ports.TenantTx, frame []b
 	if !ok {
 		return true, errcode.PLATFORM001
 	}
-	return true, rows.RecordRolloutWorkloadEvidence(ctx, proof, report.GetReportProof().GetKeyId(), func(public [32]byte) (work.Digest, error) {
-		digest, err := agentwire.VerifyWorkloadEvidence(report, ed25519.PublicKey(public[:]))
+	signature := report.GetReportProof().GetSignature()
+	return true, rows.RecordRolloutWorkloadEvidence(ctx, proof, report.GetReportProof().GetKeyId(), signature, func(public [32]byte) ([]byte, error) {
+		signed, err := agentwire.VerifyWorkloadEvidence(report, ed25519.PublicKey(public[:]))
 		if err != nil {
-			return work.Digest{}, errcode.AGENT003
+			return nil, errcode.AGENT003
 		}
-		return digest, nil
+		return signed, nil
 	})
 }

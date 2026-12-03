@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/releases"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -33,6 +34,9 @@ type ManagedStepEvidence struct {
 	UnsignedPredecessors                                                                             bool
 	Signature                                                                                        []byte
 	SigningKeyID                                                                                     string
+	Stage                                                                                            RolloutStage
+	Limits                                                                                           releases.Limits
+	Routes                                                                                           uint32
 }
 
 type SigningStepTx struct {
@@ -71,6 +75,8 @@ SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, app
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
        intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text, o.action,
        COALESCE(restart.issued_ordinal, 0)::bigint, COALESCE(restart.previous_ordinal, 0)::bigint,
+       stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
+       (SELECT count(*) FROM routes AS route WHERE (route.org_id, route.service_id) = (service.org_id, service.id))::integer,
        NOT EXISTS (
            SELECT FROM signed_envelopes AS previous
            JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
@@ -81,10 +87,22 @@ FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id) = (o.org_id, o.id)
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
+CROSS JOIN LATERAL (
+    SELECT lifecycle, CASE WHEN lifecycle THEN $3::integer / 4 ELSE $3::integer END AS target_index,
+           CASE WHEN lifecycle THEN $3::integer % 4 ELSE 0 END AS phase
+    FROM (SELECT o.release_id IS NOT NULL OR o.action = 'planAppRestart' AS lifecycle) AS kind
+) AS stage
 LEFT JOIN approved_restart_steps AS restart
   ON (restart.org_id, restart.plan_id, restart.plan_digest, restart.step_no, restart.target_id)
-   = (o.org_id, o.plan_id, o.plan_digest, step.step_no, step.target_id)
+   = (o.org_id, o.plan_id, o.plan_digest, stage.target_index, step.target_id)
   AND o.action = 'planAppRestart'
+LEFT JOIN releases AS release ON (release.org_id, release.id) = (o.org_id, o.release_id)
+LEFT JOIN LATERAL (
+    SELECT chosen.placement_id
+    FROM release_placements AS chosen
+    WHERE (chosen.org_id, chosen.release_id) = (o.org_id, o.release_id)
+    ORDER BY chosen.placement_id OFFSET stage.target_index LIMIT 1
+) AS released ON true
 JOIN memberships AS m ON (m.org_id, m.user_id) = (o.org_id, a.principal_user_id)
 JOIN organizations AS org ON org.id = o.org_id
 JOIN installations AS i ON i.id = $4
@@ -96,12 +114,15 @@ JOIN applications AS application ON (application.org_id, application.project_id,
 JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
   AND (revision.id = restart.revision_id
        OR (o.action = 'planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
-           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))))
+           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')))
+       OR (o.action = 'planReleaseRollback' AND revision.id = release.revision_id))
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
 JOIN placements AS placement ON (placement.org_id, placement.application_id) = (application.org_id, application.id)
-  AND placement.id::text = coalesce(restart.placement_id::text, p.typed_input->'placementRefs'->>$3::integer)
+  AND placement.id::text = CASE WHEN o.action = 'planAppRestart' THEN restart.placement_id::text
+                                WHEN o.release_id IS NOT NULL THEN released.placement_id::text
+                                ELSE p.typed_input->'placementRefs'->>stage.target_index END
 LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
 JOIN placement_group_grants AS grant_row ON (grant_row.org_id, grant_row.project_id, grant_row.environment_id, grant_row.group_id)
@@ -113,11 +134,11 @@ JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, inte
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
 JOIN resource_fences AS fence ON (fence.org_id, fence.target_id, fence.resource_id)
   = (o.org_id, member.target_id, intent.resource_id)
-LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)
+LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)` + rolloutLimitsJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
-  AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND o.phase IN ('Queued', 'Prepare')
+  AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND ((stage.phase = 0 AND o.phase IN ('Queued', 'Prepare', 'Drain')) OR (stage.phase = 3 AND o.phase IN ('Shift', 'Drain')))
   AND o.cancel_requested_at IS NULL AND step.lease_expires_at > statement_timestamp() AND step.completed_at IS NULL
-  AND o.authority = 'managed' AND o.action IN ('planAppDeploy', 'planAppRestart') AND o.scope_kind = 'environment'
+  AND o.authority = 'managed' AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment'
   AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_kind = 'human'
   AND p.actor_id = a.principal_user_id AND o.actor_id = a.principal_user_id
   AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
@@ -129,8 +150,12 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
   AND revision.immutable_spec->>'port' = service.spec->>'port'
   AND revision.immutable_spec->>'repository' = registry.repository
+  AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
-    (o.action = 'planAppRestart' AND o.release_id IS NULL AND placement.issued_restart_ordinal > 0
+    (o.action = 'planReleaseRollback' AND o.release_id IS NOT NULL
+      AND p.typed_input->>'placementRef' = placement.id::text
+      AND coalesce(p.typed_input->>'revisionRef', revision.id::text) = revision.id::text)
+    OR (o.action = 'planAppRestart' AND o.release_id IS NULL AND placement.issued_restart_ordinal > 0
       AND restart.issued_ordinal = placement.issued_restart_ordinal
       AND NOT restart.interrupts AND service.availability = 'replicated'
       AND serving.active_revision_id = revision.id)
@@ -139,12 +164,13 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
       AND p.typed_input->'oci'->>'registryRef' = registry.id::text
     )))
   )
-  AND intent.resource_id = CASE WHEN o.release_id IS NULL AND o.action = 'planAppDeploy' THEN application.id ELSE service.id END
+  AND intent.resource_id = CASE WHEN stage.lifecycle THEN service.id ELSE application.id END
   AND intent.resource_generation = application.generation
   AND intent.resource_fence = fence.fence_token AND fence.resource_generation = application.generation
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
   AND intent.trust_generation = o.trust_generation AND intent.policy_generation = o.policy_generation
-  AND intent.role = 'workload' AND intent.authorized_action = 'EnsureRevision' AND intent.sequence_no = intent.attempt
+  AND intent.role = 'workload' AND intent.sequence_no = intent.attempt
+  AND intent.authorized_action = CASE stage.phase WHEN 0 THEN 'EnsureRevision' WHEN 3 THEN 'RetireRevision' END
   AND NOT EXISTS (SELECT FROM service_volume_mounts v WHERE v.org_id = service.org_id AND v.service_id = service.id)
   AND NOT EXISTS (SELECT FROM revision_secrets s WHERE s.org_id = revision.org_id AND s.revision_id = revision.id)
 LIMIT 2`
@@ -162,7 +188,7 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 	var project, env, plan, principal, credential, group, app, resource, placement, service, revision, holder, target, agent pgtype.UUID
 	var planDigest, imageDigest, nonce, digest []byte
 	var policy, generation, lease, fence, enrollment, restartOrdinal, previousOrdinal int64
-	var slot, attempt int32
+	var slot, attempt, stage, minReady, drain, routes int32
 	var signedKey pgtype.Text
 	var expires time.Time
 	_, err := tx.tx.Exec(ctx, `
@@ -187,7 +213,8 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &app, &placement, &service, &revision,
 		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires, &slot,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
-		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal, &e.UnsignedPredecessors)
+		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal,
+		&stage, &minReady, &drain, &routes, &e.UnsignedPredecessors)
 	if err != nil {
 		return e, err
 	}
@@ -206,6 +233,10 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 		return e, pgx.ErrNoRows
 	}
 	e.SigningKeyID = signedKey.String
+	e.Stage, e.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
+	if e.Limits, err = rolloutLimits(minReady, drain); err != nil {
+		return e, pgx.ErrNoRows
+	}
 	return e, rows.Err()
 }
 
@@ -218,4 +249,10 @@ func (tx *SigningStepTx) StoreSignature(ctx context.Context, sequence uint64, ke
 VALUES ($1,$2,$3,$4,$5,$6)`, postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)),
 		signedStepNumber(uint32(tx.key.Step)), signedStepGeneration(sequence), key, signature)
 	return databaseError("could not persist signed envelope", err)
+}
+
+// ReadinessReports returns the stored ready reports of the candidate a step of this operation prepared, newest first.
+func (tx *SigningStepTx) ReadinessReports(ctx context.Context, prepared work.StepNumber, target ports.ID) ([]ReadinessReport, error) {
+	return readReadinessReports(ctx, tx.tx, postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)),
+		postgresID(target), signedStepNumber(uint32(prepared)))
 }
