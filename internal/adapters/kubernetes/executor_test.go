@@ -96,7 +96,7 @@ func TestGuardedApply(t *testing.T) {
 	}{
 		{"expired evidence", func(e *Executor, _ *apiFixture, _ *runtime.KubernetesRevision) { e.config.Evidence = nil }, runtime.ErrObservationOnly},
 		{"unrestricted namespace", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
-			s.put(nsPath, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"fixture"}}`)
+			s.put(nsPath, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"fixture","labels":{"test":"true"}}}`)
 		}, runtime.ErrObservationOnly},
 		{"unavailable Gateway API", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
 			s.put(gatewayAPI+"/v1", "")
