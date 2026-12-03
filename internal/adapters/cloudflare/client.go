@@ -78,6 +78,14 @@ func (c *Client) call(ctx context.Context, method, path string, input []byte, re
 			Method: method, URL: target, Body: input,
 			Header: map[string][]string{"Authorization": {"Bearer " + string(token)}, "Content-Type": {"application/json"}},
 		}
+		if method != "GET" || strings.HasSuffix(path, "/token") {
+			var cancel context.CancelFunc
+			ctx, cancel, err = ports.ProviderSendContext(ctx)
+			if err != nil {
+				return err
+			}
+			defer cancel()
+		}
 		response, err := c.outbound.Do(ctx, destination, request)
 		defer clear(response.Body)
 		if err != nil {

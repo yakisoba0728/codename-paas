@@ -46,7 +46,7 @@ func (m IssuedMaterial) Connector(tunnel *cloudflare.Tunnel, target ports.ID, re
 		if err != nil || approved.Recorded {
 			return err
 		}
-		return providerCallResult(approved, m.connectorToken(ctx, tunnel, ref, approved))
+		return providerCallResult(approved, m.connectorToken(ports.WithProviderSend(ctx, approved.CheckSend), tunnel, ref, approved))
 	}
 }
 
@@ -70,13 +70,21 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 		if err != nil || approved.Recorded {
 			return err
 		}
+		ctx = ports.WithProviderSend(ctx, approved.CheckSend)
 		ref := ports.EnrollmentRef{OperationID: step.Key.OperationID, NodeID: node}
 		expires := approved.ExpiresAt
-		if limit := time.Now().Add(10 * time.Minute); expires.After(limit) {
+		started := approved.AttemptStartedAt
+		if started.IsZero() {
+			started = time.Now()
+		}
+		if limit := started.Add(10 * time.Minute); expires.After(limit) {
 			expires = limit
 		}
 		join, key, err := client.Issue(ctx, ref, tags, expires)
 		if err != nil {
+			if key != (tailscale.KeyBinding{}) {
+				err = unconfirmedTailnet{}
+			}
 			return providerCallResult(approved, err)
 		}
 		err = providerpolicy.Handoff(ctx, func(ctx context.Context) error {
@@ -93,9 +101,18 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 		}, func(ctx context.Context) error {
 			return client.Revoke(ctx, ref, key)
 		})
+		var joined interface{ Unwrap() []error }
+		if errors.As(err, &joined) {
+			err = unconfirmedTailnet{}
+		}
 		return providerCallResult(approved, err)
 	}
 }
+
+type unconfirmedTailnet struct{}
+
+func (unconfirmedTailnet) Error() string        { return errcode.PROVIDER002.Error() }
+func (unconfirmedTailnet) OutcomeUnknown() bool { return true }
 
 func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.ID, binding cloudflare.TunnelBinding) providers.Effect {
 	return func(ctx context.Context, step ports.ApprovedStepRef) error {
@@ -106,6 +123,10 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 		if err != nil || approved.Recorded {
 			return err
 		}
+		if approved.Step.Fence.Attempt > providerpolicy.MaxConnectorAttempts {
+			return unconfirmedTunnel{}
+		}
+		ctx = ports.WithProviderSend(ctx, approved.CheckSend)
 		secret := rotationSecret()
 		defer secret.Destroy()
 		previous := approved.Version
@@ -124,7 +145,7 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 		}
 		_, err = tunnel.Rotate(ctx, binding.Ref, step)
 		if unconfirmedAcceptance || (errors.Is(err, errcode.TUN001) && unknownProviderOutcome(err)) {
-			return connectorRotationRetry{}
+			return providerCallResult(approved, unconfirmedTunnel{})
 		}
 		return err
 	}
@@ -138,6 +159,7 @@ func providerCallResult(approved ports.ApprovedProviderMaterial, err error) erro
 	at := approved.AttemptStartedAt
 	switch approved.Version.Purpose {
 	case "connector":
+		at = at.Add(providerpolicy.ConnectorRetryDelay(approved.Step.Fence.Attempt))
 	case "tailnet-join":
 		at = at.Add(11 * time.Minute)
 	default:
@@ -148,15 +170,10 @@ func providerCallResult(approved ports.ApprovedProviderMaterial, err error) erro
 	}
 	return ports.ProviderMaterialRetry{At: at}
 }
+
 func rotationSecret() secretvalue.Value {
 	var raw [32]byte
 	defer clear(raw[:])
 	rand.Read(raw[:])
 	return secretvalue.New(raw[:])
 }
-
-type connectorRotationRetry struct{}
-
-func (connectorRotationRetry) Error() string             { return "connector rotation awaiting reissue" }
-func (connectorRotationRetry) RetryAfter() time.Duration { return time.Second }
-func (connectorRotationRetry) Retryable() bool           { return true }

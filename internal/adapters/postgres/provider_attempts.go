@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	providerpolicy "github.com/codename-dev/codename/internal/domain/providers"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -17,7 +18,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const providerAttemptType = "example.codename.provider-material.attempt-started"
+const (
+	providerAttemptType = "example.codename.provider-material.attempt-started"
+	providerUnsentType  = "example.codename.provider-material.attempt-unsent"
+)
 
 func (tx *tenantTx) beginMaterialAttempt(ctx context.Context, material *ports.ApprovedProviderMaterial, recovering bool) error {
 	key, fence := material.Step.Key, material.Step.Fence
@@ -30,7 +34,7 @@ func (tx *tenantTx) beginMaterialAttempt(ctx context.Context, material *ports.Ap
 		return err
 	}
 	if !started.IsZero() {
-		at := providerRetryAt(material.Version.Purpose, started)
+		at := providerRetryAt(material.Version.Purpose, started, uint32(previous))
 		if !now.Before(material.ExpiresAt) || at.IsZero() || !at.Before(material.ExpiresAt) {
 			return ports.ProviderMaterialConflict{}
 		}
@@ -42,10 +46,15 @@ func (tx *tenantTx) beginMaterialAttempt(ctx context.Context, material *ports.Ap
 	if !now.Before(material.ExpiresAt) {
 		return errcode.SECRET001
 	}
-	return tx.recordMaterialAttempt(ctx, material, now, recovering)
+	startedAt, err := markProviderAttempt(ctx, tx.queries, key)
+	if err != nil {
+		return err
+	}
+	material.AttemptStartedAt = startedAt
+	return tx.writeMaterialAttemptEvent(ctx, *material, providerAttemptType, recovering)
 }
 
-func (tx *tenantTx) recordMaterialAttempt(ctx context.Context, material *ports.ApprovedProviderMaterial, now time.Time, recovering bool) error {
+func (tx *tenantTx) writeMaterialAttemptEvent(ctx context.Context, material ports.ApprovedProviderMaterial, eventType string, recovering bool) error {
 	key, fence := material.Step.Key, material.Step.Fence
 	var account *string
 	if recovering {
@@ -60,12 +69,11 @@ func (tx *tenantTx) recordMaterialAttempt(ctx context.Context, material *ports.A
 		VALUES ($1,$2,$3,'worker',$4,jsonb_build_object('operation',$5::text,'trustGeneration',$6::text,
 			'step',$7::text,'version',$8::text,'attempt',$9::integer) ||
 		jsonb_strip_nulls(jsonb_build_object('recoveryAccount',$10::text,'secret',$11::text)))`, tx.org(), postgresID(eventID),
-		providerAttemptType, now, work.ID(key.OperationID).String(), strconv.FormatUint(uint64(key.TrustGeneration), 10), strconv.FormatUint(uint64(key.Step), 10),
+		eventType, material.AttemptStartedAt, work.ID(key.OperationID).String(), strconv.FormatUint(uint64(key.TrustGeneration), 10), strconv.FormatUint(uint64(key.Step), 10),
 		material.Version.VersionID.String(), signedStepNumber(fence.Attempt), account, material.Version.SecretID.String())
 	if err != nil {
 		return databaseError("could not record provider material attempt start", err)
 	}
-	material.AttemptStartedAt = now
 	return nil
 }
 
@@ -73,13 +81,15 @@ func readMaterialAttempt(ctx context.Context, tx pgx.Tx, key ports.StepKey, vers
 	var now time.Time
 	var started *time.Time
 	var attempt int32
-	err := tx.QueryRow(ctx, `SELECT clock_timestamp(), e.occurred_at, COALESCE((e.payload->>'attempt')::integer,0)
-		FROM (VALUES (1)) AS frame(n) LEFT JOIN LATERAL (
-			SELECT occurred_at,payload FROM domain_events WHERE org_id=$1 AND event_type=$2 AND source='worker'
-				AND payload->>'operation'=$3 AND payload->>'trustGeneration'=$4 AND payload->>'step'=$5 AND payload->>'version'=$6
+	err := tx.QueryRow(ctx, `SELECT clock_timestamp(), COALESCE(e.occurred_at, s.provider_attempt_started_at, s.tailnet_issue_started_at),
+			COALESCE((e.payload->>'attempt')::integer,s.provider_attempt,0)
+		FROM operation_steps s LEFT JOIN LATERAL (
+			SELECT e.occurred_at,e.payload FROM domain_events e WHERE e.org_id=$1 AND e.event_type=$2 AND e.source='worker'
+				AND NOT EXISTS (SELECT FROM domain_events u WHERE u.org_id=e.org_id AND u.event_type=$9 AND u.source=e.source AND u.payload=e.payload)
+				AND e.payload->>'operation'=$3 AND payload->>'trustGeneration'=$4 AND payload->>'step'=$5 AND payload->>'version'=$6
 			ORDER BY (payload->>'attempt')::integer DESC LIMIT 1
-		) e ON true`, postgresID(key.OrganizationID), providerAttemptType, work.ID(key.OperationID).String(),
-		strconv.FormatUint(uint64(key.TrustGeneration), 10), strconv.FormatUint(uint64(key.Step), 10), version.String()).Scan(&now, &started, &attempt)
+		) e ON true WHERE s.org_id=$1 AND s.operation_id=$7 AND s.step_no=$8`, postgresID(key.OrganizationID), providerAttemptType, work.ID(key.OperationID).String(),
+		strconv.FormatUint(uint64(key.TrustGeneration), 10), strconv.FormatUint(uint64(key.Step), 10), version.String(), postgresID(work.ID(key.OperationID)), key.Step, providerUnsentType).Scan(&now, &started, &attempt)
 	if err != nil {
 		return time.Time{}, time.Time{}, 0, databaseError("could not check provider material attempt", err)
 	}
@@ -90,10 +100,24 @@ func readMaterialAttempt(ctx context.Context, tx pgx.Tx, key ports.StepKey, vers
 	return now, at, attempt, nil
 }
 
-func providerRetryAt(purpose ports.SecretPurpose, started time.Time) time.Time {
+func (store *Store) closeUnsentMaterialAttempt(ctx context.Context, scope ports.TenantScope, material ports.ApprovedProviderMaterial, recovering bool) error {
+	lease := material.Step.Fence
+	return store.inWorkerTx(ctx, lease.Key.OrganizationID, func(raw pgx.Tx, q *sqlgen.Queries) error {
+		if err := clearUnsentProviderAttempt(ctx, q, lease); err != nil {
+			return err
+		}
+		tx := tenantTx{raw: raw, session: session{scope: scope}}
+		return tx.writeMaterialAttemptEvent(ctx, material, providerUnsentType, recovering)
+	})
+}
+
+func providerRetryAt(purpose ports.SecretPurpose, started time.Time, attempt uint32) time.Time {
 	switch purpose {
 	case "connector":
-		return started
+		if attempt >= providerpolicy.MaxConnectorAttempts {
+			return time.Time{}
+		}
+		return started.Add(providerpolicy.ConnectorRetryDelay(attempt))
 	case "tailnet-join":
 		return started.Add(11 * time.Minute)
 	default:

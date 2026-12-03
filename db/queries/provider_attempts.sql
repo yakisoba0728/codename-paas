@@ -22,5 +22,5 @@ WHERE (o.org_id,o.id)=(w.org_id,w.operation_id)
     AND NOT i.restore_locked AND NOT i.upgrade_failed_locked AND NOT i.issuance_locked
     AND o.action='planServerAdd' AND o.phase='Held' AND o.reason='result-unknown' AND o.finished_at IS NULL
     AND o.cancel_requested_at IS NULL AND s.completed_at IS NULL
-    AND (s.provider_attempt_started_at+interval '11 minutes'<=clock_timestamp()
+    AND (COALESCE(s.provider_attempt_started_at,s.tailnet_issue_started_at)+interval '11 minutes'<=clock_timestamp()
          OR EXISTS (SELECT FROM tailnet_join_material m WHERE (m.org_id,m.operation_id)=(o.org_id,o.id)));
