@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -159,13 +160,11 @@ func (s *session) runOperation(ctx context.Context, cmd *cobra.Command, op opera
 	if err := s.preflightTailnet(ctx, cmd, api, input, guard); err != nil {
 		return err
 	}
-	if err := s.invokeWithProof(ctx, cmd, op, api, link, input, guard); err != nil {
-		return err
-	}
+	err := s.invokeWithProof(ctx, cmd, op, api, link, input, guard)
 	if op.ID == "logout" {
-		return s.clearSavedSession(ctx, saved)
+		return errors.Join(err, s.clearSavedSession(ctx, saved))
 	}
-	return nil
+	return err
 }
 
 func (s *session) operationConnection(ctx context.Context, cmd *cobra.Command, op operation, saved SavedContext, scopes map[string]string, accept string) (Connection, error) {
