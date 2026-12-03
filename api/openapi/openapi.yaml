@@ -12071,15 +12071,18 @@ components:
         writeLockReason:
           type: string
           enum:
-          - cp-history-regressed
           - restore
           - upgrade-failed
+          - cp-history-regressed
+          readOnly: true
         availableVersion:
           type: string
           maxLength: 100
+          readOnly: true
         minSafeVersion:
           type: string
           maxLength: 100
+          readOnly: true
     OnboardingStatus:
       type: object
       additionalProperties: false
