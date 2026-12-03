@@ -17,7 +17,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+	"unicode/utf8"
 
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 	"github.com/theupdateframework/go-tuf/v2/metadata/config"
 	"github.com/theupdateframework/go-tuf/v2/metadata/updater"
@@ -25,10 +27,11 @@ import (
 )
 
 const (
-	Server      = "codename-server"
-	Agent       = "codename-agent"
-	maxArtifact = 256 << 20
-	maxBundle   = 1 << 20
+	Server          = "codename-server"
+	Agent           = "codename-agent"
+	maxArtifact     = 256 << 20
+	maxBundle       = 1 << 20
+	maxRecallReason = 200
 )
 
 var (
@@ -37,6 +40,8 @@ var (
 	ErrRegressed = fmt.Errorf("%w: the signed latest release regressed", ErrPolicy)
 	// ErrUnavailable marks repository transport failures, not verification results.
 	ErrUnavailable = errors.New("release repository is unavailable")
+	// ErrRecalled marks a signed release that its publisher recalled.
+	ErrRecalled = fmt.Errorf("%w: the release was recalled", ErrPolicy)
 )
 
 type Fetch func(context.Context, string, int64) (int, []byte, error)
@@ -76,6 +81,18 @@ type Release struct {
 	PublishedAt     time.Time `json:"publishedAt"`
 	ObservedSince   time.Time `json:"observedSince"`
 	CompatibleUntil time.Time `json:"compatibleUntil"`
+	// A recall is published as newly signed targets; the entry and latest stay.
+	Recalled     bool   `json:"recalled,omitempty"`
+	RecallReason string `json:"recallReason,omitempty"`
+}
+
+// Recall reports a recalled release with its signed reason. Updaters and the
+// installer never choose it as a new target; an installed copy stays (D-036).
+func (r Release) Recall() error {
+	if !r.Recalled {
+		return nil
+	}
+	return fmt.Errorf("%w: %s %q", ErrRecalled, r.Version, r.RecallReason)
 }
 
 type Pin struct {
@@ -211,7 +228,9 @@ func (v *View) validRelease(r Release) bool {
 	return ValidVersion(r.Version) && ValidVersion(r.MinSafeVersion) && CompareVersion(r.Version, r.MinSafeVersion) >= 0 &&
 		r.Channel == c.Channel && r.Component == c.Component && r.OS == runtime.GOOS && r.Arch == runtime.GOARCH &&
 		!r.PublishedAt.IsZero() && !r.ObservedSince.IsZero() && r.PublishedAt.Sub(r.ObservedSince) >= 48*time.Hour &&
-		!r.PublishedAt.After(time.Now()) && r.CompatibleUntil.After(r.PublishedAt)
+		!r.PublishedAt.After(time.Now()) && r.CompatibleUntil.After(r.PublishedAt) &&
+		(r.Recalled || r.RecallReason == "") && utf8.RuneCountInString(r.RecallReason) <= maxRecallReason &&
+		validate.Text(r.RecallReason, utf8.UTFMax*maxRecallReason) == nil
 }
 
 func boundedTarget(target *metadata.TargetFiles, limit int64) bool {

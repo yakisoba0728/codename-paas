@@ -151,13 +151,25 @@ type Notice struct {
 	ExpiresAt      time.Time `json:"expiresAt"`
 }
 
-func WriteNotice(view *update.View) error {
-	latest := view.Latest()
-	raw, err := json.Marshal(Notice{latest.Version, latest.MinSafeVersion, view.ExpiresAt()})
+// PublishNotice shows a verified latest release that is newer than the
+// installed one and not recalled, and removes the notice otherwise.
+func PublishNotice(path string, latest update.Release, expiresAt time.Time, installed string) error {
+	if latest.Recalled || update.CompareVersion(latest.Version, installed) <= 0 {
+		return RemoveNotice(path)
+	}
+	raw, err := json.Marshal(Notice{latest.Version, latest.MinSafeVersion, expiresAt})
 	if err != nil {
 		return err
 	}
-	return update.WriteFile(NoticePath, raw, 0644)
+	return update.WriteFile(path, raw, 0644)
+}
+
+// RemoveNotice withdraws the release notice. A missing runtime directory has none.
+func RemoveNotice(path string) error {
+	if err := update.RemoveFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func ReadNotice(path string, now time.Time) Notice {

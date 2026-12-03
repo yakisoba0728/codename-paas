@@ -609,6 +609,34 @@ func TestUPF11CrashDuringBackup(t *testing.T) {
 	}
 }
 
+// UP-F-07: neither the operator nor --auto applies a recalled release, while
+// an installed recalled release stays and --revert keeps working.
+func TestUPF07RecalledReleaseIsNotApplied(t *testing.T) {
+	for _, automatic := range []bool{false, true} {
+		run, release, state, _ := testCoordinator()
+		release.release.Recalled, release.release.RecallReason = true, "expand loses data"
+		for range 2 {
+			if err := run.Apply(t.Context(), release, automatic); !errors.Is(err, update.ErrRecalled) || state.locked || len(state.steps) != 0 {
+				t.Fatalf("auto=%v: recalled release: %v %v", automatic, err, state.steps)
+			}
+		}
+		if !reflect.DeepEqual(state.trail(), []string{"#1:failed@verification"}) || state.journal().Seen.Target != (Target{}) {
+			t.Fatalf("auto=%v: recall refusal: %v %+v", automatic, state.trail(), state.journal().Seen)
+		}
+	}
+	run, release, state, _ := testCoordinator()
+	if err := run.Apply(t.Context(), release, false); err != nil {
+		t.Fatal(err)
+	}
+	release.release.Recalled = true
+	if err := run.Apply(t.Context(), release, false); err != nil || state.active != nextVersion {
+		t.Fatalf("installed recalled release: %v active=%s", err, state.active)
+	}
+	if err := run.Revert(t.Context(), release); err != nil || state.active != priorVersion {
+		t.Fatalf("revert from a recalled release: %v active=%s", err, state.active)
+	}
+}
+
 // R6DRO-004: a Begin that the fence refused committed nothing, so no later
 // run may close that attempt with a terminal event.
 func TestUPF11RefusedBeginLeavesNoAttempt(t *testing.T) {

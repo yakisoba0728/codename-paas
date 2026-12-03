@@ -37,7 +37,7 @@ func runUpgrade(ctx context.Context, args []string, output io.Writer) int {
 		_, _ = fmt.Fprintln(output, upgradeUsage+" (root required)")
 		return 2
 	}
-	if err := applyHostUpgrade(ctx, options); err != nil {
+	if err := applyHostUpgrade(ctx, options, output); err != nil {
 		_, _ = fmt.Fprintln(output, "upgrade:", err)
 		return 1
 	}
@@ -63,7 +63,7 @@ func parseUpgrade(args []string) (upgradeArgs, error) {
 	return options, nil
 }
 
-func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
+func applyHostUpgrade(ctx context.Context, options upgradeArgs, output io.Writer) (result error) {
 	cfg, err := local.ReadConfig(local.ConfigPath)
 	if err != nil || (options.auto && !cfg.Auto) {
 		return err
@@ -79,7 +79,7 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
 	if options.check && options.digest == "" {
 		defer func() {
 			if result != nil {
-				_ = os.Remove(local.NoticePath)
+				_ = local.RemoveNotice(local.NoticePath)
 			}
 		}()
 	}
@@ -97,12 +97,18 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
 		if err != nil {
 			return err
 		}
-		return checkRelease(ctx, view, options.digest)
+		installed, err := local.NewSystemHost(cfg).Load()
+		if err != nil {
+			return err
+		}
+		return checkRelease(ctx, view, options.digest, installed.Current, output)
 	}
 	return runHostTransition(ctx, cfg, repo, options.auto, options.revert)
 }
 
-func checkRelease(ctx context.Context, view *update.View, expected string) error {
+// checkRelease verifies the signed latest release. With a digest it is the
+// installer's promotion check; otherwise it refreshes the release notice.
+func checkRelease(ctx context.Context, view *update.View, expected, installed string, output io.Writer) error {
 	version := view.Latest().Version
 	if expected != "" {
 		signed, err := view.Digest(version)
@@ -117,10 +123,14 @@ func checkRelease(ctx context.Context, view *update.View, expected string) error
 	if _, err := view.Digest(version); err != nil {
 		return err
 	}
+	recall := view.Latest().Recall()
 	if expected != "" {
-		return nil
+		return recall
 	}
-	return local.WriteNotice(view)
+	if recall != nil {
+		_, _ = fmt.Fprintln(output, "upgrade:", recall)
+	}
+	return local.PublishNotice(local.NoticePath, view.Latest(), view.ExpiresAt(), installed)
 }
 
 func runHostTransition(ctx context.Context, cfg local.Config, repo update.Repository, auto, revert bool) error {

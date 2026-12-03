@@ -15,6 +15,8 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,7 +90,8 @@ func newFixture(t *testing.T, component string) fixture {
 		root:     []signingKey{generate(t), generate(t), generate(t)},
 		target:   []signingKey{generate(t), generate(t), generate(t)},
 		snapshot: generate(t), timestamp: generate(t),
-		release: Release{"v1.1.0", "v1.0.0", "stable", component, runtime.GOOS, runtime.GOARCH, now.Add(-72 * time.Hour), now.Add(-120 * time.Hour), now.Add(24 * time.Hour)},
+		release: Release{Version: "v1.1.0", MinSafeVersion: "v1.0.0", Channel: "stable", Component: component, OS: runtime.GOOS, Arch: runtime.GOARCH,
+			PublishedAt: now.Add(-72 * time.Hour), ObservedSince: now.Add(-120 * time.Hour), CompatibleUntil: now.Add(24 * time.Hour)},
 	}
 }
 
@@ -214,6 +217,43 @@ func TestUPF09RootRotationQuorums(t *testing.T) {
 			delete(f.lookup, "/release/metadata/2.root.json")
 			if _, err := repo.Open(t.Context()); err != nil {
 				t.Fatal("rotation was not persisted", err)
+			}
+		})
+	}
+}
+
+// UP-F-07: a recall travels in the signed release description, and a
+// malformed one rejects the whole metadata.
+func TestUPF07SignedRecall(t *testing.T) {
+	for name, scenario := range map[string]struct {
+		recalled bool
+		reason   string
+		valid    bool
+	}{
+		"recalled":                {true, "expand loses data", true},
+		"recalled-without-reason": {true, "", true},
+		"longest-reason":          {true, strings.Repeat("가", maxRecallReason), true},
+		"reason-without-recall":   {false, "stale", false},
+		"control-character":       {true, "line\nbreak", false},
+		"too-long":                {true, strings.Repeat("가", maxRecallReason+1), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, Server)
+			f.release.Recalled, f.release.RecallReason = scenario.recalled, scenario.reason
+			f.publish(t, 1, f.targets(t, 1, f.target[0]))
+			view, err := f.repository(t, acceptSignature).Open(t.Context())
+			if !scenario.valid {
+				if !errors.Is(err, ErrPolicy) {
+					t.Fatalf("malformed recall: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			recall := view.Latest().Recall()
+			if !errors.Is(recall, ErrRecalled) || !strings.Contains(recall.Error(), strconv.Quote(scenario.reason)) {
+				t.Fatalf("recall diagnostic: %v", recall)
 			}
 		})
 	}

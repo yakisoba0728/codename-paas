@@ -157,6 +157,9 @@ func (c Coordinator) Apply(ctx context.Context, view ReleaseView, automatic bool
 		}
 		return c.quiet(j)
 	}
+	if err := latest.Recall(); err != nil {
+		return c.reject(ctx, j, latest.Version, "verification", err)
+	}
 	digest, err := view.Digest(latest.Version)
 	if err != nil {
 		return c.reject(ctx, j, latest.Version, "verification", err)

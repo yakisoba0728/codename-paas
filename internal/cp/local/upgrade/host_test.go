@@ -409,6 +409,41 @@ func TestUPF11SystemHostJournal(t *testing.T) {
 	}
 }
 
+// R6DV-016: the notice names only a newer release that is not recalled.
+func TestUPF07ReleaseNotice(t *testing.T) {
+	path := filepath.Join(privateDir(t), "available.json")
+	now := time.Now()
+	latest := update.Release{Version: nextVersion, MinSafeVersion: priorVersion}
+	if err := PublishNotice(path, latest, now.Add(time.Hour), priorVersion); err != nil {
+		t.Fatal(err)
+	}
+	if notice := ReadNotice(path, now); notice.Version != nextVersion || notice.MinSafeVersion != priorVersion {
+		t.Fatalf("newer release notice: %+v", notice)
+	}
+	if notice := ReadNotice(path, now.Add(time.Hour)); notice != (Notice{}) {
+		t.Fatalf("expired notice: %+v", notice)
+	}
+	recalled := latest
+	recalled.Recalled = true
+	for name, scenario := range map[string]struct {
+		release   update.Release
+		installed string
+	}{"installed": {latest, nextVersion}, "older": {latest, laterVersion}, "recalled": {recalled, priorVersion}} {
+		if err := PublishNotice(path, latest, now.Add(time.Hour), priorVersion); err != nil {
+			t.Fatal(err)
+		}
+		if err := PublishNotice(path, scenario.release, now.Add(time.Hour), scenario.installed); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: notice kept: %v", name, err)
+		}
+	}
+	if err := RemoveNotice(filepath.Join(path, "missing", "available.json")); err != nil {
+		t.Fatalf("missing runtime directory: %v", err)
+	}
+}
+
 func TestUPF11DatabaseFence(t *testing.T) {
 	store := fileFence{path: filepath.Join(privateDir(t), "fence.json")}
 	fence := DatabaseFence{Store: store, Installation: fixtureInstallation}

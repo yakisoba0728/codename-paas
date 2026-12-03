@@ -34,8 +34,13 @@ func (a AgentUpgrade) Apply(ctx context.Context, current string, pin *update.Pin
 		return err
 	}
 	next := view.Latest()
-	if update.CompareVersion(next.Version, current) < 0 {
+	switch update.CompareVersion(next.Version, current) {
+	case -1:
 		return update.ErrPolicy
+	case 1:
+		if err := next.Recall(); err != nil {
+			return err
+		}
 	}
 	candidate, err := view.Download(ctx, next.Version, pin)
 	if err != nil {
