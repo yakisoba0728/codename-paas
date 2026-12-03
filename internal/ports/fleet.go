@@ -106,14 +106,29 @@ type PlacementExplainQuery struct {
 	Service                    string
 	Replicas                   int
 	Labels                     map[string]string
-	CPUMillis, MemoryBytes     uint64
+	HasResourceRequest         bool
 }
 
 type FleetPlacementCandidate struct {
-	Target  work.ID
-	Reasons []string
+	Target, Server work.ID
+	Eligible       bool
+	Reasons        []string
+}
+
+type FleetPlacementSlot struct {
+	Slot, Order  int
+	Target, From work.ID
+	Action       string
+}
+
+type FleetPlacementExplanation struct {
+	Runtime, Decision, UnsupportedReason string
+	BasisGeneration                      int64
+	Candidates                           []FleetPlacementCandidate
+	Slots                                []FleetPlacementSlot
+	Available                            int
 }
 
 type FleetPlacementReader interface {
-	ExplainFleetPlacement(context.Context, PlacementExplainQuery) ([]FleetPlacementCandidate, error)
+	ExplainFleetPlacement(context.Context, PlacementExplainQuery) (FleetPlacementExplanation, error)
 }
