@@ -152,7 +152,8 @@ func (tx *tenantTx) recordMaterial(ctx context.Context, key ports.StepKey, b Pro
 	if exists {
 		return nil
 	}
-	if err := tx.insertMaterial(ctx, org, secret, version, b.Version.Purpose, ciphertext); err != nil {
+	payload := ports.StorageCiphertext{KeyID: hex.EncodeToString(ciphertext.KeyID[:]), Data: ciphertext.Ciphertext}
+	if err := tx.insertMaterial(ctx, org, secret, version, b.Version.Purpose, payload); err != nil {
 		return err
 	}
 	return tx.attachMaterial(ctx, key, b, org, version)
@@ -170,14 +171,14 @@ SELECT EXISTS (
     WHERE org_id = $1 AND secret_id = $2 AND id = $3 AND purpose = $4 AND revoked_at IS NULL
 )`
 
-func (tx *tenantTx) insertMaterial(ctx context.Context, org, secret, version pgtype.UUID, purpose ports.SecretPurpose, payload ports.SealedValue) error {
+func (tx *tenantTx) insertMaterial(ctx context.Context, org, secret, version pgtype.UUID, purpose ports.SecretPurpose, payload ports.StorageCiphertext) error {
 	_, err := tx.raw.Exec(ctx, `INSERT INTO secret_versions (org_id, secret_id, id, purpose, version_no)
 SELECT $1, $2, $3, $4, coalesce(max(version_no), 0) + 1 FROM secret_versions WHERE org_id = $1 AND secret_id = $2`, org, secret, version, purpose)
 	if err != nil {
 		return databaseError("could not create issued secret version", err)
 	}
 	_, err = tx.raw.Exec(ctx, `INSERT INTO secret_payloads (org_id, version_id, purpose, key_id, ciphertext)
-VALUES ($1, $2, $3, $4, $5)`, org, version, purpose, hex.EncodeToString(payload.KeyID[:]), payload.Ciphertext)
+VALUES ($1, $2, $3, $4, $5)`, org, version, purpose, payload.KeyID, payload.Data)
 	return databaseError("could not record issued ciphertext", err)
 }
 

@@ -127,18 +127,9 @@ func (s *Store) PutVersionInTx(ctx context.Context, tx ports.TenantTx, ref ports
 		return ports.SecretVersionRef{}, ErrBinding
 	}
 
-	value, err := decryptStorage(s.keys, p.Version.Purpose, stageContext(p.Scope, p.Owner, p.Stage, p.Version.Purpose), p.Stage.Payload)
+	payload, err := s.keys.rewrapStage(p.Scope, p.Owner, p.Stage, p.Version)
 	if err != nil {
 		return ports.SecretVersionRef{}, err
-	}
-	defer value.Destroy()
-	var payload Ciphertext
-	if err := value.Reveal(func(raw []byte) error {
-		var sealErr error
-		payload, sealErr = encryptStorage(s.keys, p.Version.Purpose, versionContext(p.Scope, p.Version), raw)
-		return sealErr
-	}); err != nil {
-		return ports.SecretVersionRef{}, ErrSeal
 	}
 	if err := s.rows.Promote(ctx, tx, p, payload); err != nil {
 		return ports.SecretVersionRef{}, ErrStore
