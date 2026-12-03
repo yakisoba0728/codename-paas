@@ -54,6 +54,7 @@ type Store struct {
 	Plans       plans.Store
 	Deployments DeploymentRows
 	Held        HeldRows
+	Restarts    RestartRows
 }
 
 func (s Store) InTenant(tx ports.TenantTx) (plans.Rows, error) {
@@ -76,15 +77,17 @@ type rows struct {
 	expectedGeneration work.Generation
 }
 
-func (*rows) AllowApprovedIrreversible(action model.Action) bool { return action == Action }
-func (*rows) RequireApplyMFA(action model.Action) bool           { return action == ResolveHeldAction }
+func (*rows) AllowApprovedIrreversible(action model.Action) bool {
+	return action == Action || action == "planAppDelete"
+}
+func (*rows) RequireApplyMFA(action model.Action) bool { return action == ResolveHeldAction }
 
 func (r *rows) Boundary(ctx context.Context, subject ports.Principal, action model.Action, resource ports.ScopedResource, input json.RawMessage) (plans.Boundary, error) {
 	base, err := r.Rows.Boundary(ctx, subject, action, resource, input)
 	if err != nil {
 		return plans.Boundary{}, err
 	}
-	if action != Action && action != ResolveHeldAction {
+	if action != Action && action != ResolveHeldAction && action != RestartAction {
 		return base, nil
 	}
 	if base.Resource.Scope != resource.Scope || base.Resource.Resource.ID != resource.Resource.ID ||
@@ -97,10 +100,14 @@ func (r *rows) Boundary(ctx context.Context, subject ports.Principal, action mod
 	if _, err := policy.Evaluate(base.Access, subject, action, base.Resource, base.Policy, false); err != nil {
 		return plans.Boundary{}, err
 	}
-	if action == Action {
+	switch string(action) {
+	case string(Action):
 		return r.deploymentBoundary(ctx, base, input)
+	case string(RestartAction):
+		return r.restartBoundary(ctx, base, input)
+	default:
+		return r.heldBoundary(ctx, base, input)
 	}
-	return r.heldBoundary(ctx, base, input)
 }
 
 func (r *rows) deploymentBoundary(ctx context.Context, base plans.Boundary, input json.RawMessage) (plans.Boundary, error) {
@@ -163,15 +170,17 @@ type registry struct {
 	base ports.PlanRegistry
 }
 
-func (r registry) CompletesInline(action model.Action) bool {
-	base, ok := r.base.(interface{ CompletesInline(model.Action) bool })
-	return ok && base.CompletesInline(action)
+func (r registry) CompletesInTransaction(tx ports.TenantTx, action model.Action) bool {
+	base, ok := r.base.(plans.TransactionRegistry)
+	return ok && base.CompletesInTransaction(tx, action)
 }
 
 func (r registry) Lookup(action model.Action) (ports.PlanHandler, bool) {
 	switch {
 	case action == Action && r.Deployments != nil:
 		return r.applyDeployment, true
+	case action == RestartAction && r.Restarts != nil:
+		return r.applyRestart, true
 	case action == ResolveHeldAction && r.Held != nil:
 		return r.applyResolution, true
 	case r.base != nil:

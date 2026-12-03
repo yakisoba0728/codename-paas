@@ -39,9 +39,10 @@ func New(send scopedCall) *Client {
 }
 
 type response struct {
-	status int
-	header map[string][]string
-	body   []byte
+	started time.Time
+	status  int
+	header  map[string][]string
+	body    []byte
 }
 
 type Source struct {
@@ -59,13 +60,14 @@ type Repository struct {
 }
 
 type PollResult struct {
-	Commit      string
-	ETag        string
-	NotModified bool
+	Commit          string
+	ETag            string
+	NotModified     bool
+	LookupStartedAt time.Time
 }
 
 func (source Source) valid() bool {
-	return source.InstallationID > 0 && source.RepositoryID > 0 && validBranch(source.Branch)
+	return source.InstallationID > 0 && source.RepositoryID > 0 && ValidBranch(source.Branch)
 }
 
 func (repo Repository) endpoint() string {
@@ -76,7 +78,8 @@ func validRepoSegment(segment string) bool {
 	return repoSegment.MatchString(segment) && segment != "." && segment != ".."
 }
 
-func validBranch(branch string) bool {
+// ValidBranch reports whether branch is an approved Git branch name.
+func ValidBranch(branch string) bool {
 	if len(branch) > 255 || branch == "@" || strings.Contains(branch, "..") || strings.HasSuffix(branch, ".") {
 		return false
 	}
@@ -119,7 +122,7 @@ func (c *Client) repository(ctx context.Context, repositoryID int64, token secre
 	}
 	repo := accessible.Repositories[0]
 	owner, name, _ := strings.Cut(repo.FullName, "/")
-	if repo.ID != repositoryID || !validRepoSegment(owner) || !validRepoSegment(name) || !validBranch(repo.DefaultBranch) {
+	if repo.ID != repositoryID || !validRepoSegment(owner) || !validRepoSegment(name) || !ValidBranch(repo.DefaultBranch) {
 		return Repository{}, ErrResponse
 	}
 	return repo, nil
@@ -152,7 +155,7 @@ func (c *Client) poll(ctx context.Context, source Source, endpoint string, token
 		return PollResult{}, err
 	}
 	if response.status == 304 && etag != "" {
-		return PollResult{ETag: etag, NotModified: true}, nil
+		return PollResult{ETag: etag, NotModified: true, LookupStartedAt: response.started}, nil
 	}
 
 	var result struct {
@@ -165,7 +168,7 @@ func (c *Client) poll(ctx context.Context, source Source, endpoint string, token
 	if result.Ref != branch || result.Object.Type != "commit" || !validCommit(result.Object.SHA) {
 		return PollResult{}, ErrResponse
 	}
-	poll := PollResult{Commit: result.Object.SHA}
+	poll := PollResult{Commit: result.Object.SHA, LookupStartedAt: response.started}
 	etags := response.header["Etag"]
 	if len(etags) == 1 && validETag(etags[0]) {
 		poll.ETag = etags[0]
@@ -229,6 +232,7 @@ func (c *Client) request(ctx context.Context, scope, address, method string, tok
 		header["Authorization"] = []string{"Bearer " + string(value)}
 		defer delete(header, "Authorization")
 		var err error
+		result.started = time.Now().UTC()
 		result.status, result.header, result.body, err = c.send(ctx, scope, method, address, header, body)
 		return err
 	})

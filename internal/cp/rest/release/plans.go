@@ -17,6 +17,7 @@ import (
 )
 
 type PlanReader interface {
+	ApprovalOrganizations(context.Context, work.ID, ports.Principal) ([]work.ID, error)
 	ReleaseOperation(context.Context, ports.ID, ports.Principal, ports.OperationID) (ports.ReleaseOperation, error)
 	ReleaseApprovals(context.Context, ports.ReleaseQuery) ([]ports.ReleaseApprovalRecord, error)
 	PlanScope(context.Context, work.ID, ports.Principal, model.PlanID) (ports.TenantScope, error)
@@ -35,6 +36,18 @@ func (s PlanOperations) PlanRelease(ctx context.Context, request plans.CreateReq
 		return server.ChangePlan{}, err
 	}
 	return s.view(ctx, request.Scope, plan)
+}
+
+func (s PlanOperations) PlanResponse(ctx context.Context, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
+	return planResponse(ctx, s, request)
+}
+
+func planResponse(ctx context.Context, planner Planner, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
+	plan, err := planner.PlanRelease(ctx, request)
+	if err != nil {
+		return server.PlanCreatedJSONResponse{}, err
+	}
+	return CreatedPlan(plan), nil
 }
 
 func (s PlanOperations) Get(ctx context.Context, actor ports.Principal, req server.GetChangePlanRequestObject) (server.GetChangePlanResponseObject, error) {
@@ -102,14 +115,29 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	if plan.BaseGeneration > math.MaxInt {
 		return server.ChangePlan{}, errcode.PLATFORM001
 	}
+	source := "change-plan"
+	if plan.Action == "planAppDeploy" || plan.Action == "planReleaseRollback" || plan.Action == "planResolveHeldOperation" {
+		source = "deployment-review"
+	}
+	if model.FleetPlan(plan.Action) {
+		source = "fleet-review"
+	}
+	if plan.Action == "planBackupDestination" || plan.Action == "planBackupPolicySet" ||
+		plan.Action == "planBackupCreate" || plan.Action == "planBackupVerify" {
+		source = "backup-review"
+	}
 	diff := make([]server.PlanDifference, 0, len(display.Differences))
 	for _, value := range display.Differences {
+		blockSource := source
+		if ports.IsSupplyPlan(plan.Action) {
+			blockSource = value.Component
+		}
 		path := "/" + value.Component
 		if value.Reference != (work.ID{}) {
 			path += "/" + value.Reference.String()
 		}
 		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change),
-			Before: reviewedValue(plan.Action, value.Before), After: reviewedValue(plan.Action, value.After)})
+			Before: reviewedValue(blockSource, value.Before), After: reviewedValue(blockSource, value.After)})
 	}
 	approvals := []server.ApprovalRequirement{}
 	if plan.Phase == model.PlanAwaitingApproval {
@@ -128,13 +156,9 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	}, nil
 }
 
-func reviewedValue(action model.Action, value string) *server.UntrustedBlock {
+func reviewedValue(source, value string) *server.UntrustedBlock {
 	if value == "" {
 		return nil
-	}
-	source := "deployment-review"
-	if model.FleetPlan(action) {
-		source = "fleet-review"
 	}
 	const textLimit = 65536
 	truncated := len(value) > textLimit

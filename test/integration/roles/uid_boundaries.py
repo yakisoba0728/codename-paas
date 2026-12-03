@@ -39,29 +39,36 @@ def main():
         base = ("docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges", "--group-add", str(group))
 
-        def probe(mode, user, peer, *options):
+        def probe(mode, user, peer, *options, scenario):
+            variable, test, _ = scenario
             run(*base, *options, "--user", f"{user}:{user}", "-v", f"{root}:/fixture",
-                "-e", f"CN_R2D_IPC_PROBE={mode}", "-e", f"CN_R2D_PEER_UID={peer}",
-                "--entrypoint", "/fixture/peer.test", IMAGE, "-test.run=^TestPeerProcess$", "-test.timeout=45s")
+                "-e", f"{variable}={mode}", "-e", f"CN_R2D_PEER_UID={peer}",
+                "--entrypoint", "/fixture/peer.test", IMAGE, f"-test.run=^{test}$", "-test.timeout=45s")
 
-        try:
-            probe("serve", signer_uid, worker_uid, "-d", "--name", name)
-            until = time.monotonic() + 10
-            while not (socket / "work.sock").is_socket():
-                if time.monotonic() > until:
-                    raise RuntimeError("서명 IPC 시험 서버 시작 시간 초과")
-                time.sleep(0.05)
-            probe("allowed", worker_uid, signer_uid)
-            probe("wrong-client", api_uid, signer_uid)
-            probe("wrong-server", worker_uid, api_uid)
-            for uid in (signer_uid, worker_uid, api_uid, gateway_uid):
-                result = run(*base, "--user", f"{uid}:{uid}", "-v", f"{keys}:/keys:ro",
-                             "--entrypoint", "/usr/bin/test", IMAGE, "-r", "/keys/work.seed", check=False)
-                if result.returncode != (0 if uid == signer_uid else 1):
-                    raise RuntimeError(f"키 파일 읽기 권한 판정 불일치 (UID {uid})")
-        finally:
-            subprocess.run(("docker", "rm", "-f", name), capture_output=True, check=False, timeout=15)
-        print("서명 IPC 양방향 UID 검사와 키 파일 4역할 접근 판정 통과")
+        def verify_ipc(scenario, approved_uid, denied_uid):
+            _, _, filename = scenario
+            instance = f"{name}-{filename}"
+            try:
+                probe("serve", signer_uid, approved_uid, "-d", "--name", instance, scenario=scenario)
+                until = time.monotonic() + 10
+                while not (socket / filename).is_socket():
+                    if time.monotonic() > until:
+                        raise RuntimeError(f"{filename} IPC 시험 서버 시작 시간 초과")
+                    time.sleep(0.05)
+                probe("allowed", approved_uid, signer_uid, scenario=scenario)
+                probe("wrong-client", denied_uid, signer_uid, scenario=scenario)
+                probe("wrong-server", approved_uid, denied_uid, scenario=scenario)
+            finally:
+                subprocess.run(("docker", "rm", "-f", instance), capture_output=True, check=False, timeout=15)
+
+        verify_ipc(("CN_R2D_IPC_PROBE", "TestPeerProcess", "work.sock"), worker_uid, api_uid)
+        verify_ipc(("CN_REGISTRY_IPC_PROBE", "TestRegistryPeerProcess", "registry.sock"), api_uid, gateway_uid)
+        for uid in (signer_uid, worker_uid, api_uid, gateway_uid):
+            result = run(*base, "--user", f"{uid}:{uid}", "-v", f"{keys}:/keys:ro",
+                         "--entrypoint", "/usr/bin/test", IMAGE, "-r", "/keys/work.seed", check=False)
+            if result.returncode != (0 if uid == signer_uid else 1):
+                raise RuntimeError(f"키 파일 읽기 권한 판정 불일치 (UID {uid})")
+        print("서명·레지스트리 IPC 양방향 UID 검사와 키 파일 4역할 접근 판정 통과")
 
 
 if __name__ == "__main__":

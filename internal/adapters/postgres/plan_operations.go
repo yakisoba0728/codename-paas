@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/policy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -32,8 +34,7 @@ func (tx *tenantTx) InsertAuthorized(ctx context.Context, input ports.Authorized
 	}
 	op, authorization := input.Operation, input.Authorization
 	if op.Scope != tx.session.scope.Ref() || op.Scope != authorization.Scope || op.Action != authorization.Action ||
-		authorization.Subject != tx.session.scope.Subject() ||
-		(op.Status.Phase != model.OperationQueued && (op.Status.Phase != model.OperationSucceeded || !model.FleetPlan(op.Action))) {
+		authorization.Subject != tx.session.scope.Subject() || !acceptedPlanPhase(op) {
 		return ErrTenantScope
 	}
 	row, err := tx.plan(ctx, op.PlanID)
@@ -56,7 +57,7 @@ func (tx *tenantTx) InsertAuthorized(ctx context.Context, input ports.Authorized
 	id := postgresID(work.ID(op.ID))
 	kinds := [...]string{"", "installation", "organization", "project", "environment"}
 	if err := requireWrite(tx.queries.InsertAcceptedOperation(ctx, sqlgen.InsertAcceptedOperationParams{
-		ID: id, InlineResult: op.Status.Phase == model.OperationSucceeded, ScopeKind: kinds[tx.session.scope.Kind()], AuthorityRef: authority,
+		ID: id, Phase: sqlgen.OperationPhase(op.Status.Phase), ScopeKind: kinds[tx.session.scope.Kind()], AuthorityRef: authority,
 		OrgID: tx.org(), PlanID: row.ID, PlanDigest: authorization.PlanDigest[:],
 	})); err != nil {
 		return err
@@ -134,4 +135,13 @@ func (tx *tenantTx) SetPhase(ctx context.Context, id ports.OperationID, fence po
 		RequestID: postgresID(work.ID(tx.session.TraceID())), Action: "operation.risk-escalated",
 		Result: "denied", SafeFields: fields,
 	}))
+}
+
+func acceptedPlanPhase(op model.Operation) bool {
+	rule, _ := policy.Lookup(op.Action)
+	if rule.CompletesOnApply || ports.IsSupplyPlan(op.Action) || plans.LocalConfiguration(op.Action) {
+		return op.Status.Phase == model.OperationSucceeded
+	}
+	return op.Status.Phase == model.OperationQueued ||
+		op.Status.Phase == model.OperationSucceeded && (hierarchySubject(op.Action) != "" || model.FleetPlan(op.Action))
 }

@@ -105,7 +105,7 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 		!receiptMatchesOutcome(phase, receipt.Result.Outcome) {
 		return errcode.AGENT003
 	}
-	step, err := tx.store.lockStep(ctx, tx.queries, key)
+	step, cancelling, err := tx.store.lockStepMode(ctx, tx.queries, key, true)
 	if err != nil && !errors.Is(err, ErrAlreadyDone) && !errors.Is(err, errcode.WORK002) && !errors.Is(err, errcode.WORK003) {
 		return err
 	}
@@ -127,6 +127,12 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 	// A report binds the lease token and attempt. The holder and renewable
 	// expiration are database state and are not part of the node's report.
 	fence.Key.HolderID, fence.ExpiresAt = step.LeaseHolder.Bytes, step.LeaseExpiresAt.Time
+	leaseLive := step.LeaseLive
+	// During cancellation the old attempt cannot be replaced. Keep its signed
+	// evidence even if the lease timed out, without letting it update a step.
+	if cancelling {
+		step.LeaseLive = step.LeaseHolder.Valid && step.LeaseExpiresAt.Valid
+	}
 	if !step.AgentID.Valid || step.AgentID.Bytes != report.Session.AgentID ||
 		step.TargetID != postgresID(targetID) || !sameLease(step, fence) {
 		return errcode.AGENT003
@@ -148,10 +154,10 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 	if count == 0 {
 		return errcode.AGENT003
 	}
-	if phase == "Accepted" {
+	if phase == "Accepted" || !leaseLive {
 		return nil
 	}
-	return finishStep(ctx, tx.queries, fence, receipt)
+	return finishStep(ctx, tx.queries, fence, receipt, cancelling)
 }
 
 func receiptMatchesOutcome(phase string, outcome runtime.Outcome) bool {

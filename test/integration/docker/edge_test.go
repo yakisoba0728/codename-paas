@@ -156,6 +156,72 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 	}
 	apply(t, nodes[1], failed)
 	waitEdgeMembership(t, ctx, path, second, true, 30*time.Second)
+	t.Run("CT-LC-06 probe through restart", func(t *testing.T) {
+		old := replicas[0]
+		oldID := containerID(ctx, nodes[0], old)
+		stop := make(chan struct{})
+		done := make(chan error, 1)
+		first := make(chan struct{})
+		go func() {
+			defer close(done)
+			for sent := false; ; sent = true {
+				response, err := request(ctx, intent.Hostname)
+				if err != nil || response.StatusCode != 200 {
+					done <- fmt.Errorf("재시작 탐침 실패: %+v, %v", response, err)
+					return
+				}
+				if !sent {
+					close(first)
+				}
+				select {
+				case <-stop:
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+		}()
+		t.Cleanup(func() { close(stop); check(t, <-done) })
+		select {
+		case <-first:
+		case err := <-done:
+			t.Fatal(err)
+		}
+		next := old
+		next.Resource.Generation++
+		next.Resource.Fence++
+		next.RestartOrdinal = 1
+		apply(t, nodes[0], next)
+		newID := containerID(ctx, nodes[0], next)
+		if newID == oldID {
+			t.Fatal("새 컨테이너가 생성되지 않음")
+		}
+		candidate := observe(t, nodes[0], next).Docker[0]
+		oldRoute := intent.Resource
+		intent.Resource.Generation++
+		intent.Resource.Fence++
+		intent.Backends = []runtime.ApprovedEndpoint{
+			startLabRelay(t, nodes[0], labs[0], next, candidate, intent.Backends[0].Host),
+		}
+		address := net.JoinHostPort(intent.Backends[0].Host, strconv.Itoa(int(intent.Backends[0].Port)))
+		update := must(renderer.Prepare(ctx, runtime.LastKnownRoute{Resource: oldRoute, Digest: prepared.Digest}, intent))
+		must(renderer.Apply(ctx, bind(nodes[0].target, edgeRoute{intent}), update))
+		waitEdgeMembership(t, ctx, path, address, true, 15*time.Second)
+		old.Resource = next.Resource
+		retire := *old.Docker
+		old.Docker = &retire
+		old.Docker.Operation = runtime.DockerRetire
+		apply(t, nodes[0], old)
+		if _, err := nodes[0].engine.ContainerInspect(ctx, oldID, client.ContainerInspectOptions{}); err == nil {
+			t.Fatal("은퇴할 컨테이너가 남음")
+		}
+		next.Resource.Generation++
+		next.Resource.Fence++
+		apply(t, nodes[0], next)
+		if containerID(ctx, nodes[0], next) != newID {
+			t.Fatal("같은 순번의 수렴이 컨테이너를 교체함")
+		}
+	})
+
 }
 
 func waitEdgeMembership(t *testing.T, ctx context.Context, path, endpoint string, included bool, limit time.Duration) {
@@ -189,7 +255,7 @@ func startLabRelay(t *testing.T, n node, lab testkit.DinDNode, input runtime.Res
 	port, _ := network.PortFrom(8090, network.TCP)
 	privateIP := must(netip.ParseAddr(ip))
 	relay := must(n.engine.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Name: lab.Name + "-relay", Image: lab.ImageID,
+		Name: lab.Name + "-relay-" + strconv.FormatUint(input.RestartOrdinal, 10), Image: lab.ImageID,
 		Config: &container.Config{
 			User: "10000:10000", Cmd: []string{"nc", "-lk", "-p", "8090", "-e", "/relay"},
 			Env:          []string{"RELAY_ADDRESS=" + replica.Address, "RELAY_PORT=" + strconv.Itoa(int(replica.Port))},

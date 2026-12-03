@@ -16,6 +16,7 @@ management:
   - getRelease
   - listRevision
   - getRevision
+  - planAppRestart
   - planAppDeploy
   - planReleaseRollback
   - planResolveHeldOperation
@@ -24,7 +25,30 @@ management:
   - listApproval
   - getApproval
   - approveApproval
+  - approveApprovalBatch
   - denyApproval
+  - getOrg
+  - listOrg
+  - getProject
+  - listProject
+  - getEnv
+  - listEnv
+  - getApp
+  - listApp
+  - listOperations
+  - listEvents
+  - listAudit
+  - listTokens
+  - getAppLogs
+  - streamOperation
+  - planProjectCreate
+  - planEnvironmentCreate
+  - planEnvironmentAIPolicy
+  - planAppDelete
+  - planAppScale
+  - planOperationCancel
+  - enableAI
+  - disableAI
   - getServer
   - listServer
   - getCluster
@@ -46,8 +70,55 @@ management:
   - planClusterConnect
   - planPlacementGroupSet
   - explainPlacement
+  - getBackup
+  - listBackup
+  - getBackupDestination
+  - listBackupDestination
+  - getBackupPolicy
+  - listBackupPolicy
+  - getVolumeClaim
+  - listVolumeClaim
+  - planBackupDestination
+  - planBackupPolicySet
+  - verifyBackupDestination
+  - getBuildPool
+  - listBuildPool
+  - getArtifact
+  - listArtifact
+  - getRegistry
+  - listRegistry
+  - getSource
+  - listSource
+  - getSecret
+  - listSecrets
+  - planBuildPoolSet
+  - planArtifactSubmit
+  - planRegistrySet
+  - planSourceConnect
+  - planSecretSet
+  - planSecretBind
+  - planSecretRevoke
+  - getRoute
+  - listRoute
+  - getTunnel
+  - listTunnel
+  - getProviderAccount
+  - listProviderAccount
+  - getNotification
+  - listNotification
+  - validateSpec
+  - diffSpec
+  - exportSpec
+  - planNotificationSet
+  - planProviderAccountConnect
+  - planSpecApply
+  - planImportBundle
+  - planNotificationTest
+  - planBackupCreate
+  - planBackupVerify
 unix:
   - getOnboardingStatus
   - bootstrapBegin
   - bootstrapComplete
-webhook: []
+webhook:
+  - receiveGitHubWebhook

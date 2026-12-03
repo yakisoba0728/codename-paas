@@ -11,9 +11,12 @@ import (
 
 // HoldUnacknowledged blocks further effects after the receipt window closes.
 func (store *Store) HoldUnacknowledged(ctx context.Context, org ports.ID) error {
-	return store.inWorkerTx(ctx, org, func(_ pgx.Tx, q *sqlgen.Queries) error {
+	if err := store.inWorkerTx(ctx, org, func(_ pgx.Tx, q *sqlgen.Queries) error {
 		return store.holdUnacknowledged(ctx, q, org)
-	})
+	}); err != nil {
+		return err
+	}
+	return store.settleCancellations(ctx, org)
 }
 
 func (store *Store) holdUnacknowledged(ctx context.Context, q *sqlgen.Queries, org ports.ID) error {

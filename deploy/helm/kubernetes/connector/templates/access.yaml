@@ -22,6 +22,9 @@ rules:
     resources: ["endpointslices"]
     verbs: ["list"]
   - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "create", "update", "patch"]
   {{- if eq $profile "gateway" }}
