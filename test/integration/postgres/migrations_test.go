@@ -23,7 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-var roles = []string{"migrator", "api", "worker", "gateway", "signer", "recovery"}
+var roles = []string{"migrator", "api", "worker", "gateway", "signer", "recovery", "backup"}
 
 func TestPostgresMigrations(t *testing.T) {
 	ctx, adminDSN := testkit.Postgres(t)
@@ -37,12 +37,14 @@ func TestPostgresMigrations(t *testing.T) {
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)
-	checkAdapter(t, ctx, dsns)
+	checkAdapter(t, ctx, dsns, adminDSN)
 	// Lifecycle assertions expect the blueprint's fixture counts after adapter writes.
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE; DROP SCHEMA qa4 CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	runLifecycle(t, ctx, admin, dsns)
 	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
+	runSQLFixture(t, ctx, admin, dsns, "db-round4.sql")
+	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {
@@ -179,11 +181,13 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	t.Log("catalog rights registry matches")
 }
 
-func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string) {
+func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN string) {
 	t.Helper()
-	roleDSNs := make(map[string]string, len(dsns))
+	roleDSNs := map[string]string{"test_admin": adminDSN}
 	for _, role := range roles[1:] {
-		roleDSNs["codename_"+role] = dsns[role]
+		if role != "backup" {
+			roleDSNs["codename_"+role] = dsns[role]
+		}
 	}
 	data, err := json.Marshal(roleDSNs)
 	require(t, err)

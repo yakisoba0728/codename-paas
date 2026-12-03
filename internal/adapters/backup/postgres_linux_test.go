@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,7 +35,7 @@ func fakePostgres(args []string) error {
 	}
 	defer func() { _ = root.Close() }()
 	if dump {
-		if !slices.Contains(args, "--no-sync") {
+		if !slices.Contains(args, "--no-sync") || !slices.Contains(args, "--role=codename_backup") {
 			return ErrPostgres
 		}
 		out, err := root.OpenFile(filepath.Base(fifo), os.O_WRONLY, 0)
@@ -51,7 +52,7 @@ func fakePostgres(args []string) error {
 	}
 	defer func() { _ = in.Close() }()
 	body, err := io.ReadAll(in)
-	if err != nil || string(body) != fixtureArchive || !slices.Contains(args, "--single-transaction") {
+	if err != nil || string(body) != fixtureArchive || !slices.Contains(args, "--single-transaction") || slices.Contains(args, "--role=codename_backup") {
 		return ErrPostgres
 	}
 	return nil
@@ -101,6 +102,10 @@ func TestPostgresRejectsAmbientAndInlineCredentials(t *testing.T) {
 		"postgres://backup@localhost/db?sslmode=verify-full&sslmode=disable",
 		"postgres://backup@localhost/db?sslmode=%",
 		"https://backup@localhost/db",
+		"postgres://backup@localhost/db?host=/var/run/postgresql",
+		"postgres://backup@/db?host=relative",
+		"postgres://backup@/db?host=/var/run/postgresql,/tmp",
+		"postgres://backup@/db",
 	} {
 		_, err := NewPostgres("", "", dir, dsn, passfile, time.Second)
 		requireError(t, err, ErrPostgres)
@@ -112,4 +117,14 @@ func TestPostgresRejectsAmbientAndInlineCredentials(t *testing.T) {
 	}
 	_, err = postgresConnection("postgres://backup@localhost/db", filepath.Join(dir, "missing"))
 	requireError(t, err, ErrPostgres)
+}
+
+func TestPostgresBundledSocket(t *testing.T) {
+	connection, err := postgresConnection("postgresql://backup@/db?host=/var/run/postgresql", "")
+	must(t, err)
+	parsed, err := url.Parse(connection)
+	must(t, err)
+	if parsed.Host != "" || parsed.Query().Get("host") != "/var/run/postgresql" {
+		t.Fatal("bundled PostgreSQL socket was not preserved")
+	}
 }

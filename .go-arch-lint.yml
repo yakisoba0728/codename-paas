@@ -580,6 +580,7 @@ deps:
     - domain-plans
     - domain-policy
     - domain-audit
+    - domain-recovery
     canUse:
     - pgx
   queue:

@@ -35,7 +35,7 @@ func NewPostgres(dump, restore, dir, dsn, passfile string, timeout time.Duration
 
 func postgresConnection(dsn, passfile string) (string, error) {
 	connection, err := url.Parse(dsn)
-	if err != nil || (connection.Scheme != "postgres" && connection.Scheme != "postgresql") || connection.Hostname() == "" ||
+	if err != nil || (connection.Scheme != "postgres" && connection.Scheme != "postgresql") ||
 		connection.User == nil || connection.User.Username() == "" || len(connection.Path) < 2 || connection.Fragment != "" || connection.RawPath != "" ||
 		strings.ContainsAny(connection.Host, ",%") || strings.Contains(connection.Path[1:], "/") {
 		return "", ErrPostgres
@@ -47,19 +47,9 @@ func postgresConnection(dsn, passfile string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	query, err := url.ParseQuery(connection.RawQuery)
+	query, err := postgresOptions(connection)
 	if err != nil {
-		return "", ErrPostgres
-	}
-	for key, values := range query {
-		switch key {
-		case "sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout":
-			if len(values) != 1 || values[0] == "" {
-				return "", ErrPostgres
-			}
-		default:
-			return "", ErrPostgres
-		}
+		return "", err
 	}
 	if query.Get("sslmode") == "" {
 		query.Set("sslmode", "verify-full")
@@ -73,6 +63,32 @@ func postgresConnection(dsn, passfile string) (string, error) {
 		return "", ErrPostgres
 	}
 	return connection.String(), nil
+}
+
+func postgresOptions(connection *url.URL) (url.Values, error) {
+	query, err := url.ParseQuery(connection.RawQuery)
+	if err != nil {
+		return nil, ErrPostgres
+	}
+	for key, values := range query {
+		if len(values) != 1 || values[0] == "" {
+			return nil, ErrPostgres
+		}
+		switch key {
+		case "host", "sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout":
+		default:
+			return nil, ErrPostgres
+		}
+	}
+	socket := query.Get("host")
+	if socket == "" {
+		if connection.Hostname() == "" {
+			return nil, ErrPostgres
+		}
+	} else if connection.Host != "" || !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || strings.Contains(socket, ",") {
+		return nil, ErrPostgres
+	}
+	return query, nil
 }
 
 func validatePassfile(passfile string) error {
@@ -200,7 +216,8 @@ func waitForRestoreReader(ctx context.Context, root *os.Root, exited <-chan stru
 
 func (p *Postgres) executable(dir, fifo string, dump bool) (execargv.ApprovedExecutable, []string, error) {
 	program := p.dump
-	args := []string{"--no-password", "--dbname=" + p.connection, "--format=custom", "--no-sync", "--file=" + fifo}
+	args := []string{"--no-password", "--dbname=" + p.connection, "--role=codename_backup", "--format=custom", "--no-sync",
+		"--schema=codename", "--schema=codename_queue", "--schema=codename_migrations", "--file=" + fifo}
 	if !dump {
 		program = p.restore
 		args = []string{"--no-password", "--dbname=" + p.connection, "--single-transaction", "--exit-on-error", "--format=custom", fifo}
