@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -292,6 +293,45 @@ func TestProblemRedactsAndGuidesStepUp(t *testing.T) {
 			payload["detail"] != "[REDACTED]" {
 			t.Fatalf("Problem %s 처리 실패: %v", code, err)
 		}
+	}
+}
+
+// R6AB-003: masking can push a Problem past its contract. Prose is clipped back to its limit, and any
+// other field that no longer fits fails closed instead of leaving the schema.
+func TestProblemRevalidatesAfterSanitize(t *testing.T) {
+	schema, err := document{}.compile(object{"type": "object", "required": []any{"status", "title", "detail"},
+		"properties": object{
+			"status": object{"type": "integer"},
+			"title":  object{"type": "string", "maxLength": 160},
+			"detail": object{"type": "string", "maxLength": 1024},
+			"errors": object{"type": "array", "items": object{"type": "object",
+				"properties": object{"detail": object{"type": "string", "maxLength": 512}}}},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	title := strings.TrimSpace(strings.Repeat("token=x ", 20))
+	payload := decodeObject([]byte(`{"status":422,"title":` + strconv.Quote(title) + `,"detail":"d",` +
+		`"errors":[{"detail":"password=hunter2 \u001b[31m"}]}`))
+	result, err := problemResult(payload, 422, schema)
+	if err != nil || !result.IsError {
+		t.Fatalf("정제 뒤 Problem 거부: %v", err)
+	}
+	clipped, _ := payload["title"].(string)
+	if len(title) != 159 || utf8.RuneCountInString(clipped) != 160 || strings.Contains(clipped, "token=x") ||
+		!validSchema(schema, payload) {
+		t.Fatalf("제목 절단 실패: %d자 %q", utf8.RuneCountInString(clipped), clipped)
+	}
+	issue, _ := payload["errors"].([]any)[0].(object)
+	if detail, _ := issue["detail"].(string); strings.Contains(detail, "hunter2") || strings.Contains(detail, "\x1b") ||
+		!strings.Contains(detail, "[REDACTED]") {
+		t.Fatalf("중첩 오류 정제 실패: %q", detail)
+	}
+	overflow := decodeObject([]byte(`{"status":422,"title":"t","detail":"d","errors":[{"detail":` +
+		strconv.Quote(strings.TrimSpace(strings.Repeat("token=x ", 64))) + `}]}`))
+	var rpcErr *jsonrpc.Error
+	if _, err := problemResult(overflow, 422, schema); !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInternalError {
+		t.Fatalf("정제 뒤 스키마를 벗어난 중첩 필드 수락: %v", err)
 	}
 }
 

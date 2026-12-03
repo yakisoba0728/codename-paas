@@ -136,8 +136,14 @@ func problemResult(payload object, status int, schema *jsonschema.Resolved) (*mc
 	if payload["status"] != json.Number(strconv.Itoa(status)) || !validSchema(schema, payload) || !sanitize(payload) {
 		return nil, internalError()
 	}
+	// Masking can lengthen the prose fields; clip them to the contract, then revalidate everything.
 	for _, key := range []string{"title", "detail"} {
-		payload[key] = redactText(payload[key].(string), 4096)
+		if property := schema.Schema().Properties[key]; property != nil && property.MaxLength != nil {
+			payload[key] = clipRunes(payload[key].(string), *property.MaxLength)
+		}
+	}
+	if !validSchema(schema, payload) {
+		return nil, internalError()
 	}
 	result := &mcpsdk.CallToolResult{StructuredContent: payload, IsError: true}
 	if payload["code"] == string(errcode.AUTH003) {
@@ -146,6 +152,16 @@ func problemResult(payload object, status int, schema *jsonschema.Resolved) (*mc
 		}}
 	}
 	return result, nil
+}
+
+func clipRunes(text string, limit int) string {
+	for i := range text {
+		if limit == 0 {
+			return text[:i]
+		}
+		limit--
+	}
+	return text
 }
 
 type textBudget struct {
