@@ -162,7 +162,7 @@ func TestSessionProofReplayAndExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.recv <- &workcodec.SignedEnvelope{Input: input, IssuedAt: workcodec.Timestamp(now), ExpiresAt: workcodec.Timestamp(now.Add(30 * time.Second))}
+	p.recv <- &workcodec.SignedEnvelope{Input: input, KeyId: "work", Signature: make([]byte, 64), IssuedAt: workcodec.Timestamp(now), ExpiresAt: workcodec.Timestamp(now.Add(30 * time.Second))}
 	h = receiveTest(t, p.out).(*workcodec.Heartbeat)
 	p.recv <- testLease(cp, h)
 	receiveTest(t, r.applied)
