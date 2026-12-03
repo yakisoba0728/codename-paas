@@ -6,12 +6,13 @@ umask 022
 ir=${1:?회차를 지정하세요.}
 shift
 [[ ${RUNNER_ENVIRONMENT:-} == self-hosted && ${GITHUB_ACTIONS:-} == true ]]
-tmp=$(mktemp -d "${RUNNER_TEMP:?}/cn-runquill.XXXXXXXX")
+tmp=$(mktemp -d /tmp/cn-runquill.XXXXXXXX)
 mkdir "$tmp/bin"
 export PATH="$tmp/bin:$PATH"
 sudo_cmd=()
 if (( EUID != 0 )); then sudo_cmd=(sudo -n); fi
 dockerd_pid=
+bridge=
 socket_bound=
 k3s_id=
 kubeconfig=/etc/rancher/k3s/k3s.yaml
@@ -29,6 +30,10 @@ cleanup() {
         "${sudo_cmd[@]}" kill -TERM "$dockerd_pid" || rc=1
         wait "$dockerd_launcher" || rc=1
     fi
+    if mountpoint -q "$tmp/data"; then
+        "${sudo_cmd[@]}" umount "$tmp/data" || rc=1
+    fi
+    if [[ -n $bridge ]]; then "${sudo_cmd[@]}" ip link delete "$bridge" || rc=1; fi
     "${sudo_cmd[@]}" rm -rf -- "$tmp" || rc=1
     exit "$rc"
 }
@@ -51,10 +56,14 @@ if [[ $actual != "$docker_version" ]]; then
     hash=$(awk -F '|' -v arch="$arch" '$1=="runner-download" && $2=="docker-" arch {print $4}' tools/versions.lock)
     download "https://download.docker.com/linux/static/stable/$arch/docker-$docker_version.tgz" "$hash" "$tmp/docker.tgz"
     tar -xzf "$tmp/docker.tgz" --strip-components=1 -C "$tmp/bin"
+    "${sudo_cmd[@]}" ip link add cn-runquill0 type bridge
+    bridge=cn-runquill0
+    "${sudo_cmd[@]}" ip addr add 172.30.0.1/24 dev "$bridge"
+    "${sudo_cmd[@]}" ip link set "$bridge" up
     "${sudo_cmd[@]}" env PATH="$PATH" "$tmp/bin/dockerd" \
         --host="unix://$tmp/docker.sock" --pidfile="$tmp/dockerd.pid" \
         --exec-root="$tmp/exec" --data-root="$tmp/data" --storage-driver=vfs \
-        --bridge=cn-runquill0 --bip=172.30.0.1/24 --default-address-pool=base=10.128.0.0/9,size=24 \
+        --bridge="$bridge" --default-address-pool=base=10.128.0.0/9,size=24 \
         > "$tmp/dockerd.log" 2>&1 &
     dockerd_launcher=$!
     for ((attempt=0; attempt<60; attempt++)); do

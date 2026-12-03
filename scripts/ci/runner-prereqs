@@ -21,7 +21,7 @@ done
 
 declare -A packages=(
     [make]=make [gcc]=gcc [python3]=python3 [git]=git [flock]=util-linux
-    [pgrep]=procps [/usr/bin/time]=time [curl]=curl [openssl]=openssl [jq]=jq [rg]=ripgrep
+    [ip]=iproute2 [pgrep]=procps [/usr/bin/time]=time [curl]=curl [openssl]=openssl [jq]=jq [rg]=ripgrep
 )
 missing=()
 for command in "${!packages[@]}"; do
