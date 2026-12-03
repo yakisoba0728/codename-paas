@@ -94,6 +94,10 @@ func (e *Executor) activeRevision(ctx context.Context, stamp meta.ObjectMeta) (*
 	if err != nil {
 		return nil, nil, err
 	}
+	if backend.Annotations[initialBindingKey] != "" {
+		// No revision is active until the first binding serves.
+		return backend, nil, nil
+	}
 	revisionLabel := backend.Spec.Selector[revisionKey]
 	if revisionLabel == "" {
 		deployment, found, err := readOwned(ctx, e.kube.AppsV1().Deployments(e.config.Namespace), e.metadata(ref))

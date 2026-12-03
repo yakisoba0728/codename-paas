@@ -2488,7 +2488,6 @@ type WorkReceipt struct {
 	Attempt          uint32                        `protobuf:"varint,17,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	VerifiedGitBuild *VerifiedGitBuild             `protobuf:"bytes,18,opt,name=verified_git_build,json=verifiedGitBuild,proto3" json:"verified_git_build,omitempty"`
 	TunnelConnectors []*TunnelConnectorObservation `protobuf:"bytes,19,rep,name=tunnel_connectors,json=tunnelConnectors,proto3" json:"tunnel_connectors,omitempty"`
-	PublicReadyAt    *timestamppb.Timestamp        `protobuf:"bytes,20,opt,name=public_ready_at,json=publicReadyAt,proto3" json:"public_ready_at,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -2652,13 +2651,6 @@ func (x *WorkReceipt) GetVerifiedGitBuild() *VerifiedGitBuild {
 func (x *WorkReceipt) GetTunnelConnectors() []*TunnelConnectorObservation {
 	if x != nil {
 		return x.TunnelConnectors
-	}
-	return nil
-}
-
-func (x *WorkReceipt) GetPublicReadyAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.PublicReadyAt
 	}
 	return nil
 }
@@ -4169,7 +4161,7 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"expires_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x15\n" +
 	"\x06key_id\x18\t \x01(\tR\x05keyId\x12\x1c\n" +
 	"\tsignature\x18\n" +
-	" \x01(\fR\tsignature\"\x90\a\n" +
+	" \x01(\fR\tsignature\"\xcc\x06\n" +
 	"\vWorkReceipt\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x12\n" +
 	"\x04step\x18\x02 \x01(\rR\x04step\x12\x1a\n" +
@@ -4192,8 +4184,7 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"\x0eresource_fence\x18\x10 \x01(\x04R\rresourceFence\x12\x18\n" +
 	"\aattempt\x18\x11 \x01(\rR\aattempt\x12Q\n" +
 	"\x12verified_git_build\x18\x12 \x01(\v2#.codename.agent.v1.VerifiedGitBuildR\x10verifiedGitBuild\x12Z\n" +
-	"\x11tunnel_connectors\x18\x13 \x03(\v2-.codename.agent.v1.TunnelConnectorObservationR\x10tunnelConnectors\x12B\n" +
-	"\x0fpublic_ready_at\x18\x14 \x01(\v2\x1a.google.protobuf.TimestampR\rpublicReadyAt\"Y\n" +
+	"\x11tunnel_connectors\x18\x13 \x03(\v2-.codename.agent.v1.TunnelConnectorObservationR\x10tunnelConnectors\"Y\n" +
 	"\x1aTunnelConnectorObservation\x12!\n" +
 	"\fconnector_id\x18\x01 \x01(\tR\vconnectorId\x12\x18\n" +
 	"\acurrent\x18\x02 \x01(\bR\acurrent\"\x80\x02\n" +
@@ -4472,39 +4463,38 @@ var file_codename_agent_v1_agent_proto_depIdxs = []int32{
 	30, // 51: codename.agent.v1.WorkReceipt.report_proof:type_name -> codename.agent.v1.ReportProof
 	27, // 52: codename.agent.v1.WorkReceipt.verified_git_build:type_name -> codename.agent.v1.VerifiedGitBuild
 	26, // 53: codename.agent.v1.WorkReceipt.tunnel_connectors:type_name -> codename.agent.v1.TunnelConnectorObservation
-	48, // 54: codename.agent.v1.WorkReceipt.public_ready_at:type_name -> google.protobuf.Timestamp
-	48, // 55: codename.agent.v1.VerifiedGitBuild.verified_at:type_name -> google.protobuf.Timestamp
-	30, // 56: codename.agent.v1.JournalProof.report_proof:type_name -> codename.agent.v1.ReportProof
-	29, // 57: codename.agent.v1.JournalProof.history_regression:type_name -> codename.agent.v1.HistoryRegression
-	11, // 58: codename.agent.v1.HistoryRegression.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
-	10, // 59: codename.agent.v1.HistoryRegression.previous_checkpoint:type_name -> codename.agent.v1.HelloResult
-	31, // 60: codename.agent.v1.HistoryRegression.previous_ack:type_name -> codename.agent.v1.ReceiptAck
-	43, // 61: codename.agent.v1.HistoryRegression.previous_envelope:type_name -> codename.agent.v1.SignedEnvelope
-	2,  // 62: codename.agent.v1.ReceiptAck.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
-	11, // 63: codename.agent.v1.ReceiptAck.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
-	48, // 64: codename.agent.v1.DataStreamGrant.expires_at:type_name -> google.protobuf.Timestamp
-	36, // 65: codename.agent.v1.DataStreamGrant.cursor:type_name -> codename.agent.v1.SpoolCursor
-	48, // 66: codename.agent.v1.DataStreamGrant.issued_at:type_name -> google.protobuf.Timestamp
-	48, // 67: codename.agent.v1.ScheduleLease.issued_at:type_name -> google.protobuf.Timestamp
-	48, // 68: codename.agent.v1.ScheduleLease.expires_at:type_name -> google.protobuf.Timestamp
-	36, // 69: codename.agent.v1.DataStreamHello.cursor:type_name -> codename.agent.v1.SpoolCursor
-	36, // 70: codename.agent.v1.LogBatch.cursor:type_name -> codename.agent.v1.SpoolCursor
-	38, // 71: codename.agent.v1.LogBatch.entries:type_name -> codename.agent.v1.LogEntry
-	30, // 72: codename.agent.v1.LogBatch.report_proof:type_name -> codename.agent.v1.ReportProof
-	48, // 73: codename.agent.v1.LogEntry.observed_at:type_name -> google.protobuf.Timestamp
-	3,  // 74: codename.agent.v1.LogEntry.kind:type_name -> codename.agent.v1.LogStreamKind
-	36, // 75: codename.agent.v1.LogAck.cursor:type_name -> codename.agent.v1.SpoolCursor
-	4,  // 76: codename.agent.v1.LogGap.reason:type_name -> codename.agent.v1.LogGapReason
-	30, // 77: codename.agent.v1.LogGap.report_proof:type_name -> codename.agent.v1.ReportProof
-	5,  // 78: codename.agent.v1.AgentService.Connect:input_type -> codename.agent.v1.AgentMessage
-	7,  // 79: codename.agent.v1.AgentService.OpenDataStream:input_type -> codename.agent.v1.AgentDataMessage
-	6,  // 80: codename.agent.v1.AgentService.Connect:output_type -> codename.agent.v1.ControlMessage
-	8,  // 81: codename.agent.v1.AgentService.OpenDataStream:output_type -> codename.agent.v1.ControlDataMessage
-	80, // [80:82] is the sub-list for method output_type
-	78, // [78:80] is the sub-list for method input_type
-	78, // [78:78] is the sub-list for extension type_name
-	78, // [78:78] is the sub-list for extension extendee
-	0,  // [0:78] is the sub-list for field type_name
+	48, // 54: codename.agent.v1.VerifiedGitBuild.verified_at:type_name -> google.protobuf.Timestamp
+	30, // 55: codename.agent.v1.JournalProof.report_proof:type_name -> codename.agent.v1.ReportProof
+	29, // 56: codename.agent.v1.JournalProof.history_regression:type_name -> codename.agent.v1.HistoryRegression
+	11, // 57: codename.agent.v1.HistoryRegression.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
+	10, // 58: codename.agent.v1.HistoryRegression.previous_checkpoint:type_name -> codename.agent.v1.HelloResult
+	31, // 59: codename.agent.v1.HistoryRegression.previous_ack:type_name -> codename.agent.v1.ReceiptAck
+	43, // 60: codename.agent.v1.HistoryRegression.previous_envelope:type_name -> codename.agent.v1.SignedEnvelope
+	2,  // 61: codename.agent.v1.ReceiptAck.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
+	11, // 62: codename.agent.v1.ReceiptAck.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
+	48, // 63: codename.agent.v1.DataStreamGrant.expires_at:type_name -> google.protobuf.Timestamp
+	36, // 64: codename.agent.v1.DataStreamGrant.cursor:type_name -> codename.agent.v1.SpoolCursor
+	48, // 65: codename.agent.v1.DataStreamGrant.issued_at:type_name -> google.protobuf.Timestamp
+	48, // 66: codename.agent.v1.ScheduleLease.issued_at:type_name -> google.protobuf.Timestamp
+	48, // 67: codename.agent.v1.ScheduleLease.expires_at:type_name -> google.protobuf.Timestamp
+	36, // 68: codename.agent.v1.DataStreamHello.cursor:type_name -> codename.agent.v1.SpoolCursor
+	36, // 69: codename.agent.v1.LogBatch.cursor:type_name -> codename.agent.v1.SpoolCursor
+	38, // 70: codename.agent.v1.LogBatch.entries:type_name -> codename.agent.v1.LogEntry
+	30, // 71: codename.agent.v1.LogBatch.report_proof:type_name -> codename.agent.v1.ReportProof
+	48, // 72: codename.agent.v1.LogEntry.observed_at:type_name -> google.protobuf.Timestamp
+	3,  // 73: codename.agent.v1.LogEntry.kind:type_name -> codename.agent.v1.LogStreamKind
+	36, // 74: codename.agent.v1.LogAck.cursor:type_name -> codename.agent.v1.SpoolCursor
+	4,  // 75: codename.agent.v1.LogGap.reason:type_name -> codename.agent.v1.LogGapReason
+	30, // 76: codename.agent.v1.LogGap.report_proof:type_name -> codename.agent.v1.ReportProof
+	5,  // 77: codename.agent.v1.AgentService.Connect:input_type -> codename.agent.v1.AgentMessage
+	7,  // 78: codename.agent.v1.AgentService.OpenDataStream:input_type -> codename.agent.v1.AgentDataMessage
+	6,  // 79: codename.agent.v1.AgentService.Connect:output_type -> codename.agent.v1.ControlMessage
+	8,  // 80: codename.agent.v1.AgentService.OpenDataStream:output_type -> codename.agent.v1.ControlDataMessage
+	79, // [79:81] is the sub-list for method output_type
+	77, // [77:79] is the sub-list for method input_type
+	77, // [77:77] is the sub-list for extension type_name
+	77, // [77:77] is the sub-list for extension extendee
+	0,  // [0:77] is the sub-list for field type_name
 }
 
 func init() { file_codename_agent_v1_agent_proto_init() }

@@ -112,6 +112,27 @@ func TestRouteAddressOrderAndCanonicalSpelling(t *testing.T) {
 	}
 }
 
+// TestReadyEdgeBackendsCanonicalSet keeps the signed edge backend list
+// independent of probe order and free of repeated backends.
+func TestReadyEdgeBackendsCanonicalSet(t *testing.T) {
+	msg := &agentv1.ResourceObservation{ReadyEdgeBackends: []string{"10.2.0.2:33000", "10.2.0.1:33001"}}
+	encoded, err := Canonical(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := new(agentv1.ResourceObservation)
+	if err := Decode(encoded, out); err != nil {
+		t.Fatal(err)
+	}
+	if expected := []string{"10.2.0.1:33001", "10.2.0.2:33000"}; !slices.Equal(out.ReadyEdgeBackends, expected) || msg.ReadyEdgeBackends[0] != "10.2.0.2:33000" {
+		t.Fatalf("unexpected backend order %v", out.ReadyEdgeBackends)
+	}
+	duplicate := &agentv1.ResourceObservation{ReadyEdgeBackends: []string{"10.2.0.1:33001", "10.2.0.1:33001"}}
+	if _, err := Canonical(duplicate); !errors.Is(err, ErrNonCanonical) {
+		t.Fatalf("accepted a repeated edge backend: %v", err)
+	}
+}
+
 func TestSignedProtobufVarint(t *testing.T) {
 	message := &timestamppb.Timestamp{Seconds: -1}
 	encoded, err := Canonical(message)

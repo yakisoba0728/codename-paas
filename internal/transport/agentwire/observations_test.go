@@ -40,6 +40,7 @@ func TestRuntimeObservationSignatureBindsUplinkAndRouteReadiness(t *testing.T) {
 		func(other *workcodec.Observation) { other.Resources[0].PrivateUplink = "10.2.0.1:33001" },
 		func(other *workcodec.Observation) { other.Resources[0].PublicReadyAt = nil },
 		func(other *workcodec.Observation) { other.Resources[0].ReadyEdgeBackends = nil },
+		func(other *workcodec.Observation) { other.Resources[0].RestartOrdinal = new(uint64(2)) },
 	} {
 		changed := workcodec.Clone(report)
 		mutate(changed)

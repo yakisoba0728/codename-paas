@@ -160,7 +160,8 @@ func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesR
 	if err != nil {
 		return err
 	}
-	if hasService && !allowedService(&active.Spec) {
+	if hasService && (!allowedService(&active.Spec) ||
+		active.Annotations[initialBindingKey] != "" && action.Stage != runtime.KubernetesPrepare) {
 		return errcode.RUN002
 	}
 	if hasService && active.Annotations[switchKey] != "" {
@@ -362,7 +363,7 @@ func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRout
 	if err != nil {
 		return err
 	}
-	if !exists || !allowedService(&backend.Spec) {
+	if !exists || !allowedService(&backend.Spec) || backend.Annotations[initialBindingKey] != "" {
 		return ErrBackend
 	}
 	if action.RevisionID != (runtime.ID{}) && (backend.Spec.Selector[revisionKey] != action.RevisionID.String() ||

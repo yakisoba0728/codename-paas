@@ -354,20 +354,34 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		GitHubPrincipal: model.SubjectID(env.installation), SupplyIntake: env.supplyIntake,
 		WebhookStore: webhookStore, WebhookVerify: webhookVerify,
 	}
-	deps.ResolveCluster, err = configuredClusterResolver(os.Getenv("CODENAME_API_CLUSTER_REGISTRY_FILE"), env.installation, store)
-	if err != nil {
+	releaseDeps.InspectPrivateRegistry = privateRegistry
+	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
 		return err
 	}
-	releaseDeps.InspectPrivateRegistry = privateRegistry
-	releaseDeps.TailnetRedeemer, err = configuredTailnetClaims()
+	return serveReleaseWithRouteCompletion(ctx, config, deps, releaseDeps, agreement, backend, output)
+}
+
+// clusterRegistryFile named connector service account tokens for the API
+// to verify clusters with. Verification runs under the connector identity, so
+// the API refuses the setting instead of opening those credentials.
+const clusterRegistryFile = "CODENAME_API_CLUSTER_REGISTRY_FILE"
+
+var errClusterCredentials = errors.New(clusterRegistryFile +
+	" is not supported: cluster verification runs in the connector; remove connector credentials from the control plane host")
+
+// configureReleaseAPI leaves ResolveCluster unset until connectors report
+// verification results, so cluster verify answers E-PLATFORM-002.
+func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) error {
+	if os.Getenv(clusterRegistryFile) != "" {
+		return errClusterCredentials
+	}
+	var err error
+	releases.TailnetRedeemer, err = configuredTailnetClaims()
 	if err != nil {
 		return err
 	}
 	deps.BackupDestinationVerifier, err = configuredBackupProbe()
-	if err != nil {
-		return err
-	}
-	return serveReleaseWithRouteCompletion(ctx, config, deps, releaseDeps, agreement, backend, output)
+	return err
 }
 
 func serveReleaseWithRouteCompletion(ctx context.Context, config APIConfig, deps APIDependencies, releaseDeps ReleaseDependencies, agreement *recipientAgreement, backend *postgres.IdentityStore, output io.Writer) error {
