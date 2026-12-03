@@ -461,10 +461,10 @@ func (s EdgeConfiguration) applySpecification(ctx context.Context, tx ports.Tena
 	}); err != nil {
 		return databaseError("could not bind applied specification operation", err)
 	}
-	return s.writeSpecification(ctx, db, plan.ID, changes)
+	return writeSpecification(ctx, db, plan.ID, changes)
 }
 
-func (s EdgeConfiguration) writeSpecification(ctx context.Context, db *tenantTx, plan model.PlanID, changes []specChange) error {
+func writeSpecification(ctx context.Context, db *tenantTx, plan model.PlanID, changes []specChange) error {
 	for _, change := range changes {
 		if change.change != "" && change.document.Kind != "Route" {
 			if err := writeSpecDocument(ctx, db, change); err != nil {
@@ -476,7 +476,7 @@ func (s EdgeConfiguration) writeSpecification(ctx context.Context, db *tenantTx,
 	for _, change := range changes {
 		if change.change != "" && change.document.Kind == "Route" {
 			step++
-			if err := s.writeSpecRoute(ctx, db, plan, step, change); err != nil {
+			if err := writeSpecRoute(ctx, db, plan, step, change); err != nil {
 				return err
 			}
 		}
