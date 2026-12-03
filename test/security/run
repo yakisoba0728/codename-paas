@@ -6,4 +6,5 @@ go test -count=1 -run '^TestSecurity_' ./internal/transport/egress "$@"
 go test -count=1 -run '^TestSecurity_' ./internal/platform/execargv "$@"
 go test -count=1 -run '^TestSecurity_' ./internal/platform/log "$@"
 go test -count=1 -run '^TestSecurity_' ./test/contract/mcp "$@"
+python3 -I test/security/mcp/test_mutation.py
 python3 -I test/security/mcp/mutation.py
