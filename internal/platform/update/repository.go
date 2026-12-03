@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path"
@@ -61,14 +62,17 @@ type Repository struct {
 	policy    Config
 	transport Fetch
 	signature SignatureVerifier
+	// notice receives the root diagnostics for a dropped floor or a
+	// discarded cache (R6DRO-008).
+	notice io.Writer
 }
 
-func NewRepository(policy Config, transport Fetch) (Repository, error) {
+func NewRepository(policy Config, transport Fetch, notice io.Writer) (Repository, error) {
 	signature, err := policy.Keyless.verifier()
 	if err != nil {
 		return Repository{}, err
 	}
-	return Repository{policy: policy, transport: transport, signature: signature}, nil
+	return Repository{policy: policy, transport: transport, signature: signature, notice: notice}, nil
 }
 
 type Release struct {
@@ -133,7 +137,7 @@ func (r Repository) Open(ctx context.Context) (*View, error) {
 		return nil, err
 	}
 	store := metadataStore(r.policy.StateDir)
-	if err := store.bind(r.policy); err != nil {
+	if err := store.bind(r.policy, r.notice); err != nil {
 		return nil, err
 	}
 	cfg.MetadataStore = store
@@ -170,7 +174,7 @@ func (r Repository) refresh(ctx context.Context, client *updater.Updater, store 
 	if v.observed, err = observe(trusted.Root, trusted.Targets[metadata.TARGETS], v.latest, digest); err != nil {
 		return nil, err
 	}
-	v.floor, err = store.floor(trusted.Root.Signed)
+	v.floor, err = store.floor(trusted.Root.Signed, r.notice)
 	return v, err
 }
 

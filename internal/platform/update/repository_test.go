@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -172,7 +173,7 @@ func (f fixture) repository(t *testing.T, verifier SignatureVerifier) Repository
 		Repository: "https://updates.example.net/release", RootFile: anchor,
 		RootSHA256: hex.EncodeToString(digestFor(root)["sha256"]), Channel: "stable",
 		Component: f.release.Component, StateDir: state,
-	}, f.lookup.GetRelease, verifier}
+	}, f.lookup.GetRelease, verifier, io.Discard}
 }
 
 func acceptSignature(context.Context, string, string) error { return nil }

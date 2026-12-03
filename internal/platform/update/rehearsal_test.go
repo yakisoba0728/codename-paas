@@ -387,8 +387,9 @@ func TestUPF09ReleaseFloor(t *testing.T) {
 	if view, err := repo.Open(t.Context()); err != nil || !errors.Is(view.Regression(), ErrRegressed) {
 		t.Fatalf("existing release version with a different digest: %v", err)
 	}
-	if err := ResetFloor(repo.policy.StateDir); err != nil {
-		t.Fatal(err)
+	var notice strings.Builder
+	if err := ResetFloor(repo.policy.StateDir, &notice); err != nil || !strings.HasPrefix(notice.String(), "release floor reset by root") {
+		t.Fatalf("operator reset: %v %q", err, notice.String())
 	}
 	if view, err := repo.Open(t.Context()); err != nil || view.Regression() != nil {
 		t.Fatalf("operator reset kept the floor: %v", err)
@@ -416,7 +417,12 @@ func TestUPF09KeyRecoveryReleasesFloor(t *testing.T) {
 	f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], f.root[2], replacement},
 		[]signingKey{f.target[1], f.target[2], newTarget}), map[string]int{metadata.ROOT: 2}}, f.root[1], f.root[2], replacement)
 	fixed.publish(t, 4, fixed.targets(t, 4, f.target[1]))
+	var notice strings.Builder
+	repo.notice = &notice
 	view, err := verifyLatest(t, repo)
+	if want := "release floor " + attacker.release.Version + " dropped: root version 2 "; !strings.HasPrefix(notice.String(), want) {
+		t.Errorf("dropping the floor left no diagnostic: %q", notice.String())
+	}
 	if err != nil {
 		floor, _ := os.ReadFile(filepath.Join(repo.policy.StateDir, floorFile))
 		t.Fatalf("legitimate v1.2.0 rejected after the D-058 key recovery: %v; %s", err, floor)
@@ -454,23 +460,34 @@ func TestUPF09UnverifiedReleaseLeavesFloor(t *testing.T) {
 	}
 }
 
-// The cache belongs to one repository binding. Reconfiguring the root-owned
-// policy starts from the new anchor instead of reusing the old floor.
+// The cache belongs to one root anchor, channel and component (R6DRO-008).
+// A mirror URL keeps the trusted root and the floor; another channel starts
+// from the anchor again and says so instead of reusing the old floor.
 func TestUPF09RepositoryBinding(t *testing.T) {
 	f, repo := accepted(t, Server)
+	var notice strings.Builder
+	repo.notice = &notice
 	if _, err := verifyLatest(t, repo); err != nil {
 		t.Fatal(err)
 	}
 	stale := f
 	stale.release.Version = "v1.0.0"
 	stale.publish(t, 2, stale.targets(t, 2, f.target[0]))
-	if view, err := repo.Open(t.Context()); err != nil || !errors.Is(view.Regression(), ErrRegressed) {
-		t.Fatalf("the same binding must keep the floor: %v", err)
-	}
 	mirror := repo
 	mirror.policy.Repository = "https://mirror.example.net/release"
-	if view, err := mirror.Open(t.Context()); err != nil || view.floor != nil || view.Regression() != nil {
-		t.Fatalf("state of another repository was reused: %v", err)
+	if view, err := mirror.Open(t.Context()); err != nil || !errors.Is(view.Regression(), ErrRegressed) || notice.Len() != 0 {
+		t.Fatalf("a mirror URL must keep the floor: %v %q", err, notice.String())
+	}
+	beta := repo
+	beta.policy.Channel = "beta"
+	if _, err := beta.Open(t.Context()); err == nil {
+		t.Fatal("no beta release is published")
+	}
+	if view, err := repo.Open(t.Context()); err != nil || view.floor != nil || view.Regression() != nil {
+		t.Fatalf("state of another binding was reused: %v", err)
+	}
+	if got := strings.Count(notice.String(), "release cache rebound: "); got != 2 {
+		t.Fatalf("rebinding left %d diagnostics: %q", got, notice.String())
 	}
 }
 

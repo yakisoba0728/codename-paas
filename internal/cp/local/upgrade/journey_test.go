@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -89,7 +90,7 @@ func frozenRepository(t *testing.T, dir string, generation *string) update.Repos
 			return 404, nil, nil
 		}
 		return 200, data, err
-	})
+	}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

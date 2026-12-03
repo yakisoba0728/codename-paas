@@ -77,7 +77,7 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs, output io.Writer
 	}
 	defer unlock()
 	if options.resetFloor {
-		return update.ResetFloor(local.StatePath)
+		return update.ResetFloor(local.StatePath, output)
 	}
 	if err := local.PrepareRuntime(local.RuntimePath); err != nil {
 		return err
@@ -94,7 +94,7 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs, output io.Writer
 	if err != nil {
 		return err
 	}
-	repo, err := update.NewRepository(cfg.Repository, fetch)
+	repo, err := update.NewRepository(cfg.Repository, fetch, output)
 	if err != nil {
 		return err
 	}
