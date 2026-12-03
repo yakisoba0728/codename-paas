@@ -57,7 +57,7 @@ func recoveryFixture(t *testing.T) (context.Context, *RecoveryStore, *pgx.Conn) 
 		requireOK(t, err)
 		_, err = admin.Exec(cleanup, "DELETE FROM codename.installation_audit WHERE action='hold-history-regression'")
 		requireOK(t, err)
-		_, err = admin.Exec(cleanup, "DELETE FROM codename.installation_audit WHERE action='fixture-reapply'")
+		_, err = admin.Exec(cleanup, "DELETE FROM codename.installation_audit WHERE action='checkpoint-revocation-subject-missing'")
 		requireOK(t, err)
 		requireOK(t, admin.Close(cleanup))
 	})
@@ -119,7 +119,7 @@ func TestRecoveryStateSurvivesReconnect(t *testing.T) {
 	}
 	var subject string
 	requireOK(t, admin.QueryRow(ctx, `SELECT safe_fields->>'subject' FROM codename.installation_audit
-		WHERE installation_id=$1 AND action='fixture-reapply'`, postgresID(installation)).Scan(&subject))
+		WHERE installation_id=$1 AND action='checkpoint-revocation-subject-missing'`, postgresID(installation)).Scan(&subject))
 	if subject != string(denial.Subject) {
 		t.Fatal("the restored journal lost the denial reapplied after backup")
 	}

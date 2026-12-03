@@ -33,6 +33,7 @@ func TestPostgresBackupRestore(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { _ = conn.Close(t.Context()) })
 	installBackupSchema(t, ctx, conn)
+	installRecoveryTargetsSchema(t, ctx, conn)
 	dumpDSN := testkit.BackupLogin(t, ctx, conn, dsn)
 	assertBackupAccess(t, ctx, dumpDSN)
 	checkBackupACL(t, ctx, conn)
