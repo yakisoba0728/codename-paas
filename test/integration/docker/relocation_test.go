@@ -70,8 +70,15 @@ func testControlPlaneRelocation(t *testing.T, ctx context.Context, nodes [3]node
 	intent.Resource.Fence++
 	intent.Backends[1] = runtime.ApprovedEndpoint{Host: replacement.Uplink.Addr().String(), Port: replacement.Uplink.Port()}
 	signed := signedEdgeRoute(t, nodes[0].target, intent)
-	if receipt := must(renderer.ApplySigned(ctx, signed)); receipt.PublicReadyAt.IsZero() {
+	receipt := must(renderer.ApplySigned(ctx, signed))
+	if receipt.PublicReadyAt.IsZero() {
 		t.Fatal("approved relocation was not ready through the signed edge route")
+	}
+	observedRoute := must(renderer.Observe(ctx, intent.Resource))
+	candidate := current
+	candidate.Target, candidate.Resource = nodes[2].target, result.Resource
+	if !rollout.ConfirmDockerServing(candidate, intent.Resource, result.ObservedAt, observe(t, nodes[2], candidate), observedRoute) {
+		t.Fatal("edge and Docker observations did not jointly establish the relocated revision")
 	}
 	oldEndpoint := net.JoinHostPort(before.Uplink.Addr().String(), strconv.Itoa(int(before.Uplink.Port())))
 	waitEdgeMembership(t, ctx, path, oldEndpoint, false, 15*time.Second)
