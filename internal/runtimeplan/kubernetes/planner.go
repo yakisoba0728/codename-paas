@@ -65,16 +65,7 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 		Digest: placement.ImageDigest, Replicas: settings.Replicas, Port: settings.Port, Readiness: settings.Readiness, Ports: settings.Ports,
 	}
 	revision, revisionErr := runtime.NewKubernetesRevision(revisionSpec)
-	portName, port := settings.RoutePort, settings.Port
-	if portName == "" {
-		portName = "http"
-	}
-	for _, named := range settings.Ports {
-		if named.Name == portName {
-			port = named.Port
-			break
-		}
-	}
+	portName, port := routePort(settings)
 	hasRoutePort := port != 0
 	for _, prior := range servicePorts {
 		if prior.Name == portName {
@@ -120,4 +111,18 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 
 func requiresExclusivePlacement(settings *runtime.KubernetesPlacement) bool {
 	return settings != nil && (settings.FixedNode != "" || settings.ExclusiveVolume || settings.SingleWriter)
+}
+
+func routePort(settings *runtime.KubernetesPlacement) (string, uint16) {
+	portName, port := settings.RoutePort, settings.Port
+	if portName == "" {
+		portName = "http"
+	}
+	for _, named := range settings.Ports {
+		if named.Name == portName {
+			port = named.Port
+			break
+		}
+	}
+	return portName, port
 }

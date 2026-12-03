@@ -91,45 +91,51 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 }
 
 func (e *Executor) stableRoute(ctx context.Context, stamp meta.ObjectMeta, ports []core.ServicePort) (runtime.KubernetesRouteSpec, error) {
-	var route runtime.KubernetesRouteSpec
-	route.Profile = e.config.Profile
-	var port int32
-	if e.config.Profile == runtime.ProfileIngress {
-		ingress, found, err := readOwned(ctx, e.kube.NetworkingV1().Ingresses(e.config.Namespace), stamp)
-		if err != nil {
-			return route, err
-		}
-		if !found || len(ingress.Spec.Rules) != 1 {
-			return route, ErrBackend
-		}
-		rule := ingress.Spec.Rules[0]
-		if rule.HTTP == nil || len(rule.HTTP.Paths) != 1 || rule.HTTP.Paths[0].Backend.Service == nil {
-			return route, ErrBackend
-		}
-		route.Hostname = runtime.ApprovedHostname(rule.Host)
-		port = rule.HTTP.Paths[0].Backend.Service.Port.Number
-	} else {
-		gatewayRoute, found, err := readOwned(ctx, e.gateway.HTTPRoutes(e.config.Namespace), stamp)
-		if err != nil {
-			return route, err
-		}
-		if !found || len(gatewayRoute.Spec.Hostnames) != 1 || len(gatewayRoute.Spec.Rules) != 1 || len(gatewayRoute.Spec.Rules[0].BackendRefs) != 1 {
-			return route, ErrBackend
-		}
-		backend := gatewayRoute.Spec.Rules[0].BackendRefs[0]
-		if backend.Port == nil {
-			return route, ErrBackend
-		}
-		route.Hostname = runtime.ApprovedHostname(gatewayRoute.Spec.Hostnames[0])
-		port = int32(*backend.Port)
+	host, port, err := e.stableRouteBackend(ctx, stamp)
+	if err != nil {
+		return runtime.KubernetesRouteSpec{}, err
 	}
 	for _, candidate := range ports {
 		if candidate.Port == port && port > 0 && port <= 65535 {
-			route.PortName, route.Port = candidate.Name, uint16(port)
-			return route, nil
+			return runtime.KubernetesRouteSpec{
+				Profile: e.config.Profile, Hostname: host, PortName: candidate.Name, Port: uint16(port),
+			}, nil
 		}
 	}
-	return route, errcode.REQ006
+	return runtime.KubernetesRouteSpec{}, errcode.REQ006
+}
+
+func (e *Executor) stableRouteBackend(ctx context.Context, stamp meta.ObjectMeta) (runtime.ApprovedHostname, int32, error) {
+	if e.config.Profile == runtime.ProfileIngress {
+		return e.stableIngressBackend(ctx, stamp)
+	}
+	route, found, err := readOwned(ctx, e.gateway.HTTPRoutes(e.config.Namespace), stamp)
+	if err != nil {
+		return "", 0, err
+	}
+	if !found || len(route.Spec.Hostnames) != 1 || len(route.Spec.Rules) != 1 || len(route.Spec.Rules[0].BackendRefs) != 1 {
+		return "", 0, ErrBackend
+	}
+	backend := route.Spec.Rules[0].BackendRefs[0]
+	if backend.Port == nil {
+		return "", 0, ErrBackend
+	}
+	return runtime.ApprovedHostname(route.Spec.Hostnames[0]), int32(*backend.Port), nil
+}
+
+func (e *Executor) stableIngressBackend(ctx context.Context, stamp meta.ObjectMeta) (runtime.ApprovedHostname, int32, error) {
+	ingress, found, err := readOwned(ctx, e.kube.NetworkingV1().Ingresses(e.config.Namespace), stamp)
+	if err != nil {
+		return "", 0, err
+	}
+	if !found || len(ingress.Spec.Rules) != 1 {
+		return "", 0, ErrBackend
+	}
+	rule := ingress.Spec.Rules[0]
+	if rule.HTTP == nil || len(rule.HTTP.Paths) != 1 || rule.HTTP.Paths[0].Backend.Service == nil {
+		return "", 0, ErrBackend
+	}
+	return runtime.ApprovedHostname(rule.Host), rule.HTTP.Paths[0].Backend.Service.Port.Number, nil
 }
 
 func (e *Executor) switchRevision(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) error {

@@ -66,6 +66,8 @@ func (b KubernetesRevisionBinder) revision(wire *workcodec.SignedEnvelope) (runt
 		RevisionID: revisionID, Repository: image.GetRepository(), Digest: work.Digest(image.GetDigest()), Replicas: 1,
 	}
 	switch input.GetKubernetesStage() {
+	case workcodec.KubernetesStageUnspecified:
+		return runtime.KubernetesRevision{}, workcodec.ErrWorkDenied
 	case workcodec.KubernetesPrepare:
 		spec.Stage = runtime.KubernetesPrepare
 	case workcodec.KubernetesShift:
