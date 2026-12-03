@@ -11,26 +11,32 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/jackc/pgx/v5"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 
 	"github.com/codename-dev/codename/internal/adapters/pki"
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
-	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const (
@@ -67,6 +73,11 @@ const (
 	executorSocket   = "/run/codename/backup/executor"
 
 	readyTimeout = 90 * time.Second
+
+	// stackLabel marks every container and network of one stack, by the stack's prefix, and gateLabel, when the CI
+	// runner set one, every resource of the runner's run, which the runner's residue check lists after the run.
+	stackLabel = "codename.example/e2e-stack"
+	gateLabel  = "codename.example/ir0-gate"
 )
 
 // fullStack is one installation: PostgreSQL, the four control-plane roles from the shipped codename-server binary, and
@@ -90,13 +101,17 @@ type fullStack struct {
 	nodeCA  []byte
 	workKey ed25519.PublicKey
 
-	prefix   string
+	prefix string
+	// labels are what the stack's containers and networks carry; engine lists, inspects and removes them.
+	labels   map[string]string
+	engine   *client.Client
 	commands map[string][]string
 	apiEnv   map[string]string
 	// tokenKey is the enrollment token key the signer and the API share.
 	tokenKey [32]byte
 
-	// lab is the stack's stand-in for the public internet: a network of public addresses that the roles reach by name.
+	// lab is the stack's stand-in for the public internet: a network of public addresses that the roles reach by name
+	// from the role network's namespace, the only network they have.
 	lab *labNetwork
 
 	// dind holds the node daemons once a test asked for them.
@@ -108,8 +123,9 @@ type fullStack struct {
 	agents   []*agentProcess
 }
 
-// startFullStack builds the shipped binaries, prepares PostgreSQL and the installation, starts signer, worker, gateway and API
-// and approves the owner. It skips where the PostgreSQL fixture is not enabled.
+// startFullStack builds the shipped binaries, prepares PostgreSQL and the installation, starts the role network and in it
+// signer, worker, gateway and API, checks that the roles reach the lab and nothing else, and approves the owner. It
+// skips where the PostgreSQL fixture is not enabled.
 func startFullStack(t *testing.T) *fullStack {
 	t.Helper()
 	_, adminDSN := testkit.Postgres(t)
@@ -118,6 +134,13 @@ func startFullStack(t *testing.T) *fullStack {
 	}
 	s := &fullStack{t: t, ctx: t.Context(), installation: newWorkID(t), prefix: "cn-e2e-" + strings.ToLower(rand.Text()[:10]),
 		commands: map[string][]string{}}
+	s.labels = resourceLabels(s.prefix)
+	engine, err := client.New(client.FromEnv)
+	require(t, err)
+	t.Cleanup(func() { _ = engine.Close() })
+	s.engine = engine
+	// Registered before any resource, the check runs after every other cleanup of the stack.
+	t.Cleanup(s.leftovers)
 	s.dir = s.directory()
 	s.address = s.reserveAddress()
 	s.lab = s.startLab()
@@ -125,12 +148,14 @@ func startFullStack(t *testing.T) *fullStack {
 	s.database(adminDSN)
 	s.trust()
 	token := s.initialize()
-	s.canary([]byte(token))
+	s.canary("setup token", []byte(token))
 	s.secretKeys()
+	s.startRoleNetwork(databaseAddress(t, adminDSN))
 	s.startSigner()
 	s.startWorker()
 	s.startGateway()
 	s.startAPI()
+	s.checkLabEgress()
 	s.owner = s.api.approveOwner(t, token, stackAccount)
 	require(t, s.admin.QueryRow(s.ctx, "SELECT id::text FROM codename.organizations WHERE installation_id=$1",
 		s.installation.String()).Scan(&s.org))
@@ -157,9 +182,10 @@ func (s *fullStack) directory() string {
 		// Role users own the files and sockets they were handed; take them back before removing the tree.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		if out, err := execargv.RunProductFixtureDocker(ctx, "run", "--rm", "--network", "none", "-v", dir+":/lab",
-			"--entrypoint", "/bin/chown", testkit.OCIImage, "-R", strconv.Itoa(os.Geteuid()), "/lab"); err != nil {
-			s.t.Errorf("reclaim %s: %v: %s", dir, err, out)
+		args := append(append([]string{"run", "--rm"}, labelOptions(s.labels)...), "--network", "none", "-v", dir+":/lab",
+			"--entrypoint", "/bin/chown", testkit.OCIImage, "-R", strconv.Itoa(os.Geteuid()), "/lab")
+		if out, err := execargv.RunProductFixtureDocker(ctx, args...); err != nil {
+			s.t.Errorf("reclaim %s: %v: %s", dir, err, redacted(out))
 		}
 		if err := os.RemoveAll(dir); err != nil {
 			s.t.Errorf("remove %s: %v", dir, err)
@@ -219,7 +245,7 @@ func (s *fullStack) build() {
 	for _, name := range []string{"codename-server", "codename-agent", "codename"} {
 		out, err := execargv.RunProductFixtureGo(s.ctx, "build", "-o", s.binary(name), module+"cmd/"+name)
 		if err != nil {
-			s.t.Fatalf("build %s: %v: %s", name, err, out)
+			s.t.Fatalf("build %s: %v: %s", name, err, redacted(out))
 		}
 	}
 }
@@ -259,13 +285,11 @@ func (s *fullStack) database(adminDSN string) {
 		`chmod 0400 /etc/codename/database-admin.dsn /etc/codename/install-database.json; ` +
 		`cp /goose /usr/local/libexec/codename/goose; chown 0:0 "$2"; chmod 0711 "$2"; ` +
 		`/codename-server install database --installation "$1" --db-logins-file /etc/codename/install-database.json`
-	printed := s.docker("run", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro",
+	printed := s.rootCommand("the database preparation", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro",
 		"-v", goose+":/goose:ro", "-v", filepath.Join(s.dir, "db")+":"+databaseDirectory,
 		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script,
 		"install-database", s.installation.String(), databaseDirectory)
-	if string(printed) != databaseDirectory+"/initial\n" {
-		s.t.Fatalf("database preparation printed %q, want only the credential directory", printed)
-	}
+	s.expectPrinted("the database preparation", printed, databaseDirectory+"/initial\n")
 	require(s.t, os.RemoveAll(input))
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
@@ -298,14 +322,12 @@ func (s *fullStack) initialize() string {
 		`--recovery-dsn-file "$6" --identity-key-file /etc/codename/identity.key ` +
 		`--work-key-id "$3" --work-public-key-file /etc/codename/work.pub --work-key-expires-at "$4"; ` +
 		`cp /etc/codename/setup-token /out/setup-token; chown "$5" /out/setup-token`
-	printed := s.docker("run", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro", "-v", output+":/out",
+	printed := s.rootCommand("the install initialization", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro", "-v", output+":/out",
 		"-v", filepath.Join(s.dir, "db")+":"+databaseDirectory+":ro",
 		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script, "init",
 		s.installation.String(), s.origin(), stackSigningKey, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339),
 		fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()), roleDSNFile("recovery"))
-	if string(printed) != "/etc/codename/setup-token\n" {
-		s.t.Fatalf("install initialization printed %q, want only the token file's path", printed)
-	}
+	s.expectPrinted("the install initialization", printed, "/etc/codename/setup-token\n")
 	require(s.t, os.RemoveAll(input))
 	token, err := os.ReadFile(filepath.Join(output, "setup-token"))
 	require(s.t, err)
@@ -325,12 +347,29 @@ func (s *fullStack) secretKeys() {
 	const script = `umask 077; chown 0:0 /etc/codename /recovery; chmod 0755 /etc/codename; chmod 0700 /recovery; ` +
 		`mkdir -m 0755 /etc/codename/checkpoint-credential.d; chown 0 /executor; chmod 2750 /executor; ` +
 		`/codename-server init --api-uid "$1" --worker-uid "$2" --recovery-kit-file /recovery/master.age`
-	printed := s.docker("run", "--rm", "--network", "none", "--user", "0:0", "-v", filepath.Join(s.dir, "etc")+":"+keysDirectory,
+	printed := s.rootCommand("the key setup", "--rm", "--network", "none", "--user", "0:0", "-v", filepath.Join(s.dir, "etc")+":"+keysDirectory,
 		"-v", filepath.Join(s.dir, "recovery")+":/recovery", "-v", filepath.Join(s.dir, "run/backup")+":/executor",
 		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script, "keys",
 		strconv.Itoa(os.Geteuid()), strconv.Itoa(workerUID))
-	if string(printed) != "control-plane secret key files ready\n" {
-		s.t.Fatalf("the key setup printed %q", printed)
+	s.expectPrinted("the key setup", printed, "control-plane secret key files ready\n")
+}
+
+// rootCommand runs a command of the installation host's root in a container of the stack. Such a command handles key
+// material and database passwords the run does not list, so neither its failure nor what it printed is shown.
+func (s *fullStack) rootCommand(what string, args ...string) []byte {
+	s.t.Helper()
+	out, err := execargv.RunProductFixtureDocker(s.ctx, append(append([]string{"run"}, labelOptions(s.labels)...), args...)...)
+	if err != nil {
+		s.t.Fatalf("%s failed: %v; its output: %s", what, err, withheld(out))
+	}
+	return out
+}
+
+// expectPrinted requires that a root command printed exactly want; anything else is not shown.
+func (s *fullStack) expectPrinted(what string, printed []byte, want string) {
+	s.t.Helper()
+	if string(printed) != want {
+		s.t.Fatalf("%s printed %s, want only %q", what, withheld(printed), want)
 	}
 }
 
@@ -431,7 +470,7 @@ func (s *fullStack) startWorker() {
 		"-v", s.dir + "/run/registry-inspection:/run/codename/registry-inspection",
 		"-v", s.dir + "/run/backup-probe:/run/codename/backup-probe", "-v", s.dir + "/run/backup:/run/codename/backup:ro",
 		"-v", s.dir + "/etc/checkpoint-credential.d:" + keysDirectory + "/checkpoint-credential.d:ro"}
-	options = append(append(append(options, s.keyFile("secret-master.age")...), s.keyFile("secret-keys.json")...), s.lab.options()...)
+	options = append(append(append(options, s.keyFile("secret-master.age")...), s.keyFile("secret-keys.json")...), s.lab.trust()...)
 	for name, value := range map[string]string{
 		"CODENAME_SECRET_MASTER_KEY_FILE": keysDirectory + "/secret-master.age", "CODENAME_SECRET_KEYS_FILE": keysDirectory + "/secret-keys.json",
 		"CODENAME_REGISTRY_INSPECTION_SOCKET": inspectionSocket, "CODENAME_REGISTRY_INSPECTION_API_UID": api,
@@ -456,20 +495,9 @@ func (s *fullStack) startGateway() {
 		"TLSKey": "/etc/codename/gateway/tls.key", "TLSCertificate": "/etc/codename/gateway/tls.crt",
 		"GatewaySocket": endpoint{sessionSocket, signerUID},
 	}, "-v", s.dir+"/run/session:/run/codename/session:ro")
-	for _, address := range []string{s.gateway(), s.enrollment()} {
-		s.wait("the gateway listener "+address, "gateway", func() bool { return listening(s.ctx, address) })
-	}
-}
-
-func listening(ctx context.Context, address string) bool {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	conn, err := egress.DialFixtureLoopback(ctx, netip.MustParseAddrPort(address))
-	if err != nil {
-		return false
-	}
-	_ = conn.Close()
-	return true
+	s.wait("the gateway's session and enrollment listeners", "gateway", func() bool {
+		return s.reaches("gateway") && s.reaches("enrollment")
+	})
 }
 
 // sessions counts the database sessions of a role's logins: those the database preparation created as members of
@@ -510,16 +538,18 @@ func (s *fullStack) startAPI() {
 		"-v", s.dir + "/db:" + databaseDirectory + ":ro",
 		"-v", s.dir + "/run/registry-inspection:/run/codename/registry-inspection:ro",
 		"-v", s.dir + "/run/backup-probe:/run/codename/backup-probe:ro"}
-	options = append(append(options, s.keyFile("secret-recipients.json")...), s.lab.options()...)
+	options = append(append(options, s.keyFile("secret-recipients.json")...), s.lab.trust()...)
 	for name, value := range env {
 		options = append(options, "-e", name+"="+value)
 	}
 	s.runRole("api", os.Geteuid(), options...)
 	socket := env["CODENAME_BOOTSTRAP_SOCKET"]
 	s.api = newManagementClient(s.t, controlPlaneReady{Origin: s.origin(), CA: filepath.Join(api, "ca.pem"), Socket: socket})
+	// Every reply the stack reads passes the same credential scan as the role logs.
+	s.api.inspect = func(t *testing.T, reply apiReply) { s.scanReply(t, reply) }
 	s.wait("the bootstrap socket and the management listener", "api", func() bool {
 		_, err := os.Stat(socket)
-		return err == nil && listening(s.ctx, net.JoinHostPort(s.address.String(), managementPort))
+		return err == nil && s.reaches("api")
 	})
 	decode(s.t, s.api.bootstrap(s.t, http.MethodGet, "/api/v1/bootstrap/status", "", nil), http.StatusOK, "bootstrap status", nil)
 	decode(s.t, s.api.call(s.t, http.MethodGet, "/api/v1/access", "", nil, nil), http.StatusUnauthorized, "access without a session", nil)
@@ -529,21 +559,57 @@ func (s *fullStack) startAPI() {
 // short-lived one does it.
 func (s *fullStack) own(uid int, paths ...string) {
 	s.t.Helper()
-	args := []string{"run", "--rm", "--network", "none", "-v", s.dir + ":/lab", "--entrypoint", "/bin/chown", testkit.OCIImage,
+	args := []string{"--rm", "--network", "none", "-v", s.dir + ":/lab", "--entrypoint", "/bin/chown", testkit.OCIImage,
 		"-R", strconv.Itoa(uid)}
 	for _, path := range paths {
 		args = append(args, "/lab/"+path)
 	}
-	s.docker(args...)
+	s.run(args...)
 }
 
 func (s *fullStack) docker(args ...string) []byte {
 	s.t.Helper()
 	out, err := execargv.RunProductFixtureDocker(s.ctx, args...)
 	if err != nil {
-		s.t.Fatalf("docker %s: %v: %s", args[0], err, out)
+		s.t.Fatalf("docker %s: %v: %s", args[0], err, redacted(out))
 	}
 	return out
+}
+
+// run runs a container of the stack, which carries the stack's labels.
+func (s *fullStack) run(args ...string) []byte {
+	s.t.Helper()
+	return s.docker(append(append([]string{"run"}, labelOptions(s.labels)...), args...)...)
+}
+
+// resourceLabels are the labels of one stack's containers and networks.
+func resourceLabels(stack string) map[string]string {
+	labels := map[string]string{stackLabel: stack}
+	if gate := os.Getenv("CODENAME_IR0_GATE_ID"); gate != "" {
+		labels[gateLabel] = gate
+	}
+	return labels
+}
+
+func labelOptions(labels map[string]string) []string {
+	var options []string
+	for _, name := range slices.Sorted(maps.Keys(labels)) {
+		options = append(options, "--label", name+"="+labels[name])
+	}
+	return options
+}
+
+// databaseAddress is the loopback address of the PostgreSQL fixture, which the role DSNs name too.
+func databaseAddress(t *testing.T, dsn string) netip.AddrPort {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	require(t, err)
+	address, err := netip.ParseAddrPort(parsed.Host)
+	require(t, err)
+	if !address.Addr().IsLoopback() {
+		t.Fatalf("the PostgreSQL fixture listens on %s, not on a loopback address", address)
+	}
+	return address
 }
 
 // startConfigured writes a role's server.json where the shipped role reads it by default and hands the role its
@@ -563,24 +629,119 @@ func (s *fullStack) startConfigured(role string, uid int, config map[string]any,
 
 func (s *fullStack) container(role string) string { return s.prefix + "-" + role }
 
+// runRole starts a role in the role network's namespace.
 func (s *fullStack) runRole(role string, uid int, options ...string) {
 	s.t.Helper()
-	args := []string{"run", "-d", "--name", s.container(role), "--network", "host", "--cap-drop", "ALL",
+	args := append(append([]string{"run"}, labelOptions(s.labels)...), "-d", "--name", s.container(role),
+		"--network", "container:"+s.container(roleNetworkRole), "--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges", "--user", fmt.Sprintf("%d:%d", uid, uid), "--group-add", strconv.Itoa(os.Getegid()),
-		"-v", s.binary("codename-server") + ":/codename-server:ro"}
+		"-v", s.binary("codename-server")+":/codename-server:ro")
 	args = append(args, options...)
 	s.commands[role] = append(args, "--entrypoint", "/codename-server", testkit.OCIImage, "--role", role)
-	s.t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if s.t.Failed() {
-			out, _ := execargv.RunProductFixtureDocker(ctx, "logs", "--tail", "200", s.container(role))
-			s.t.Logf("%s role log:\n%s", role, out)
-		}
-		_, _ = execargv.RunProductFixtureDocker(ctx, "stop", "--timeout", "5", s.container(role))
-		_, _ = execargv.RunProductFixtureDocker(ctx, "rm", "-f", s.container(role))
-	})
+	s.removeOnCleanup(role)
 	s.docker(s.commands[role]...)
+}
+
+// removeOnCleanup stops and removes a container of the stack when the test ends, after showing its log when the test
+// failed. A container that is gone already counts as removed; any other failure to stop or remove it fails the test.
+func (s *fullStack) removeOnCleanup(role string) {
+	s.t.Cleanup(func() {
+		if s.t.Failed() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			out, err := execargv.RunProductFixtureDocker(ctx, "logs", "--tail", "200", s.container(role))
+			cancel()
+			if err == nil {
+				showOutput(s.t, role+" log", out)
+			}
+		}
+		s.removeContainer(role)
+	})
+}
+
+func (s *fullStack) removeContainer(role string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := removeStackContainer(ctx, s.engine, s.container(role)); err != nil {
+		s.t.Errorf("the %s container: %v", role, err)
+	}
+}
+
+// removeStackContainer stops a container and removes it. A container the engine does not have counts as removed, so a
+// cleanup after the test removed it passes; any other failure, a refusal or a request that never reached the engine, is
+// returned for the caller to fail its test.
+func removeStackContainer(ctx context.Context, engine *client.Client, name string) error {
+	grace := 5
+	var failed error
+	if _, err := engine.ContainerStop(ctx, name, client.ContainerStopOptions{Timeout: &grace}); err != nil && !errdefs.IsNotFound(err) {
+		failed = fmt.Errorf("stop %s: %w", name, err)
+	}
+	if _, err := engine.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+		failed = errors.Join(failed, fmt.Errorf("remove %s: %w", name, err))
+	}
+	return failed
+}
+
+// inspect returns what the engine holds for a container of the stack.
+func (s *fullStack) inspect(role string) container.InspectResponse {
+	s.t.Helper()
+	inspected, err := s.engine.ContainerInspect(s.ctx, s.container(role), client.ContainerInspectOptions{})
+	require(s.t, err)
+	return inspected.Container
+}
+
+// resources lists the names of the stack's containers and networks. Each must carry the runner's label when the runner
+// set one.
+func (s *fullStack) resources(ctx context.Context) (containers, networks []string, err error) {
+	filters := make(client.Filters).Add("label", stackLabel+"="+s.prefix)
+	listed, err := s.engine.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
+	if err != nil {
+		return nil, nil, err
+	}
+	gate := s.labels[gateLabel]
+	for _, item := range listed.Items {
+		for _, name := range item.Names {
+			containers = append(containers, strings.TrimPrefix(name, "/"))
+		}
+		if item.Labels[gateLabel] != gate {
+			err = errors.Join(err, fmt.Errorf("container %v carries run label %q, want %q", item.Names, item.Labels[gateLabel], gate))
+		}
+	}
+	found, listErr := s.engine.NetworkList(ctx, client.NetworkListOptions{Filters: filters})
+	if listErr != nil {
+		return nil, nil, listErr
+	}
+	for _, item := range found.Items {
+		networks = append(networks, item.Name)
+		if item.Labels[gateLabel] != gate {
+			err = errors.Join(err, fmt.Errorf("network %s carries run label %q, want %q", item.Name, item.Labels[gateLabel], gate))
+		}
+	}
+	slices.Sort(containers)
+	slices.Sort(networks)
+	return containers, networks, err
+}
+
+// leftovers fails the test for each container or network of the stack that outlived the stack's cleanup, which a failed
+// or skipped removal leaves, and removes it.
+func (s *fullStack) leftovers() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	containers, networks, err := s.resources(ctx)
+	if err != nil {
+		s.t.Errorf("the stack's resources: %v", err)
+	}
+	for _, name := range containers {
+		s.t.Errorf("the stack's container %s outlived its cleanup", name)
+		if err := removeStackContainer(ctx, s.engine, name); err != nil {
+			s.t.Errorf("the stack's leftover container: %v", err)
+		}
+	}
+	for _, name := range networks {
+		s.t.Errorf("the stack's network %s outlived its cleanup", name)
+		if _, err := s.engine.NetworkRemove(ctx, name, client.NetworkRemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
+			s.t.Errorf("remove the network %s: %v", name, err)
+		}
+	}
 }
 
 // stopRole stops a role the way its unit does, with SIGTERM, and removes its container.
@@ -618,7 +779,7 @@ func (s *fullStack) wait(what, role string, done func() bool) {
 	defer tick.Stop()
 	for polls := 1; !done(); polls++ {
 		if role != "" && polls%10 == 0 && !s.running(role) {
-			s.t.Fatalf("waiting for %s: the %s role stopped: %s", what, role, s.logs(role))
+			s.t.Fatalf("waiting for %s: the %s role stopped: %s", what, role, redacted(s.logs(role)))
 		}
 		select {
 		case <-tick.C:
@@ -653,8 +814,10 @@ func (s *fullStack) apply(t *testing.T, plan apiReply) apiReply {
 }
 
 // TestStackServesTheOwner checks the fixture the runtime suites share: the four roles run from the shipped binary
-// under the database logins the installation's database preparation created for each, and the owner the local
-// operator approved changes the installation over REST.
+// under the database logins the installation's database preparation created for each, in the role network that
+// reaches the lab and nothing else, and the owner the local operator approved changes the installation over REST.
+// Every container and network of the stack carries the stack's label and the runner's, by which the stack's cleanup
+// and the runner's residue check find what is left.
 func TestStackServesTheOwner(t *testing.T) {
 	s := startFullStack(t)
 	roles := []string{"signer", "worker", "gateway", "api"}
@@ -665,6 +828,12 @@ func TestStackServesTheOwner(t *testing.T) {
 		if s.sessions(role) == 0 {
 			t.Errorf("the %s role holds no session of the database login prepared for it", role)
 		}
+	}
+	containers, networks, err := s.resources(s.ctx)
+	require(t, err)
+	want := []string{s.container("api"), s.container("gateway"), s.container(roleNetworkRole), s.container("signer"), s.container("worker")}
+	if !slices.Equal(containers, want) || !slices.Equal(networks, []string{s.lab.name}) {
+		t.Errorf("the stack's labelled resources: containers %v, networks %v; want %v and %s", containers, networks, want, s.lab.name)
 	}
 	projects := "/api/v1/organizations/" + s.org + "/projects"
 	decode(t, s.apply(t, s.plan(t, projects+"/plan", map[string]any{"name": "stack-smoke", "baseGeneration": 0})),

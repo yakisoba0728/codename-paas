@@ -78,7 +78,7 @@ func ownerValidatesApplication(t *testing.T, h *advisoryHarness) {
 	reply := h.as("owner").send(t, "validate an own application", http.MethodPost, envPath(h.own)+"/spec/validate",
 		documents(h.application(fresh("rc-app"), nil)), nil)
 	if valid, ok := validation(reply); !ok || !valid {
-		t.Errorf("%s %s: HTTP %d %s, want 200 with valid true: %s", reply.method, reply.path, reply.status, reply.code, truncated(reply.body))
+		t.Errorf("%s %s: HTTP %d %s, want 200 with valid true: %s", reply.method, redacted(reply.path), reply.status, reply.code, truncated(reply.body))
 	}
 }
 
@@ -104,7 +104,7 @@ func notValid(t *testing.T, reply apiReply) {
 	if valid, answered := validation(reply); answered && !valid {
 		return
 	}
-	t.Errorf("%s %s: HTTP %d %s, want 422 E-REQ-006 or 200 with valid false and its errors: %s", reply.method, reply.path, reply.status,
+	t.Errorf("%s %s: HTTP %d %s, want 422 E-REQ-006 or 200 with valid false and its errors: %s", reply.method, redacted(reply.path), reply.status,
 		reply.code, truncated(reply.body))
 }
 
@@ -482,7 +482,7 @@ func (h *advisoryHarness) secondAPI(t *testing.T, emptyKey bool) {
 	defer cancel()
 	code := bootstrap.Run(ctx, []string{"--role", "api"}, logs)
 	if code == 0 || strings.Contains(string(logs.text()), `"phase":"started"`) {
-		t.Errorf("API role with an empty identity key exited %d: %s", code, logs.text())
+		t.Errorf("API role with an empty identity key exited %d: %s", code, redacted(logs.text()))
 	}
 	endpoint, err := netip.ParseAddrPort(address)
 	require(t, err)
