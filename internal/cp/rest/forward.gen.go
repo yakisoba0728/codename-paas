@@ -12,6 +12,12 @@ var exposedOperations = map[string]exposure{
 	"GetAccess":           {management, "getAccess"},
 	"StartLogin":          {management, "startLogin"},
 	"FinishLogin":         {management, "finishLogin"},
+	"Reauthenticate":      {management, "reauthenticate"},
+	"Logout":              {management, "logout"},
+	"GetSession":          {management, "getSession"},
+	"GetOperation":        {management, "getOperation"},
+	"StartStepUp":         {management, "startStepUp"},
+	"FinishStepUp":        {management, "finishStepUp"},
 	"CreateToken":         {management, "createToken"},
 	"GetOnboardingStatus": {unix, "getOnboardingStatus"},
 	"BootstrapBegin":      {unix, "bootstrapBegin"},
@@ -26,6 +32,24 @@ func (s *strictServer) StartLogin(ctx context.Context, request server.StartLogin
 }
 func (s *strictServer) FinishLogin(ctx context.Context, request server.FinishLoginRequestObject) (server.FinishLoginResponseObject, error) {
 	return s.finishLogin(ctx, request)
+}
+func (s *strictServer) Reauthenticate(ctx context.Context, request server.ReauthenticateRequestObject) (server.ReauthenticateResponseObject, error) {
+	return s.reauthenticate(ctx, request)
+}
+func (s *strictServer) Logout(ctx context.Context, request server.LogoutRequestObject) (server.LogoutResponseObject, error) {
+	return s.logout(ctx, request)
+}
+func (s *strictServer) GetSession(ctx context.Context, request server.GetSessionRequestObject) (server.GetSessionResponseObject, error) {
+	return s.getSession(ctx, request)
+}
+func (s *strictServer) GetOperation(ctx context.Context, request server.GetOperationRequestObject) (server.GetOperationResponseObject, error) {
+	return s.getOperation(ctx, request)
+}
+func (s *strictServer) StartStepUp(ctx context.Context, request server.StartStepUpRequestObject) (server.StartStepUpResponseObject, error) {
+	return s.startStepUp(ctx, request)
+}
+func (s *strictServer) FinishStepUp(ctx context.Context, request server.FinishStepUpRequestObject) (server.FinishStepUpResponseObject, error) {
+	return s.finishStepUp(ctx, request)
 }
 func (s *strictServer) CreateToken(ctx context.Context, request server.CreateTokenRequestObject) (server.CreateTokenResponseObject, error) {
 	return s.createToken(ctx, request)

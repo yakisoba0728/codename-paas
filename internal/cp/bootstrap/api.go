@@ -4,12 +4,27 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/codename-dev/codename/internal/adapters/postgres"
 	local "github.com/codename-dev/codename/internal/cp/local/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/rest"
+	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/log"
+	"github.com/codename-dev/codename/internal/platform/redact"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 type APIConfig struct {
@@ -137,4 +152,141 @@ func checkPublicReady(ctx context.Context, read func(context.Context) (AccessSta
 		return errors.New("public management requires completed onboarding, administrator MFA and login rate limiting")
 	}
 	return nil
+}
+
+var errAPIConfiguration = errors.New("api configuration is missing or invalid")
+
+type apiEnvironment struct {
+	installation                 work.ID
+	databaseFile, identityFile   string
+	address, socket, termination string
+	certificate, privateKey      string
+}
+
+func readAPIEnvironment() (apiEnvironment, error) {
+	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
+	env := apiEnvironment{
+		installation: installation, databaseFile: os.Getenv("CODENAME_DATABASE_DSN_FILE"),
+		identityFile: os.Getenv("CODENAME_IDENTITY_KEY_FILE"), address: os.Getenv("CODENAME_MANAGEMENT_ADDRESS"),
+		socket: os.Getenv("CODENAME_BOOTSTRAP_SOCKET"), termination: os.Getenv("CODENAME_MANAGEMENT_TLS_TERMINATION"),
+		certificate: os.Getenv("CODENAME_MANAGEMENT_CERT_FILE"), privateKey: os.Getenv("CODENAME_MANAGEMENT_KEY_FILE"),
+	}
+	if env.termination == "" {
+		env.termination = "local"
+	}
+	if err != nil || env.databaseFile == "" || env.identityFile == "" || env.address == "" || env.socket == "" {
+		return env, errAPIConfiguration
+	}
+	return env, nil
+}
+
+func runAPI(ctx context.Context, output io.Writer) int {
+	env, err := readAPIEnvironment()
+	if err != nil {
+		_, _ = fmt.Fprintln(output, err)
+		return 2
+	}
+	if err := env.serve(ctx, output); err != nil {
+		_, _ = fmt.Fprintln(output, "api startup or serving failed")
+		return 1
+	}
+	return 0
+}
+
+func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
+	database, err := readAPISecret(env.databaseFile, 4096)
+	if err != nil {
+		return err
+	}
+	store, err := postgres.Open(ctx, strings.TrimSpace(string(database)), postgres.API, 8)
+	clear(database)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	keyData, err := readAPISecret(env.identityFile, 32)
+	if err != nil {
+		return err
+	}
+	key := secretvalue.New(keyData)
+	clear(keyData)
+	defer key.Destroy()
+	backend, err := postgres.NewIdentityStore(store, env.installation, key)
+	if err != nil {
+		return err
+	}
+	identityService, err := identity.New(identity.Store(backend), clock.Real{}, id.Random{}, env.installation, key)
+	if err != nil {
+		return err
+	}
+	key.Destroy()
+	subject, err := model.NewSubject(model.SubjectID(env.installation), model.SubjectHuman)
+	if err != nil {
+		return err
+	}
+	operator, err := model.NewInstallAction(env.installation, subject, model.InstallBootstrap)
+	if err != nil {
+		return err
+	}
+	state, err := backend.Access(ctx)
+	if err != nil {
+		return err
+	}
+	config := APIConfig{ManagementAddress: env.address, ManagementOrigin: state.Origin,
+		BootstrapSocket: env.socket, AccessProfile: state.Profile, IsolationProfile: state.Isolation,
+		TLSTermination: env.termination}
+	if env.certificate != "" || env.privateKey != "" {
+		pair, err := tls.LoadX509KeyPair(env.certificate, env.privateKey)
+		if err != nil {
+			return err
+		}
+		config.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	}
+	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
+		state, err := backend.Access(ctx)
+		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: true}, err
+	})
+	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
+		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
+		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind,
+			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
+	}
+	server, err := StartAPI(ctx, config, deps)
+	if err != nil {
+		return err
+	}
+	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
+	logger.Write(ctx, slog.LevelInfo, "bootstrap started", log.Fields{Component: "api", Phase: "started"})
+	if err := server.Wait(); err != nil {
+		return err
+	}
+	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})
+	return nil
+}
+
+func readAPISecret(path string, limit int64) ([]byte, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errAPIConfiguration
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, errAPIConfiguration
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return nil, errAPIConfiguration
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() < 1 || info.Size() > limit {
+		return nil, errAPIConfiguration
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || len(data) == 0 || int64(len(data)) > limit {
+		clear(data)
+		return nil, errAPIConfiguration
+	}
+	return data, nil
 }

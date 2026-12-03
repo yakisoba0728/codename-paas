@@ -28,6 +28,10 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		return 2
 	}
 
+	if role == "api" {
+		return runAPI(ctx, output)
+	}
+
 	log.WaitForShutdown(ctx, output, role)
 	return 0
 }

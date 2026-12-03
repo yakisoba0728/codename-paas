@@ -2,6 +2,12 @@ management:
   - getAccess
   - startLogin
   - finishLogin
+  - reauthenticate
+  - logout
+  - getSession
+  - getOperation
+  - startStepUp
+  - finishStepUp
   - createToken
 unix:
   - getOnboardingStatus

@@ -341,7 +341,7 @@ func TestIR1C01RejectsBeforeEffects(t *testing.T) {
 		{name: "hidden Unix status", method: "GET", path: "/api/v1/bootstrap/status", code: errcode.RES001},
 		{name: "hidden Unix begin", method: "POST", path: "/api/v1/bootstrap/begin", body: "{broken", code: errcode.RES001},
 		{name: "hidden Unix complete", method: "POST", path: "/api/v1/bootstrap/complete", body: "{broken", code: errcode.RES001},
-		{name: "hidden generated operation", method: "POST", path: "/api/v1/auth/reauth", body: "{broken", code: errcode.RES001},
+		{name: "hidden generated operation", method: "POST", path: "/api/v1/approvals/batch/approve", body: "{broken", code: errcode.RES001},
 		{name: "hidden webhook", method: "POST", path: "/api/v1/hooks/github/" + organizationID, body: "{broken", code: errcode.RES001},
 		{name: "wrong method", method: "POST", path: "/api/v1/access", code: errcode.RES001},
 		{name: "hidden management on Unix", method: "GET", path: "/api/v1/access", unix: true, code: errcode.RES001},

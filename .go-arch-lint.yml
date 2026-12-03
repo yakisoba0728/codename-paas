@@ -569,6 +569,10 @@ deps:
     - model
     - gen-sql
     - postgres
+    - domain-identity
+    - domain-plans
+    - domain-policy
+    - domain-audit
     canUse:
     - pgx
   queue:

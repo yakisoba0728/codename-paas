@@ -9,6 +9,51 @@ import (
 	"fmt"
 )
 
+type ApprovalPhase string
+
+const (
+	ApprovalPhasePending  ApprovalPhase = "Pending"
+	ApprovalPhaseApproved ApprovalPhase = "Approved"
+	ApprovalPhaseDenied   ApprovalPhase = "Denied"
+	ApprovalPhaseExpired  ApprovalPhase = "Expired"
+	ApprovalPhaseConsumed ApprovalPhase = "Consumed"
+)
+
+func (e *ApprovalPhase) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ApprovalPhase(s)
+	case string:
+		*e = ApprovalPhase(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ApprovalPhase: %T", src)
+	}
+	return nil
+}
+
+type NullApprovalPhase struct {
+	ApprovalPhase ApprovalPhase
+	Valid         bool // Valid is true if ApprovalPhase is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullApprovalPhase) Scan(value interface{}) error {
+	if value == nil {
+		ns.ApprovalPhase, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ApprovalPhase.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullApprovalPhase) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ApprovalPhase), nil
+}
+
 type OperationPhase string
 
 const (
@@ -62,4 +107,97 @@ func (ns NullOperationPhase) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.OperationPhase), nil
+}
+
+type PlanPhase string
+
+const (
+	PlanPhasePlanned          PlanPhase = "Planned"
+	PlanPhaseAwaitingApproval PlanPhase = "AwaitingApproval"
+	PlanPhaseReady            PlanPhase = "Ready"
+	PlanPhaseApplied          PlanPhase = "Applied"
+	PlanPhaseExpired          PlanPhase = "Expired"
+	PlanPhaseStale            PlanPhase = "Stale"
+	PlanPhaseDenied           PlanPhase = "Denied"
+	PlanPhaseSuperseded       PlanPhase = "Superseded"
+)
+
+func (e *PlanPhase) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = PlanPhase(s)
+	case string:
+		*e = PlanPhase(s)
+	default:
+		return fmt.Errorf("unsupported scan type for PlanPhase: %T", src)
+	}
+	return nil
+}
+
+type NullPlanPhase struct {
+	PlanPhase PlanPhase
+	Valid     bool // Valid is true if PlanPhase is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullPlanPhase) Scan(value interface{}) error {
+	if value == nil {
+		ns.PlanPhase, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.PlanPhase.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullPlanPhase) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.PlanPhase), nil
+}
+
+type Risk string
+
+const (
+	RiskRead        Risk = "read"
+	RiskSafe        Risk = "safe"
+	RiskChange      Risk = "change"
+	RiskSensitive   Risk = "sensitive"
+	RiskDestructive Risk = "destructive"
+)
+
+func (e *Risk) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = Risk(s)
+	case string:
+		*e = Risk(s)
+	default:
+		return fmt.Errorf("unsupported scan type for Risk: %T", src)
+	}
+	return nil
+}
+
+type NullRisk struct {
+	Risk  Risk
+	Valid bool // Valid is true if Risk is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullRisk) Scan(value interface{}) error {
+	if value == nil {
+		ns.Risk, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.Risk.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullRisk) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.Risk), nil
 }

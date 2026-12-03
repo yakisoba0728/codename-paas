@@ -1,0 +1,100 @@
+package rest
+
+import (
+	"bytes"
+	"context"
+	"math"
+	"net/netip"
+	"slices"
+	"time"
+
+	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+type OperationReader func(context.Context, ports.Principal, model.ScopeRef, work.ID, work.ID) (OperationView, error)
+
+type OperationView struct {
+	Operation            ports.Operation
+	Subject, Release     work.ID
+	SubjectKind          string
+	CreatedAt, UpdatedAt time.Time
+}
+
+func (s *strictServer) getOperation(ctx context.Context, request server.GetOperationRequestObject) (server.GetOperationResponseObject, error) {
+	if s.deps.Identity == nil || s.deps.ReadOperation == nil {
+		return nil, errcode.RES001
+	}
+	token := operationBearer(ctx)
+	credential, err := s.deps.Identity.readCredential(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	view, err := s.deps.ReadOperation(ctx, credential.Principal, credential.Scope, credential.Application, work.ID(request.OperationId))
+	if err != nil {
+		return nil, err
+	}
+	body, err := operationResponse(view)
+	return server.GetOperation200JSONResponse{Body: body}, err
+}
+
+func (h *IdentityHandlers) readCredential(ctx context.Context, token secretvalue.Value) (identity.AuthenticatedToken, error) {
+	var kind identity.TokenKind
+	err := token.Reveal(func(raw []byte) error {
+		switch {
+		case bytes.HasPrefix(raw, []byte("cdn_pat_")):
+			kind = identity.TokenPAT
+		case bytes.HasPrefix(raw, []byte("cdn_ci_")):
+			kind = identity.TokenCI
+		case bytes.HasPrefix(raw, []byte("cdn_ai_")):
+			kind = identity.TokenAI
+		}
+		return nil
+	})
+	if err != nil {
+		return identity.AuthenticatedToken{}, errcode.AUTH001
+	}
+	if kind == "" {
+		_, principal, err := h.authorize(ctx, Authorization{Bearer: token})
+		return identity.AuthenticatedToken{Principal: principal}, err
+	}
+	peer, _ := netip.ParseAddr(PeerAddress(ctx))
+	credential, err := h.service.AuthenticateToken(ctx, kind, token, peer)
+	if err != nil {
+		return identity.AuthenticatedToken{}, err
+	}
+	if !slices.Contains(credential.Permissions, "operations:read") ||
+		(kind == identity.TokenAI && !slices.Contains(credential.Toolsets, "read")) {
+		return identity.AuthenticatedToken{}, errcode.RES001
+	}
+	return credential, nil
+}
+
+func operationResponse(view OperationView) (server.Operation, error) {
+	op := view.Operation
+	if op.Generation > math.MaxInt64 {
+		return server.Operation{}, errcode.PLATFORM001
+	}
+	ref := server.SubjectRef{Kind: server.SubjectRefKind(view.SubjectKind), Uid: server.UID(view.Subject)}
+	if ref.Kind == "resource" {
+		ref = server.SubjectRef{Kind: "Operation", Uid: server.UID(op.ID)}
+	}
+	status := &server.OperationStatus{Phase: server.OperationPhase(op.Status.Phase), ReleaseRef: optionalUID(view.Release),
+		Conditions: []server.Condition{}}
+	if op.Status.Reason != "" {
+		reason := server.OperationStatusReason(op.Status.Reason)
+		status.Reason = &reason
+	}
+	return server.Operation{ApiVersion: "codename.example/v1alpha1", Kind: "Operation",
+		Metadata: server.ScopedMetadata{Uid: server.UID(op.ID), Name: work.ID(op.ID).String(),
+			Org: optionalUID(op.Scope.OrganizationID), Project: optionalUID(op.Scope.ProjectID),
+			Environment: optionalUID(op.Scope.EnvironmentID), Generation: server.Generation(op.Generation), ResourceVersion: "rv-1",
+			CreatedAt: view.CreatedAt, UpdatedAt: view.UpdatedAt},
+		Spec:   server.OperationSpec{Type: string(op.Action), PlanRef: optionalUID(work.ID(op.PlanID)), SubjectRef: ref},
+		Status: status}, nil
+}

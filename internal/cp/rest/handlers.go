@@ -25,6 +25,8 @@ type AccessState struct {
 }
 
 type Dependencies struct {
+	ReadOperation     OperationReader
+	Identity          *IdentityHandlers
 	ReadAccess        func(context.Context) (AccessState, error)
 	Authorize         func(context.Context, Authorization) (ports.Principal, error)
 	StartLogin        func(context.Context, server.LoginInput) (server.MFAChallenge, error)
@@ -35,7 +37,7 @@ type Dependencies struct {
 }
 
 func (d Dependencies) validate() error {
-	if d.ReadAccess == nil || d.Authorize == nil || d.StartLogin == nil || d.FinishLogin == nil ||
+	if d.ReadAccess == nil || (d.Authorize == nil && d.Identity == nil) || d.StartLogin == nil || d.FinishLogin == nil ||
 		d.CreateToken == nil || d.BootstrapBegin == nil || d.BootstrapComplete == nil {
 		return errors.New("REST services are incomplete")
 	}

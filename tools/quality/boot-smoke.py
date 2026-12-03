@@ -4,6 +4,7 @@ import json
 import os
 import selectors
 import signal
+import socket
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -88,6 +89,29 @@ def check_mcp(cli):
                     process.wait(timeout=5)
 
 
+def api_requires_configuration(command):
+    with TemporaryDirectory() as directory, socket.socket() as port:
+        port.bind(("127.0.0.1", 0))
+        address = port.getsockname()
+        port.close()
+        bootstrap = Path(directory) / "bootstrap.sock"
+        dsn = Path(directory) / "dsn"
+        dsn.write_text(CANARY)
+        dsn.chmod(0o600)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("CODENAME_")}
+        env.update(
+            CODENAME_DATABASE_DSN_FILE=str(dsn),
+            CODENAME_BOOTSTRAP_SOCKET=str(bootstrap),
+            CODENAME_MANAGEMENT_ADDRESS=f"{address[0]}:{address[1]}",
+        )
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5, check=False)
+        expected = "api configuration is missing or invalid"
+        if result.returncode != 2 or result.stdout or result.stderr.strip() != expected or bootstrap.exists():
+            raise SystemExit("api: 설정 누락 거부 또는 출력이 예상과 다릅니다.")
+        with socket.socket() as listener:
+            listener.bind(address)
+
+
 def main():
     server, agent, cli = (BIN / name for name in ("codename-server", "codename-agent", "codename"))
     for binary in (server, agent, cli):
@@ -100,6 +124,8 @@ def main():
         command = [server, "--role", role]
         if os.getuid() == 0 or os.geteuid() == 0:
             check(command, 2, "control plane requires a non-root user")
+        elif role == "api":
+            api_requires_configuration(command)
         else:
             wait_for_shutdown(command, role, signal.SIGTERM)
     wait_for_shutdown([agent, "--gateway", "https://gateway.example:7443"], "agent", signal.SIGINT)

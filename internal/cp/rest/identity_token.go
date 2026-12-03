@@ -1,0 +1,123 @@
+package rest
+
+import (
+	"context"
+	"encoding/json"
+	"net/netip"
+	"time"
+
+	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+const stepUpPrefix = "cdn_step_"
+
+type tokenInput struct {
+	Kind              identity.TokenKind `json:"kind"`
+	Project           *server.UID        `json:"projectRef"`
+	Environment       *server.UID        `json:"environmentRef"`
+	Application       *server.UID        `json:"applicationRef"`
+	Scopes            []string           `json:"scopes"`
+	Toolsets          []string           `json:"toolsets"`
+	Risk              model.Risk         `json:"risk"`
+	Allowlist         []string           `json:"ipAllowlist"`
+	TTL               int                `json:"ttlSeconds"`
+	PlanDigest        string             `json:"planDigest"`
+	MaxChanges        int                `json:"maxChanges"`
+	AcceptSecretInput bool               `json:"acceptSecretInput"`
+}
+
+func (h *IdentityHandlers) tokenSpec(ctx context.Context, request server.CreateTokenRequestObject) (identity.TokenSpec, model.TenantScope, error) {
+	data, err := request.Body.MarshalJSON()
+	if err != nil {
+		return identity.TokenSpec{}, model.TenantScope{}, errcode.REQ006
+	}
+	var body tokenInput
+	if err := json.Unmarshal(data, &body); err != nil {
+		return identity.TokenSpec{}, model.TenantScope{}, errcode.REQ006
+	}
+	if body.Kind == "enrollment" || body.AcceptSecretInput {
+		return identity.TokenSpec{}, model.TenantScope{}, errcode.AUTH002
+	}
+	ref := model.ScopeRef{InstallationID: h.operator.InstallationID(), OrganizationID: work.ID(request.OrgId),
+		ProjectID: uidValue(body.Project), EnvironmentID: uidValue(body.Environment)}
+	principal := Principal(ctx)
+	if body.Kind == identity.TokenConfirmation {
+		ref.ProjectID, err = h.backend.ResolveEnvironment(ctx, ref.OrganizationID, ref.EnvironmentID, principal)
+		if err != nil {
+			return identity.TokenSpec{}, model.TenantScope{}, err
+		}
+	}
+	scope, err := tenantScope(principal, ref)
+	if err != nil {
+		return identity.TokenSpec{}, scope, err
+	}
+	spec := identity.TokenSpec{Kind: body.Kind, Scope: ref, Application: uidValue(body.Application), Permissions: body.Scopes,
+		Toolsets: body.Toolsets, Risk: body.Risk, TTL: time.Duration(body.TTL) * time.Second, MaxChanges: body.MaxChanges}
+	for _, value := range body.Allowlist {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			return spec, scope, errcode.REQ006
+		}
+		spec.IPs = append(spec.IPs, prefix)
+	}
+	if body.PlanDigest != "" {
+		spec.PlanDigest, err = requestDigest(body.PlanDigest)
+		if err != nil {
+			return spec, scope, err
+		}
+		spec.PlanID, err = h.backend.ResolvePlanDigest(ctx, scope, spec.PlanDigest)
+	}
+	return spec, scope, err
+}
+
+func (h *IdentityHandlers) createToken(ctx context.Context, request server.CreateTokenRequestObject) (server.TokenIssued, error) {
+	spec, scope, err := h.tokenSpec(ctx, request)
+	if err != nil {
+		return server.TokenIssued{}, err
+	}
+	intent, err := identity.TokenIntent(spec)
+	if err != nil {
+		return server.TokenIssued{}, err
+	}
+	proof := secretvalue.New([]byte(stepUpPrefix + request.Params.CodenameStepUp))
+	defer proof.Destroy()
+	var issued identity.IssuedToken
+	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		if err := h.backend.CheckTokenReplay(ctx, tx, request.Params.IdempotencyKey, intent.Digest); err != nil {
+			return err
+		}
+		var err error
+		issued, err = h.service.IssueTokenInTx(ctx, tx, authSession(ctx).session, spec, proof)
+		if err != nil {
+			return err
+		}
+		return h.backend.RecordTokenReplay(ctx, tx, request.Params.IdempotencyKey, intent.Digest, issued.ID)
+	})
+	if err != nil {
+		issued.Value.Destroy()
+		return server.TokenIssued{}, err
+	}
+	token, err := revealOnce(issued.Value)
+	scopes := make([]server.Scope, len(spec.Permissions))
+	for i, scope := range spec.Permissions {
+		scopes[i] = server.Scope(scope)
+	}
+	return server.TokenIssued{Token: token, Metadata: server.TokenMetadata{
+		Uid: server.UID(issued.ID), Kind: server.TokenMetadataKind(spec.Kind), ExpiresAt: issued.ExpiresAt,
+		ProjectRef: optionalUID(spec.Scope.ProjectID), EnvironmentRef: optionalUID(spec.Scope.EnvironmentID), Scopes: &scopes,
+	}}, err
+}
+
+func optionalUID(value work.ID) *server.UID {
+	if value == (work.ID{}) {
+		return nil
+	}
+	uid := server.UID(value)
+	return &uid
+}
