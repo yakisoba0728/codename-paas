@@ -279,8 +279,8 @@ func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store,
 		}},
 	}
 	requirePlanSQL(t, worker.UpdateRollout(ctx, system, app, func(state *releases.State) error { return state.Start(plan) }))
+	var picked releases.Command
 	for _, phase := range []releases.Phase{releases.Prepare, releases.Verify, releases.Shift, releases.Drain} {
-		var picked releases.Command
 		requirePlanSQL(t, worker.UpdateRollout(ctx, system, app, func(state *releases.State) error {
 			command, found, err := state.Next(plan.OperationID)
 			if err == nil && (!found || command.Token.Phase != phase) {
@@ -295,11 +295,9 @@ func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store,
 		requirePlanSQL(t, worker.UpdateRollout(ctx, system, app, func(state *releases.State) error {
 			return state.Record(releases.Result{Token: picked.Token, Effect: releases.Succeeded, ObservedAt: time.Now()})
 		}))
-		if phase == releases.Drain {
-			for range 2 {
-				requirePlanSQL(t, reservations.CompleteDrain(ctx, system, app, request.PlacementID, picked.Token))
-			}
-		}
+	}
+	for range 2 {
+		requirePlanSQL(t, reservations.CompleteDrain(ctx, system, app, request.PlacementID, picked.Token))
 	}
 	query := ports.ReleaseQuery{Scope: scope, Application: app, ID: plan.OperationID, Limit: 1, AsOf: time.Now()}
 	rows, err := api.Releases(ctx, query)
