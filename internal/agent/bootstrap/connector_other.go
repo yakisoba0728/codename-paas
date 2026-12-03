@@ -2,7 +2,13 @@
 
 package bootstrap
 
-import "github.com/codename-dev/codename/internal/platform/errcode"
+import (
+	"io"
+
+	"github.com/codename-dev/codename/internal/platform/errcode"
+)
+
+func connectorTokenInput([]string, io.Reader) error { return errcode.RUN001 }
 
 func (config RuntimeConfig) openEdgeConnector() (*edgeConnector, error) {
 	if config.Edge.Connector != nil {
