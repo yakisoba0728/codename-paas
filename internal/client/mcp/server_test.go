@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -232,6 +233,27 @@ func TestGeneratedLogBinding(t *testing.T) {
 	}
 	if _, err := call(t.Context(), api, []byte(`{"orgId":"not-a-uuid"}`)); !errors.Is(err, errInvalidInput) {
 		t.Fatalf("잘못된 UUID: %v", err)
+	}
+}
+
+// D-046: plan_apply carries no human evidence; the parity E2E sends this exact request to the real API.
+func TestApplyBindingCarriesNoApprovalEvidence(t *testing.T) {
+	ifMatch := `"sha256:` + strings.Repeat("a", 64) + `"`
+	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "{}" || r.Header.Get("If-Match") != ifMatch || r.Header.Get("Idempotency-Key") != "apply-key" ||
+			r.Header.Get("Codename-Step-Up") != "" || r.Header.Get("Codename-Confirmation") != "" {
+			t.Errorf("plan_apply 요청: 본문 %q, 헤더 %v", body, r.Header)
+		}
+		return &http.Response{StatusCode: 202, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	api, err := openapi.NewClientWithResponses("http://localhost", openapi.WithHTTPClient(client))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"planId":"00000000-0000-4000-8000-000000000041","If-Match":` + strconv.Quote(ifMatch) + `,"Idempotency-Key":"apply-key"}`)
+	if _, err := bindings["applyChangePlan"](t.Context(), api, raw); err != nil {
+		t.Fatal(err)
 	}
 }
 
