@@ -48,6 +48,12 @@ CREATE TABLE IF NOT EXISTS applied_resource (
  operation TEXT NOT NULL, step INTEGER NOT NULL, digest BLOB NOT NULL
 );`
 
+const envelopeEvidenceSchema = `
+CREATE TABLE IF NOT EXISTS envelope_evidence (
+ trust INTEGER NOT NULL, enrollment INTEGER NOT NULL, resource TEXT NOT NULL,
+ generation INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY (trust, enrollment, resource)
+);`
+
 type Journal struct{ db *sql.DB }
 
 func Open(ctx context.Context, path, agentID string) (*Journal, error) {
@@ -81,6 +87,9 @@ func (j *Journal) initialize(ctx context.Context, agentID string) error {
 			return errors.New("unsupported journal schema")
 		}
 		if err := migrate(ctx, tx, version, instance.String(), agentID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, envelopeEvidenceSchema); err != nil {
 			return err
 		}
 		var bound string
@@ -167,7 +176,10 @@ func (j *Journal) Accept(ctx context.Context, work *workcodec.SignedEnvelope, ke
 	err = j.transaction(ctx, func(tx *sql.Tx) error {
 		var err error
 		receipt, fresh, err = accept(ctx, tx, work, keyID)
-		return err
+		if err != nil {
+			return err
+		}
+		return confirmEnvelope(ctx, tx, work)
 	})
 	return receipt, fresh && err == nil, err
 }
@@ -382,17 +394,42 @@ func (j *Journal) Match(ctx context.Context, hello *workcodec.HelloResult) error
 	return nil
 }
 
+func confirmEnvelope(ctx context.Context, tx *sql.Tx, envelope *workcodec.SignedEnvelope) error {
+	if len(envelope.Signature) == 0 {
+		return nil
+	}
+	header := workcodec.Clone(envelope)
+	header.Input = nil
+	body, err := workcodec.Canonical(header)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO envelope_evidence VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (trust, enrollment, resource) DO UPDATE SET generation=excluded.generation, body=excluded.body
+		WHERE excluded.generation > envelope_evidence.generation`,
+		envelope.TrustGeneration, envelope.EnrollmentGeneration, envelope.ResourceId, envelope.ResourceGeneration, body)
+	return err
+}
+
 func (j *Journal) Regression(ctx context.Context, hello *workcodec.HelloResult) (*workcodec.HistoryRegression, error) {
 	watermarks := make(map[string]uint64, len(hello.ResourceWatermarks))
 	for _, w := range hello.ResourceWatermarks {
 		watermarks[w.ResourceId] = w.MaxGeneration
 	}
-	rows, err := j.db.QueryContext(ctx, "SELECT resource, value, checkpoint, ack FROM cp_evidence WHERE trust = ? ORDER BY resource", hello.TrustGeneration)
+	watermarks[""] = hello.LastReceiptSequence
+	checkpoint, err := j.checkpointRegression(ctx, hello.TrustGeneration, watermarks)
+	if err != nil || checkpoint != nil {
+		return checkpoint, err
+	}
+	return j.envelopeRegression(ctx, hello, watermarks)
+}
+
+func (j *Journal) checkpointRegression(ctx context.Context, trust uint64, watermarks map[string]uint64) (*workcodec.HistoryRegression, error) {
+	rows, err := j.db.QueryContext(ctx, "SELECT resource, value, checkpoint, ack FROM cp_evidence WHERE trust = ? ORDER BY resource", trust)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	watermarks[""] = hello.LastReceiptSequence
 	for rows.Next() {
 		var resource string
 		var value uint64
@@ -403,6 +440,32 @@ func (j *Journal) Regression(ctx context.Context, hello *workcodec.HelloResult) 
 		if value > watermarks[resource] {
 			return regressionEvidence(checkpoint, ack)
 		}
+	}
+	return nil, rows.Err()
+}
+
+func (j *Journal) envelopeRegression(ctx context.Context, hello *workcodec.HelloResult, watermarks map[string]uint64) (*workcodec.HistoryRegression, error) {
+	rows, err := j.db.QueryContext(ctx, `SELECT resource, generation, body FROM envelope_evidence
+		WHERE trust = ? AND enrollment = ? ORDER BY resource`, hello.TrustGeneration, hello.EnrollmentGeneration)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var resource string
+		var generation uint64
+		var body []byte
+		if err := rows.Scan(&resource, &generation, &body); err != nil {
+			return nil, err
+		}
+		if current, found := watermarks[resource]; !found || generation <= current {
+			continue
+		}
+		envelope := new(workcodec.SignedEnvelope)
+		if err := workcodec.Decode(body, envelope); err != nil {
+			return nil, err
+		}
+		return workcodec.RegressionFromEnvelope(envelope), nil
 	}
 	return nil, rows.Err()
 }

@@ -127,6 +127,7 @@ def cert_ready(lock, crds):
 
 def host_run(lock, run_id, argv):
     os.environ["KUBECONFIG"] = KUBECONFIG
+    os.environ.pop("R3B_DISPOSABLE_PROFILE", None)
     os.environ.pop("R3B_ENCRYPTION_VERIFIED", None)
     version, _, _ = lock["artifact", "gateway-api-host"]
     needs_cert = os.environ.get("CODENAME_TEST_MIXED") != "1"
@@ -180,7 +181,7 @@ def main():
     if mode == "host":
         return host_run(lock, args[0], args[1:])
     kubeconfig = os.environ["KUBECONFIG"]
-    if Path(kubeconfig).resolve() == Path(KUBECONFIG):
+    if Path(kubeconfig).resolve() == Path(KUBECONFIG).resolve():
         raise RuntimeError("일회용 k3s 설치에는 전용 KUBECONFIG가 필요합니다.")
     if mode == "cert":
         cert_install(lock, *args)

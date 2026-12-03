@@ -10,6 +10,7 @@ import (
 )
 
 type (
+	DataStreamGrant = agentv1.DataStreamGrant
 	DataStreamHello = agentv1.DataStreamHello
 	SpoolCursor     = agentv1.SpoolCursor
 	LogAck          = agentv1.LogAck
@@ -21,10 +22,13 @@ type (
 )
 
 const (
-	LogRuntime   = agentv1.LogStreamKind_LOG_STREAM_KIND_RUNTIME
-	LogBuild     = agentv1.LogStreamKind_LOG_STREAM_KIND_BUILD
-	LogCapacity  = agentv1.LogGapReason_LOG_GAP_REASON_SPOOL_LIMIT
-	LogRetention = agentv1.LogGapReason_LOG_GAP_REASON_RETENTION
+	LogKindUnspecified = agentv1.LogStreamKind_LOG_STREAM_KIND_UNSPECIFIED
+	LogGapUnspecified  = agentv1.LogGapReason_LOG_GAP_REASON_UNSPECIFIED
+	LogRuntime         = agentv1.LogStreamKind_LOG_STREAM_KIND_RUNTIME
+	LogBuild           = agentv1.LogStreamKind_LOG_STREAM_KIND_BUILD
+	LogCapacity        = agentv1.LogGapReason_LOG_GAP_REASON_SPOOL_LIMIT
+	LogRetention       = agentv1.LogGapReason_LOG_GAP_REASON_RETENTION
+	LogStorage         = agentv1.LogGapReason_LOG_GAP_REASON_STORAGE_FAILURE
 )
 
 type dataServer struct {

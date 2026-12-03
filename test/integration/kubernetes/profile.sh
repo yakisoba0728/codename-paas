@@ -54,6 +54,15 @@ cleanup() {
   trap '' INT TERM
   set +e
   if [[ -n "$forward" ]]; then kill "$forward" 2>/dev/null; wait "$forward" 2>/dev/null; fi
+  if [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 ]]; then
+    # The job owns the entire cluster. Its launcher removes the container and volumes.
+    if (( rc != 0 )); then
+      k --request-timeout=5s get pods,events
+      if [[ "$edge_ns" != "$ns" ]]; then operator --request-timeout=5s get pods,events; fi
+    fi
+    rm -rf -- "$tmp"
+    exit "$rc"
+  fi
   if owned_namespace "$ns" "$uid"; then
     if (( rc != 0 )); then k get pods,events; fi
     if [[ -n "$connector" ]]; then
@@ -90,8 +99,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-inventory > "$tmp/before"
-touch "$tmp/before-complete"
+if [[ ${R3B_DISPOSABLE_PROFILE:-} != 1 ]]; then
+  inventory > "$tmp/before"
+  touch "$tmp/before-complete"
+fi
 k3s_version=$(awk -F '|' '$1 == "reference" && $2 == "k3s" { print $3 }' tools/versions.lock)
 kubectl version -o json | jq -er --arg expected "$k3s_version" '.serverVersion.gitVersion | select(. == $expected)'
 case "$profile" in
@@ -104,7 +115,7 @@ case "$profile" in
     ;;
   *) exit 2 ;;
 esac
-if [[ "$KUBECONFIG" == /etc/rancher/k3s/k3s.yaml && -z "${R3B_HOST_PROFILE:-}" ]]; then
+if [[ "$KUBECONFIG" -ef "${CODENAME_HOST_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}" && -z "${R3B_HOST_PROFILE:-}" ]]; then
   printf '호스트 프로필은 run.sh host로 실행해야 합니다.\n' >&2
   exit 1
 fi
@@ -136,6 +147,9 @@ printf '프로필=%s 네임스페이스=%s 운영자_네임스페이스=%s Gatew
 k wait --for=create serviceaccount/default --timeout=30s
 k create -f "$fixtures/netcheck.yaml"
 k wait --for=condition=Ready pod/r3b-netclient pod/r3b-netcheck --timeout=90s
+if [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 ]]; then
+  k exec r3b-netclient -- nslookup kubernetes.default.svc.cluster.local
+fi
 k exec r3b-netcheck -- touch /tmp/ready
 backend_ip=$(k get pod r3b-netcheck -o jsonpath='{.status.podIP}')
 k exec r3b-netclient -- wget -q -T 2 -O /dev/null "http://$backend_ip:8080/ready"

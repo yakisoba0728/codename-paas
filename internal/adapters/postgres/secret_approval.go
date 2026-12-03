@@ -92,7 +92,7 @@ func (tx *tenantTx) promoteApprovedStage(ctx context.Context, planID pgtype.UUID
 		return materialWriteResult(err)
 	}
 	version := postgresID(binding.Version.VersionID)
-	if err := tx.insertMaterial(ctx, org, secret, version, binding.Version.Purpose, payload); err != nil {
+	if err := tx.insertMaterial(ctx, org, secret, version, binding.Version.Purpose, payload, nil); err != nil {
 		return err
 	}
 	result, err := tx.raw.Exec(ctx, clearStageSQL, org, planID, stageID)

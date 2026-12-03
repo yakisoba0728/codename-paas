@@ -429,3 +429,20 @@ func TestRouteProbeAcceptsNon5xxOnlyForExpectedRevision(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderHTTP01Resolver(t *testing.T) {
+	r := &Renderer{entryPoint: "websecure", acmeResolver: "codename"}
+	config, err := r.render(fixtureIntent(1, "10.2.0.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body document
+	if err := json.Unmarshal(config.Document, &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range body.HTTP.Routers {
+		if route.TLS == nil || route.TLS.CertResolver != "codename" {
+			t.Fatal("HTTPS router did not request its named ACME resolver")
+		}
+	}
+}

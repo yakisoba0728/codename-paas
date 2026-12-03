@@ -98,11 +98,12 @@ func (s *IdentityStore) InTenant(transaction ports.TenantTx) (identity.TenantRow
 }
 
 type InstallationAccess struct {
-	Profile   string
-	Isolation string
-	Origin    string
-	Ready     bool
-	AdminMFA  bool
+	Profile              string
+	Isolation            string
+	Origin               string
+	Ready                bool
+	AdminMFA             bool
+	DREvidenceConfigured bool
 }
 
 func (s *IdentityStore) Access(ctx context.Context) (access InstallationAccess, err error) {
@@ -113,6 +114,10 @@ func (s *IdentityStore) Access(ctx context.Context) (access InstallationAccess, 
 		}
 		access = InstallationAccess{Profile: state.AccessProfile, Isolation: state.IsolationProfile,
 			Origin: state.ManagementOrigin, Ready: state.BootstrappedAt.Valid}
+		access.DREvidenceConfigured, err = rows.q.CheckpointEvidenceConfigured(ctx, postgresID(s.installation))
+		if err != nil {
+			return databaseError("could not read checkpoint verification status", err)
+		}
 		if access.Ready {
 			access.AdminMFA, err = rows.ownerAdminMFA(ctx)
 		}

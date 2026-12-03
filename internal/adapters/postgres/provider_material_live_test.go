@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -39,18 +40,30 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 	requireOK(t, err)
 
 	step := ports.ApprovedStepRef{Key: key, Fence: fence}
-	payload := ports.SealedProviderMaterial{Sealed: ports.SealedValue{KeyID: ports.Digest{2}, Ciphertext: make([]byte, 40)}}
+	approved, err := worker.ReadProviderMaterialApproval(ctx, scopeA.Ref().InstallationID, step)
+	requireOK(t, err)
+	if approved.Version != binding.Version || approved.Step != step || approved.Target != binding.Target ||
+		approved.Account != ports.ProviderAccountRef(binding.Account) || approved.Recorded {
+		t.Fatal("worker did not resolve the immutable provider material input")
+	}
+	payload := ports.SealedProviderMaterial{Version: approved.Version, Sealed: ports.SealedValue{
+		KeyID: ports.Digest{2}, Ciphertext: make([]byte, 40),
+	}}
 	check := func(m ports.SealedProviderMaterial) bool {
 		return m.Version == binding.Version && m.Sealed.KeyID == (ports.Digest{2})
 	}
 	intake := ProviderIntake{Store: api, Installation: scopeA.Ref().InstallationID, ActiveKey: check}
 	badStep := step
 	badStep.Fence.Token++
+	_, err = worker.ReadProviderMaterialApproval(ctx, scopeA.Ref().InstallationID, badStep)
+	wantError(t, err, errcode.SECRET001)
 	_, err = intake.AcceptIssued(ctx, badStep, payload)
 	wantError(t, err, errcode.SECRET001)
 	wrongVersion := payload
-	wrongVersion.Version = binding.Version
-	wrongVersion.Version.Purpose = "connector"
+	wrongVersion.Version.VersionID = materialTestID(99)
+	_, err = intake.AcceptIssued(ctx, step, wrongVersion)
+	wantError(t, err, errcode.SECRET001)
+	wrongVersion.Version = ports.SecretVersionRef{}
 	_, err = intake.AcceptIssued(ctx, step, wrongVersion)
 	wantError(t, err, errcode.SECRET001)
 	workerIntake := ProviderIntake{Store: worker, Installation: intake.Installation, ActiveKey: check}
@@ -64,6 +77,19 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 			t.Fatalf("provider material version = %v", got)
 		}
 	}
+	approved, err = worker.ReadProviderMaterialApproval(ctx, scopeA.Ref().InstallationID, step)
+	requireOK(t, err)
+	if !approved.Recorded || approved.Version != binding.Version {
+		t.Fatal("worker cannot resume from the committed version")
+	}
+	resealed := payload
+	resealed.Sealed.Ciphertext = make([]byte, len(payload.Sealed.Ciphertext))
+	resealed.Sealed.Ciphertext[0] = 1
+	if _, err := intake.AcceptIssued(ctx, step, resealed); !errors.Is(err, ports.ProviderMaterialConflict{}) {
+		t.Fatalf("different ciphertext for the same approved version: %v", err)
+	}
+	_, err = intake.AcceptIssued(ctx, step, payload)
+	requireOK(t, err)
 	requireOK(t, worker.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, transaction ports.TenantTx) error {
 		metadata, err := transaction.Secrets().SecretVersion(ctx, binding.Version.VersionID)
 		requireOK(t, err)

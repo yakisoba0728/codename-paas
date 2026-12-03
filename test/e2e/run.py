@@ -20,6 +20,7 @@ from vm import install_samples
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "ci"))
 from host_k3s_lock import host_lock
+from lab_resources import KUBECONFIG
 
 
 def write(path, value):
@@ -49,7 +50,7 @@ class Suite:
         self.binaries = scratch / "bin"
         self.binaries.mkdir()
         self.run_id = "cn-r6c-" + uuid.uuid4().hex
-        self.env = dict(os.environ, CODENAME_IR0_GATE_ID=self.run_id, TESTCONTAINERS_RYUK_DISABLED="true", KUBECONFIG="/etc/rancher/k3s/k3s.yaml",
+        self.env = dict(os.environ, CODENAME_IR0_GATE_ID=self.run_id, TESTCONTAINERS_RYUK_DISABLED="true", KUBECONFIG=KUBECONFIG,
                         CODENAME_TEST_POSTGRES="1", CODENAME_TEST_DIND="1", CODENAME_TEST_K3S="1")
         self.results = {}
         self.artifacts = {}

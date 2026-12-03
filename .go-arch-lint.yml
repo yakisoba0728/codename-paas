@@ -664,6 +664,7 @@ deps:
     - model
     - exec
     - backup
+    - egress
     canUse:
     - aws-s3
     - crypto
