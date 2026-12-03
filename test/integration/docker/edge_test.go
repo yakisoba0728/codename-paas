@@ -99,7 +99,7 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 	intent = testControlPlaneRelocation(t, ctx, host, labs[1].Name, nodes, replicas, renderer, intent, path, allowed)
 	testRestartThroughUplink(t, nodes[0], replicas[0], renderer, request, intent, path, allowed)
 	t.Run("stateful production readiness", func(t *testing.T) {
-		testStatefulRestart(t, nodes[0], digest)
+		testStatefulProductionReadiness(t, nodes[0], digest)
 	})
 }
 
