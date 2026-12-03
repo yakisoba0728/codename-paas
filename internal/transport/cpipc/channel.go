@@ -182,13 +182,14 @@ func decode[T any](data []byte) (T, error) {
 
 func writeFrame(w io.Writer, frame any) error {
 	encoded, err := json.Marshal(frame)
-	if err != nil || len(encoded) > maxBody {
+	size := len(encoded)
+	if err != nil || size == 0 || size > maxBody {
 		return ErrDenied
 	}
-	buf := make([]byte, 4, 4+len(encoded))
-	binary.BigEndian.PutUint32(buf, uint32(len(encoded)))
+	buf := make([]byte, 4, 4+size)
+	binary.BigEndian.PutUint32(buf, uint32(size))
 	n, err := w.Write(append(buf, encoded...))
-	if err == nil && n != 4+len(encoded) {
+	if err == nil && n != 4+size {
 		return io.ErrShortWrite
 	}
 	return err
