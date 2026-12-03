@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/audit"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/ports"
@@ -72,7 +73,11 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 				return databaseError("could not lock tenant mutations", err)
 			}
 		}
-		bound := &tenantTx{session: session{scope: scope, trace: ports.RequestIDFromContext(ctx)}, queries: queries, store: store}
+		trace := ports.RequestIDFromContext(ctx)
+		if trace == (ports.RequestID{}) {
+			trace = audit.RequestID(ctx)
+		}
+		bound := &tenantTx{session: session{scope: scope, trace: trace}, queries: queries, store: store}
 		if err := fn(ctx, bound); err != nil {
 			return err
 		}
