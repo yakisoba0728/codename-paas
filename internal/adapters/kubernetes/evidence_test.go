@@ -1,0 +1,224 @@
+package kubernetes
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	authorization "k8s.io/api/authorization/v1"
+	kuberuntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/codename-dev/codename/internal/ports/runtime"
+)
+
+type reviewKey struct{ namespace, group, resource, verb string }
+
+// rbacCluster answers the connector's self reviews from the rules it holds in
+// each namespace and the access reviews an authorizer allows.
+type rbacCluster struct {
+	rules       map[string][]authorization.ResourceRule
+	nonResource []authorization.NonResourceRule
+	incomplete  string
+	allowed     map[reviewKey]bool
+}
+
+func rule(group, resource string, verbs ...string) authorization.ResourceRule {
+	return authorization.ResourceRule{APIGroups: []string{group}, Resources: []string{resource}, Verbs: verbs}
+}
+
+// chartRBAC is what the connector chart and the default bindings of an
+// authenticated user grant in the environment and Gateway namespaces.
+func chartRBAC(profile string) *rbacCluster {
+	cluster := []authorization.ResourceRule{
+		rule("", "nodes", "list"),
+		{APIGroups: []string{""}, Resources: []string{"namespaces"}, ResourceNames: []string{"fixture"}, Verbs: []string{"get"}},
+		{APIGroups: []string{admissionGroup}, Resources: []string{"validatingadmissionpolicies", "validatingadmissionpolicybindings"},
+			ResourceNames: []string{workloadPolicy, servicePolicy}, Verbs: []string{"get"}},
+		rule("authentication.k8s.io", "selfsubjectreviews", "create"),
+		{APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"selfsubjectaccessreviews", "selfsubjectrulesreviews"}, Verbs: []string{"create"}},
+		rule("certificates.k8s.io", "clustertrustbundles", "get", "list", "watch"),
+	}
+	class, route := rule("gateway.networking.k8s.io", "gatewayclasses", "get"), rule("gateway.networking.k8s.io", "httproutes", "get", "create", "patch")
+	if profile == runtime.ProfileIngress {
+		class, route = rule("networking.k8s.io", "ingressclasses", "get"), rule("networking.k8s.io", "ingresses", "get", "create", "patch")
+	}
+	class.ResourceNames = []string{"fixture"}
+	cluster = append(cluster, class)
+	environment := append(slices.Clone(cluster),
+		rule("apps", "deployments", "get", "list", "create", "patch", "delete"),
+		rule("discovery.k8s.io", "endpointslices", "get", "list", "watch"),
+		rule("", "pods", "get", "list", "watch"),
+		rule("apps", "replicasets", "get", "list", "watch"),
+		rule("", "pods", "list"),
+		rule("", "services", "get", "create", "update", "patch"),
+		route,
+	)
+	gateway := rule("gateway.networking.k8s.io", "gateways", "get", "watch")
+	gateway.ResourceNames = []string{"fixture"}
+	return &rbacCluster{
+		rules:       map[string][]authorization.ResourceRule{"fixture": environment, "operator": append(slices.Clone(cluster), gateway)},
+		nonResource: []authorization.NonResourceRule{{Verbs: []string{"get"}, NonResourceURLs: []string{"/api", "/apis/*", "/version"}}},
+		allowed:     map[reviewKey]bool{},
+	}
+}
+
+func (c *rbacCluster) executor(profile string) *Executor {
+	client := fake.NewClientset()
+	client.PrependReactor("create", "selfsubjectrulesreviews", func(action k8stesting.Action) (bool, kuberuntime.Object, error) {
+		review := action.(k8stesting.CreateAction).GetObject().(*authorization.SelfSubjectRulesReview).DeepCopy()
+		namespace := review.Spec.Namespace
+		review.Status = authorization.SubjectRulesReviewStatus{
+			ResourceRules: c.rules[namespace], NonResourceRules: c.nonResource, Incomplete: namespace == c.incomplete,
+		}
+		return true, review, nil
+	})
+	client.PrependReactor("create", "selfsubjectaccessreviews", func(action k8stesting.Action) (bool, kuberuntime.Object, error) {
+		review := action.(k8stesting.CreateAction).GetObject().(*authorization.SelfSubjectAccessReview).DeepCopy()
+		attributes := review.Spec.ResourceAttributes
+		resource := attributes.Resource
+		if attributes.Subresource != "" {
+			resource += "/" + attributes.Subresource
+		}
+		review.Status.Allowed = c.allowed[reviewKey{attributes.Namespace, attributes.Group, resource, attributes.Verb}]
+		return true, review, nil
+	})
+	return &Executor{config: fixtureConfig(profile), kube: client}
+}
+
+// The connector proves restricted RBAC from its own reviews: no Secret read,
+// workload writes only in its namespace, and no grant that holds in every
+// namespace or on a cluster resource beyond its chart.
+func TestConnectorReviewsItsOwnRBAC(t *testing.T) {
+	for _, profile := range []string{runtime.ProfileGateway, runtime.ProfileIngress} {
+		if !chartRBAC(profile).executor(profile).restrictedRBAC(t.Context()) {
+			t.Fatalf("the %s chart grants are not restricted", profile)
+		}
+	}
+	extra := func(namespace string, added authorization.ResourceRule) func(*rbacCluster) {
+		return func(c *rbacCluster) { c.rules[namespace] = append(c.rules[namespace], added) }
+	}
+	allow := func(key reviewKey) func(*rbacCluster) {
+		return func(c *rbacCluster) { c.allowed[key] = true }
+	}
+	for _, tc := range []struct {
+		name    string
+		profile string
+		change  func(*rbacCluster)
+	}{
+		{"a Secret read in the environment", runtime.ProfileGateway, extra("fixture", rule("", "secrets", "get"))},
+		{"a Secret read an authorizer allows in every namespace", runtime.ProfileGateway, allow(reviewKey{"", "", "secrets", "list"})},
+		{"a Secret read in the Gateway namespace", runtime.ProfileGateway, allow(reviewKey{"operator", "", "secrets", "watch"})},
+		{"Pods created around the workload policy", runtime.ProfileGateway, extra("fixture", rule("", "pods", "create"))},
+		{"a scale subresource write", runtime.ProfileGateway, extra("fixture", rule("apps", "deployments/scale", "patch"))},
+		{"a wildcard verb", runtime.ProfileGateway, extra("fixture", rule("apps", "deployments", "*"))},
+		{"a wildcard subresource", runtime.ProfileGateway, extra("fixture", rule("", "pods/*", "get"))},
+		{"impersonation", runtime.ProfileGateway, extra("fixture", rule("", "serviceaccounts", "impersonate"))},
+		{"a workload write in the Gateway namespace", runtime.ProfileGateway, extra("operator", rule("", "services", "create"))},
+		{"a workload write in every namespace", runtime.ProfileGateway, allow(reviewKey{"", "apps", "deployments", "create"})},
+		{"a read of every namespace", runtime.ProfileGateway, allow(reviewKey{"", "", "pods", "list"})},
+		{"a cluster resource read beyond the chart", runtime.ProfileGateway, func(c *rbacCluster) {
+			extra("fixture", rule("rbac.authorization.k8s.io", "clusterroles", "get"))(c)
+			allow(reviewKey{"", "rbac.authorization.k8s.io", "clusterroles", "get"})(c)
+		}},
+		{"an incomplete review", runtime.ProfileGateway, func(c *rbacCluster) { c.incomplete = "operator" }},
+		{"a non-resource write", runtime.ProfileGateway, func(c *rbacCluster) {
+			c.nonResource = append(c.nonResource, authorization.NonResourceRule{Verbs: []string{"post"}, NonResourceURLs: []string{"/logs"}})
+		}},
+		{"a route write of the other profile", runtime.ProfileIngress, extra("fixture", rule("gateway.networking.k8s.io", "httproutes", "create"))},
+	} {
+		cluster := chartRBAC(tc.profile)
+		tc.change(cluster)
+		if cluster.executor(tc.profile).restrictedRBAC(t.Context()) {
+			t.Errorf("%s passed as restricted RBAC", tc.name)
+		}
+	}
+}
+
+// The connector retries an unproved round after a minute, doubling up to the
+// refresh interval, and refreshes complete evidence before it expires.
+func TestConnectorEvidenceSchedule(t *testing.T) {
+	complete := Evidence{ExpiresAt: time.Now().Add(evidenceLifetime), NetworkPolicyEnforced: true, SecretsEncrypted: true,
+		RestrictedRBAC: true, CertificateReady: true}
+	if evidenceRefresh >= evidenceLifetime || evidenceRound >= evidenceLifetime-evidenceRefresh {
+		t.Fatal("the evidence can expire before the next round proves it again")
+	}
+	if wait, failures := nextProof(complete, runtime.ProfileGateway, 3); wait != evidenceRefresh || failures != 0 {
+		t.Fatalf("complete evidence waits %v with %d failures", wait, failures)
+	}
+	unproved := complete
+	unproved.RestrictedRBAC = false
+	failures := 0
+	var waits []time.Duration
+	for range 6 {
+		var wait time.Duration
+		wait, failures = nextProof(unproved, runtime.ProfileGateway, failures)
+		waits = append(waits, wait)
+	}
+	if !slices.Equal(waits, []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, evidenceRefresh, evidenceRefresh}) {
+		t.Fatalf("retries after unproved rounds = %v", waits)
+	}
+	for name, evidence := range map[string]Evidence{
+		"expired":                    {NetworkPolicyEnforced: true, SecretsEncrypted: true, RestrictedRBAC: true, CertificateReady: true},
+		"an unready Ingress profile": complete,
+	} {
+		profile := runtime.ProfileGateway
+		if strings.Contains(name, "Ingress") {
+			profile = runtime.ProfileIngress
+		}
+		if wait, _ := nextProof(evidence, profile, 0); wait != evidenceRetry {
+			t.Errorf("%s evidence waits %v", name, wait)
+		}
+	}
+}
+
+// A connector without supplied evidence proves what it can before it serves,
+// keeps the rest unproved, and stops proving on Close.
+func TestConnectorProvesItsOwnEvidence(t *testing.T) {
+	executor, api := fixtureExecutor(t, runtime.ProfileGateway)
+	executor.config.Evidence = nil
+	api.put("/apis/cert-manager.io/v1", `{"apiVersion":"v1","kind":"APIResourceList","groupVersion":"cert-manager.io/v1",
+		"resources":[{"name":"certificates"},{"name":"issuers"},{"name":"clusterissuers"}]}`)
+	if caps, err := executor.Capabilities(t.Context(), executor.config.Target); err != nil || !hasField(caps, "evidence_expiry") {
+		t.Fatalf("a connector that proved nothing has evidence: %+v, %v", caps, err)
+	}
+	executor.ProveEvidence(t.Context())
+	t.Cleanup(func() { _ = executor.Close() })
+	caps, err := executor.Capabilities(t.Context(), executor.config.Target)
+	var fields []string
+	for _, diagnostic := range caps.Diagnostics {
+		fields = append(fields, diagnostic.Field)
+	}
+	if err != nil || !slices.Equal(fields, []string{"network_policy", "secrets_encryption"}) {
+		t.Fatalf("proved evidence leaves %v, %v", fields, err)
+	}
+
+	permit := func(allowed bool) { api.mu.Lock(); defer api.mu.Unlock(); api.permissions = allowed }
+	permit(true)
+	if executor.proveEvidence(t.Context()).RestrictedRBAC {
+		t.Fatal("RBAC that allows a Secret read was proved restricted")
+	}
+	permit(false)
+	api.put("/apis/cert-manager.io/v1", `{"apiVersion":"v1","kind":"APIResourceList","groupVersion":"cert-manager.io/v1",
+		"resources":[{"name":"certificates"},{"name":"issuers"}]}`)
+	if executor.proveEvidence(t.Context()).CertificateReady {
+		t.Fatal("cert-manager without cluster issuers was proved ready")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		_ = executor.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not stop proving the evidence")
+	}
+}
+
+func hasField(caps runtime.CapabilitySet, field string) bool {
+	return slices.ContainsFunc(caps.Diagnostics, func(d runtime.Diagnostic) bool { return d.Field == field })
+}

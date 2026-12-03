@@ -57,7 +57,8 @@ type Config struct {
 	RolloutTimeout  time.Duration
 }
 
-// Evidence comes from the verifier for the configured target and certificate.
+// Evidence is what the connector proved about its cluster (ProveEvidence), or
+// what a caller supplies in Config for the configured target.
 type Evidence struct {
 	ExpiresAt              time.Time
 	NetworkPolicyEnforced  bool
@@ -72,6 +73,7 @@ type Executor struct {
 	lifecycle sync.Mutex
 	kube      kubernetes.Interface
 	gateway   gatewayclient.GatewayV1Interface
+	proof     *evidenceProof
 }
 
 var _ runtime.RuntimeExecutor = (*Executor)(nil)
