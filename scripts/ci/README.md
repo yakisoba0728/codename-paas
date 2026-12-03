@@ -44,6 +44,8 @@ Runquill 매니저의 Docker fleet에 `plain` 3슬롯과 별도 실험용 Docker
 
 Gateway와 Ingress 워크플로 잡은 `make ci-k3s-profile`을 거쳐 `make test-k3s-gateway`와 `make test-k3s-ingress`를 실행한다. 두 잡은 독립 클러스터를 만들며 Gateway에 제한 자격 스모크가 포함된다. CI는 `overlayfs`를 사용한다. 외부 러너 파일시스템도 overlay인 경우에는 일회용 k3s 컨테이너의 `/var/lib/rancher/k3s`에 한도가 있는 tmpfs를 직접 붙인다. `scripts/ci/prepare-runner k3s-images <경로>`는 핀 이미지와 CoreDNS·Pause를 플랫폼별 OCI 아카이브로 만든다. GHA 캐시에서 복원한 아카이브의 SHA-256과 이미지 레퍼런스를 확인하고, 별도로 준비한 자료는 `CODENAME_K3S_IMAGE_ARCHIVE_DIR`로 전달한다.
 
+일회용 프로필의 Go 통합 시험은 클러스터를 띄우기 전에 컴파일한다. `k3s.prepare-go`는 이 준비 시간을 별도로 기록한다. 클러스터 기동과 실제 시험·정리에는 기존 프로필 시간 한도를 적용한다.
+
 IR-3 이상 보호 후보의 참조 호스트는 `CI_PROFILE=protected make test-k3s-host`가 `CODENAME_HOST_KUBECONFIG`의 클러스터를 확인한다. 호스트 잠금은 이 호출과 해당 참조 환경을 쓰는 야간 잡 안에서만 사용한다.
 
 ## 회차별 통합 시험

@@ -95,6 +95,22 @@ prepare_k3s_images() (
     mv -- "$scratch/SHA256SUMS" "$directory/SHA256SUMS"
 )
 
+prepare_k3s_go() (
+    local profile=$1 scratch
+    case "$profile" in
+        gateway|ingress) ;;
+        *) return 2 ;;
+    esac
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    go test -mod=readonly -tags=integration -p 2 -race \
+        -coverpkg=./internal/adapters/kubernetes -c -o "$scratch/runtime.test" ./test/integration/kubernetes
+    if [[ $profile == gateway ]]; then
+        go test -mod=readonly -tags=integration -p 2 -race \
+            -c -o "$scratch/testkit.test" ./internal/testkit
+    fi
+)
+
 case "${1:-}" in
     tools)
         while IFS='|' read -r kind name _; do
@@ -108,7 +124,9 @@ case "${1:-}" in
         go vet -p 3 ./...
         CGO_ENABLED=0 go build -trimpath -p 3 ./...
         go test -race -cover -covermode=atomic -p 2 -exec /bin/true ./...
+        prepare_k3s_go gateway
         ;;
+    k3s-go) prepare_k3s_go "${2:?일회용 k3s 프로필을 지정하세요.}" ;;
     k3s-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
     verify-k3s-images) verify_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
     images)
@@ -120,7 +138,7 @@ case "${1:-}" in
         done
         ;;
     *)
-        printf '사용법: %s tools|go|images [이름...]|k3s-images|verify-k3s-images <경로>\n' "$0" >&2
+        printf '사용법: %s tools|go|k3s-go <프로필>|images [이름...]|k3s-images|verify-k3s-images <경로>\n' "$0" >&2
         exit 2
         ;;
 esac
