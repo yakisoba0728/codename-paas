@@ -91,12 +91,13 @@ type Gateway struct {
 }
 
 type connection struct {
-	workloadReports inventorySession
-	ctx             context.Context
-	peer            Peer
-	cancel          context.CancelFunc
-	previous        *connection
-	logSession      string
+	workloadReports  inventorySession
+	candidateReports resourceReports
+	ctx              context.Context
+	peer             Peer
+	cancel           context.CancelFunc
+	previous         *connection
+	logSession       string
 }
 
 func (g *Gateway) Operations(certificate tls.Certificate, clientCA *x509.CertPool) (*http.Server, error) {

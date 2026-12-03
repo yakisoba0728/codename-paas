@@ -26,11 +26,16 @@ type resourceReports struct {
 }
 
 func (r *resourceReports) admit(resource work.ID, digest work.Digest, now time.Time) bool {
-	last, known := r.seen[resource]
+	last := r.seen[resource]
 	wait := resourceReportRefresh
 	if last.digest != digest {
 		wait = resourceReportInterval
 	}
+	return r.admitAfter(resource, digest, now, wait)
+}
+
+func (r *resourceReports) admitAfter(resource work.ID, digest work.Digest, now time.Time, wait time.Duration) bool {
+	last, known := r.seen[resource]
 	if (known && now.Before(last.at.Add(wait))) || (!known && len(r.seen) >= resourceReportTracked) {
 		return false
 	}

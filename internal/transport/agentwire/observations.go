@@ -96,3 +96,15 @@ func addClusterRouteAddress(result *agentv1.ResourceObservation, route *runtime.
 	}
 	result.RouteAddressEvidence = evidence
 }
+
+// CandidateObservation uses the existing resource report fields to bind a
+// connector's readiness sample to its prepared workload.
+func CandidateObservation(candidate runtime.CandidateWork, seen runtime.CandidateObservation) *workcodec.Observation {
+	observation := runtime.Observation{RevisionID: seen.Revision, ObservedAt: seen.ObservedAt, Ready: seen.Ready}
+	if seen.Ready {
+		observation.Conditions = []work.ResourceCondition{work.ResourceReady}
+	}
+	report := RuntimeObservation(candidate.Resource, observation, candidate.Applied)
+	report.Resources[0].ImageDigest = seen.Image[:]
+	return report
+}
