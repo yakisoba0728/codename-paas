@@ -82,7 +82,11 @@ func issueRouteCertificate(t *testing.T, ca *x509.Certificate, caKey ed25519.Pri
 
 const edgeLogEpoch = "00000000-0000-4000-8000-0000000000e6"
 
-func (l *lab) startEdgeAgent(address, listener, storage, tunnelListener, tunnelStorage string, keys routePKI, issuer []byte) string {
+type routeAgentProxy struct {
+	directory, listener, management string
+}
+
+func (l *lab) startEdgeAgent(address string, edge, tunnel routeAgentProxy, backend string, keys routePKI, issuer []byte) string {
 	t := l.t
 	t.Helper()
 	dir := t.TempDir()
@@ -90,7 +94,7 @@ func (l *lab) startEdgeAgent(address, listener, storage, tunnelListener, tunnelS
 	if binary == "" {
 		t.Fatal("라우트 시험에서 빌드한 에이전트 바이너리가 필요합니다.")
 	}
-	runtime := writeRouteAgentConfig(t, dir, listener, storage, tunnelListener, tunnelStorage)
+	runtime := writeRouteAgentConfig(t, dir, edge, tunnel, backend)
 	logDirectory := filepath.Join(dir, "logs")
 
 	registration := writeRouteAgentSession(t, dir, keys, issuer)
@@ -107,8 +111,8 @@ func (l *lab) startEdgeAgent(address, listener, storage, tunnelListener, tunnelS
 			c.Mounts = []mount.Mount{
 				{Type: mount.TypeBind, Source: binary, Target: "/agent", ReadOnly: true},
 				{Type: mount.TypeBind, Source: dir, Target: dir},
-				{Type: mount.TypeBind, Source: storage, Target: storage},
-				{Type: mount.TypeBind, Source: tunnelStorage, Target: tunnelStorage},
+				{Type: mount.TypeBind, Source: edge.directory, Target: edge.directory},
+				{Type: mount.TypeBind, Source: tunnel.directory, Target: tunnel.directory},
 			}
 		}
 	})
@@ -123,13 +127,14 @@ func (l *lab) startEdgeAgent(address, listener, storage, tunnelListener, tunnelS
 	return logDirectory
 }
 
-func writeRouteAgentConfig(t *testing.T, dir, listener, storage, tunnelListener, tunnelStorage string) string {
+func writeRouteAgentConfig(t *testing.T, dir string, edge, tunnel routeAgentProxy, backend string) string {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{
 		"role": "edge", "runtime": "docker", "installationId": edgeInstall, "targetId": edgeTarget, "agentId": edgeAgent,
 		"journalPath": filepath.Join(dir, "journal.db"), "edge": map[string]any{
-			"directory": storage, "listener": listener, "entryPoint": "public", "acmeResolver": "pebble", "probeTimeoutSeconds": 12,
-			"tunnel": map[string]string{"directory": tunnelStorage, "listener": tunnelListener, "entryPoint": "tunnel"},
+			"directory": edge.directory, "listener": edge.listener, "traefikApi": edge.management, "entryPoint": "public", "acmeResolver": "pebble", "probeTimeoutSeconds": 12,
+			"peers":  []string{net.JoinHostPort(backend, strconv.Itoa(goodRoutePort)), net.JoinHostPort(backend, strconv.Itoa(badRoutePort))},
+			"tunnel": map[string]string{"directory": tunnel.directory, "listener": tunnel.listener, "traefikApi": tunnel.management, "entryPoint": "tunnel"},
 		},
 	})
 	check(t, err)

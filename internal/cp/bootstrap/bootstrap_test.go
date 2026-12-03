@@ -42,3 +42,16 @@ func TestConfiguration_Refusals(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerRejectsLegacyInstallationSettings(t *testing.T) {
+	for _, name := range []string{"CODENAME_INSTALLATION_ID", "CODENAME_DATABASE_DSN_FILE",
+		"CODENAME_WORKER_PRINCIPAL_ID", "CODENAME_CHECKPOINT_WORKER_ONLY"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "must-not-be-logged")
+			_, _, err := (productConfig{}).configuredProductWorker("")
+			if err == nil || err.Error() != "worker uses its role configuration file instead of "+name {
+				t.Fatalf("unexpected worker configuration error: %v", err)
+			}
+		})
+	}
+}

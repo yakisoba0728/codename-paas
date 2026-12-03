@@ -57,7 +57,7 @@ type controlPlane struct {
 	org          string
 	// adminDSN and apiDSN follow PostgreSQL across restarts; dsnFile is what the API process reads at start.
 	adminDSN, apiDSN, dsnFile string
-	workerDSN                 string
+	workerDSN, migratorDSN    string
 	lock                      pgx.Tx
 }
 
@@ -136,7 +136,7 @@ func startControlPlane(t *testing.T, ctx context.Context, dir string) (*controlP
 	address := reserved.Addr().String()
 	require(t, reserved.Close())
 	plane := &controlPlane{t: t, ctx: ctx, admin: admin, installation: newWorkID(t), adminDSN: adminDSN, apiDSN: dsns["api"],
-		workerDSN: dsns["worker"]}
+		workerDSN: dsns["worker"], migratorDSN: dsns["migrator"]}
 	t.Cleanup(func() {
 		if plane.lock != nil {
 			_ = plane.lock.Conn().Close(context.WithoutCancel(ctx))

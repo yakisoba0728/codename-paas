@@ -44,9 +44,10 @@ def candidate():
     return git("rev-parse", "HEAD"), bool(git("status", "--porcelain"))
 
 
-def tree(sha, *paths):
+def tree(sha, *paths, directories=False):
     """Return path: (mode, type, object id) of the candidate commit's entries at or under paths, or of all of them."""
-    listing = subprocess.run(["git", "-C", REPO, "ls-tree", "-r", "-z", "--full-tree", sha, "--", *paths],
+    options = ["-r", "-t"] if directories else ["-r"]
+    listing = subprocess.run(["git", "-C", REPO, "ls-tree", *options, "-z", "--full-tree", sha, "--", *paths],
                              capture_output=True, check=True).stdout
     entries = {}
     for entry in listing.split(b"\0")[:-1]:
@@ -200,16 +201,31 @@ def go(arguments, directory, **options):
 def registered_sources(sha, packages):
     """Require the registered test packages to hold only regular files in the candidate commit, so that no symlink moves
     a registered test or its test data to a path the test-change gate does not inspect as one."""
-    entries = tree(sha, *packages) if packages else {}
-    odd = sorted(path for path, (mode, kind, _) in entries.items() if kind != "blob" or mode not in REGULAR)
-    require(not odd, f"등록 시험 패키지에 일반 파일이 아닌 항목 {', '.join(odd)}")
+    if not packages:
+        return
+    entries = tree(sha, directories=True)
+    for package in packages:
+        for directory in (*reversed(Path(package).parents), Path(package)):
+            if directory == Path("."):
+                continue
+            path = directory.as_posix()
+            require(path in entries, f"등록 시험 패키지 경로 없음 {path}")
+            require(entries[path][:2] == ("040000", "tree"), f"등록 시험 패키지에 일반 파일이 아닌 항목 {path}")
+        has_test = False
+        for path, (mode, kind, _) in entries.items():
+            if not path.startswith(package + "/") or kind == "tree":
+                continue
+            require(kind == "blob" and mode in REGULAR, f"등록 시험 패키지에 일반 파일이 아닌 항목 {path}")
+            relative = path.removeprefix(package + "/")
+            has_test |= "/" not in relative and relative.endswith("_test.go")
+        require(has_test, f"등록 시험 소스 없음 {package}")
 
 
 def export(sha, destination):
     """Extract the candidate commit and require the export to be exactly its tree.
 
-    git archive applies .gitattributes such as export-ignore and export-subst, which the test-change gate does not
-    protect, so a difference would let the ledger build and run code other than the candidate's."""
+    Git attributes can omit or substitute files during archive export. Require the ledger to build and run the
+    actual candidate blobs even when attributes have been reviewed or configured outside the commit."""
     with subprocess.Popen(["git", "-C", REPO, "archive", "--format=tar", sha], stdout=subprocess.PIPE) as archive:
         with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
             tar.extractall(destination, filter="data")

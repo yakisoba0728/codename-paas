@@ -28,6 +28,7 @@ type RiverConfig struct {
 	BackupOnly            bool
 	ProvidersOnly         bool
 	IncludeProviders      bool
+	BackupHandler         ports.DispatchHandler
 	JobTimeout            time.Duration
 	RescueStuckJobsAfter  time.Duration
 	PollInterval          time.Duration
@@ -148,7 +149,7 @@ func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) erro
 
 func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
 	workers := river.NewWorkers()
-	river.AddWorker(workers, stepWorker{handle: handler, recordExecutorWait: r.config.RecordExecutorWait, logger: r.config.Logger})
+	river.AddWorker(workers, stepWorker{handle: handler, backup: r.config.BackupHandler, recordExecutorWait: r.config.RecordExecutorWait, logger: r.config.Logger})
 	var periodic []*river.PeriodicJob
 	if r.config.RetainWebhooks != nil {
 		river.AddWorker(workers, periodicWorker[webhookRetention]{run: r.config.RetainWebhooks})
@@ -176,6 +177,9 @@ func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
 	if r.config.IncludeProviders {
 		queues[providerQueue] = river.QueueConfig{MaxWorkers: r.config.Concurrency}
 	}
+	if r.config.BackupHandler != nil {
+		queues[backupQueue] = river.QueueConfig{MaxWorkers: r.config.Concurrency}
+	}
 	return &river.Config{
 		Schema: schema, Logger: r.config.Logger, Workers: workers, PeriodicJobs: periodic,
 		Queues:     queues,
@@ -187,12 +191,17 @@ func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
 type stepWorker struct {
 	river.WorkerDefaults[stepDelivery]
 	handle             ports.DispatchHandler
+	backup             ports.DispatchHandler
 	recordExecutorWait func(context.Context, ports.DispatchNotice) (time.Duration, error)
 	logger             *slog.Logger
 }
 
 func (w stepWorker) Work(ctx context.Context, job *river.Job[stepDelivery]) error {
-	err := w.handle(ctx, job.Args.notice())
+	handle := w.handle
+	if w.backup != nil && job.Queue == backupQueue {
+		handle = w.backup
+	}
+	err := handle(ctx, job.Args.notice())
 	var done interface{ DeliveryComplete() bool }
 	var delay interface{ RetryAfter() time.Duration }
 	var unavailable interface{ ExecutorUnavailable() bool }

@@ -12,7 +12,7 @@
 
 ## 공급자 worker
 
-`CODENAME_PROVIDER_MATERIAL_SOCKET`을 지정하면 기본 `worker`가 공급자용 River 큐를 함께 처리한다. worker에는 `CODENAME_WORKER_PRINCIPAL_ID`, `CODENAME_PROVIDER_MATERIAL_API_UID`와 공통 키 파일 변수 `CODENAME_SECRET_MASTER_KEY_FILE`, `CODENAME_SECRET_KEYS_FILE`을 지정한다. API에는 같은 소켓 경로와 `CODENAME_PROVIDER_MATERIAL_WORKER_UID`를 지정한다. 커넥터 토큰과 tailnet 가입 키 발급은 `CODENAME_SECRET_RECIPIENTS_FILE`의 `connector`·`tailnet-join` 수신 키를 사용한다.
+`CODENAME_PROVIDER_MATERIAL_SOCKET`을 지정하면 기본 `worker`가 공급자용 River 큐를 함께 처리한다. worker 역할 JSON의 `WorkerPrincipal`을 사용하며 환경에는 `CODENAME_PROVIDER_MATERIAL_API_UID`와 공통 키 파일 변수 `CODENAME_SECRET_MASTER_KEY_FILE`, `CODENAME_SECRET_KEYS_FILE`을 지정한다. API에는 같은 소켓 경로와 `CODENAME_PROVIDER_MATERIAL_WORKER_UID`를 지정한다. 커넥터 토큰과 tailnet 가입 키 발급은 `CODENAME_SECRET_RECIPIENTS_FILE`의 `connector`·`tailnet-join` 수신 키를 사용한다.
 
 키 파일의 형식과 소유·모드는 `deploy/roles/README.md`를 따른다. worker가 가입 키 수령 요청도 맡으면 `CODENAME_TAILNET_CLAIM_SOCKET`과 `CODENAME_TAILNET_CLAIM_API_UID`를 추가한다.
 

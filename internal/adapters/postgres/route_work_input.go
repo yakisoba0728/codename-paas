@@ -78,7 +78,7 @@ func (s EdgeConfiguration) manualRouteExecution(ctx context.Context, db *tenantT
 		}
 		binding.Backends = backends
 	}
-	if row.Generation >= math.MaxInt64/8 {
+	if row.Generation < 0 || row.Generation >= math.MaxInt64/8 {
 		return nil, errcode.ROUTE002
 	}
 	payload, err := s.RouteWork(binding)

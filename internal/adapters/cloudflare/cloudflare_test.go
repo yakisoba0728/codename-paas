@@ -91,7 +91,7 @@ func dnsCalls(steps ...exchange) []exchange {
 }
 
 func TestCloudflareDNSLifecycle(t *testing.T) {
-	ctx := t.Context()
+	ctx := testkit.ProviderContext(t)
 	initial := dnsIntent("1.1.1.1")
 	updated := dnsIntent("8.8.8.8")
 	create := cf("POST", dnsPath, wireRecord(initial))
@@ -137,10 +137,10 @@ func TestCloudflareDNSOwnership(t *testing.T) {
 			foreign["comment"] = marker
 			list := cf("GET", dnsList, []jsonObject{foreign})
 			dns := newCloudflare(t, append(dnsCalls(list), dnsCalls(list)...)).DNS()
-			if _, err := dns.Reconcile(t.Context(), zone, intent); !errors.Is(err, errcode.DNS001) {
+			if _, err := dns.Reconcile(testkit.ProviderContext(t), zone, intent); !errors.Is(err, errcode.DNS001) {
 				t.Fatalf("ownership conflict expected: %v", err)
 			}
-			if err := dns.DeleteOwned(t.Context(), zone, recordID, intent.Record); !errors.Is(err, errcode.DNS001) {
+			if err := dns.DeleteOwned(testkit.ProviderContext(t), zone, recordID, intent.Record); !errors.Is(err, errcode.DNS001) {
 				t.Fatalf("ownership conflict expected: %v", err)
 			}
 		})
@@ -153,11 +153,11 @@ func TestCloudflareLostDNSResponse(t *testing.T) {
 	steps := dnsCalls(cf("GET", dnsList, []jsonObject{}), providerFailure("POST", dnsPath, 502), list)
 	steps = append(steps, dnsCalls(list, providerFailure("DELETE", dnsPath+"/"+recordID, 502), list)...)
 	dns := newCloudflare(t, steps).DNS()
-	ref, err := dns.Ensure(t.Context(), zone, intent)
+	ref, err := dns.Ensure(testkit.ProviderContext(t), zone, intent)
 	if err != nil || ref.Created || ref.Ref != recordID {
 		t.Fatalf("expected reobserved DNS, without creation proof: %+v %v", ref, err)
 	}
-	err = dns.DeleteOwned(t.Context(), zone, recordID, intent.Record)
+	err = dns.DeleteOwned(testkit.ProviderContext(t), zone, recordID, intent.Record)
 	testkit.CheckProviderFailure(t, err, 502, true, true)
 	testkit.CheckSecretCanary(t, canary, err)
 }
@@ -166,16 +166,16 @@ func TestCloudflareScopeAndRateLimit(t *testing.T) {
 	steps := zonePolicy("DNS Read")
 	steps = append(steps, providerFailure("GET", zonePath, 403), providerFailure("GET", zonePath, 429))
 	dns := newCloudflare(t, steps).DNS()
-	report, err := dns.CheckScope(t.Context(), account, zone)
+	report, err := dns.CheckScope(testkit.ProviderContext(t), account, zone)
 	if !errors.Is(err, errcode.PROVIDER001) || !report.Unconfirmed {
 		t.Fatalf("unconfirmed scope accepted: %+v %v", report, err)
 	}
-	_, err = dns.CheckAccess(t.Context(), account, zone)
+	_, err = dns.CheckAccess(testkit.ProviderContext(t), account, zone)
 	testkit.CheckProviderFailure(t, err, 403, false, false)
 	if !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatalf("expected permission error: %v", err)
 	}
-	_, err = dns.CheckAccess(t.Context(), account, zone)
+	_, err = dns.CheckAccess(testkit.ProviderContext(t), account, zone)
 	testkit.CheckProviderFailure(t, err, 429, true, false)
 	testkit.CheckSecretCanary(t, canary, err)
 }
@@ -254,24 +254,24 @@ func TestCloudflareTunnelLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, err := tunnel.EnsureBound(t.Context(), group, ports.OwnedTunnelIntent{Owner: owner, Account: account})
+	ref, err := tunnel.EnsureBound(testkit.ProviderContext(t), group, ports.OwnedTunnelIntent{Owner: owner, Account: account})
 	if err != nil || !ref.Created || ref.Ref != tunnelID {
 		t.Fatalf("tunnel create failed: %+v %v", ref, err)
 	}
-	receipt, err := tunnel.ApplyIngress(t.Context(), ref.Ref, ports.IngressIntent{Host: appHost, Target: target, HTTP01Target: challenge})
+	receipt, err := tunnel.ApplyIngress(testkit.ProviderContext(t), ref.Ref, ports.IngressIntent{Host: appHost, Target: target, HTTP01Target: challenge})
 	if err != nil || receipt.Version != 1 {
 		t.Fatalf("ingress apply failed: %+v %v", receipt, err)
 	}
-	observation, err := tunnel.Observe(t.Context(), ref.Ref)
+	observation, err := tunnel.Observe(testkit.ProviderContext(t), ref.Ref)
 	if err != nil || !observation.Connected {
 		t.Fatalf("connector observation failed: %+v %v", observation, err)
 	}
-	evidence, err := tunnel.Rotate(t.Context(), ref.Ref, step)
+	evidence, err := tunnel.Rotate(testkit.ProviderContext(t), ref.Ref, step)
 	if err != nil || evidence.Current != current || evidence.Previous != previous {
 		t.Fatalf("rotation failed: %+v %v", evidence, err)
 	}
 	testkit.CheckSecretCanary(t, canary, evidence, err)
-	if err := tunnel.DeleteOwned(t.Context(), ref.Ref, owner); err != nil {
+	if err := tunnel.DeleteOwned(testkit.ProviderContext(t), ref.Ref, owner); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -293,10 +293,10 @@ func TestCloudflareScopeRejectsForeignZone(t *testing.T) {
 	intent := dnsIntent("1.1.1.1")
 	foreign := intent
 	foreign.Record.OwnerMarker = "codename:0a000000:05000000-0000-0000-0000-000000000000"
-	if _, err := dns.Ensure(t.Context(), zone, foreign); !errors.Is(err, errcode.REQ006) {
+	if _, err := dns.Ensure(testkit.ProviderContext(t), zone, foreign); !errors.Is(err, errcode.REQ006) {
 		t.Fatalf("another installation marker accepted: %v", err)
 	}
-	if _, err := dns.Ensure(t.Context(), zone, intent); !errors.Is(err, errcode.PROVIDER001) {
+	if _, err := dns.Ensure(testkit.ProviderContext(t), zone, intent); !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatalf("foreign zone accepted: %v", err)
 	}
 }
@@ -317,11 +317,11 @@ func TestCloudflareTunnelCollisionAndStoredRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := tunnel.CheckAccess(t.Context(), account)
+	report, err := tunnel.CheckAccess(testkit.ProviderContext(t), account)
 	if err != nil || !report.Verified {
 		t.Fatalf("tunnel scope denied: %v", err)
 	}
-	if _, err := tunnel.Ensure(t.Context(), group, intent); !errors.Is(err, errcode.TUN001) {
+	if _, err := tunnel.Ensure(testkit.ProviderContext(t), group, intent); !errors.Is(err, errcode.TUN001) {
 		t.Fatalf("unowned name collision accepted: %v", err)
 	}
 	binding.Ref = tunnelID
@@ -329,7 +329,7 @@ func TestCloudflareTunnelCollisionAndStoredRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := reopened.EnsureBound(t.Context(), group, intent)
+	receipt, err := reopened.EnsureBound(testkit.ProviderContext(t), group, intent)
 	if err != nil || receipt.Created || receipt.Ref != tunnelID {
 		t.Fatalf("stored remote ref verification failed: %+v %v", receipt, err)
 	}
@@ -352,15 +352,15 @@ func TestCloudflareDNSFailureAllowsCreatedTunnelCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := tunnel.EnsureBound(t.Context(), group, ports.OwnedTunnelIntent{Owner: owner, Account: account})
+	receipt, err := tunnel.EnsureBound(testkit.ProviderContext(t), group, ports.OwnedTunnelIntent{Owner: owner, Account: account})
 	if err != nil || !receipt.Created {
 		t.Fatalf("expected a newly created tunnel: %+v %v", receipt, err)
 	}
-	_, err = adapter.DNS().Ensure(t.Context(), zone, intent)
+	_, err = adapter.DNS().Ensure(testkit.ProviderContext(t), zone, intent)
 	if !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatalf("expected DNS permission error: %v", err)
 	}
-	if err := tunnel.DeleteOwned(t.Context(), receipt.Ref, owner); err != nil {
+	if err := tunnel.DeleteOwned(testkit.ProviderContext(t), receipt.Ref, owner); err != nil {
 		t.Fatalf("created tunnel cleanup failed: %v", err)
 	}
 	testkit.CheckSecretCanary(t, canary, err)
@@ -375,7 +375,9 @@ func TestCloudflareReobservesLostIngressWrite(t *testing.T) {
 	desired := []jsonObject{{"hostname": appHost, "service": "http://10.10.0.2:8080"}, {"service": "http_status:404"}}
 	config := cf("GET", path, jsonObject{"tunnel_id": tunnelID, "source": "cloudflare", "version": 1,
 		"config": jsonObject{"ingress": desired}})
-	steps := append(tunnelPolicy(), cf("GET", tunnelPath, remote), providerFailure("GET", path, 404),
+	steps := append(tunnelPolicy(), cf("GET", tunnelPath, remote), providerFailure("GET", path, 404))
+	steps = append(steps, tunnelPolicy()...)
+	steps = append(steps, cf("GET", tunnelPath, remote), providerFailure("GET", path, 404),
 		providerFailure("PUT", path, 502), config)
 	steps = append(steps, tunnelPolicy()...)
 	steps = append(steps, cf("GET", tunnelPath, remote), config)
@@ -385,11 +387,14 @@ func TestCloudflareReobservesLostIngressWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tunnel.ApplyIngress(t.Context(), tunnelID, ports.IngressIntent{Host: appHost, Target: netip.MustParseAddrPort("10.10.0.3:8080")}); !errors.Is(err, errcode.PROVIDER001) {
+	if _, err := tunnel.ApplyIngress(testkit.ProviderContext(t), tunnelID, ports.IngressIntent{Host: appHost, Target: netip.MustParseAddrPort("10.10.0.3:8080")}); !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatalf("unapproved ingress target accepted: %v", err)
 	}
+	if _, err := tunnel.ApplyIngress(t.Context(), tunnelID, ports.IngressIntent{Host: appHost, Target: target}); !errors.Is(err, ports.ProviderSendBlocked{}) {
+		t.Fatalf("ingress without send approval returned %v", err)
+	}
 	for range 2 {
-		receipt, err := tunnel.ApplyIngress(t.Context(), tunnelID, ports.IngressIntent{Host: appHost, Target: target})
+		receipt, err := tunnel.ApplyIngress(testkit.ProviderContext(t), tunnelID, ports.IngressIntent{Host: appHost, Target: target})
 		if err != nil || receipt.Version != 1 {
 			t.Fatalf("approved ingress could not be reobserved: %+v %v", receipt, err)
 		}
@@ -415,7 +420,7 @@ func TestCloudflareRotationRejectsStaleToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = tunnel.Rotate(t.Context(), tunnelID, step)
+	_, err = tunnel.Rotate(testkit.ProviderContext(t), tunnelID, step)
 	if !errors.Is(err, errcode.TUN001) {
 		t.Fatalf("stale connector token accepted: %v", err)
 	}
@@ -432,7 +437,7 @@ func TestCloudflareInitialConnectorTokenRedactsIntakeError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = tunnel.WithConnectorToken(t.Context(), tunnelID, func(value secretvalue.Value) error {
+	err = tunnel.WithConnectorToken(testkit.ProviderContext(t), tunnelID, func(value secretvalue.Value) error {
 		testkit.CheckSecretCanary(t, canary, value)
 		return value.Reveal(func(raw []byte) error {
 			if string(raw) != encoded {
@@ -450,7 +455,7 @@ func TestCloudflareInitialConnectorTokenRedactsIntakeError(t *testing.T) {
 func TestCloudflareRejectsMalformedDNSResponse(t *testing.T) {
 	malformed := exchange{method: "GET", path: dnsList, status: 200, response: canary}
 	dns := newCloudflare(t, dnsCalls(malformed)).DNS()
-	state, err := dns.Lookup(t.Context(), zone, appHost)
+	state, err := dns.Lookup(testkit.ProviderContext(t), zone, appHost)
 	testkit.CheckProviderFailure(t, err, 200, false, false)
 	testkit.CheckSecretCanary(t, canary, state, err)
 }
@@ -460,7 +465,7 @@ func TestCloudflareUpdateRequiresPreviousValue(t *testing.T) {
 	previous := dnsIntent("9.9.9.9")
 	desired := dnsIntent("8.8.8.8")
 	dns := newCloudflare(t, dnsCalls(cf("GET", dnsList, []jsonObject{wireRecord(current)}))).DNS()
-	err := dns.UpdateOwned(t.Context(), ports.ProviderRecordState{Ref: recordID, Record: previous.Record}, desired)
+	err := dns.UpdateOwned(testkit.ProviderContext(t), ports.ProviderRecordState{Ref: recordID, Record: previous.Record}, desired)
 	if !errors.Is(err, errcode.DNS001) {
 		t.Fatalf("stale value permitted overwrite: %v", err)
 	}

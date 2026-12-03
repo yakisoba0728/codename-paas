@@ -86,7 +86,7 @@ func (d routeNetworkDispatch) execute(ctx context.Context, key ports.StepKey, ap
 	}
 	bounded, cancel := context.WithDeadline(ctx, fence.ExpiresAt)
 	defer cancel()
-	next, effectErr := d.advance(bounded, ports.ApprovedStepRef{Key: key, Fence: fence}, approved, state)
+	next, effectErr := d.advance(d.withProviderSend(bounded, fence, approved), ports.ApprovedStepRef{Key: key, Fence: fence}, approved, state)
 	if next.Phase == "" {
 		return effectErr
 	}
@@ -105,6 +105,20 @@ func (d routeNetworkDispatch) execute(ctx context.Context, key ports.StepKey, ap
 		}
 		return routeNetworkPending{}
 	}
+}
+
+func (d routeNetworkDispatch) withProviderSend(ctx context.Context, fence ports.LeaseFence, approved ports.RouteNetworkWork) context.Context {
+	var check ports.ProviderSendCheck
+	return ports.WithProviderSend(ctx, func(ctx context.Context) (time.Time, error) {
+		if check == nil {
+			approval, err := d.store.BeginRouteProviderAttempt(ctx, fence, approved)
+			if err != nil {
+				return time.Time{}, err
+			}
+			check = approval
+		}
+		return check(ctx)
+	})
 }
 
 type routeNetworkPending struct{}

@@ -1,5 +1,6 @@
 """Regression cases for the test-change gate."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 GATE = Path(__file__).with_name("test-changes.py").resolve()
@@ -91,6 +93,8 @@ class TestChangeGate(unittest.TestCase):
 
     def test_protected_files_and_signing_exclusion(self):
         fixtures = {
+            ".gitattributes": ("*.md text\n", "*.md text eol=lf\n"),
+            "internal/fixture/.gitattributes": ("*.md text\n", "*.md text eol=lf\n"),
             "RELEASE": ("v0.2\n", "v0.1\n"),
             "test/integration/runtime/conformance.go": ('t.Fatalf("required")\n', 't.Logf("required")\n'),
             "api/generate.sh": ('check --check\n', 'check --unchecked\n'),
@@ -111,6 +115,23 @@ class TestChangeGate(unittest.TestCase):
                 self.assert_candidate(self.gate(), name)
                 self.assertEqual(self.gate(CI_TEST_CHANGE_REASON="검토한 보호 경로 변경").returncode, 0)
                 self.write(name, original)
+
+    def test_test_diff_disables_attribute_controlled_rendering(self):
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("test_changes_gate", GATE)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        path = "fixture_test.go"
+        patch = '@@ -4 +4 @@\n-\tt.Fatal("unexpected value")\n+\tt.Skip("unavailable")\n'
+        with mock.patch.object(gate, "git", return_value=patch) as git:
+            changes = list(gate.test_changes(("base", "head"), path))
+        args = git.call_args.args
+        self.assertIn("--text", args)
+        self.assertIn("--no-textconv", args)
+        self.assertEqual(changes, [
+            f"{path}: 기존 시험 로직 삭제 또는 변경",
+            f"{path}: 시험 건너뛰기 또는 조기 종료 추가",
+        ])
 
     def test_rc_ledger_weakening_requires_reason(self):
         cases, cells = "test/security/rc/cases.json", "test/security/rc/cells.tsv"

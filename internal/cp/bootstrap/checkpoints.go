@@ -105,58 +105,12 @@ func checkpointReplication(ctx context.Context, store *postgres.Store, installat
 	}
 }
 
-func runCheckpointWorkerRole(ctx context.Context, output io.Writer, keys *workerSecretKeys) int {
-	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
-	if err != nil {
-		return checkpointWorkerError(output)
-	}
-	store, err := openCheckpointDBWithPool(ctx, os.Getenv("CODENAME_DATABASE_DSN_FILE"), postgres.Worker, 8)
-	if err != nil {
-		return checkpointWorkerError(output)
-	}
-	defer store.Close()
-	if err := loadWorkerSecretKeys(ctx, store, installation, keys); err != nil {
-		return checkpointWorkerError(output)
-	}
-	run, cancel := context.WithCancel(ctx)
-	defer cancel()
-	inspection, err := configuredRegistryWorker(run, store, installation, keys)
-	if err != nil {
-		_, _ = io.WriteString(output, "registry inspection worker startup failed\n")
-		return 1
-	}
-	edge, err := configuredEdgeWorker(run, store, installation)
-	if err != nil {
-		cancel()
-		if inspection != nil {
-			_ = inspection.Wait()
-		}
-		return checkpointWorkerError(output)
-	}
-	replication := checkpointReplication(run, store, installation, output)
-	serve := func(ctx context.Context) error {
-		return runConfiguredWorker(ctx, installation, os.Getenv("CODENAME_DATABASE_DSN_FILE"), replication.Run)
-	}
-	if err := serveAPI(run, cancel, serve, inspection, edge); err != nil {
-		return checkpointWorkerError(output)
-	}
-	return 0
-}
-
-func checkpointWorkerError(output io.Writer) int {
-	_, _ = io.WriteString(output, "checkpoint worker startup or serving failed\n")
-	return 1
-}
-
 func openCheckpointDB(ctx context.Context, path string, role postgres.Role) (*postgres.Store, error) {
-	return openCheckpointDBWithPool(ctx, path, role, 2)
-}
 
-func openCheckpointDBWithPool(ctx context.Context, path string, role postgres.Role, size int32) (*postgres.Store, error) {
 	data, err := readAPISecret(path, 4096)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(data)
-	return postgres.Open(ctx, strings.TrimSpace(string(data)), role, size)
+	return postgres.Open(ctx, strings.TrimSpace(string(data)), role, 2)
 }

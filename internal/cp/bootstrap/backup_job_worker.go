@@ -7,21 +7,16 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/adapters/queue"
 	local "github.com/codename-dev/codename/internal/cp/local/recovery"
-	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
-	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const backupExecutorSocket = "CODENAME_BACKUP_EXECUTOR_SOCKET"
@@ -176,105 +171,4 @@ func checkBackupSeparation(outbound ports.Egress, credential backupArchiveCreden
 		return errcode.RECOVERY002
 	}
 	return nil
-}
-
-func runBackupWorkerRole(ctx context.Context, output io.Writer, keys *workerSecretKeys) int {
-	if err := serveBackupWorker(ctx, output, keys); err != nil && ctx.Err() == nil {
-		_, _ = io.WriteString(output, "backup worker startup or serving failed\n")
-		return 1
-	}
-	return 0
-}
-
-func serveBackupWorker(ctx context.Context, output io.Writer, keys *workerSecretKeys) error {
-	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
-	if err != nil {
-		return err
-	}
-	dsn, err := readAPISecret(os.Getenv("CODENAME_DATABASE_DSN_FILE"), 4096)
-	if err != nil {
-		return err
-	}
-	store, err := postgres.OpenWorker(ctx, strings.TrimSpace(string(dsn)), installation, 8, postgres.DefaultLeaseTTL)
-	clear(dsn)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-	return runBackupWorkerServices(ctx, output, store, installation, keys)
-}
-
-func runBackupWorkerServices(ctx context.Context, output io.Writer, store *postgres.Store, installation work.ID,
-	keys *workerSecretKeys) error {
-	if err := loadWorkerSecretKeys(ctx, store, installation, keys); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	outbound := egress.New()
-	replication := checkpointReplication(ctx, store, installation, output)
-	tasks := []func() error{func() error {
-		return runConfiguredWorker(ctx, installation, os.Getenv("CODENAME_DATABASE_DSN_FILE"), replication.Run)
-	}}
-	edge, err := configuredEdgeWorker(ctx, store, installation)
-	if err != nil {
-		return err
-	}
-	if edge != nil {
-		tasks = append(tasks, edge.Wait)
-	}
-	if os.Getenv(backupProbeSocket) != "" {
-		endpoint, err := backupProbeEndpoint("CODENAME_BACKUP_API_UID")
-		if err != nil {
-			return err
-		}
-		rpc, err := cpipc.StartBackupProbe(ctx, endpoint, backupProbeWorker(store, keys, outbound))
-		if err != nil {
-			return err
-		}
-		tasks = append(tasks, rpc.Wait)
-	}
-	if path := os.Getenv(backupExecutorSocket); path != "" {
-		task, err := backupQueueTask(ctx, store, keys, outbound, installation, path)
-		if err != nil {
-			return err
-		}
-		tasks = append(tasks, task)
-	}
-	inspection, err := configuredRegistryWorker(ctx, store, installation, keys)
-	if err != nil {
-		return err
-	}
-	if inspection != nil {
-		tasks = append(tasks, inspection.Wait)
-	}
-	done := make(chan error, len(tasks))
-	for _, run := range tasks {
-		go func() {
-			done <- run()
-			cancel()
-		}()
-	}
-	var failures []error
-	for range tasks {
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			failures = append(failures, err)
-		}
-	}
-	return errors.Join(failures...)
-}
-
-func backupQueueTask(ctx context.Context, store *postgres.Store, keys *workerSecretKeys,
-	outbound ports.Egress, installation work.ID, path string) (func() error, error) {
-	execute, err := cpipc.NewBackupArchiveClient(path)
-	if err != nil {
-		return nil, err
-	}
-	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, queue.RiverConfig{BackupOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	runner := backupJobWorker{store: store, keys: keys, outbound: outbound, execute: execute, holder: installation, socket: path}
-	loop := worker.Worker{Dispatcher: dispatcher, Outbox: store, Handle: runner.handle, Interval: time.Second}
-	return func() error { return loop.Run(ctx) }, nil
 }

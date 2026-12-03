@@ -12,6 +12,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/tailscale"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 const (
@@ -97,7 +98,7 @@ func issueKey(t *testing.T, reusable bool, abort func(http.ResponseWriter)) exch
 func TestTailscaleKeyBoundToEnrollment(t *testing.T) {
 	client := newTailscale(t, replay(t, tsHost, oauth(t), listKeys(t), issueKey(t, false, nil)))
 	ref := ports.EnrollmentRef{OperationID: ports.OperationID{6}, NodeID: ports.ID{7}}
-	value, binding, err := client.Issue(t.Context(), ref, tags, time.Now().Add(10*time.Minute))
+	value, binding, err := client.Issue(testkit.ProviderContext(t), ref, tags, time.Now().Add(10*time.Minute))
 	requireOK(t, err)
 	if binding.Enrollment != ref || binding.Account != account || binding.ID != joinKeyID {
 		t.Fatal("key binding differs from the approved enrollment")
@@ -125,7 +126,7 @@ func TestTailscaleRevokesOverprivilegedKey(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}}
 	client := newTailscale(t, replay(t, tsHost, oauth(t), listKeys(t), issueKey(t, true, nil), revoke))
-	value, _, err := client.Issue(t.Context(), ports.EnrollmentRef{OperationID: ports.OperationID{6}, NodeID: ports.ID{7}},
+	value, _, err := client.Issue(testkit.ProviderContext(t), ports.EnrollmentRef{OperationID: ports.OperationID{6}, NodeID: ports.ID{7}},
 		tags, time.Now().Add(10*time.Minute))
 	if value != nil || err == nil {
 		t.Fatal("reusable tailnet key reached delivery")
@@ -142,10 +143,10 @@ func TestTailscaleRetriesAndRetryAfter(t *testing.T) {
 				reply(t, w, status, map[string]string{"message": accessToken + " " + oauthSecret})
 			}}
 			client := newTailscale(t, replay(t, tsHost, oauth(t), throttle, oauth(t), listKeys(t)))
-			_, err := client.CheckAccess(t.Context(), account, tags)
+			_, err := client.CheckAccess(testkit.ProviderContext(t), account, tags)
 			assertFailure(t, err, status, true, false, 6*time.Second)
 			assertNoCanaries(t, []string{oauthSecret, accessToken}, err)
-			report, err := client.CheckAccess(t.Context(), account, tags)
+			report, err := client.CheckAccess(testkit.ProviderContext(t), account, tags)
 			requireOK(t, err)
 			if !report.Verified {
 				t.Fatal("retry did not confirm tailnet access")
@@ -165,7 +166,7 @@ func TestTailscaleDoesNotRepeatUnconfirmedMint(t *testing.T) {
 				reply(t, w, status, map[string]string{"message": joinKey})
 			})
 			client := newTailscale(t, replay(t, tsHost, oauth(t), listKeys(t), mint))
-			value, _, err := client.Issue(t.Context(), ports.EnrollmentRef{OperationID: ports.OperationID{6}, NodeID: ports.ID{7}},
+			value, _, err := client.Issue(testkit.ProviderContext(t), ports.EnrollmentRef{OperationID: ports.OperationID{6}, NodeID: ports.ID{7}},
 				tags, time.Now().Add(10*time.Minute))
 			if value != nil {
 				t.Fatal("unconfirmed mint returned key material")
@@ -173,5 +174,14 @@ func TestTailscaleDoesNotRepeatUnconfirmedMint(t *testing.T) {
 			assertFailure(t, err, status, false, true, 0)
 			assertNoCanaries(t, []string{oauthSecret, accessToken, joinKey}, err)
 		})
+	}
+}
+
+func TestTailscaleMintRequiresSendApproval(t *testing.T) {
+	client := newTailscale(t, replay(t, tsHost, oauth(t), listKeys(t)))
+	_, _, err := client.Issue(t.Context(), ports.EnrollmentRef{OperationID: ports.OperationID{6}, NodeID: ports.ID{7}},
+		tags, time.Now().Add(time.Minute))
+	if !errors.Is(err, ports.ProviderSendBlocked{}) {
+		t.Fatalf("mint without send approval returned %v", err)
 	}
 }

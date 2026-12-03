@@ -18,6 +18,7 @@ import (
 type AccountActivation func(context.Context, ports.ApprovedStepRef, ports.ProviderAccountEvidence) error
 
 type ProviderAccountWorker struct {
+	currentKeys          func() *secrets.StorageKeyring
 	Store                *postgres.Store
 	Installation, Holder ports.ID
 	Keys                 *secrets.StorageKeyring
@@ -27,6 +28,9 @@ type ProviderAccountWorker struct {
 }
 
 func (w ProviderAccountWorker) Handle(ctx context.Context, notice ports.DispatchNotice) error {
+	if w.currentKeys != nil {
+		w.Keys = w.currentKeys()
+	}
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID,
 		Step: notice.Step, TrustGeneration: notice.TrustGeneration, HolderID: w.Holder}
 	digest, found, terminal, err := w.Store.ProviderAccountStep(ctx, key)
