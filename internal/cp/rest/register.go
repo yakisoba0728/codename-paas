@@ -95,6 +95,8 @@ func (d Dependencies) exposes(op operation) bool {
 		return d.BackupResources != nil
 	case isBackupConfiguration(op.id):
 		return d.PlanOperations != nil && d.BackupResources != nil
+	case op.id == "issueTailnetJoin":
+		return d.Edge != nil && d.Edge.TailnetClaim != nil && d.Identity != nil
 	case edgeOperation(op.id):
 		return d.Edge != nil && d.Edge.Inventory != nil
 	case specOperation(op.id):

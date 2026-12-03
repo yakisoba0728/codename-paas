@@ -54,6 +54,12 @@ type APIConfig struct {
 type APIDependencies = rest.Dependencies
 type AccessState = rest.AccessState
 type Authorization = rest.Authorization
+type OperationView = rest.OperationView
+
+func IdentityDependencies(service *identity.Service, backend *postgres.IdentityStore, operator model.InstallAction,
+	readAccess func(context.Context) (AccessState, error)) APIDependencies {
+	return rest.IdentityDependencies(service, rest.IdentityBackend(backend), operator, readAccess)
+}
 
 type API struct {
 	*lifecycle.Task
@@ -361,6 +367,10 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		WebhookStore: webhookStore, WebhookVerify: webhookVerify,
 	}
 	releaseDeps.InspectPrivateRegistry = privateRegistry
+	releaseDeps.TailnetRedeemer, err = configuredTailnetClaims()
+	if err != nil {
+		return err
+	}
 	deps.BackupDestinationVerifier, err = configuredBackupProbe()
 	if err != nil {
 		return err

@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bindAppliedSpecOperation = `-- name: BindAppliedSpecOperation :one
+SELECT set_config('app.spec_operation',o.id::text,true)::text
+FROM operations o
+WHERE o.org_id=$1 AND o.plan_id=$2 AND o.actor_id=codename.tenant_subject() AND o.action IN ('planSpecApply','planImportBundle')
+`
+
+type BindAppliedSpecOperationParams struct {
+	OrgID  pgtype.UUID
+	PlanID pgtype.UUID
+}
+
+func (q *Queries) BindAppliedSpecOperation(ctx context.Context, arg BindAppliedSpecOperationParams) (string, error) {
+	row := q.db.QueryRow(ctx, bindAppliedSpecOperation, arg.OrgID, arg.PlanID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const grantSpecPlacementGroup = `-- name: GrantSpecPlacementGroup :exec
 INSERT INTO placement_group_grants (org_id,project_id,environment_id,group_id)
 VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING
@@ -30,6 +48,54 @@ func (q *Queries) GrantSpecPlacementGroup(ctx context.Context, arg GrantSpecPlac
 		arg.EnvironmentID,
 		arg.GroupID,
 	)
+	return err
+}
+
+const retireSpecMounts = `-- name: RetireSpecMounts :exec
+DELETE FROM service_volume_mounts
+WHERE org_id=$1 AND service_id=$2 AND NOT (mount_path=ANY($3::text[]))
+`
+
+type RetireSpecMountsParams struct {
+	OrgID     pgtype.UUID
+	ServiceID pgtype.UUID
+	Keep      []string
+}
+
+func (q *Queries) RetireSpecMounts(ctx context.Context, arg RetireSpecMountsParams) error {
+	_, err := q.db.Exec(ctx, retireSpecMounts, arg.OrgID, arg.ServiceID, arg.Keep)
+	return err
+}
+
+const retireSpecPlacements = `-- name: RetireSpecPlacements :exec
+UPDATE placements SET archived_at=statement_timestamp(),desired_replicas=0,generation=generation+1
+WHERE org_id=$1 AND application_id=$2 AND archived_at IS NULL AND NOT (name::text=ANY($3::text[]))
+`
+
+type RetireSpecPlacementsParams struct {
+	OrgID         pgtype.UUID
+	ApplicationID pgtype.UUID
+	Keep          []string
+}
+
+func (q *Queries) RetireSpecPlacements(ctx context.Context, arg RetireSpecPlacementsParams) error {
+	_, err := q.db.Exec(ctx, retireSpecPlacements, arg.OrgID, arg.ApplicationID, arg.Keep)
+	return err
+}
+
+const retireSpecServices = `-- name: RetireSpecServices :exec
+UPDATE services SET archived_at=statement_timestamp()
+WHERE org_id=$1 AND application_id=$2 AND archived_at IS NULL AND NOT (name::text=ANY($3::text[]))
+`
+
+type RetireSpecServicesParams struct {
+	OrgID         pgtype.UUID
+	ApplicationID pgtype.UUID
+	Keep          []string
+}
+
+func (q *Queries) RetireSpecServices(ctx context.Context, arg RetireSpecServicesParams) error {
+	_, err := q.db.Exec(ctx, retireSpecServices, arg.OrgID, arg.ApplicationID, arg.Keep)
 	return err
 }
 
@@ -109,9 +175,9 @@ INSERT INTO placements (org_id,project_id,environment_id,application_id,id,servi
 VALUES ($1,$2,$3,$4,
     $5,$6,$7,$8::text::dns_label,
     $9,$10)
-ON CONFLICT (org_id,application_id,name) DO UPDATE SET service_id=excluded.service_id,
-    desired_replicas=excluded.desired_replicas,server_pin=excluded.server_pin, generation=placements.generation+1
-WHERE placements.group_id=excluded.group_id
+ON CONFLICT (org_id,application_id,name) DO UPDATE SET service_id=excluded.service_id,group_id=excluded.group_id,
+    desired_replicas=excluded.desired_replicas,server_pin=excluded.server_pin,
+    archived_at=NULL,generation=placements.generation+1
 `
 
 type SetSpecPlacementParams struct {
@@ -250,7 +316,7 @@ const setSpecService = `-- name: SetSpecService :one
 INSERT INTO services (org_id,project_id,environment_id,application_id,id,name,availability,spec)
 VALUES ($1,$2,$3,$4,$5,
     $6::text::dns_label,$7,$8::jsonb)
-ON CONFLICT (org_id,application_id,name) DO UPDATE SET availability=excluded.availability,spec=excluded.spec
+ON CONFLICT (org_id,application_id,name) DO UPDATE SET availability=excluded.availability,spec=excluded.spec,archived_at=NULL
 RETURNING id
 `
 
@@ -319,6 +385,64 @@ func (q *Queries) SetSpecVolumeClaim(ctx context.Context, arg SetSpecVolumeClaim
 	return result.RowsAffected(), nil
 }
 
+const specActivePlacement = `-- name: SpecActivePlacement :one
+SELECT EXISTS (SELECT FROM placements p JOIN assignments a ON (a.org_id,a.placement_id)=(p.org_id,p.id)
+    WHERE p.org_id=$1 AND p.application_id=$2 AND p.name::text=$3::text AND a.retired_at IS NULL) AS active
+`
+
+type SpecActivePlacementParams struct {
+	OrgID         pgtype.UUID
+	ApplicationID pgtype.UUID
+	Name          string
+}
+
+func (q *Queries) SpecActivePlacement(ctx context.Context, arg SpecActivePlacementParams) (bool, error) {
+	row := q.db.QueryRow(ctx, specActivePlacement, arg.OrgID, arg.ApplicationID, arg.Name)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
+}
+
+const specApplicationHasReleaseWork = `-- name: SpecApplicationHasReleaseWork :one
+SELECT EXISTS (SELECT FROM operations o
+    WHERE o.org_id=$1 AND o.subject_id=$2 AND o.release_id IS NOT NULL AND o.finished_at IS NULL) AS active
+`
+
+type SpecApplicationHasReleaseWorkParams struct {
+	OrgID     pgtype.UUID
+	SubjectID pgtype.UUID
+}
+
+func (q *Queries) SpecApplicationHasReleaseWork(ctx context.Context, arg SpecApplicationHasReleaseWorkParams) (bool, error) {
+	row := q.db.QueryRow(ctx, specApplicationHasReleaseWork, arg.OrgID, arg.SubjectID)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
+}
+
+const specPlacementHasRoute = `-- name: SpecPlacementHasRoute :one
+SELECT EXISTS (
+    SELECT FROM placements p
+    JOIN routes r ON (r.org_id,r.service_id)=(p.org_id,p.service_id)
+    LEFT JOIN route_groups g ON (g.org_id,g.route_id,g.group_id)=(r.org_id,r.id,p.group_id)
+    WHERE p.org_id=$1 AND p.application_id=$2 AND p.name::text=$3::text
+      AND (r.selected_group_id=p.group_id OR g.group_id IS NOT NULL)
+) AS referenced
+`
+
+type SpecPlacementHasRouteParams struct {
+	OrgID         pgtype.UUID
+	ApplicationID pgtype.UUID
+	Name          string
+}
+
+func (q *Queries) SpecPlacementHasRoute(ctx context.Context, arg SpecPlacementHasRouteParams) (bool, error) {
+	row := q.db.QueryRow(ctx, specPlacementHasRoute, arg.OrgID, arg.ApplicationID, arg.Name)
+	var referenced bool
+	err := row.Scan(&referenced)
+	return referenced, err
+}
+
 const specReferenceExists = `-- name: SpecReferenceExists :one
 WITH boundary AS (
     SELECT $2::uuid AS org_id, $3::uuid AS project_id,
@@ -361,4 +485,41 @@ func (q *Queries) SpecReferenceExists(ctx context.Context, arg SpecReferenceExis
 	var visible bool
 	err := row.Scan(&visible)
 	return visible, err
+}
+
+const specServiceHasAssignment = `-- name: SpecServiceHasAssignment :one
+SELECT EXISTS (SELECT FROM services s JOIN placements p ON (p.org_id,p.service_id)=(s.org_id,s.id)
+    JOIN assignments a ON (a.org_id,a.placement_id)=(p.org_id,p.id)
+    WHERE s.org_id=$1 AND s.application_id=$2 AND s.name::text=$3::text AND a.retired_at IS NULL) AS active
+`
+
+type SpecServiceHasAssignmentParams struct {
+	OrgID         pgtype.UUID
+	ApplicationID pgtype.UUID
+	Name          string
+}
+
+func (q *Queries) SpecServiceHasAssignment(ctx context.Context, arg SpecServiceHasAssignmentParams) (bool, error) {
+	row := q.db.QueryRow(ctx, specServiceHasAssignment, arg.OrgID, arg.ApplicationID, arg.Name)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
+}
+
+const specServiceHasRoute = `-- name: SpecServiceHasRoute :one
+SELECT EXISTS (SELECT FROM services s JOIN routes r ON (r.org_id,r.service_id)=(s.org_id,s.id)
+    WHERE s.org_id=$1 AND s.application_id=$2 AND s.name::text=$3::text) AS active
+`
+
+type SpecServiceHasRouteParams struct {
+	OrgID         pgtype.UUID
+	ApplicationID pgtype.UUID
+	Name          string
+}
+
+func (q *Queries) SpecServiceHasRoute(ctx context.Context, arg SpecServiceHasRouteParams) (bool, error) {
+	row := q.db.QueryRow(ctx, specServiceHasRoute, arg.OrgID, arg.ApplicationID, arg.Name)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
 }

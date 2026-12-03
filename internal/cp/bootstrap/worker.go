@@ -36,9 +36,14 @@ type WorkerConfig struct {
 	LogIntake        *cpipc.Endpoint
 	EdgeRelay        *cpipc.Endpoint
 	RouteCompletion  *cpipc.Endpoint
+	TailnetClaim     *cpipc.Endpoint
 }
 
 type WorkerDependencies struct {
+	SpecRoutes             ports.SpecRouteExecutor
+	ProviderAccounts       *ProviderAccountWorker
+	Tunnels                *TunnelWorkerDependencies
+	Tailnet                *TailnetWorkerDependencies
 	Verifier               operations.ReceiptVerifier
 	LogGrants              LogGrantResolver
 	Dispatch               func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
@@ -89,7 +94,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err != nil {
 		return err
 	}
-	handle, err := workerDispatch(config, deps, store, principal, signer)
+	handle, tailnet, err := workerDispatch(config, deps, store, principal, signer)
 	if err != nil {
 		return err
 	}
@@ -112,7 +117,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		},
 	}
 	return runWithWebhookVerifier(ctx, config.WebhookVerifier, deps.GitHub, func(ctx context.Context) error {
-		return runWorkerServices(ctx, config, deps.LogGrants, store, loop.Run)
+		return runWithTailnetClaims(ctx, config.TailnetClaim, tailnet, func(ctx context.Context) error {
+			return runWorkerServices(ctx, config, deps.LogGrants, store, loop.Run)
+		})
 	})
 }
 
@@ -225,7 +232,7 @@ func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantR
 }
 
 func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, next ports.DispatchHandler) (ports.DispatchHandler, error) {
-	if deps.ResolveProvider == nil && config.ProviderMaterial == nil {
+	if deps.ResolveProvider == nil && (config.ProviderMaterial == nil || deps.Tunnels != nil || deps.Tailnet != nil || deps.ProviderAccounts != nil) {
 		return next, nil
 	}
 	if deps.ResolveProvider == nil || config.ProviderMaterial == nil {
@@ -309,4 +316,69 @@ func registryCollection(gc *rollout.ImageGC, deleter *registry.Deleter) func(con
 		collector.Registry = *deleter
 	}
 	return collector.Run
+}
+
+func configuredTunnelWorker(config WorkerConfig, store *postgres.Store, deps TunnelWorkerDependencies, next ports.DispatchHandler) (TunnelWorker, error) {
+	if deps.Materials == nil || deps.Finalizer == nil {
+		if config.ProviderMaterial == nil {
+			return TunnelWorker{}, cpipc.ErrConfig
+		}
+		material, err := cpipc.NewMaterialClient(*config.ProviderMaterial)
+		if err != nil {
+			return TunnelWorker{}, err
+		}
+		deps.Materials, deps.Finalizer = material, material
+	}
+	if deps.Egress == nil {
+		deps.Egress = egress.New()
+	}
+	if deps.Keys == nil || deps.Connectors == nil || deps.RotationKey == (ports.WriteOnlyValue{}) {
+		return TunnelWorker{}, cpipc.ErrConfig
+	}
+	return TunnelWorker{Store: store, Holder: ports.ID(config.Principal), Installation: config.Installation,
+		Next: next, TunnelWorkerDependencies: deps}, nil
+}
+
+func configuredTailnetWorker(config WorkerConfig, store *postgres.Store, deps TailnetWorkerDependencies, next ports.DispatchHandler) (TailnetWorker, error) {
+	if deps.Materials == nil {
+		if config.ProviderMaterial == nil {
+			return TailnetWorker{}, cpipc.ErrConfig
+		}
+		material, err := cpipc.NewMaterialClient(*config.ProviderMaterial)
+		if err != nil {
+			return TailnetWorker{}, err
+		}
+		deps.Materials = material
+	}
+	if deps.Egress == nil {
+		deps.Egress = egress.New()
+	}
+	if deps.Keys == nil {
+		return TailnetWorker{}, cpipc.ErrConfig
+	}
+	return TailnetWorker{Store: store, Installation: config.Installation, Holder: ports.ID(config.Principal),
+		Next: next, TailnetWorkerDependencies: deps}, nil
+}
+
+func runWithTailnetClaims(ctx context.Context, endpoint *cpipc.Endpoint, worker *TailnetWorker, run func(context.Context) error) error {
+	if endpoint == nil {
+		return run(ctx)
+	}
+	if worker == nil {
+		return cpipc.ErrConfig
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	socket, err := cpipc.StartTailnetJoin(ctx, *endpoint, worker.Redeem)
+	if err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- socket.Wait()
+		cancel()
+	}()
+	err = run(ctx)
+	cancel()
+	return errors.Join(err, <-done)
 }

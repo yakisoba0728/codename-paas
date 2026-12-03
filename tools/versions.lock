@@ -44,3 +44,4 @@ artifact|gateway-api|v1.7.0||sha256:4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133b
 artifact|cert-manager|v1.21.3||sha256:c04a51295adda2b1a775146751f973e787190778c7f35180861d9678876e5c74
 artifact|gateway-api-host|v1.6.3||sha256:356c2b8e286a964dc20995435659ad1095386329974793af10bbfe3eff977fe5
 fixture-image|codename-revision-fixture-v1|example.invalid/codename-revision-fixture:fixture|sha256:40fde32ec84992f3fc236181f84383fc2ca9710a74e2b9bcb56e8acc28825bdb|linux/amd64
+image|cloudflared|docker.io/cloudflare/cloudflared:2026.11.2|sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6|sha256:a402a90577df31aa392dbce73d056ece0fe9083642eeefff28a5a94656e9e4a2

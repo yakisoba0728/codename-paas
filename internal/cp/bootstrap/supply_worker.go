@@ -27,7 +27,7 @@ func supplyDispatch(store *postgres.Store, effects supply.Effects, intake supply
 }
 
 func workerSupplyConfig(config WorkerConfig, deps WorkerDependencies, store *postgres.Store) (queue.RiverConfig, error) {
-	river := queue.RiverConfig{}
+	river := queue.RiverConfig{IncludeProviders: deps.ProviderAccounts != nil || deps.Tunnels != nil || deps.Tailnet != nil}
 	if err := configureGitHubSupply(&river, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
 		return river, err
 	}
@@ -37,10 +37,10 @@ func workerSupplyConfig(config WorkerConfig, deps WorkerDependencies, store *pos
 }
 
 func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, principal ports.Principal,
-	signer cpipc.StepSigner) (ports.DispatchHandler, error) {
+	signer cpipc.StepSigner) (ports.DispatchHandler, *TailnetWorker, error) {
 	dispatch, err := providerDispatch(config, deps, store, deps.Dispatch(store, signer))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if deps.Deployments != nil {
 		issuer := deps.DeploymentIssuer
@@ -52,7 +52,7 @@ func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgre
 	if deps.Supply != nil {
 		intake, err := cpipc.NewSupplyClient(config.GitHubIntake)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		dispatch = supplyDispatch(store, *deps.Supply, intake, dispatch)
 	}
@@ -64,5 +64,26 @@ func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgre
 		network := routeNetworkDispatch{store: store, installation: config.Installation, runtime: linked, finalize: deps.FinalizeRoute}
 		dispatch = edgeDispatch(store, work.ID(config.Principal), signer, deps.EdgeRoutes, deps.FinalizeRoute, network, dispatch)
 	}
-	return dispatch, nil
+	if deps.ProviderAccounts != nil {
+		accounts := *deps.ProviderAccounts
+		accounts.Store, accounts.Installation, accounts.Holder, accounts.Next = store, config.Installation, ports.ID(config.Principal), dispatch
+		dispatch = accounts.Handle
+	}
+	if deps.Tunnels != nil {
+		tunnels, err := configuredTunnelWorker(config, store, *deps.Tunnels, dispatch)
+		if err != nil {
+			return nil, nil, err
+		}
+		dispatch = tunnels.Handle
+	}
+	var tailnet *TailnetWorker
+	if deps.Tailnet != nil {
+		value, err := configuredTailnetWorker(config, store, *deps.Tailnet, dispatch)
+		if err != nil {
+			return nil, nil, err
+		}
+		tailnet, dispatch = &value, value.Handle
+	}
+	dispatch = specRouteDispatch(specRouteSource(store), deps.SpecRoutes, dispatch)
+	return dispatch, tailnet, nil
 }

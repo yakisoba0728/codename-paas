@@ -26,6 +26,8 @@ const (
 
 type RiverConfig struct {
 	BackupOnly            bool
+	ProvidersOnly         bool
+	IncludeProviders      bool
 	JobTimeout            time.Duration
 	RescueStuckJobsAfter  time.Duration
 	PollInterval          time.Duration
@@ -96,11 +98,14 @@ func (job stepDelivery) notice() ports.DispatchNotice {
 }
 
 const backupQueue = "backup"
+const providerQueue = "edge-provider"
 
 func (r *River) Enqueue(ctx context.Context, tx pgx.Tx, n ports.DispatchNotice) error {
 	queue := river.QueueDefault
 	if n.BackupJob {
 		queue = backupQueue
+	} else if n.ProviderJob {
+		queue = providerQueue
 	}
 	_, err := r.publisher.InsertTx(ctx, tx, stepDelivery{
 		OrgID: n.OrganizationID, OutboxID: n.OutboxID, OperationID: ports.ID(n.OperationID),
@@ -163,10 +168,16 @@ func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
 	queue := river.QueueDefault
 	if r.config.BackupOnly {
 		queue = backupQueue
+	} else if r.config.ProvidersOnly {
+		queue = providerQueue
+	}
+	queues := map[string]river.QueueConfig{queue: {MaxWorkers: r.config.Concurrency}}
+	if r.config.IncludeProviders {
+		queues[providerQueue] = river.QueueConfig{MaxWorkers: r.config.Concurrency}
 	}
 	return &river.Config{
 		Schema: schema, Logger: r.config.Logger, Workers: workers, PeriodicJobs: periodic,
-		Queues:     map[string]river.QueueConfig{queue: {MaxWorkers: r.config.Concurrency}},
+		Queues:     queues,
 		JobTimeout: r.config.JobTimeout, RescueStuckJobsAfter: r.config.RescueStuckJobsAfter,
 		FetchPollInterval: r.config.PollInterval,
 	}

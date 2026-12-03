@@ -6,8 +6,10 @@ import (
 	"strconv"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 func configuredProviderMaterial(store *postgres.Store, installation ports.ID, agreement *recipientAgreement) (*ProviderMaterialSocket, error) {
@@ -41,4 +43,24 @@ func (i recipientMaterialIntake) AcceptIssued(ctx context.Context, step ports.Ap
 	}
 	intake := postgres.ProviderIntake{Store: i.store, Installation: i.installation, ActiveKey: keys.CheckIssuedKey}
 	return intake.AcceptIssued(ctx, step, payload)
+}
+
+func configuredTailnetClaims() (ports.TailnetJoinRedeemer, error) {
+	path, uid := os.Getenv("CODENAME_TAILNET_CLAIM_SOCKET"), os.Getenv("CODENAME_TAILNET_CLAIM_WORKER_UID")
+	if path == "" && uid == "" {
+		return nil, nil
+	}
+	peer, err := strconv.ParseUint(uid, 10, 32)
+	if path == "" || err != nil || peer == 0 {
+		return nil, errAPIConfiguration
+	}
+	return cpipc.TailnetJoinClient(cpipc.Endpoint{Path: path, PeerUID: uint32(peer)})
+}
+
+func (i recipientMaterialIntake) FinalizeTunnel(ctx context.Context, org ports.ID, operation model.OperationID) error {
+	return (postgres.ProviderIntake{Store: i.store, Installation: i.installation}).FinalizeTunnel(ctx, org, operation)
+}
+
+func (i recipientMaterialIntake) ActivateProviderAccount(ctx context.Context, step ports.ApprovedStepRef, evidence ports.ProviderAccountEvidence) error {
+	return (postgres.ProviderIntake{Store: i.store, Installation: i.installation}).ActivateProviderAccount(ctx, step, evidence)
 }

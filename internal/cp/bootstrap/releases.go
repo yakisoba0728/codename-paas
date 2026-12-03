@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/rest"
@@ -15,6 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	domainrelease "github.com/codename-dev/codename/internal/domain/releases"
+	"github.com/codename-dev/codename/internal/domain/routing"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -23,7 +26,9 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 type SupplyIntakeConfig struct {
@@ -31,6 +36,8 @@ type SupplyIntakeConfig struct {
 }
 
 type ReleaseDependencies struct {
+	TailnetRedeemer        ports.TailnetJoinRedeemer
+	RouteTXT               ports.VerifyRouteTXT
 	Store                  *postgres.Store
 	Identity               *postgres.IdentityStore
 	Installation           work.ID
@@ -57,9 +64,22 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		return nil, cpipc.ErrConfig
 	}
 	deployments := postgres.DeploymentStore{SourceIntake: releases.SupplyIntake != nil}
+	if releases.RouteTXT == nil {
+		resolver, err := egress.DNSResolver(netip.MustParseAddr("1.1.1.1"))
+		if err != nil {
+			return nil, err
+		}
+		observe := routing.ObserveTXT(routing.TXTLookup(egress.AuthoritativeTXT{Recursive: resolver}), routing.TXTLookup(resolver))
+		releases.RouteTXT = func(ctx context.Context, claim ports.HostClaim, token ports.PendingTXT, now time.Time) error {
+			return routing.VerifyPendingHost(ctx, claim, token, observe, now)
+		}
+	}
 	hierarchy := postgres.HierarchyActions{}
 	fleet := postgres.FleetPlans{}
-	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy}
+	hierarchy := postgres.HierarchyActions{}
+	fleet := postgres.FleetPlans{}
+	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy,
+		edge: postgres.EdgeConfiguration{RouteTXT: releases.RouteTXT, RouteWork: agentwire.EncodeRouteWork}}
 	backing := postgres.NewPlanStore(releases.Identity, supplyEvaluator(registry.evaluate))
 	registry.backup.Plans = backing
 	registry.edge.Plans = backing
@@ -92,7 +112,17 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		Reader: postgres.BackupStore{Plans: backing}, Installation: releases.Installation, CursorKey: releases.CursorKey,
 	}
 	deps.Supply = supplyDependencies(backing, releases)
-	deps.Edge = &rest.EdgeServices{Inventory: backing, Specs: backing, ConfigurationTarget: backing.ConfigurationTarget, Installation: releases.Installation, CursorKey: releases.CursorKey, Clock: now}
+	deps.Edge = &rest.EdgeServices{Inventory: backing, Specs: backing, ConfigurationTarget: backing.ConfigurationTarget, PrepareRouteInput: registry.edge.PrepareRouteInput, Installation: releases.Installation, CursorKey: releases.CursorKey, Clock: now}
+	if releases.TailnetRedeemer != nil {
+		deps.Edge.TailnetClaim = func(ctx context.Context, scope ports.TenantScope, session ports.HumanSession,
+			server work.ID, operation model.OperationID, proof ports.StepUpToken) (secretvalue.Value, time.Time, error) {
+			admission, err := releases.Identity.AdmitTailnetJoin(ctx, scope, session, server, operation, proof, releases.StepUp)
+			if err != nil {
+				return secretvalue.Value{}, time.Time{}, err
+			}
+			return releases.TailnetRedeemer(ctx, admission)
+		}
+	}
 	if err := releases.configureWebhook(config, &deps); err != nil {
 		return nil, err
 	}

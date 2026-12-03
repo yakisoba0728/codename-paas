@@ -27,3 +27,6 @@ type HostBindingStore interface {
 	Lookup(context.Context, runtime.ApprovedHostname) (HostClaim, error)
 	Reserve(context.Context, HostClaim, PendingTXT) error
 }
+
+// VerifyRouteTXT checks a pending value against both DNS views before reservation.
+type VerifyRouteTXT func(context.Context, HostClaim, PendingTXT, time.Time) error

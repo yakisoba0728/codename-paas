@@ -21,17 +21,9 @@ const (
 )
 
 func DeliveryMode(key string, requested Mode, fileOnly bool) (Mode, error) {
-	if !ports.ValidSecretKey(key) {
+	mode, valid := ports.ResolveSecretDelivery(key, string(requested), fileOnly)
+	if !valid {
 		return "", ErrPolicy
 	}
-	if requested == "" {
-		if fileOnly {
-			return File, nil
-		}
-		return Compat, nil
-	}
-	if requested.Allowed(fileOnly) {
-		return requested, nil
-	}
-	return "", ErrPolicy
+	return Mode(mode), nil
 }

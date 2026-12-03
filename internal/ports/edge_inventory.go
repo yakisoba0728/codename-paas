@@ -58,7 +58,9 @@ type EdgeProviderAccount struct {
 	Credential    ID
 	Zones, Tags   []string
 	Verified      *time.Time
+	Checked       *time.Time
 	Active        bool
+	CheckOutcome  ProviderAccountOutcome
 }
 
 type EdgeNotification struct {

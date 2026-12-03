@@ -35,7 +35,7 @@ ORDER BY created_at, id LIMIT sqlc.arg(page_limit);
 
 -- name: ReadProviderAccounts :many
 SELECT a.id, a.name::text, a.created_at, a.updated_at, a.generation::bigint, a.provider_type, a.provider_account_id,
-    a.credential_version_id, a.scope_verified_at, a.active,
+    a.credential_version_id, a.scope_verified_at, a.active, a.scope_check_outcome, a.scope_checked_at,
     coalesce(a.requested_zone_refs, ARRAY(SELECT z.zone_id FROM provider_zones z WHERE (z.org_id,z.account_id)=(a.org_id,a.id) ORDER BY z.zone_id))::text[] AS zones,
     coalesce(a.requested_tags, ARRAY(SELECT t.tag FROM provider_tailnet_tags t WHERE (t.org_id,t.account_id)=(a.org_id,a.id) ORDER BY t.tag))::text[] AS tags
 FROM provider_accounts a

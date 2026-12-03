@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/codename-dev/codename/internal/cp/rest/release"
+	"github.com/codename-dev/codename/internal/domain/observability"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
@@ -37,7 +38,7 @@ type Dependencies struct {
 	PlanAppRestart            RestartPlanner
 	Hierarchy                 ports.HierarchyReader
 	OrganizationAI            ports.OrganizationAIWriter
-	StreamSource              StreamSource
+	StreamSource              observability.Source
 	History                   ports.HistoryReader
 	HierarchyInstallation     work.ID
 	HierarchyCursorKey        work.Digest
@@ -143,7 +144,11 @@ func (s *strictServer) verifyRoute(ctx context.Context, request server.VerifyRou
 
 func (s *strictServer) verifyProviderAccount(ctx context.Context, request server.VerifyProviderAccountRequestObject) (server.VerifyProviderAccountResponseObject, error) {
 	if s.deps.VerifyProviderAccount == nil {
-		return nil, errcode.RES001
+		if s.deps.Edge == nil {
+			return nil, errcode.RES001
+		}
+		body, err := s.storedProviderVerification(ctx, request)
+		return server.VerifyProviderAccount200JSONResponse(body), err
 	}
 	body, err := s.deps.VerifyProviderAccount(ctx, Principal(ctx), request)
 	return server.VerifyProviderAccount200JSONResponse(body), err

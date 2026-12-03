@@ -223,3 +223,8 @@ type OperatorAttestation struct {
 	SubjectID SubjectID
 	At        time.Time
 }
+
+// ProviderTunnelFinalizer is the API-owned cleanup for a worker-observed deletion.
+type ProviderTunnelFinalizer interface {
+	FinalizeTunnel(context.Context, ID, OperationID) error
+}

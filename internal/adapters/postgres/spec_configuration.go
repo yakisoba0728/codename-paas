@@ -32,14 +32,16 @@ type specPlacement struct {
 }
 
 type specApplication struct {
-	Build    struct{ Secrets []work.ID }
-	Services map[string]struct {
-		Availability string
-		Build        struct{ Secrets []work.ID }
-		Env          map[string]json.RawMessage
-		Volumes      []specMount
-	}
+	Build      struct{ Secrets []work.ID }
+	Services   map[string]specService
 	Placements []specPlacement
+}
+
+type specService struct {
+	Availability string
+	Build        struct{ Secrets []work.ID }
+	Env          map[string]json.RawMessage
+	Volumes      []specMount
 }
 
 type specMount struct {
@@ -99,9 +101,7 @@ func evaluateSpecification(ctx context.Context, tx *tenantTx, action model.Actio
 		if expected, found := request.BaseGenerations[key]; !found || expected != live[key] {
 			review.stale = true
 		}
-		if change.document.Kind == "SecretRef" || change.document.Kind == "Route" ||
-			change.document.Kind == "PlacementGroup" || change.document.Kind == "VolumeClaim" ||
-			changedApplicationEnvironment(change) {
+		if sensitiveSpecChange(change) {
 			risk = model.RiskSensitive
 		}
 		if change.change != "" {
@@ -124,9 +124,19 @@ func evaluateSpecification(ctx context.Context, tx *tenantTx, action model.Actio
 	return PlanEvaluation{Resource: resource, Risk: risk, Changes: units, DiffDigest: sha256.Sum256(state)}, nil
 }
 
-// Environment edits and secret bindings use the elevated approval path.
-func changedApplicationEnvironment(change specChange) bool {
-	if change.document.Kind != "Application" || change.change == "" {
+func sensitiveSpecChange(change specChange) bool {
+	switch change.document.Kind {
+	case "SecretRef", "Route", "PlacementGroup", "VolumeClaim":
+		return true
+	case "Application":
+		return changedApplicationConfiguration(change)
+	default:
+		return false
+	}
+}
+
+func changedApplicationConfiguration(change specChange) bool {
+	if change.change == "" {
 		return false
 	}
 	var before, after specApplication
@@ -134,6 +144,9 @@ func changedApplicationEnvironment(change specChange) bool {
 		return true
 	}
 	if json.Unmarshal(change.document.Spec, &after) != nil {
+		return true
+	}
+	if specInventoryChanges(before, after) {
 		return true
 	}
 	for name, service := range after.Services {
@@ -223,7 +236,8 @@ func validateSpecChange(ctx context.Context, tx *tenantTx, doc plans.Specificati
 		}
 		return validateSpecReference(ctx, tx, "Server", spec.ServerRef)
 	case "Route":
-		return errcode.ROUTE002
+		_, _, _, err := reviewSpecRoute(ctx, tx, doc, row)
+		return err
 	default:
 		return errcode.REQ006
 	}
@@ -259,7 +273,7 @@ func validateSpecApplication(ctx context.Context, tx *tenantTx, doc plans.Specif
 	if json.Unmarshal(doc.Spec, &app) != nil || len(app.Services) == 0 || len(app.Placements) == 0 {
 		return errcode.REQ006
 	}
-	if err := validateExistingApplication(app, row); err != nil {
+	if err := validateExistingApplication(ctx, tx, app, row); err != nil {
 		return err
 	}
 	for _, placement := range app.Placements {
@@ -299,7 +313,7 @@ func verifyApplicationStorage(ctx context.Context, tx *tenantTx, app specApplica
 	return nil
 }
 
-func validateExistingApplication(app specApplication, row ports.DeclarationRecord) error {
+func validateExistingApplication(ctx context.Context, tx *tenantTx, app specApplication, row ports.DeclarationRecord) error {
 	if row.Generation == 0 {
 		return nil
 	}
@@ -307,23 +321,91 @@ func validateExistingApplication(app specApplication, row ports.DeclarationRecor
 	if json.Unmarshal(row.Spec, &old) != nil {
 		return errcode.REQ006
 	}
-	for name, service := range old.Services {
-		next, found := app.Services[name]
-		if !found {
-			return errcode.REQ006
+	application := postgresID(row.ID)
+	if specInventoryChanges(old, app) {
+		if err := specDependency(tx.queries.SpecApplicationHasReleaseWork(ctx, sqlgen.SpecApplicationHasReleaseWorkParams{
+			OrgID: tx.org(), SubjectID: application,
+		})); err != nil {
+			return err
 		}
-		for _, mount := range service.Volumes {
-			if !slices.ContainsFunc(next.Volumes, func(current specMount) bool { return current.MountPath == mount.MountPath }) {
-				return errcode.REQ006
+	}
+	for name, previous := range old.Services {
+		next, keep := app.Services[name]
+		if err := validateSpecServiceChange(ctx, tx, application, name, previous, next, keep); err != nil {
+			return err
+		}
+	}
+	return validateSpecPlacementChanges(ctx, tx, application, old.Placements, app.Placements)
+}
+
+func specInventoryChanges(before, after specApplication) bool {
+	for name, service := range before.Services {
+		next, found := after.Services[name]
+		if !found || removedSpecMount(service, next) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(before.Placements, func(placement specPlacement) bool {
+		return !retainsSpecPlacement(after.Placements, placement)
+	})
+}
+
+func removedSpecMount(before, after specService) bool {
+	return slices.ContainsFunc(before.Volumes, func(mount specMount) bool {
+		return !slices.Contains(after.Volumes, mount)
+	})
+}
+
+func retainsSpecPlacement(placements []specPlacement, known specPlacement) bool {
+	return slices.ContainsFunc(placements, func(next specPlacement) bool {
+		return next.Name == known.Name && next.GroupRef == known.GroupRef && next.Service == known.Service
+	})
+}
+
+func validateSpecServiceChange(ctx context.Context, tx *tenantTx, app pgtype.UUID, name string, before, after specService, keep bool) error {
+	if !keep {
+		referenced, err := tx.queries.SpecServiceHasRoute(ctx, sqlgen.SpecServiceHasRouteParams{OrgID: tx.org(), ApplicationID: app, Name: name})
+		if err := specDependency(referenced, err); err != nil {
+			return err
+		}
+	}
+	if keep && !removedSpecMount(before, after) {
+		return nil
+	}
+	return specDependency(tx.queries.SpecServiceHasAssignment(ctx, sqlgen.SpecServiceHasAssignmentParams{
+		OrgID: tx.org(), ApplicationID: app, Name: name,
+	}))
+}
+
+func validateSpecPlacementChanges(ctx context.Context, tx *tenantTx, app pgtype.UUID, before, after []specPlacement) error {
+	for _, placement := range before {
+		if retainsSpecPlacement(after, placement) {
+			continue
+		}
+		if err := specDependency(tx.queries.SpecActivePlacement(ctx, sqlgen.SpecActivePlacementParams{
+			OrgID: tx.org(), ApplicationID: app, Name: placement.Name,
+		})); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(after, func(next specPlacement) bool {
+			return next.Service == placement.Service && next.GroupRef == placement.GroupRef && next.Replicas > 0
+		}) {
+			if err := specDependency(tx.queries.SpecPlacementHasRoute(ctx, sqlgen.SpecPlacementHasRouteParams{
+				OrgID: tx.org(), ApplicationID: app, Name: placement.Name,
+			})); err != nil {
+				return err
 			}
 		}
 	}
-	for _, placement := range old.Placements {
-		if !slices.ContainsFunc(app.Placements, func(next specPlacement) bool {
-			return next.Name == placement.Name && next.GroupRef == placement.GroupRef
-		}) {
-			return errcode.REQ006
-		}
+	return nil
+}
+
+func specDependency(referenced bool, err error) error {
+	if err != nil {
+		return databaseError("could not verify specification dependencies", err)
+	}
+	if referenced {
+		return errcode.RES002
 	}
 	return nil
 }
@@ -359,6 +441,12 @@ func (s EdgeConfiguration) applySpecification(ctx context.Context, tx ports.Tena
 	if err != nil {
 		return err
 	}
+	if err := lockEnvironmentConfiguration(ctx, db); err != nil {
+		return err
+	}
+	if err := lockSpecificationApplications(ctx, db, request.Documents); err != nil {
+		return err
+	}
 	changes, live, err := reviewSpecification(ctx, db, request)
 	if err != nil {
 		return err
@@ -368,11 +456,54 @@ func (s EdgeConfiguration) applySpecification(ctx context.Context, tx ports.Tena
 			return errcode.PLAN003
 		}
 	}
+	if _, err := db.queries.BindAppliedSpecOperation(ctx, sqlgen.BindAppliedSpecOperationParams{
+		OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)),
+	}); err != nil {
+		return databaseError("could not bind applied specification operation", err)
+	}
+	return s.writeSpecification(ctx, db, plan.ID, changes)
+}
+
+func (s EdgeConfiguration) writeSpecification(ctx context.Context, db *tenantTx, plan model.PlanID, changes []specChange) error {
 	for _, change := range changes {
-		if change.change != "" {
+		if change.change != "" && change.document.Kind != "Route" {
 			if err := writeSpecDocument(ctx, db, change); err != nil {
 				return err
 			}
+		}
+	}
+	var step int32
+	for _, change := range changes {
+		if change.change != "" && change.document.Kind == "Route" {
+			step++
+			if err := s.writeSpecRoute(ctx, db, plan, step, change); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func lockSpecificationApplications(ctx context.Context, db *tenantTx, documents []plans.SpecificationDocument) error {
+	keys := make([]string, 0, len(documents))
+	for _, doc := range documents {
+		if doc.Kind == "Application" {
+			keys = append(keys, doc.Key())
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	applications, err := readEnvironmentDeclarations(ctx, db, keys)
+	if err != nil {
+		return err
+	}
+	ref := db.session.scope.Ref()
+	for _, app := range applications {
+		if _, err := db.queries.LockDeployApplication(ctx, sqlgen.LockDeployApplicationParams{
+			OrgID: db.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID), ID: postgresID(app.ID),
+		}); err != nil {
+			return databaseError("could not lock specification application", err)
 		}
 	}
 	return nil
@@ -460,30 +591,58 @@ func writeSpecApplication(ctx context.Context, db *tenantTx, change specChange, 
 	})); err != nil {
 		return err
 	}
-	services := make(map[string]pgtype.UUID, len(app.Services))
-	for name, service := range app.Services {
+	services, err := writeSpecServices(ctx, db, application, app.Services, raw.Services)
+	if err != nil {
+		return err
+	}
+	if change.current.Generation != 0 {
+		if err := retireSpecInventory(ctx, db, application, app); err != nil {
+			return err
+		}
+	}
+	return writeSpecPlacements(ctx, db, application, app.Placements, services)
+}
+
+func writeSpecServices(ctx context.Context, db *tenantTx, application pgtype.UUID,
+	spec map[string]specService, raw map[string]json.RawMessage) (map[string]pgtype.UUID, error) {
+	ref := db.session.scope.Ref()
+	project, environment := postgresID(ref.ProjectID), postgresID(ref.EnvironmentID)
+	services := make(map[string]pgtype.UUID, len(spec))
+	for name, service := range spec {
 		value, err := (id.Random{}).New()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		serviceID, err := db.queries.SetSpecService(ctx, sqlgen.SetSpecServiceParams{
 			OrgID: db.org(), ProjectID: project, EnvironmentID: environment, ApplicationID: application, ID: postgresID(value),
-			Name: name, Availability: service.Availability, Spec: raw.Services[name],
+			Name: name, Availability: service.Availability, Spec: raw[name],
 		})
 		if err != nil {
-			return databaseError("could not apply specification service", err)
+			return nil, databaseError("could not apply specification service", err)
 		}
 		services[name] = serviceID
+		keep := make([]string, 0, len(service.Volumes))
 		for _, mount := range service.Volumes {
+			keep = append(keep, mount.MountPath)
 			if err := configurationWrite(db.queries.SetSpecMount(ctx, sqlgen.SetSpecMountParams{
 				OrgID: db.org(), ProjectID: project, EnvironmentID: environment, ApplicationID: application, ServiceID: serviceID,
 				ClaimID: postgresID(mount.ClaimRef), MountPath: mount.MountPath, ReadOnly: mount.ReadOnly,
 			})); err != nil {
-				return err
+				return nil, err
 			}
 		}
+		if err := db.queries.RetireSpecMounts(ctx, sqlgen.RetireSpecMountsParams{OrgID: db.org(), ServiceID: serviceID, Keep: keep}); err != nil {
+			return nil, databaseError("could not retire obsolete specification mounts", err)
+		}
 	}
-	for _, placement := range app.Placements {
+	return services, nil
+}
+
+func writeSpecPlacements(ctx context.Context, db *tenantTx, application pgtype.UUID,
+	placements []specPlacement, services map[string]pgtype.UUID) error {
+	ref := db.session.scope.Ref()
+	project, environment := postgresID(ref.ProjectID), postgresID(ref.EnvironmentID)
+	for _, placement := range placements {
 		value, err := (id.Random{}).New()
 		if err != nil {
 			return err
@@ -497,4 +656,20 @@ func writeSpecApplication(ctx context.Context, db *tenantTx, change specChange, 
 		}
 	}
 	return nil
+}
+
+func retireSpecInventory(ctx context.Context, db *tenantTx, application pgtype.UUID, app specApplication) error {
+	placements := make([]string, 0, len(app.Placements))
+	for _, placement := range app.Placements {
+		placements = append(placements, placement.Name)
+	}
+	if err := db.queries.RetireSpecPlacements(ctx, sqlgen.RetireSpecPlacementsParams{
+		OrgID: db.org(), ApplicationID: application, Keep: placements,
+	}); err != nil {
+		return databaseError("could not retire omitted specification placements", err)
+	}
+	services := slices.Collect(maps.Keys(app.Services))
+	return databaseError("could not retire omitted specification services", db.queries.RetireSpecServices(ctx, sqlgen.RetireSpecServicesParams{
+		OrgID: db.org(), ApplicationID: application, Keep: services,
+	}))
 }

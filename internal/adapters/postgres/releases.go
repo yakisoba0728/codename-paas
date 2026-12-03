@@ -251,6 +251,9 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 		}
 		output.Subject = presentedSupplySubject(plan.Action, output.Subject, plan.Scope.OrganizationID)
 		output.Differences, err = presentPlanDiff(plan.Action, row.SanitizedDiff)
+		if err == nil && plan.Action == "planRouteSet" {
+			err = readRoutePlanChallenge(ctx, tx.(*tenantTx), plan.ID, &output)
+		}
 		return err
 	})
 	return output, err
@@ -376,6 +379,20 @@ func affected(message string, count int64, err error) error {
 		return databaseError(message, err)
 	}
 	return requireWrite(count, nil)
+}
+
+func readRoutePlanChallenge(ctx context.Context, tx *tenantTx, id model.PlanID, out *ports.PlanPresentation) error {
+	row, err := tx.queries.ReadPlanRouteChallenge(ctx, sqlgen.ReadPlanRouteChallengeParams{
+		OrgID: tx.org(), ID: postgresID(work.ID(id)),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return databaseError("could not read route plan ownership proof", err)
+	}
+	out.OwnershipHost, out.OwnershipTXT = row.Host, ports.PendingTXT{Value: row.Token, ExpiresAt: row.ExpiresAt.Time}
+	return nil
 }
 
 // ApprovalOrganizations locates eligible organizations through the caller's

@@ -1,0 +1,885 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/adapters/secrets"
+	restclient "github.com/codename-dev/codename/internal/client/rest"
+	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/domain/plans"
+	client "github.com/codename-dev/codename/internal/gen/openapi/client"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/workcodec"
+)
+
+const (
+	edgeProviderHTTPTimeout = 15 * time.Second
+	fakeCFAccount           = "123456789012345678901234567890ab"
+	fakeCFTokenID           = "00001111222233334444555566667777"
+	fakeCFZoneID            = "11111111111111111111111111111111"
+	fakeJoinKey             = "tskey-auth-synthetic-not-for-use"
+)
+
+type edgeProviderFixture struct {
+	apiFixture
+	admin        *pgx.Conn
+	apiStore     *postgres.Store
+	worker       *postgres.Store
+	identity     *postgres.IdentityStore
+	install      work.ID
+	key          secretvalue.Value
+	storage      *secrets.StorageKeyring
+	actor        model.TenantScope
+	session      ports.HumanSession
+	token        string
+	cloudAccount work.ID
+	tailAccount  work.ID
+	group        work.ID
+	node         work.ID
+	target       work.ID
+	recording    *edgeProviderRecording
+	river        *queue.River
+}
+
+func TestPostgresEdgeProviderWork(t *testing.T) {
+	ctx, dsn := testkit.Postgres(t)
+	admin := connect(t, ctx, dsn)
+	roles := provision(t, ctx, admin, dsn)
+	root, err := filepath.Abs("../../..")
+	require(t, err)
+	run(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migrationEnv(t, roles["migrator"], "codename_migrator"),
+		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up")
+	checkRegistry(t, ctx, admin)
+	f := newEdgeProviderFixture(t, ctx, admin, roles)
+	f.river = setUpEdgeRiver(t, f, roles["migrator"])
+	t.Run("Route", f.checkRoutePlans)
+	t.Run("Account", f.checkProviderAccountWork)
+	t.Run("Tunnel", f.checkTunnelWork)
+	t.Run("Tailnet", f.checkTailnetWork)
+	t.Run("SpecInventory", f.checkSpecInventoryChange)
+	t.Run("SpecRoutes", f.checkSpecRouteChanges)
+}
+
+func setUpEdgeRiver(t *testing.T, f *edgeProviderFixture, dsn string) *queue.River {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(dsn)
+	require(t, err)
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET ROLE codename_migrator")
+		return err
+	}
+	migrator, err := pgxpool.NewWithConfig(f.ctx, config)
+	require(t, err)
+	defer migrator.Close()
+	require(t, queue.Migrate(f.ctx, migrator))
+	policy := strings.ReplaceAll(read(t, "../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+f.install.String()+"'")
+	_, err = migrator.Exec(f.ctx, policy)
+	require(t, err)
+	river, err := queue.NewRiver(f.worker.QueuePool(), f.worker.DispatchBinder, queue.RiverConfig{IncludeProviders: true})
+	require(t, err)
+	return river
+}
+
+func newEdgeProviderFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, roles map[string]string) *edgeProviderFixture {
+	t.Helper()
+	f := &edgeProviderFixture{admin: admin, install: newFixtureID(t), apiFixture: apiFixture{
+		ctx: ctx, management: &http.Client{Timeout: edgeProviderHTTPTimeout}, password: rand.Text(),
+	}}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	require(t, err)
+	address := listener.Addr().String()
+	require(t, listener.Close())
+	f.origin = "http://" + address
+	f.exec(t, "INSERT INTO codename.installations(id,access_profile,isolation_profile,management_origin) VALUES($1,'local','standard',$2)",
+		f.install.String(), f.origin)
+	key := make([]byte, 32)
+	rand.Read(key)
+	defer clear(key)
+	f.setupToken = provisionSetup(t, ctx, roles["recovery"], f.install, key)
+	f.key = secretvalue.New(key)
+	t.Cleanup(f.key.Destroy)
+	f.apiStore, err = postgres.Open(ctx, roles["api"], postgres.API, 8)
+	require(t, err)
+	t.Cleanup(f.apiStore.Close)
+	f.worker, err = postgres.OpenWorker(ctx, roles["worker"], f.install, 8, 10*time.Second)
+	require(t, err)
+	t.Cleanup(f.worker.Close)
+	f.identity, err = postgres.NewIdentityStore(f.apiStore, f.install, f.key)
+	require(t, err)
+	identityService, err := identity.New(f.identity, clock.Real{}, id.Random{}, f.install, f.key)
+	require(t, err)
+	f.storage = edgeProviderKeys(t)
+	f.recording = &edgeProviderRecording{fixture: f, remote: newFixtureID(t).String(), connectorID: newFixtureID(t).String(),
+		origin: netip.MustParseAddr("10.0.0.42"), secret: make([]byte, 32)}
+	routeObserver := func(_ context.Context, claim ports.HostClaim, token ports.PendingTXT, _ time.Time) error {
+		if !f.recording.routeProof || !strings.HasSuffix(string(claim.Host), ".example.test") || token.Value != f.recording.txt {
+			return errcode.ROUTE002
+		}
+		return nil
+	}
+	tail := bootstrap.TailnetWorker{Store: f.worker, Installation: f.install,
+		TailnetWorkerDependencies: bootstrap.TailnetWorkerDependencies{Keys: f.storage}}
+	principal, err := model.NewSubject(model.SubjectID(f.install), model.SubjectHuman)
+	require(t, err)
+	operator, err := model.NewInstallAction(f.install, principal, model.InstallBootstrap)
+	require(t, err)
+	socket := filepath.Join(t.TempDir(), "bootstrap.sock")
+	require(t, os.Chmod(filepath.Dir(socket), 0o700))
+	deps := bootstrap.IdentityDependencies(identityService, f.identity, operator, func(ctx context.Context) (bootstrap.AccessState, error) {
+		state, err := f.identity.Access(ctx)
+		return bootstrap.AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: true}, err
+	})
+	apiCtx, cancel := context.WithCancel(ctx)
+	api, err := bootstrap.StartReleaseAPI(apiCtx, bootstrap.APIConfig{
+		ManagementAddress: address, ManagementOrigin: f.origin, BootstrapSocket: socket,
+		AccessProfile: "local", IsolationProfile: "standard", TLSTermination: "local",
+	}, deps, bootstrap.ReleaseDependencies{
+		Store: f.apiStore, Identity: f.identity, Installation: f.install, CursorKey: work.Digest{1}, PlanKey: f.key, StepUp: identityService,
+		Confirmation: identityService.ConsumeConfirmationInTx, RouteTXT: routeObserver, TailnetRedeemer: tail.Redeem,
+	})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancel(); require(t, api.Wait()) })
+	setup := secretvalue.New([]byte(f.setupToken))
+	t.Cleanup(setup.Destroy)
+	local, closeLocal, err := restclient.New(restclient.Options{Server: "unix://" + socket, Credential: setup})
+	require(t, err)
+	t.Cleanup(closeLocal)
+	transport, ok := local.ClientInterface.(*client.Client)
+	if !ok {
+		t.Fatal("bootstrap client did not expose the generated transport")
+	}
+	f.local = &http.Client{Transport: supplyBootstrapTransport{transport.Client}, Timeout: edgeProviderHTTPTimeout}
+	f.waitReady(t)
+	f.bootstrap(t)
+	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1",
+		f.install.String()).Scan((*stringID)(&f.org)))
+	var challenge server.MFAChallenge
+	f.call(t, false, "POST", "/api/v1/auth/login", "", map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
+	var session server.SessionIssued
+	f.call(t, false, "POST", "/api/v1/auth/login/verify", "",
+		map[string]string{"challengeToken": challenge.ChallengeToken, "totp": f.code(f.step)}, 200, &session)
+	f.token = session.SessionToken
+	f.exec(t, "UPDATE codename.installations SET issuance_locked=false WHERE id=$1", f.install.String())
+	raw := secretvalue.New([]byte(f.token))
+	defer raw.Destroy()
+	f.session, err = identityService.AuthenticateSession(ctx, raw)
+	require(t, err)
+	subject, err := model.NewSubject(f.session.Subject, model.SubjectHuman)
+	require(t, err)
+	f.actor, err = model.NewTenantScope(subject, work.ScopeOrganization, model.ScopeRef{InstallationID: f.install, OrganizationID: f.org})
+	require(t, err)
+	f.cloudAccount = f.seedProvider(t, "cloudflare", fakeCFAccount, "recorded-cloudflare-token")
+	f.tailAccount = f.seedProvider(t, "tailscale", "recorded.example.test", `{"clientId":"recorded-client","clientSecret":"recorded-secret"}`)
+	f.exec(t, "INSERT INTO codename.provider_tailnet_tags(org_id,account_id,tag) VALUES($1,$2,'tag:codename-server')", f.org.String(), f.tailAccount.String())
+	f.node, f.group, f.target = newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	f.exec(t, "INSERT INTO codename.servers(org_id,id,name,roles,network_provider,private_address) VALUES($1,$2,'test-docker-edge','{edge,workload}','byo','10.0.0.42')",
+		f.org.String(), f.node.String())
+	f.exec(t, "INSERT INTO codename.targets(org_id,id,runtime,server_id) VALUES($1,$2,'docker',$3)", f.org.String(), f.target.String(), f.node.String())
+	f.exec(t, "INSERT INTO codename.placement_groups(org_id,id,name,runtime,edge_server_id) VALUES($1,$2,'test-docker-edge','docker',$3)", f.org.String(), f.group.String(), f.node.String())
+	f.exec(t, "INSERT INTO codename.placement_group_targets(org_id,group_id,target_id,runtime) VALUES($1,$2,$3,'docker')", f.org.String(), f.group.String(), f.target.String())
+	return f
+}
+
+func edgeProviderKeys(t *testing.T) *secrets.StorageKeyring {
+	t.Helper()
+	public, private, err := secrets.GenerateMasterKey()
+	require(t, err)
+	defer private.Destroy()
+	recipients := map[ports.SecretPurpose]string{}
+	wrapped := map[ports.SecretPurpose][]secrets.Ciphertext{}
+	for _, purpose := range []ports.SecretPurpose{"provider-cloudflare", "connector", "provider-tailscale", "tailnet-join"} {
+		recipient, key, err := secrets.GenerateStorageKey(public, purpose)
+		require(t, err)
+		recipients[purpose], wrapped[purpose] = recipient, []secrets.Ciphertext{key}
+	}
+	ring, err := secrets.NewPublicKeyring(recipients)
+	require(t, err)
+	ring, err = ring.Unlock(private, wrapped)
+	require(t, err)
+	return ring
+}
+
+func (f *edgeProviderFixture) seedProvider(t *testing.T, kind, name, value string) work.ID {
+	t.Helper()
+	account, secret, version := newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	purpose := ports.SecretPurpose("provider-" + kind)
+	f.exec(t, "INSERT INTO codename.secret_refs(org_id,id,secret_key,delivery_mode) VALUES($1,$2,$3,'file')",
+		f.org.String(), secret.String(), "RECORDED_"+strings.ToUpper(kind))
+	f.exec(t, "INSERT INTO codename.secret_versions(org_id,secret_id,id,version_no,purpose) VALUES($1,$2,$3,1,$4)",
+		f.org.String(), secret.String(), version.String(), string(purpose))
+	raw := secretvalue.New([]byte(value))
+	defer raw.Destroy()
+	sealed, err := secrets.SealApprovedVersionStage(f.storage, f.key, ports.SecretStageIntent{
+		Plan:    ports.ChangePlan{Scope: f.actor.Ref(), Subject: f.actor.Subject().ID(), ExpiresAt: time.Now().Add(time.Minute)},
+		Version: ports.SecretVersionRef{SecretID: secret, VersionID: version, Purpose: purpose},
+	}, raw)
+	require(t, err)
+	f.exec(t, "INSERT INTO codename.secret_payloads(org_id,version_id,key_id,ciphertext,purpose) VALUES($1,$2,$3,$4,$5)",
+		f.org.String(), version.String(), sealed.Payload.KeyID, sealed.Payload.Data, string(purpose))
+	f.exec(t, "INSERT INTO codename.provider_accounts(org_id,id,name,provider_type,provider_account_id,credential_version_id,active,scope_verified_at) VALUES($1,$2,$3,$4,$5,$6,true,now())",
+		f.org.String(), account.String(), "recorded-"+kind, kind, name, version.String())
+	return account
+}
+
+func (f *edgeProviderFixture) exec(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	_, err := f.admin.Exec(f.ctx, sql, args...)
+	require(t, err)
+}
+
+func (f *edgeProviderFixture) orgPath() string { return "/api/v1/organizations/" + f.org.String() }
+
+func (f *edgeProviderFixture) plan(t *testing.T, target string, input any, status int) server.ChangePlan {
+	t.Helper()
+	var plan server.ChangePlan
+	f.callHeaders(t, false, "POST", target, f.token, input, map[string]string{"Idempotency-Key": rand.Text()}, status, &plan)
+	return plan
+}
+
+func (f *edgeProviderFixture) apply(t *testing.T, plan server.ChangePlan, status int) server.Operation {
+	t.Helper()
+	var op server.Operation
+	var output any
+	if status == 202 {
+		output = &op
+	}
+	f.callHeaders(t, false, "POST", "/api/v1/change-plans/"+plan.Metadata.Uid.String()+"/apply", f.token, map[string]any{},
+		map[string]string{"If-Match": `"` + plan.Status.Digest + `"`, "Idempotency-Key": rand.Text()}, status, output)
+	return op
+}
+
+func (f *edgeProviderFixture) notice(t *testing.T, op model.OperationID) ports.DispatchNotice {
+	t.Helper()
+	var record work.ID
+	var trust int64
+	require(t, f.admin.QueryRow(f.ctx, "SELECT id::text,trust_generation::bigint FROM codename.outbox WHERE org_id=$1 AND operation_id=$2",
+		f.org.String(), work.ID(op).String()).Scan((*stringID)(&record), &trust))
+	return ports.DispatchNotice{DispatchRef: ports.DispatchRef{OrganizationID: f.org, OutboxID: record},
+		OperationID: op, TrustGeneration: work.Generation(trust), Step: 1}
+}
+
+func (f *edgeProviderFixture) publishNotice(t *testing.T, notice ports.DispatchNotice) {
+	t.Helper()
+	require(t, f.river.Dispatch(f.ctx, notice.DispatchRef))
+	require(t, f.river.Dispatch(f.ctx, notice.DispatchRef))
+	var scheduled int
+	require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename_queue.river_job
+		WHERE kind='operation.step' AND args->>'org_id'=$1 AND args->>'outbox_id'=$2
+		  AND args->>'operation_id'=$3 AND args->>'step_no'=$4 AND state='available'`,
+		notice.OrganizationID.String(), notice.OutboxID.String(), work.ID(notice.OperationID).String(), "1").Scan(&scheduled))
+	if scheduled != 1 {
+		t.Fatalf("River stored %d jobs for the approved operation step", scheduled)
+	}
+}
+
+func (f *edgeProviderFixture) routeFixture(t *testing.T, name string) (string, work.ID) {
+	t.Helper()
+	project, env, app, service := newFixtureID(t), newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	org := f.org.String()
+	f.exec(t, "INSERT INTO codename.projects(org_id,id,name) VALUES($1,$2,$3)", org, project.String(), name)
+	f.exec(t, "INSERT INTO codename.environments(org_id,project_id,id,name) VALUES($1,$2,$3,'route-environment')", org, project.String(), env.String())
+	f.exec(t, "INSERT INTO codename.placement_group_grants VALUES($1,$2,$3,$4)", org, project.String(), env.String(), f.group.String())
+	f.exec(t, "INSERT INTO codename.applications(org_id,project_id,environment_id,id,name,spec_digest,spec) VALUES($1,$2,$3,$4,'route-app',sha256('{}'::bytea),'{}')",
+		org, project.String(), env.String(), app.String())
+	f.exec(t, `INSERT INTO codename.services(org_id,project_id,environment_id,application_id,id,name,availability,spec)
+		VALUES($1,$2,$3,$4,$5,'web','replicated','{"ports":[{"name":"http","port":8080,"protocol":"http"},{"name":"admin","port":8081,"protocol":"http"}]}')`,
+		org, project.String(), env.String(), app.String(), service.String())
+	placement, reserve := newFixtureID(t), newFixtureID(t)
+	f.exec(t, `INSERT INTO codename.placements(org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas)
+		VALUES($1,$2,$3,$4,$5,$6,$7,'web',1)`, org, project.String(), env.String(), app.String(), placement.String(), service.String(), f.group.String())
+	f.exec(t, "INSERT INTO codename.runtime_reservations(org_id,target_id,id,cpu_millicores,memory_bytes) VALUES($1,$2,$3,100,4096)",
+		org, f.target.String(), reserve.String())
+	f.exec(t, `INSERT INTO codename.assignments(org_id,project_id,environment_id,application_id,id,placement_id,group_id,slot,server_id,target_id,reservation_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10)`,
+		org, project.String(), env.String(), app.String(), newFixtureID(t).String(), placement.String(), f.group.String(),
+		f.node.String(), f.target.String(), reserve.String())
+	return f.orgPath() + "/projects/" + project.String() + "/environments/" + env.String(), app
+}
+
+func (f *edgeProviderFixture) routeSpec(name string, app work.ID) map[string]any {
+	return map[string]any{
+		"host": name + ".example.test", "applicationRef": app.String(), "service": "web", "port": "http",
+		"exposure": map[string]string{"mode": "edge"}, "dns": map[string]string{"mode": "manual"},
+		"routing": map[string]any{"mode": "single", "groupRefs": []string{f.group.String()}},
+	}
+}
+
+func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
+	env, app := f.routeFixture(t, "route-project")
+	org, path := f.org.String(), env+"/routes"
+	input := map[string]any{"name": "verified-route", "baseGeneration": 0, "spec": f.routeSpec("verified-route", app)}
+	f.callHeaders(t, false, "POST", path+"/plan", "", input, map[string]string{"Idempotency-Key": rand.Text()}, 401, nil)
+	f.callHeaders(t, false, "POST", path+"/plan", f.token,
+		map[string]any{"name": "bad-route", "baseGeneration": -1, "spec": f.routeSpec("bad-route", app)},
+		map[string]string{"Idempotency-Key": rand.Text()}, 422, nil)
+	first, second := f.plan(t, path+"/plan", input, 201), f.plan(t, path+"/plan", input, 201)
+	ownership := first.Status.OwnershipChallenge
+	if ownership == nil || second.Status.OwnershipChallenge == nil || *ownership != *second.Status.OwnershipChallenge ||
+		ownership.TxtName != "_codename-verify.verified-route.example.test" {
+		t.Fatal("route challenges must be scoped and reused")
+	}
+	f.recording.txt = ownership.TxtValue
+	f.apply(t, first, 422)
+	f.recording.routeProof = true
+	op := f.apply(t, first, 202)
+	f.publishNotice(t, f.notice(t, model.OperationID(op.Metadata.Uid)))
+	f.checkRouteExecution(t, first, 1, false)
+	var route server.Route
+	resource := path + "/" + first.Spec.SubjectRef.Uid.String()
+	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
+	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 1}, 201)
+	deleted := f.apply(t, remove, 202)
+	f.publishNotice(t, f.notice(t, model.OperationID(deleted.Metadata.Uid)))
+	f.checkRouteExecution(t, remove, 2, true)
+	var pending string
+	require(t, f.admin.QueryRow(f.ctx, "SELECT pending_change FROM codename.routes WHERE org_id=$1 AND id=$2",
+		org, first.Spec.SubjectRef.Uid.String()).Scan(&pending))
+	if pending != "delete" {
+		t.Fatal("route deletion should be staged for River")
+	}
+}
+
+func (f *edgeProviderFixture) checkRouteExecution(t *testing.T, plan server.ChangePlan, generation int64, removal bool) {
+	t.Helper()
+	var encoded []byte
+	var got int64
+	require(t, f.admin.QueryRow(f.ctx, `SELECT (typed_input->'routeExecution'->>'generation')::bigint,
+		decode(typed_input->'routeExecution'->>'canonicalInput','base64') FROM codename.change_plans WHERE org_id=$1 AND id=$2`,
+		f.org.String(), plan.Metadata.Uid.String()).Scan(&got, &encoded))
+	wire, err := workcodec.DecodeEnvelopeInput(encoded)
+	require(t, err)
+	action := wire.GetApplyRoute()
+	if action == nil || action.GetRouteId() != plan.Spec.SubjectRef.Uid.String() || action.GetGroupId() != f.group.String() ||
+		action.GetRemove() != removal || got != generation {
+		t.Fatal("queued edge input did not match the approved route")
+	}
+	backends := action.GetBackends()
+	if removal && len(backends) != 0 || !removal && (len(backends) != 1 || backends[0].PrivateAddress != "10.0.0.42" || backends[0].Port != 8080) {
+		t.Fatal("queued edge input did not bind expected backends")
+	}
+}
+
+type accountVerificationCase struct {
+	name                     string
+	response                 int
+	phase, condition, reason string
+	spec                     server.ProviderAccountSpec
+	loseActivationResponse   bool
+}
+
+func (f *edgeProviderFixture) checkProviderAccountWork(t *testing.T) {
+	cloud := server.ProviderAccountSpec{Type: "cloudflare", AccountId: fakeCFAccount, CredentialRef: f.providerCredential(t, f.cloudAccount)}
+	for _, check := range []accountVerificationCase{
+		{name: "verified", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud, loseActivationResponse: true},
+		{name: "rejected", response: 403, phase: "Failed", condition: "False", reason: "ScopeUnverified", spec: cloud},
+		{name: "unknown", response: 503, phase: "Held", condition: "Unknown", reason: "ResultUnknown", spec: cloud},
+		{name: "tailscale", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: server.ProviderAccountSpec{
+			Type: "tailscale", AccountId: "recorded.example.test", CredentialRef: f.providerCredential(t, f.tailAccount),
+			AllowedTags: new([]server.ProviderAccountSpecAllowedTags{"tag:codename-server"}),
+		}},
+		{name: "managed-dns", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: server.ProviderAccountSpec{
+			Type: "cloudflare", AccountId: fakeCFAccount, CredentialRef: cloud.CredentialRef, ZoneRefs: new([]string{fakeCFZoneID}),
+		}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			f.recording.accountReply = check.response
+			f.recording.verifyZone = check.spec.ZoneRefs != nil
+			defer func() { f.recording.accountReply = 0; f.recording.verifyZone = false }()
+			f.verifyNewAccount(t, check)
+		})
+	}
+}
+
+func (f *edgeProviderFixture) providerCredential(t *testing.T, account ports.ID) server.UID {
+	t.Helper()
+	var credential work.ID
+	require(t, f.admin.QueryRow(f.ctx, `SELECT credential_version_id::text FROM codename.provider_accounts
+        WHERE org_id=$1 AND id=$2`, f.org.String(), account.String()).Scan((*stringID)(&credential)))
+	return server.UID(credential)
+}
+
+func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerificationCase) {
+	t.Helper()
+	intake := postgres.ProviderIntake{Store: f.apiStore, Installation: f.install}
+	worker := bootstrap.ProviderAccountWorker{Store: f.worker, Installation: f.install, Holder: newFixtureID(t), Keys: f.storage, Egress: f.recording,
+		Activate: func(ctx context.Context, step ports.ApprovedStepRef, evidence ports.ProviderAccountEvidence) error {
+			err := intake.ActivateProviderAccount(ctx, step, evidence)
+			if err != nil {
+				for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+					t.Logf("activation: %T %v", cause, cause)
+				}
+				return err
+			}
+			if check.loseActivationResponse {
+				return errors.New("recorded API activation response was lost after commit")
+			}
+			return nil
+		}}
+	path := f.orgPath() + "/provider-accounts"
+	plan := f.plan(t, path+"/connect/plan", server.ProviderAccountPlan{
+		Name: "verify-" + check.name, BaseGeneration: 0, Spec: check.spec,
+	}, 201)
+	op := f.apply(t, plan, 202)
+	opID := model.OperationID(op.Metadata.Uid)
+	n := f.notice(t, opID)
+	f.publishNotice(t, n)
+	resource := path + "/" + plan.Spec.SubjectRef.Uid.String()
+	var account server.ProviderAccount
+	f.call(t, false, "GET", resource, f.token, nil, 200, &account)
+	if op.Status.Phase != "Queued" || account.Status.Phase != "Pending" {
+		t.Fatalf("account should await provider verification, operation %s account %s", op.Status.Phase, account.Status.Phase)
+	}
+	require(t, worker.Handle(f.ctx, n))
+	calls := len(f.recording.calls)
+	require(t, worker.Handle(f.ctx, n))
+	state := f.operationState(t, opID)
+	phase, _, _ := strings.Cut(state, "/")
+	if len(f.recording.calls) != calls || phase != check.phase {
+		t.Fatalf("expected one %s verification, operation %s", check.name, state)
+	}
+	var verification server.Verification
+	f.call(t, false, "POST", resource+"/verify", f.token, map[string]any{}, 200, &verification)
+	if len(verification.Conditions) != 1 || string(verification.Conditions[0].Status) != check.condition || verification.Conditions[0].Reason != check.reason {
+		t.Fatalf("expected %s provider scope condition, got %+v", check.name, verification.Conditions)
+	}
+	if check.phase == "Held" {
+		var reason string
+		require(t, f.admin.QueryRow(f.ctx, "SELECT reason FROM codename.operations WHERE org_id=$1 AND id=$2",
+			f.org.String(), work.ID(opID).String()).Scan(&reason))
+		if reason != "result-unknown" {
+			t.Fatalf("incorrect hold reason %s", reason)
+		}
+	}
+}
+
+func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
+	intake := postgres.ProviderIntake{Store: f.apiStore, Installation: f.install, ActiveKey: f.storage.CheckIssuedKey}
+	worker := bootstrap.TunnelWorker{Store: f.worker, Installation: f.install, Holder: newFixtureID(t), TunnelWorkerDependencies: bootstrap.TunnelWorkerDependencies{
+		Keys: f.storage, RotationKey: f.key, Egress: f.recording, Materials: intake, Finalizer: intake, Connectors: f.recording,
+	}}
+	path := f.orgPath() + "/tunnels"
+	connect := f.plan(t, path+"/connect/plan", map[string]any{"name": "simulated-tunnel", "baseGeneration": 0,
+		"spec": map[string]string{"groupRef": f.group.String(), "providerAccountRef": f.cloudAccount.String()}}, 201)
+	op := f.apply(t, connect, 202)
+	n := f.notice(t, model.OperationID(op.Metadata.Uid))
+	require(t, worker.Handle(f.ctx, n))
+	require(t, worker.Handle(f.ctx, n))
+	resource := path + "/" + connect.Spec.SubjectRef.Uid.String()
+	var tunnel server.Tunnel
+	f.call(t, false, "GET", resource, f.token, nil, 200, &tunnel)
+	if tunnel.Status.Phase != "Connected" || f.recording.cfCreate != 1 {
+		t.Fatalf("approved tunnel did not connect exactly once (tunnel %s, operation %s, calls %v)", tunnel.Status.Phase, f.operationState(t, model.OperationID(op.Metadata.Uid)), f.recording.calls)
+	}
+	rotate := f.plan(t, resource+"/rotate/plan", map[string]any{"baseGeneration": 1, "compromised": true}, 201)
+	rotated := f.apply(t, rotate, 202)
+	require(t, worker.Handle(f.ctx, f.notice(t, model.OperationID(rotated.Metadata.Uid))))
+	f.call(t, false, "GET", resource, f.token, nil, 200, &tunnel)
+	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 2 || f.recording.cfRotate != 1 {
+		t.Fatal("tunnel rotation was not reconciled")
+	}
+	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 2}, 201)
+	deleted := f.apply(t, remove, 202)
+	n = f.notice(t, model.OperationID(deleted.Metadata.Uid))
+	require(t, worker.Handle(f.ctx, n))
+	require(t, worker.Handle(f.ctx, n))
+	f.call(t, false, "GET", resource, f.token, nil, 404, nil)
+	if f.recording.cfDelete != 1 {
+		t.Fatal("tunnel deletion did not happen exactly once")
+	}
+}
+
+func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
+	plan := f.plan(t, f.orgPath()+"/servers/plan", server.ServerPlan{Name: "joined-node",
+		ProviderAccountRef: new(server.UID(f.tailAccount)), Spec: server.ServerSpec{
+			Roles: []server.AgentRole{"workload"}, Network: server.PrivateNetwork{Provider: "tailscale"},
+		}}, 201)
+	node := work.ID(plan.Spec.SubjectRef.Uid)
+	operation := f.apply(t, plan, 202)
+	if operation.Status.Phase != "Queued" {
+		t.Fatalf("Tailscale registration did not queue credential issuance: %s", operation.Status.Phase)
+	}
+	op := model.OperationID(operation.Metadata.Uid)
+	step := max(f.step+1, time.Now().Unix()/30)
+	testTime := &testClock{now: time.Unix(step*30, 0)}
+	auth, err := identity.New(f.identity, testTime, id.Random{}, f.install, f.key)
+	require(t, err)
+	ctx := f.identity.WithSession(f.ctx, f.session)
+	worker := bootstrap.TailnetWorker{Store: f.worker, Installation: f.install, Holder: newFixtureID(t),
+		TailnetWorkerDependencies: bootstrap.TailnetWorkerDependencies{Keys: f.storage, Egress: f.recording,
+			Materials: postgres.ProviderIntake{Store: f.apiStore, Installation: f.install, ActiveKey: f.storage.CheckIssuedKey}}}
+	n := f.notice(t, op)
+	f.recording.loseTailnetCreate = true
+	held := worker.Handle(f.ctx, n)
+	assertTailnetWait(t, held)
+	if phase := f.operationState(t, op); phase != "Held/result-unknown" {
+		t.Fatalf("lost key response left operation in %s", phase)
+	}
+	assertTailnetWait(t, worker.Handle(f.ctx, n))
+	if f.recording.tailscaleCreate != 1 {
+		t.Fatal("worker reissued an uncertain key while it could still be valid")
+	}
+	f.exec(t, "UPDATE codename.operation_steps SET provider_attempt_started_at=clock_timestamp()-interval '12 minutes' WHERE org_id=$1 AND operation_id=$2",
+		f.org.String(), work.ID(op).String())
+	require(t, worker.Handle(f.ctx, n))
+	require(t, worker.Handle(f.ctx, n))
+	if f.recording.tailscaleCreate != 2 {
+		t.Fatalf("worker did not issue one replacement after expiry (operation %s, calls %v)", f.operationState(t, op), f.recording.calls)
+	}
+	intent := plans.TailnetJoinIntent(f.actor.Ref(), node, op)
+	var challenge server.StepUpChallenge
+	f.call(t, false, "POST", "/api/v1/auth/step-up/challenge", f.token, map[string]any{
+		"operation": "issueTailnetJoin", "orgRef": f.org, "targetRef": node, "requestDigest": "sha256:" + intent.Digest.String(),
+	}, 200, &challenge)
+	evidence := secretvalue.New([]byte(f.code(step)))
+	defer evidence.Destroy()
+	verification := ports.WithRequestID(ctx, model.RequestID(newFixtureID(t)))
+	proof, err := auth.Verify(verification, f.session, model.ChallengeID(challenge.ChallengeId), evidence)
+	require(t, err)
+	defer proof.Destroy()
+	headers := map[string]string{"Idempotency-Key": rand.Text()}
+	require(t, proof.Reveal(func(value []byte) error {
+		headers["Codename-Step-Up"] = strings.TrimPrefix(string(value), "cdn_step_")
+		return nil
+	}))
+	path := f.orgPath() + "/servers/" + node.String() + "/tailnet-join"
+	body := map[string]string{"operationRef": work.ID(op).String()}
+	var first server.JoinMaterialIssued
+	f.callHeaders(t, false, "POST", path, f.token, body, headers, 201, &first)
+	if first.AuthKey != fakeJoinKey || !first.ExpiresAt.After(time.Now()) {
+		t.Fatal("claimed key or expiry was invalid")
+	}
+	f.callHeaders(t, false, "POST", path, f.token, body, headers, 410, nil)
+	var leaked bool
+	require(t, f.admin.QueryRow(f.ctx, `SELECT EXISTS(SELECT FROM codename.audit_events WHERE safe_fields::text LIKE '%'||$1||'%')
+		OR EXISTS(SELECT FROM codename.secret_payloads WHERE position(convert_to($1,'UTF8') IN ciphertext)>0)`, fakeJoinKey).Scan(&leaked))
+	if leaked {
+		t.Fatal("a raw join credential was stored outside the sealing boundary")
+	}
+}
+
+func assertTailnetWait(t *testing.T, err error) {
+	t.Helper()
+	var delay interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &delay) || delay.RetryAfter() < 10*time.Minute {
+		t.Fatalf("expected the tailnet lifetime and skew delay, got %v", err)
+	}
+}
+
+func (f *edgeProviderFixture) checkSpecInventoryChange(t *testing.T) {
+	project, environment, destination := newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	org := f.org.String()
+	f.exec(t, "INSERT INTO codename.projects(org_id,id,name) VALUES($1,$2,'spec-project')", org, project.String())
+	f.exec(t, "INSERT INTO codename.environments(org_id,project_id,id,name) VALUES($1,$2,$3,'spec-environment')", org, project.String(), environment.String())
+	f.exec(t, "INSERT INTO codename.placement_groups(org_id,id,name,runtime,edge_server_id) VALUES($1,$2,'spec-target','docker',$3)", org, destination.String(), f.node.String())
+	f.exec(t, "INSERT INTO codename.placement_group_grants VALUES($1,$2,$3,$4),($1,$2,$3,$5)",
+		org, project.String(), environment.String(), f.group.String(), destination.String())
+	path := f.orgPath() + "/projects/" + project.String() + "/environments/" + environment.String() + "/spec"
+	service := map[string]string{"type": "web", "availability": "replicated"}
+	services := map[string]any{"web": service, "old-service": service}
+	main := map[string]any{"name": "web", "service": "web", "groupRef": f.group.String(), "replicas": 1}
+	old := map[string]any{"name": "old-placement", "service": "old-service", "groupRef": f.group.String(), "replicas": 1}
+	spec := map[string]any{"services": services, "placements": []any{main, old}}
+	document := map[string]any{"apiVersion": "codename.example/v1alpha1", "kind": "Application",
+		"metadata": map[string]string{"name": "spec-app"}, "spec": spec}
+	generations := map[string]int{"Application/spec-app": 0}
+	request := map[string]any{"documents": []any{document}, "baseGenerations": generations}
+	f.apply(t, f.plan(t, path+"/plan", request, 201), 202)
+
+	delete(services, "old-service")
+	spec["placements"] = []any{main}
+	main["groupRef"] = destination.String()
+	generations["Application/spec-app"] = 1
+	active, reserve := newFixtureID(t), newFixtureID(t)
+	f.exec(t, "INSERT INTO codename.runtime_reservations(org_id,target_id,id,cpu_millicores,memory_bytes) VALUES($1,$2,$3,100,4096)",
+		org, f.target.String(), reserve.String())
+	f.exec(t, `INSERT INTO codename.assignments(org_id,project_id,environment_id,application_id,id,placement_id,group_id,slot,server_id,target_id,reservation_id)
+		SELECT p.org_id,p.project_id,p.environment_id,p.application_id,$3,p.id,p.group_id,1,$4,$5,$6
+		FROM codename.placements p WHERE p.org_id=$1 AND p.environment_id=$2 AND p.name='web'`,
+		org, environment.String(), active.String(), f.node.String(), f.target.String(), reserve.String())
+	f.callHeaders(t, false, "POST", path+"/plan", f.token, request, map[string]string{"Idempotency-Key": rand.Text()}, 409, nil)
+	f.exec(t, "UPDATE codename.assignments SET retired_at=clock_timestamp() WHERE org_id=$1 AND id=$2", org, active.String())
+	applied := f.apply(t, f.plan(t, path+"/plan", request, 201), 202)
+	if applied.Status.Phase != "Succeeded" {
+		t.Fatalf("inventory plan ended in %s", applied.Status.Phase)
+	}
+	var archivedService, archivedPlacement, moved bool
+	require(t, f.admin.QueryRow(f.ctx, `SELECT
+		EXISTS(SELECT FROM codename.services WHERE org_id=$1 AND environment_id=$2 AND name='old-service' AND archived_at IS NOT NULL),
+		EXISTS(SELECT FROM codename.placements WHERE org_id=$1 AND environment_id=$2 AND name='old-placement' AND archived_at IS NOT NULL AND desired_replicas=0),
+		EXISTS(SELECT FROM codename.placements WHERE org_id=$1 AND environment_id=$2 AND name='web' AND group_id=$3 AND archived_at IS NULL)`,
+		org, environment.String(), destination.String()).Scan(&archivedService, &archivedPlacement, &moved))
+	if !archivedService || !archivedPlacement || !moved {
+		t.Fatal("specification inventory was not reconciled")
+	}
+}
+
+func (f *edgeProviderFixture) checkSpecRouteChanges(t *testing.T) {
+	env, app := f.routeFixture(t, "spec-route-project")
+	request := map[string]any{}
+	generations := map[string]int{}
+	var documents []any
+	f.recording.routeProof = true
+	for _, name := range []string{"spec-route-b", "spec-route-a"} {
+		spec := f.routeSpec(name, app)
+		add := f.plan(t, env+"/routes/plan", map[string]any{"name": name, "baseGeneration": 0, "spec": spec}, 201)
+		if add.Status.OwnershipChallenge == nil {
+			t.Fatal("manual route plan did not yield ownership evidence")
+		}
+		f.recording.txt = add.Status.OwnershipChallenge.TxtValue
+		f.apply(t, add, 202)
+		spec["port"] = "admin"
+		documents = append(documents, map[string]any{"apiVersion": "codename.example/v1alpha1", "kind": "Route",
+			"metadata": map[string]string{"name": name}, "spec": spec})
+		generations["Route/"+name] = 1
+	}
+	request["documents"], request["baseGenerations"] = documents, generations
+	operation := f.apply(t, f.plan(t, env+"/spec/plan", request, 201), 202)
+	if operation.Status.Phase != "Queued" {
+		t.Fatalf("specification route operation ended in %s", operation.Status.Phase)
+	}
+	result, err := f.admin.Query(f.ctx, `SELECT w.step_no,r.name::text,w.route_generation::bigint,w.desired->>'port',r.pending_change
+		FROM codename.spec_route_work w JOIN codename.routes r ON (r.org_id,r.id)=(w.org_id,w.route_id) AND r.pending_operation_id=w.operation_id
+		JOIN codename.outbox out ON (out.org_id,out.operation_id)=(w.org_id,w.operation_id) AND (out.payload->>'step_no')::integer=w.step_no
+		WHERE w.org_id=$1 AND w.operation_id=$2 AND out.event_kind='operation.step'
+		ORDER BY w.step_no`, f.org.String(), operation.Metadata.Uid.String())
+	require(t, err)
+	defer result.Close()
+	for index, expected := range []string{"spec-route-a", "spec-route-b"} {
+		if !result.Next() {
+			t.Fatalf("missing specification Route step %d", index+1)
+		}
+		var step int
+		var name, port, change string
+		var generation int64
+		require(t, result.Scan(&step, &name, &generation, &port, &change))
+		if step != index+1 || name != expected || generation != 2 || port != "admin" || change != "dns-change" {
+			t.Fatalf("incorrect specification Route step %d for %s", step, name)
+		}
+	}
+	if result.Next() {
+		t.Fatal("specification scheduled extra route work")
+	}
+	require(t, result.Err())
+	result.Close()
+	for _, number := range []work.StepNumber{1, 2} {
+		notice := ports.DispatchNotice{DispatchRef: ports.DispatchRef{OrganizationID: f.org},
+			OperationID: model.OperationID(operation.Metadata.Uid), Step: number, TrustGeneration: 1}
+		route, found, err := f.worker.ReadSpecRouteWork(f.ctx, notice)
+		require(t, err)
+		if !found || route.RouteID == (ports.ID{}) || route.Generation != 2 || route.PlanDigest == (ports.Digest{}) {
+			t.Fatalf("approved route work %d did not reach the worker", number)
+		}
+	}
+}
+
+func (f *edgeProviderFixture) operationState(t *testing.T, operation model.OperationID) string {
+	t.Helper()
+	var state string
+	require(t, f.admin.QueryRow(f.ctx, "SELECT phase::text||'/'||coalesce(reason,'') FROM codename.operations WHERE org_id=$1 AND id=$2",
+		f.org.String(), work.ID(operation).String()).Scan(&state))
+	return state
+}
+
+type edgeProviderRecording struct {
+	calls                                         []string
+	fixture                                       *edgeProviderFixture
+	remote, connectorID                           string
+	origin                                        netip.Addr
+	secret                                        []byte
+	routeProof                                    bool
+	txt                                           string
+	cfCreate, cfRotate, cfDelete, tailscaleCreate int
+	deleted, connected, loseTailnetCreate         bool
+	accountReply                                  int
+	verifyZone                                    bool
+}
+
+func (r *edgeProviderRecording) Do(_ context.Context, dest ports.ApprovedDestination, request ports.BoundedRequest) (ports.BoundedResponse, error) {
+	url, err := dest.ResolveURL(request.URL)
+	if err != nil {
+		return ports.BoundedResponse{}, err
+	}
+	r.calls = append(r.calls, request.Method+" "+url.Path)
+	switch url.Hostname() {
+	case "api.cloudflare.com":
+		return r.cloudflare(request.Method, url.Path, request.Body)
+	case "api.tailscale.com":
+		return r.tailscale(request.Method, url.Path, request.Body)
+	default:
+		return ports.BoundedResponse{}, errcode.REQ006
+	}
+}
+
+func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (ports.BoundedResponse, error) {
+	accountPath := "/client/v4/accounts/" + fakeCFAccount
+	tunnels := accountPath + "/cfd_tunnel"
+	name := "codename-" + r.fixture.install.String() + "-" + r.fixture.group.String()
+	remote := map[string]any{"id": r.remote, "name": name, "account_tag": fakeCFAccount, "config_src": "cloudflare", "deleted_at": nil}
+	if r.deleted {
+		remote["deleted_at"] = time.Now().UTC()
+	}
+	switch {
+	case path == accountPath+"/tokens/verify":
+		if r.accountReply != 0 {
+			return ports.BoundedResponse{Status: r.accountReply}, nil
+		}
+		return cfReply(map[string]any{"id": fakeCFTokenID, "status": "active"})
+	case path == accountPath+"/tokens/"+fakeCFTokenID:
+		if r.verifyZone {
+			return cfReply(recordedZoneToken())
+		}
+		return cfReply(map[string]any{"id": fakeCFTokenID, "status": "active", "policies": []map[string]any{{
+			"effect": "allow", "resources": map[string]string{"com.cloudflare.api.account." + fakeCFAccount: "*"},
+			"permission_groups": []map[string]string{{"name": "Cloudflare Tunnel Write"}},
+		}}})
+	case path == "/client/v4/zones/"+fakeCFZoneID:
+		return cfReply(map[string]any{"id": fakeCFZoneID, "name": "example.test", "account": map[string]string{"id": fakeCFAccount}})
+	case path == tunnels && method == "GET":
+		return cfReply([]any{})
+	case path == tunnels && method == "POST":
+		r.cfCreate++
+		return cfReply(remote)
+	case path == tunnels+"/"+r.remote && method == "GET":
+		return cfReply(remote)
+	case path == tunnels+"/"+r.remote && method == "PATCH":
+		r.cfRotate++
+		var patch struct {
+			Secret []byte `json:"tunnel_secret"`
+		}
+		if err := json.Unmarshal(body, &patch); err != nil {
+			return ports.BoundedResponse{}, err
+		}
+		r.secret = patch.Secret
+		return cfReply(remote)
+	case path == tunnels+"/"+r.remote && method == "DELETE":
+		r.deleted = true
+		r.cfDelete++
+		return cfReply(remote)
+	case path == tunnels+"/"+r.remote+"/token":
+		claims, _ := json.Marshal(map[string]any{"a": fakeCFAccount, "t": r.remote, "s": r.secret})
+		return cfReply(base64.StdEncoding.EncodeToString(claims))
+	case path == tunnels+"/"+r.remote+"/connections" && method == "DELETE":
+		r.connected = false
+		return cfReply(map[string]any{})
+	case path == tunnels+"/"+r.remote+"/connections":
+		if !r.connected {
+			return cfReply([]any{})
+		}
+		return cfReply([]any{map[string]any{"id": r.connectorID, "conns": []map[string]any{{"client_id": r.connectorID, "origin_ip": r.origin.String()}}}})
+	default:
+		return ports.BoundedResponse{}, errcode.REQ006
+	}
+}
+
+func recordedZoneToken() map[string]any {
+	return map[string]any{"id": fakeCFTokenID, "status": "active", "policies": []map[string]any{
+		{"effect": "allow", "resources": map[string]string{"com.cloudflare.api.account." + fakeCFAccount: "*"},
+			"permission_groups": []map[string]string{{"name": "Account API Tokens Read"}}},
+		{"effect": "allow", "resources": map[string]string{"com.cloudflare.api.account.zone." + fakeCFZoneID: "*"},
+			"permission_groups": []map[string]string{{"name": "DNS Write"}}},
+	}}
+}
+
+func cfReply(value any) (ports.BoundedResponse, error) {
+	return edgeReply(map[string]any{"success": true, "result": value})
+}
+
+func edgeReply(value any) (ports.BoundedResponse, error) {
+	body, err := json.Marshal(value)
+	return ports.BoundedResponse{Status: 200, Body: body}, err
+}
+
+func (r *edgeProviderRecording) tailscale(method, path string, body []byte) (ports.BoundedResponse, error) {
+	if path == "/api/v2/oauth/token" {
+		return edgeReply(map[string]string{"access_token": "synthetic-access", "scope": "auth_keys", "token_type": "Bearer"})
+	}
+	if method == "GET" && path == "/api/v2/tailnet/recorded.example.test/keys" {
+		return edgeReply(map[string]any{"keys": []any{}})
+	}
+	if method == "POST" && path == "/api/v2/tailnet/recorded.example.test/keys" {
+		r.tailscaleCreate++
+		if r.loseTailnetCreate {
+			r.loseTailnetCreate = false
+			return ports.BoundedResponse{}, errors.New("recorded provider disconnected after accepting the request")
+		}
+		var request struct {
+			Expiry int `json:"expirySeconds"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil || request.Expiry < 1 || request.Expiry > 600 {
+			return ports.BoundedResponse{}, errcode.REQ006
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		return edgeReply(map[string]any{"id": "synthetic-key-id", "key": fakeJoinKey, "created": now, "expires": now.Add(time.Duration(request.Expiry) * time.Second),
+			"capabilities": map[string]any{"devices": map[string]any{"create": map[string]any{"preauthorized": true, "tags": []string{"tag:codename-server"}}}}})
+	}
+	return ports.BoundedResponse{}, errcode.REQ006
+}
+
+func (r *edgeProviderRecording) Check(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork) error {
+	edge, err := r.fixture.worker.TunnelConnectorTarget(ctx, step.Fence, work)
+	if err != nil {
+		return err
+	}
+	if edge != r.fixture.node {
+		return errcode.TUN001
+	}
+	return nil
+}
+
+func (r *edgeProviderRecording) Ensure(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork) (bootstrap.TunnelConnectorState, error) {
+	ref, cipher, err := r.fixture.worker.TunnelConnectorCredential(ctx, step.Fence, work)
+	if err != nil {
+		return bootstrap.TunnelConnectorState{}, err
+	}
+	err = r.fixture.storage.WithProviderVersion(r.fixture.actor.Ref(), ref, cipher, func(value secretvalue.Value) error {
+		return value.Reveal(func(raw []byte) error {
+			if len(raw) == 0 || ref.VersionID != work.Connector || ref.Purpose != "connector" {
+				return errcode.SECRET001
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return bootstrap.TunnelConnectorState{}, err
+	}
+	r.connected = true
+	return bootstrap.TunnelConnectorState{Current: []bootstrap.TunnelConnector{{ID: r.connectorID, Origin: r.origin}}}, nil
+}
+func (*edgeProviderRecording) RetirePrevious(context.Context, ports.ApprovedStepRef, postgres.TunnelWork) error {
+	return nil
+}
+func (r *edgeProviderRecording) Stop(context.Context, ports.ApprovedStepRef, postgres.TunnelWork) error {
+	r.connected = false
+	return nil
+}

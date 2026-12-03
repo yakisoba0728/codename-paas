@@ -143,6 +143,11 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	if plan.Phase == model.PlanAwaitingApproval {
 		approvals = append(approvals, server.ApprovalRequirement{Count: 1, Kind: "person"})
 	}
+	var ownership *server.RouteOwnershipChallenge
+	if display.OwnershipHost != "" && display.OwnershipTXT.Value != "" {
+		ownership = &server.RouteOwnershipChallenge{TxtName: "_codename-verify." + display.OwnershipHost,
+			TxtValue: display.OwnershipTXT.Value, ExpiresAt: display.OwnershipTXT.ExpiresAt}
+	}
 	return server.ChangePlan{
 		ApiVersion: server.CodenameExamplev1alpha1, Kind: "ChangePlan",
 		Metadata: scopedMetadata(plan.Scope, work.ID(plan.ID), display.CreatedAt, strings.Trim(plans.ETag(plan.Digest), "\"")),
@@ -151,7 +156,7 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 			Phase: server.ChangePlanStatusPhase(plan.Phase), Digest: "sha256:" + plan.Digest.String(),
 			BaseGeneration: int(plan.BaseGeneration), ExpiresAt: plan.ExpiresAt, Conditions: []server.Condition{},
 			Diff: diff, Impact: server.Impact(display.Impact), Irreversible: plan.Irreversible,
-			Risk: server.Risk(plan.Risk), RequiredApprovals: approvals, OperationRef: optionalID(work.ID(display.Operation)),
+			OwnershipChallenge: ownership, Risk: server.Risk(plan.Risk), RequiredApprovals: approvals, OperationRef: optionalID(work.ID(display.Operation)),
 		},
 	}, nil
 }

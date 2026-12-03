@@ -117,6 +117,12 @@ management:
   - planNotificationTest
   - planBackupCreate
   - planBackupVerify
+  - planRouteSet
+  - planRouteDelete
+  - planTunnelConnect
+  - planTunnelRotate
+  - planTunnelDelete
+  - issueTailnetJoin
 unix:
   - getOnboardingStatus
   - bootstrapBegin

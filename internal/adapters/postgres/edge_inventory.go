@@ -157,7 +157,7 @@ func (s *PlanStore) ProviderAccounts(ctx context.Context, query ports.EdgeQuery)
 			result = append(result, ports.EdgeProviderAccount{
 				EdgeMetadata: edgeMetadata(row.ID, row.AName, row.AGeneration, row.CreatedAt, row.UpdatedAt),
 				Type:         row.ProviderType, Account: row.ProviderAccountID, Credential: row.CredentialVersionID.Bytes,
-				Zones: row.Zones, Tags: row.Tags, Verified: edgeTime(row.ScopeVerifiedAt), Active: row.Active,
+				Zones: row.Zones, Tags: row.Tags, Verified: edgeTime(row.ScopeVerifiedAt), Checked: edgeTime(row.ScopeCheckedAt), Active: row.Active, CheckOutcome: ports.ProviderAccountOutcome(row.ScopeCheckOutcome.String),
 			})
 		}
 		return result, nil

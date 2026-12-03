@@ -140,7 +140,7 @@ FROM placements p
 JOIN placement_groups g ON g.org_id = p.org_id AND g.id = p.group_id
 JOIN services s ON s.org_id = p.org_id AND s.id = p.service_id
 LEFT JOIN release_placement_states ps ON ps.org_id = p.org_id AND ps.placement_id = p.id
-WHERE p.org_id = $1 AND p.application_id = $2
+WHERE p.org_id = $1 AND p.application_id = $2 AND p.archived_at IS NULL AND s.archived_at IS NULL
     AND (cardinality($3::uuid[]) = 0 OR p.id = ANY($3))
 ORDER BY p.id LIMIT 101
 `

@@ -55,7 +55,8 @@ WHERE o.org_id = $1 AND o.id = $2 AND tenant.installation_id = $3
         'planBackupDestination', 'planBackupPolicySet', 'planBackupCreate', 'planBackupVerify',
         'planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planArtifactSubmit', 'planSecretSet', 'planSecretBind', 'planSecretRevoke')
         OR (o.actor_id = $4 AND o.action IN ('planNotificationSet', 'planProviderAccountConnect',
-            'planSpecApply', 'planImportBundle', 'planNotificationTest')))
+            'planSpecApply', 'planImportBundle', 'planNotificationTest', 'planRouteSet', 'planRouteDelete',
+            'planTunnelConnect', 'planTunnelRotate', 'planTunnelDelete')))
 `
 
 type ReadReleaseOperationParams struct {

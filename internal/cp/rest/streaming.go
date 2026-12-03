@@ -14,12 +14,8 @@ import (
 	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
-
-type StreamSource interface {
-	observability.Source
-	CheckLogSelection(context.Context, observability.Target) error
-}
 
 type streamRequestKey struct{}
 
@@ -59,7 +55,7 @@ func (p streamPolicy) Authorize(ctx context.Context, scope model.TenantScope, ac
 		return err
 	}
 	if permission == observability.ReadLogs {
-		if err := p.server.deps.StreamSource.CheckLogSelection(ctx, target); err != nil {
+		if err := p.server.deps.StreamSource.CheckLogSelection(ctx, ports.StreamTarget(target)); err != nil {
 			if errors.Is(err, errcode.RES001) {
 				return errcode.AUTH002
 			}

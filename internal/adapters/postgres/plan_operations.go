@@ -139,6 +139,9 @@ func (tx *tenantTx) SetPhase(ctx context.Context, id ports.OperationID, fence po
 
 func acceptedPlanPhase(op model.Operation) bool {
 	rule, _ := policy.Lookup(op.Action)
+	if op.Action == "planSpecApply" || op.Action == "planImportBundle" || op.Action == "planServerAdd" {
+		return op.Status.Phase == model.OperationQueued || op.Status.Phase == model.OperationSucceeded
+	}
 	if rule.CompletesOnApply || ports.IsSupplyPlan(op.Action) || plans.LocalConfiguration(op.Action) {
 		return op.Status.Phase == model.OperationSucceeded
 	}
