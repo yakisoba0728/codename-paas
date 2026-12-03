@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/rand"
 	"net/netip"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +128,9 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	f.checkReleaseRollback(t, admin, ref, app, revision, application, humanToken)
 	f.checkPersistedHeldResolution(t, admin, ctx, backend, auth, scope, session, clock, app, revision, application, humanToken)
 	f.checkRestartPlanAPI(t, admin, ref, app, application, aiToken)
+	if os.Getenv("CODENAME_PERF_ROLLBACK") == "1" {
+		f.measureRollbackAcceptance(t, admin, ref, app, revision, application, humanToken)
+	}
 	t.Log("HTTP process: deployment plan, If-Match, human approval, apply replay, mixed release history and placement rollback verified")
 }
 
@@ -273,6 +278,11 @@ RETURNING placement_id::text`
 	input["revisionRef"] = newFixtureID(t).String()
 	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 422, nil)
 	delete(input, "revisionRef")
+	f.applyReleaseRollback(t, path, input, token, application, revision, placement)
+}
+
+func (f *apiFixture) applyReleaseRollback(t *testing.T, path string, input map[string]any, token, application string, revision, placement work.ID) {
+	t.Helper()
 	var plan server.ChangePlan
 	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
 	var op server.Operation
@@ -285,6 +295,29 @@ RETURNING placement_id::text`
 	if work.ID(release.Spec.RevisionRef) != revision || len(release.Spec.PlacementRefs) != 1 || work.ID(release.Spec.PlacementRefs[0]) != placement {
 		t.Fatal("rollback did not select the last healthy revision for the requested placement")
 	}
+}
+
+// measureRollbackAcceptance times the product HTTP plan, apply and readback.
+// It reports acceptance latency separately from runtime convergence.
+func (f *apiFixture) measureRollbackAcceptance(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app, revision work.ID, application, token string) {
+	t.Helper()
+	var placement work.ID
+	require(t, admin.QueryRow(f.ctx, "SELECT id::text FROM codename.placements WHERE org_id=$1 AND application_id=$2 AND name='default'",
+		ref.OrganizationID.String(), app.String()).Scan((*stringID)(&placement)))
+	samples := make([]time.Duration, 0, 10)
+	for range 10 {
+		var generation int64
+		require(t, admin.QueryRow(f.ctx, "SELECT generation FROM codename.applications WHERE org_id=$1 AND id=$2",
+			ref.OrganizationID.String(), app.String()).Scan(&generation))
+		start := time.Now()
+		f.applyReleaseRollback(t, application+"/releases/rollback/plan", map[string]any{
+			"baseGeneration": generation, "placementRef": placement.String(),
+		}, token, application, revision, placement)
+		samples = append(samples, time.Since(start))
+	}
+	t.Logf("PERF_ROLLBACK_ACCEPTANCE samples=%v", samples)
+	slices.Sort(samples)
+	t.Logf("PERF_ROLLBACK_ACCEPTANCE n=%d p95=%s", len(samples), samples[(len(samples)*95+99)/100-1])
 }
 
 func seedReleaseProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, ref model.ScopeRef, app work.ID, session ports.HumanSession) work.ID {

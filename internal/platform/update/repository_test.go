@@ -342,3 +342,59 @@ func TestReleaseFloorRejectsNewSignedVersionRollbackAndDigestReuse(t *testing.T)
 		t.Fatalf("existing release version accepted a different digest: %v", err)
 	}
 }
+
+// NewSignedTransitionFixture builds successive signed snapshots in one
+// repository so an upgrade can reuse the persistent trust state.
+func NewSignedTransitionFixture(t *testing.T) (Repository, func(bool)) {
+	t.Helper()
+	f := newFixture(t, Server)
+	candidate := f.release
+	prior := candidate
+	prior.Version = candidate.MinSafeVersion
+	prior.PublishedAt = prior.PublishedAt.Add(-24 * time.Hour)
+	prior.ObservedSince = prior.ObservedSince.Add(-24 * time.Hour)
+	key, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := func(_ context.Context, artifact, bundle string) error {
+		raw, err := ReadFile(artifact, 4096)
+		if err != nil {
+			return err
+		}
+		signature, err := ReadFile(bundle, ed25519.SignatureSize)
+		if err != nil || !ed25519.Verify(key, raw, signature) {
+			return errors.New("fixture artifact signature mismatch")
+		}
+		return nil
+	}
+	repo := f.repository(t, verifier)
+	return repo, func(upgrade bool) {
+		t.Helper()
+		doc := metadata.Targets(f.expiry)
+		doc.Signed.Version = 1
+		latest := prior
+		if upgrade {
+			doc.Signed.Version = 2
+			latest = candidate
+		}
+		prefix := path.Join(latest.Channel, latest.OS, latest.Arch, latest.Component)
+		add := func(name string, release Release, data []byte) {
+			custom, err := json.Marshal(release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name = path.Join(prefix, name)
+			doc.Signed.Targets[name] = &metadata.TargetFiles{Path: name, Length: int64(len(data)),
+				Hashes: digestFor(data), Custom: new(json.RawMessage(custom))}
+			f.lookup["/release/targets/"+name] = data
+		}
+		for _, release := range []Release{prior, latest} {
+			payload := []byte("upgrade artifact " + release.Version)
+			add(release.Version, release, payload)
+			add(release.Version+".sigstore.json", release, ed25519.Sign(private, payload))
+		}
+		add("latest", latest, []byte("upgrade artifact "+latest.Version))
+		f.publish(t, doc.Signed.Version, signed(t, doc, f.target...))
+	}
+}
