@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -71,6 +73,17 @@ func TestEdgePublicReadinessAndReports(t *testing.T) {
 	}
 }
 
+// edgeDirectory returns a private route store. TempDir follows the process
+// umask, which can leave it group-writable and rejected by the store.
+func edgeDirectory(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "edge")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestEdgeRejectsNonLoopbackManagementAndProbe(t *testing.T) {
 	config := RuntimeConfig{Role: work.RoleEdge, Installation: work.ID{3},
 		Target: runtime.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{1}, AgentID: work.ID{2}}}
@@ -78,13 +91,13 @@ func TestEdgeRejectsNonLoopbackManagementAndProbe(t *testing.T) {
 		{Listener: "10.2.0.1:8000", TraefikAPI: "127.0.0.1:8080"},
 		{Listener: "127.0.0.1:8000", TraefikAPI: "10.2.0.1:8080"},
 	} {
-		edge.Directory, edge.EntryPoint = t.TempDir(), "web"
+		edge.Directory, edge.EntryPoint = edgeDirectory(t), "web"
 		config.Edge = &edge
 		if _, err := config.openEdge(t.Context()); !errors.Is(err, errcode.RUN002) {
 			t.Fatalf("invalid loopback edge was allowed: %+v %v", edge, err)
 		}
 	}
-	config.Edge = &EdgeRuntimeConfig{Directory: t.TempDir(), EntryPoint: "web", Listener: "127.0.0.1:8000", TraefikAPI: "127.0.0.1:8080"}
+	config.Edge = &EdgeRuntimeConfig{Directory: edgeDirectory(t), EntryPoint: "web", Listener: "127.0.0.1:8000", TraefikAPI: "127.0.0.1:8080"}
 	valid, err := config.openEdge(t.Context())
 	if err != nil {
 		t.Fatalf("valid local edge fixture: %v", err)
