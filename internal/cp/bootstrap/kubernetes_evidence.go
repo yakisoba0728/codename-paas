@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -253,7 +254,9 @@ func (h connectorHistory) ownWork() (prepared, shifted bool, replaced work.ID, e
 //
 // The node runs a step again only after it rejected it, so the latest attempt
 // of a step speaks for the step, and an unanswered attempt is still open
-// unless an earlier attempt of that step completed.
+// unless an earlier attempt of that step completed. An identity that replaced
+// another does not know what the other answered, so an open attempt above a
+// report of the former identity holds whatever that report says.
 func (h connectorHistory) activeRevision() (work.ID, error) {
 	var active work.ID
 	var open *connectorStep
@@ -284,6 +287,9 @@ func (h connectorHistory) activeRevision() (work.ID, error) {
 			open = &at
 			return false, nil
 		case reportReplaced:
+			if open != nil {
+				return false, errSelectionPending
+			}
 			return false, errSelectionUnknown
 		case reportForged:
 			return false, trust.ErrDenied
@@ -316,9 +322,10 @@ func (h connectorHistory) servingRevision() (work.ID, error) {
 // the signer last acknowledged for it, and of no later generation than the
 // step. A shift ends in such an entry, so a report from before the last
 // acknowledged shift cannot decide.
-// The highest signed report sequence decides; the rows the worker writes only
-// locate the reports. A ledger that cannot be read holds the work; it is not a
-// missing observation.
+// The report of the highest signed sequence decides unless another is of a
+// later journal entry, or of the same sequence with another entry or revision.
+// The rows the worker writes only locate the reports. A ledger that cannot be read holds the
+// work; it is not a missing observation.
 func (h connectorHistory) observedRevision() (work.ID, error) {
 	step := h.step
 	trustGeneration := uint64(step.Lease.Key.TrustGeneration)
@@ -340,14 +347,21 @@ func (h connectorHistory) observedRevision() (work.ID, error) {
 	if err != nil {
 		return work.ID{}, err
 	}
-	var latest runtime.ResourceReport
+	var reports []runtime.ResourceReport
 	now := time.Now()
 	for _, row := range stored {
-		if seen, ok := h.sessionObservation(row, keys, session, floor, now); ok && seen.Sequence > latest.Sequence {
-			latest = seen
+		if seen, ok := h.sessionObservation(row, keys, session, floor, now); ok {
+			reports = append(reports, seen)
 		}
 	}
-	if latest.Revision == (work.ID{}) {
+	if len(reports) == 0 {
+		return work.ID{}, errSelectionUnknown
+	}
+	latest := slices.MaxFunc(reports, func(a, b runtime.ResourceReport) int { return cmp.Compare(a.Sequence, b.Sequence) })
+	if latest.Revision == (work.ID{}) || slices.ContainsFunc(reports, func(other runtime.ResourceReport) bool {
+		return other.Counter > latest.Counter ||
+			other.Sequence == latest.Sequence && (other.Counter != latest.Counter || other.Revision != latest.Revision)
+	}) {
 		return work.ID{}, errSelectionUnknown
 	}
 	return latest.Revision, nil
@@ -402,7 +416,8 @@ func (h connectorHistory) each(operation work.ID, visit func(postgres.ConnectorI
 // worker stores the row, so it settles the work only once a key the signer
 // certified for the work's identity verifies it; a row no such key verifies
 // leaves the work open. A verified report of an identity that no longer holds
-// the step settles its work but names no revision for the step.
+// the step, once its stored phase matches, settles its work but names no
+// revision for the step.
 func (h connectorHistory) report(row postgres.ConnectorIntent) connectorReport {
 	if row.Phase == "" {
 		return reportOpen
@@ -428,13 +443,14 @@ func (h connectorHistory) report(row postgres.ConnectorIntent) connectorReport {
 		r.TrustGeneration != row.Trust || r.EnrollmentGeneration != row.Enrollment {
 		return reportForged
 	}
+	rejected := r.ReceiptPhase == agentwire.Rejected && row.Phase == "Rejected"
 	switch {
+	case !rejected && (r.ReceiptPhase != agentwire.Completed || row.Phase != "Completed"):
+		return reportForged
 	case row.Agent != step.Agent:
 		return reportReplaced
-	case r.ReceiptPhase == agentwire.Rejected && row.Phase == "Rejected":
+	case rejected:
 		return reportRejected
-	case r.ReceiptPhase != agentwire.Completed || row.Phase != "Completed":
-		return reportForged
 	case succeeded(r):
 		return reportSucceeded
 	default:
