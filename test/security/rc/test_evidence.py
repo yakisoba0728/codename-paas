@@ -1,6 +1,7 @@
 """Run the RC ledger checker against disposable candidate repositories and forged records."""
 
 import contextlib
+import csv
 import importlib.util
 import io
 import json
@@ -20,14 +21,32 @@ spec.loader.exec_module(evidence)
 
 PACKAGE = evidence.MODULE + "/internal/fixture"
 UNRUN = "후보 커밋에서 등록한 시험이 한 번 실행되지 않음"
-BINDINGS = evidence.read_assignment(evidence.read_inventory())
 GATE = '#!/bin/sh\necho "fixture security gate $*"\nexit {}\n'
+NOT_REGULAR = "후보 커밋의 원장 입력이 일반 파일이 아님"
+
+
+def table(name):
+    """Read a ledger table of this checkout; the fixture registry is built from it independently of the checker."""
+    with (DIRECTORY / name).open(encoding="utf-8", newline="") as source:
+        return list(csv.DictReader(source, delimiter="\t"))
+
+
+def assignments():
+    """Return each advisory's (suite, cell) pairs from this checkout's cells.tsv."""
+    pairs = {row["advisory_id"]: set() for row in INVENTORY}
+    for row in table("cells.tsv"):
+        pairs[row["advisory_id"]].update((suite, row["cell"]) for suite in row["suites"].split("·"))
+    return pairs
+
+
+INVENTORY = table("advisories.tsv")
+BINDINGS = assignments()
 
 
 def registry(release="v0.1"):
     """Register one fixture subtest for every binding the release requires."""
     cases = {}
-    for row in evidence.read_inventory():
+    for row in INVENTORY:
         for suite, cell in sorted(BINDINGS[row["advisory_id"]]):
             if evidence.released((suite, cell), release):
                 cases.setdefault(row["advisory_id"], []).append({
@@ -113,6 +132,14 @@ class LedgerTest(unittest.TestCase):
 
     def results(self, report):
         return {case["test"]: case["result"] for row in report["advisories"] for case in row["cases"]}
+
+    def commit_link(self, path, target):
+        """Commit path as a symlink to target that holds its former content, as in the RCB2-001 report."""
+        link = self.repo / path
+        link.rename(link.parent / target)
+        link.symlink_to(target)
+        self.git("add", "-A")
+        self.git("commit", "-qm", f"move {path} behind a symlink")
 
     def test_ready_only_for_observed_runs_of_the_committed_candidate(self):
         cases = registry()
@@ -231,6 +258,66 @@ class LedgerTest(unittest.TestCase):
                 result, report = self.check()
                 self.assertEqual(result.returncode, 1, "출시 버전 파일 없이 기본 출시 버전으로 판정했습니다.")
                 self.assertIn("후보 커밋의 출시 버전 파일 RELEASE 오류", result.stderr)
+                self.assertIsNone(report)
+
+    def test_ledger_inputs_are_regular_files_of_the_candidate_commit(self):
+        cases = registry()
+        advisory, rows = next(iter(cases.items()))
+        self.candidate(dict(cases, **{advisory: [dict(rows[0], partial="success response not observed"), *rows[1:]]}))
+        marked = self.git("rev-parse", "HEAD")
+        # The RCB2-001 report: the registry moves behind a symlink, then its target loses the partial mark.
+        self.commit_link("test/security/rc/cases.json", "../cases-data.json")
+        moved = self.repo / "test/security/cases-data.json"
+        moved.write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
+        self.git("commit", "-qam", "count the case as passed")
+        result, report = self.check()
+        self.assertEqual(result.returncode, 1, "심링크 대상에서 부분 관측 표시를 지운 등록부로 준비 완료가 됐습니다.")
+        self.assertIn(f"{NOT_REGULAR} test/security/rc/cases.json", result.stderr)
+        self.assertIsNone(report)
+        self.git("reset", "-q", "--hard", marked)
+        self.candidate(cases)
+        ready = self.git("rev-parse", "HEAD")
+        for path, target in (("test/security/rc/advisories.tsv", "../advisories-data.tsv"),
+                             ("test/security/rc/cells.tsv", "../cells-data.tsv"), ("RELEASE", "v0.1"),
+                             ("test/security/rc", "rc-data")):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", ready)
+                self.commit_link(path, target)
+                result, report = self.check()
+                self.assertEqual(result.returncode, 1, "심링크로 옮긴 원장 입력으로 판정했습니다.")
+                self.assertIn(f"{NOT_REGULAR} {path}", result.stderr)
+                self.assertIsNone(report)
+
+    def test_export_is_the_candidate_tree(self):
+        cases, accept = registry(), self.repo / "internal/fixture/accept.go"
+        accept.parent.mkdir(parents=True)
+        for attribute, condition in (("export-ignore", "true"), ("export-subst", "\"$Format:%H$\"[0] == '$'")):
+            with self.subTest(attribute=attribute):
+                # A boundary that accepts the input fails the committed tests...
+                accept.write_text(f'package fixture\n\nfunc init() {{\n\tif {condition} {{\n'
+                                  f'\t\tpanic("boundary accepted the input")\n\t}}\n}}\n', encoding="utf-8")
+                (self.repo / ".gitattributes").unlink(missing_ok=True)
+                self.candidate(cases)
+                result, report = self.check()
+                self.assertEqual((result.returncode, report["ready"]), (1, False), "커밋에서 실패하는 시험으로 판정했습니다.")
+                # ...and an unprotected .gitattributes drops or rewrites it in git archive.
+                (self.repo / ".gitattributes").write_text(f"internal/fixture/accept.go {attribute}\n", encoding="utf-8")
+                self.candidate(cases)
+                result, report = self.check()
+                self.assertEqual(result.returncode, 1, "후보 커밋과 다른 내보내기로 판정했습니다.")
+                self.assertIn("후보 커밋과 다른 내보내기 internal/fixture/accept.go", result.stderr)
+                self.assertIsNone(report)
+
+    def test_registered_tests_are_regular_files_of_the_candidate_commit(self):
+        self.candidate(registry())
+        ready = self.git("rev-parse", "HEAD")
+        for path, target in (("internal/fixture/fixture_test.go", "fixture.txt"), ("internal/fixture", "fixture-data")):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", ready)
+                self.commit_link(path, target)
+                result, report = self.check()
+                self.assertEqual(result.returncode, 1, "심링크 뒤의 등록 시험으로 판정했습니다.")
+                self.assertIn(f"등록 시험 패키지에 일반 파일이 아닌 항목 {path}", result.stderr)
                 self.assertIsNone(report)
 
     def checker(self):

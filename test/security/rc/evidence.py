@@ -3,6 +3,7 @@ import argparse
 import csv
 from datetime import datetime
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import tempfile
 
 DIRECTORY = Path(__file__).resolve().parent
 REPO = DIRECTORY.parents[2]
+LEDGER = "test/security/rc"
 INVENTORY_SHA = "36ed680320d0fc1916f703340f3af52378b72d8f6c2d9da396bdf8da56f4694f"
 MODULE = "github.com/codename-dev/codename"
 BUILD_TAGS = {"e2e", "integration"}
@@ -22,6 +24,7 @@ BUILD_TAGS = {"e2e", "integration"}
 RELEASES = ("v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "v0.8", "1.0")
 # The candidate declares its release in this file; the test-change gate protects it.
 RELEASE_FILE = "RELEASE"
+REGULAR = ("100644", "100755")
 SECURITY_GATE = ("scripts/ci/check", "sec")
 # Logs are moved into place before the reports that reference them and removed after them.
 OUTPUTS = ("rc-go-test", "rc-security-gate.log", "rc-security.json", "rc-security-public.json")
@@ -41,34 +44,60 @@ def candidate():
     return git("rev-parse", "HEAD"), bool(git("status", "--porcelain"))
 
 
-def candidate_release(sha):
+def tree(sha, *paths):
+    """Return path: (mode, type, object id) of the candidate commit's entries at or under paths, or of all of them."""
+    listing = subprocess.run(["git", "-C", REPO, "ls-tree", "-r", "-z", "--full-tree", sha, "--", *paths],
+                             capture_output=True, check=True).stdout
+    entries = {}
+    for entry in listing.split(b"\0")[:-1]:
+        meta, path = entry.split(b"\t", 1)
+        entries[os.fsdecode(path)] = tuple(meta.decode().split())
+    return entries
+
+
+def committed(sha):
+    """Return path: object id of the ledger files and RELEASE in the candidate commit.
+
+    The ledger reads its inputs from the commit, never from the working tree, and only as regular files (mode 100644),
+    so that no symlink moves an input outside the paths the test-change gate protects."""
+    entries = tree(sha, LEDGER, RELEASE_FILE)
+    for path, (mode, kind, _) in sorted(entries.items()):
+        require((mode, kind) == ("100644", "blob"), f"후보 커밋의 원장 입력이 일반 파일이 아님 {path}")
+    return {path: oid for path, (_, _, oid) in entries.items()}
+
+
+def blob(files, path, reason):
+    require(path in files, reason)
+    return subprocess.run(["git", "-C", REPO, "cat-file", "blob", files[path]], capture_output=True, check=True).stdout
+
+
+def candidate_release(files):
     """Return the release declared by the candidate commit's RELEASE file: one 06 §1.5 version on one line."""
-    shown = subprocess.run(["git", "-C", REPO, "show", f"{sha}:./{RELEASE_FILE}"], capture_output=True, text=True, check=False)
-    declared = shown.stdout.removesuffix("\n")
-    require(shown.returncode == 0 and declared in RELEASES, f"후보 커밋의 출시 버전 파일 {RELEASE_FILE} 오류")
+    reason = f"후보 커밋의 출시 버전 파일 {RELEASE_FILE} 오류"
+    declared = blob(files, RELEASE_FILE, reason).decode("utf-8", "replace").removesuffix("\n")
+    require(declared in RELEASES, reason)
     return declared
-
-
-def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
 def fingerprint(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return digest(path.read_bytes())
 
 
-def read_tsv(name):
-    with (DIRECTORY / name).open(encoding="utf-8", newline="") as source:
-        return list(csv.DictReader(source, delimiter="\t"))
+def read_tsv(data):
+    return list(csv.DictReader(io.StringIO(data.decode("utf-8"), newline=""), delimiter="\t"))
 
 
-def read_inventory():
-    require(fingerprint(DIRECTORY / "advisories.tsv") == INVENTORY_SHA, "Critical 권고 인벤토리 SHA-256 불일치")
-    rows = read_tsv("advisories.tsv")
+def read_inventory(data):
+    require(digest(data) == INVENTORY_SHA, "Critical 권고 인벤토리 SHA-256 불일치")
+    rows = read_tsv(data)
     require(len(rows) == 96 and len({row["advisory_id"] for row in rows}) == 96
             and all(all(row.values()) for row in rows), "Critical 권고 원장 항목 오류")
     return rows
@@ -104,10 +133,10 @@ def applies(suite, surface):
     return (suite, surface) not in (("CT-VOL-01", "Ingress"), ("CT-EDGE-01", "볼륨"))  # 06 §2.2
 
 
-def read_assignment(inventory):
+def read_assignment(inventory, data):
     """Return each advisory's (suite, cell) bindings from cells.tsv after matching its linked suites, cells and rules."""
     assigned = {}
-    for row in read_tsv("cells.tsv"):
+    for row in read_tsv(data):
         key = (row["advisory_id"], row["cell"])
         require(all(row.values()) and key not in assigned and all(row["suites"].split("·")), f"셀 시험군 배정 오류 {key}")
         assigned[key] = row["suites"].split("·")
@@ -168,11 +197,40 @@ def go(arguments, directory, **options):
     return subprocess.run(["go", *arguments], cwd=directory, env=environment, check=False, **options)
 
 
+def registered_sources(sha, packages):
+    """Require the registered test packages to hold only regular files in the candidate commit, so that no symlink moves
+    a registered test or its test data to a path the test-change gate does not inspect as one."""
+    entries = tree(sha, *packages) if packages else {}
+    odd = sorted(path for path, (mode, kind, _) in entries.items() if kind != "blob" or mode not in REGULAR)
+    require(not odd, f"등록 시험 패키지에 일반 파일이 아닌 항목 {', '.join(odd)}")
+
+
 def export(sha, destination):
+    """Extract the candidate commit and require the export to be exactly its tree.
+
+    git archive applies .gitattributes such as export-ignore and export-subst, which the test-change gate does not
+    protect, so a difference would let the ledger build and run code other than the candidate's."""
     with subprocess.Popen(["git", "-C", REPO, "archive", "--format=tar", sha], stdout=subprocess.PIPE) as archive:
         with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
             tar.extractall(destination, filter="data")
     require(archive.returncode == 0, "후보 커밋 내보내기 실패")
+    entries, exported = tree(sha), set()
+    for directory, folders, files in os.walk(destination):
+        for name in folders + files:
+            path = Path(directory, name)
+            if path.is_symlink() or path.is_file():
+                exported.add(path.relative_to(destination).as_posix())
+    differ = exported.symmetric_difference(entries)
+    differ |= {path for path in exported & entries.keys() if not same(destination / path, *entries[path])}
+    require(not differ, f"후보 커밋과 다른 내보내기 {', '.join(sorted(differ))}")
+
+
+def same(path, mode, kind, oid):
+    """Whether an exported path holds the candidate commit's blob, compared by its git object id."""
+    if kind != "blob" or path.is_symlink() != (mode == "120000"):
+        return False
+    data = os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
+    return hashlib.new("sha1" if len(oid) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest() == oid
 
 
 def execute(source, scratch, staging, cases):
@@ -265,20 +323,24 @@ def main(evidence, strict=False, release=None):
     clear(evidence)
     require(release is None or release in RELEASES, f"지원하지 않는 출시 버전 {release}")
     sha, dirty = candidate()
-    declared = candidate_release(sha)
+    files = committed(sha)
+    declared = candidate_release(files)
     release = release or declared
     require(version(release) >= version(declared), f"지정한 출시 버전 {release}이 후보 출시 버전 {declared}보다 낮음")
-    inventory = read_inventory()
-    bindings = read_assignment(inventory)
+    inputs = {name: blob(files, f"{LEDGER}/{name}", f"후보 커밋의 원장 입력 없음 {LEDGER}/{name}")
+              for name in ("advisories.tsv", "cells.tsv", "cases.json")}
+    inventory = read_inventory(inputs["advisories.tsv"])
+    bindings = read_assignment(inventory, inputs["cells.tsv"])
     split = required(bindings, release)
-    case_file = DIRECTORY / "cases.json"
-    registry = read_json(case_file)
+    registry = json.loads(inputs["cases.json"])
     require(isinstance(registry, dict) and registry.keys() <= bindings.keys(), "등록된 권고 ID가 원장에 없음")
     plans = []
     for row in inventory:
         current, later = split[row["advisory_id"]]
         cases = registered(row, registry.get(row["advisory_id"], []), bindings[row["advisory_id"]])
         plans.append((row, {key: case for key, case in cases.items() if key in current}, current, later))
+    registered_sources(sha, sorted({case["package"].removeprefix(MODULE + "/")
+                                    for _, cases, _, _ in plans for case in cases.values()}))
     with tempfile.TemporaryDirectory(prefix="rc-ledger.") as scratch, \
             tempfile.TemporaryDirectory(prefix=".rc-ledger.", dir=evidence) as staging:
         scratch, staging = Path(scratch), Path(staging)
@@ -309,7 +371,7 @@ def main(evidence, strict=False, release=None):
         report = {
             "candidate_sha": sha, "dirty": dirty, "release": release, "candidate_release": declared,
             "inventory_sha256": INVENTORY_SHA,
-            "assignment_sha256": fingerprint(DIRECTORY / "cells.tsv"), "registry_sha256": fingerprint(case_file),
+            "assignment_sha256": digest(inputs["cells.tsv"]), "registry_sha256": digest(inputs["cases.json"]),
             "security_gate": gate,
             "candidate_digests": {" ".join([package, *tags]): run["candidate_digest"]
                                   for (package, tags), run in sorted(runs.items()) if "candidate_digest" in run},
