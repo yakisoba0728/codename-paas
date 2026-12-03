@@ -402,6 +402,9 @@ func compareRow(t *testing.T, id, want string, replayed bool, answers ...answer)
 		} else if a.effect != first.effect || a.effect.Plans != 0 || a.effect.Operations != 0 {
 			t.Errorf("%s: 감사·효과 %s %+v, %s %+v", id, first.surface, first.effect, a.surface, a.effect)
 		}
+		if id == "getChangePlan" && a.outcome.OK && a.effect.Audits != 1 {
+			t.Errorf("%s: %s 계획 조회 감사 %d건, 예상 1건", id, a.surface, a.effect.Audits)
+		}
 		if a.outcome.OK && a.status != -1 && a.status != wantHTTP {
 			t.Errorf("%s: %s HTTP %d, 예상 %d", id, a.surface, a.status, wantHTTP)
 		}
@@ -807,8 +810,15 @@ func (s *surfaces) planReplay(t *testing.T) {
 	if exit != 0 || json.Unmarshal(stdout.Bytes(), &again) != nil || again.Metadata.Uid != applied.Metadata.Uid {
 		t.Fatalf("적용 재전송 작업 ID: exit %d, %s %s", exit, stdout.String(), stderr.String())
 	}
-	if first, repeated := middle.minus(before), s.effects(t).minus(middle); first != (effects{Audits: 1, Operations: 1}) || repeated != (effects{Audits: 1}) {
+	// The CLI also audits the plan read that precedes apply.
+	if first, repeated := middle.minus(before), s.effects(t).minus(middle); first != (effects{Audits: 1, Operations: 1}) || repeated != (effects{Audits: 2}) {
 		t.Errorf("적용 최초 및 재전송 감사·효과 %+v, %+v", first, repeated)
+	}
+	var appliedAudits int
+	require(t, s.admin.QueryRow(s.ctx, `SELECT count(*) FROM codename.audit_events
+WHERE org_id=$1 AND action='applyChangePlan' AND operation_id=$2`, s.orgID(), applied.Metadata.Uid).Scan(&appliedAudits))
+	if appliedAudits != 2 {
+		t.Errorf("적용 작업 %s 감사 %d건, 예상 2건", applied.Metadata.Uid, appliedAudits)
 	}
 	s.ids["operationId"] = applied.Metadata.Uid.String()
 	session := s.mcp(t, s.reader, nil)

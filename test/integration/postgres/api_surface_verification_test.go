@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,6 +30,10 @@ func (s *surfaces) seedVerificationResources(t *testing.T) {
 (org_id,project_id,environment_id,application_id,id,revision_id,active_revision_id,generation,observed_generation,phase)
 SELECT org_id,project_id,environment_id,application_id,$5,id,id,1,1,'Ready' FROM codename.revisions
 WHERE (org_id,project_id,environment_id,application_id)=($1,$2,$3,$4)`, org, project, env, app, release)
+	require(t, err)
+	_, err = s.admin.Exec(s.ctx, `INSERT INTO codename.release_placements
+(org_id,project_id,environment_id,application_id,release_id,placement_id) VALUES ($1,$2,$3,$4,$5,$6)`,
+		org, project, env, app, release, s.placement)
 	require(t, err)
 	s.ids["releaseId"] = release.String()
 	route := newFixtureID(t)
@@ -64,11 +70,13 @@ func (s *surfaces) withVerificationFixture(t *testing.T, run func(*atomic.Bool))
 	defer store.Close()
 	key := secretvalue.New(s.key)
 	defer key.Destroy()
+	backend, err := postgres.NewIdentityStore(store, s.installation, key)
+	require(t, err)
 	subject, err := model.NewSubject(model.SubjectID(s.installation), model.SubjectHuman)
 	require(t, err)
 	operator, err := model.NewInstallAction(s.installation, subject, model.InstallBootstrap)
 	require(t, err)
-	deps := bootstrap.IdentityAPIDependencies(s.auth, s.backend, operator)
+	deps := bootstrap.IdentityAPIDependencies(s.auth, backend, operator)
 	var failing atomic.Bool
 	checkedAt := time.Now().UTC().Truncate(time.Second)
 	verification := func() server.Verification {
@@ -100,7 +108,7 @@ func (s *surfaces) withVerificationFixture(t *testing.T, run func(*atomic.Bool))
 		ManagementAddress: address, ManagementOrigin: origin, BootstrapSocket: filepath.Join(socketDir, "parity.sock"),
 		AccessProfile: "local", IsolationProfile: "standard", TLSTermination: "local",
 	}, deps, bootstrap.ReleaseDependencies{
-		Store: store, Identity: s.backend, Installation: s.installation, CursorKey: work.Digest{1}, PlanKey: key,
+		Store: store, Identity: backend, Installation: s.installation, CursorKey: work.Digest{1}, PlanKey: key,
 		StepUp: s.auth, Confirmation: s.auth.ConsumeConfirmationInTx, SecretStage: sealer,
 	})
 	require(t, err)
@@ -115,6 +123,7 @@ func (s *surfaces) withVerificationFixture(t *testing.T, run func(*atomic.Bool))
 }
 
 func (s *surfaces) verificationCases(t *testing.T, failing *atomic.Bool) {
+	t.Run("planAppDelete", s.compareDeletePlan)
 	token := s.newReader(t, allToolsets)
 	for _, tc := range []struct{ operation, parameter string }{
 		{"getRelease", "releaseId"}, {"verifyCluster", "clusterId"},
@@ -136,6 +145,34 @@ func (s *surfaces) verificationCases(t *testing.T, failing *atomic.Bool) {
 				s.compareVerification(t, token, session, op, body, "ok", "False")
 			}
 		})
+	}
+}
+
+func (s *surfaces) compareDeletePlan(t *testing.T) {
+	t.Helper()
+	app := newFixtureID(t)
+	var generation int
+	require(t, s.admin.QueryRow(s.ctx, `INSERT INTO codename.applications
+(org_id,project_id,environment_id,id,name,spec_digest,spec) VALUES($1,$2,$3,$4,'parity-unused-app',sha256('{}'),'{}')
+RETURNING generation`, s.orgID(), s.ref.ProjectID, s.ref.EnvironmentID, app).Scan(&generation))
+	original := s.ids["appId"]
+	s.ids["appId"] = app.String()
+	defer func() { s.ids["appId"] = original }()
+	op := s.ops["planAppDelete"]
+	body := fmt.Sprintf(`{"baseGeneration":%d}`, generation)
+	key := newPlanKey()["Idempotency-Key"]
+	before := s.effects(t)
+	rest, status := s.rest(t, op, s.token, body, key)
+	middle := s.effects(t)
+	printed, exit, _ := s.cli(t, op, s.token, body, key)
+	compareRow(t, op.ID, "ok", true, answer{"REST", rest, status, -1, middle.minus(before)},
+		answer{"CLI", printed, -1, exit, s.effects(t).minus(middle)})
+	data, err := json.Marshal(rest.Body)
+	require(t, err)
+	var plan server.ChangePlan
+	require(t, json.Unmarshal(data, &plan))
+	if plan.Spec.SubjectRef.Uid != server.UID(app) || plan.Status == nil || plan.Status.Risk != "destructive" {
+		t.Errorf("앱 삭제 계획의 대상과 위험이 예상과 다름: %v, %+v", plan.Spec.SubjectRef, plan.Status)
 	}
 }
 
