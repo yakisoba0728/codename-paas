@@ -17,9 +17,10 @@ func TestBlueprintCheckpointVectors(t *testing.T) {
 		Seed         string `json:"private_seed_hex"`
 		Installation work.ID
 		Handover     struct {
-			Attempt              work.ID
-			Source, Destination  string
-			CredentialGeneration uint64 `json:"credential_generation"`
+			Attempt              work.ID `json:"attempt_id"`
+			Source               string  `json:"old_destination_id"`
+			Destination          string  `json:"new_destination_id"`
+			CredentialGeneration uint64  `json:"credential_generation"`
 			Sequence             uint64
 			HeadDigest           string `json:"head_digest"`
 			Signature            string `json:"ed25519"`

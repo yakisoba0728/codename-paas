@@ -113,7 +113,7 @@ test_migrations() (
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 \
         go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
             -coverprofile="$recovery" -v \
-            -run '^(TestExternalBackupRolePreflight|TestRecoveryDatabaseLogins|TestRecoveryLoginRejectionPreservesDatabase|TestRecoveryEmergencyDatabase|TestRestorePreflightStopsBeforeArchiveTool|TestCheckpointRecoveryRevocationPermissions)$' \
+            -run '^(TestExternalBackupRolePreflight|TestRecoveryDatabaseLogins|TestRecoveryLoginRejectionPreservesDatabase|TestRecoveryEmergencyDatabase|TestRestorePreflightStopsBeforeArchiveTool|TestRoleProvisioningRejectsNestedBaseRole|TestCheckpointRecoveryRevocationPermissions)$' \
             ./test/integration/backup
     go tool covdata textfmt -i="$coverdir" -o="$process"
     test -s "$process"
