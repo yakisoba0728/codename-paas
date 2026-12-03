@@ -635,10 +635,23 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
 		t.Fatalf("approved tunnel did not connect exactly once (tunnel %s, operation %s, calls %v)", tunnel.Status.Phase, f.operationState(t, model.OperationID(op.Metadata.Uid)), f.recording.calls)
 	}
 	signing.signReconnect(t)
+	signing.checkSignerAuthority(t)
 	rotate := f.plan(t, resource+"/rotate/plan", map[string]any{"baseGeneration": 1, "compromised": true}, 201)
 	rotated := f.apply(t, rotate, 202)
+	signing.refuseReconnectDuringOperation(t)
 	n = f.notice(t, model.OperationID(rotated.Metadata.Uid))
+	f.recording.onConnector = func(step ports.ApprovedStepRef) {
+		signing.refuseForgedStep(t, step)
+		f.recording.onConnector = nil
+	}
 	intakeProbe := &rotationIntake{ProviderMaterialIntake: intake, loseBeforeCommit: true, loseAfterCommit: true}
+	// Until the API attaches the version it derived from this rotation's plan, the
+	// tunnel still names the previous token: no connector delivery may be claimed.
+	intakeProbe.beforeFirst = func(step ports.ApprovedStepRef) {
+		if _, err := f.worker.TunnelConnectorClaim(f.ctx, step.Fence, 2); !errors.Is(err, errcode.TUN001) {
+			t.Errorf("승인된 버전이 붙기 전의 회전에 이전 토큰 전달을 청구했습니다: %v", err)
+		}
+	}
 	worker.Materials = intakeProbe
 	var delayed interface{ RetryAfter() time.Duration }
 	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || f.recording.cfRotate != 1 {
@@ -655,7 +668,7 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
 		t.Fatal("replacement rotation left the lost token valid")
 	}
 	f.call(t, false, "GET", resource, f.token, nil, 200, &tunnel)
-	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 2 || f.recording.cfRotate != 2 {
+	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 2 || f.recording.cfRotate != 2 || f.recording.onConnector != nil {
 		t.Fatal("tunnel rotation was not reconciled")
 	}
 	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 2}, 201)
@@ -673,9 +686,14 @@ type rotationIntake struct {
 	ports.ProviderMaterialIntake
 	loseBeforeCommit, loseAfterCommit bool
 	accepted                          int
+	beforeFirst                       func(ports.ApprovedStepRef)
 }
 
 func (i *rotationIntake) AcceptIssued(ctx context.Context, step ports.ApprovedStepRef, payload ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+	if i.beforeFirst != nil {
+		i.beforeFirst(step)
+		i.beforeFirst = nil
+	}
 	if i.loseBeforeCommit {
 		i.loseBeforeCommit = false
 		return ports.SecretVersionRef{}, cpipc.UnconfirmedAcceptance{}
