@@ -62,6 +62,11 @@ func TestRuntimeOnK3s(t *testing.T) {
 	assertUnsupported(t, executor, connector, namespace, placement)
 	assertForeignService(t, executor, admin, namespace, placement)
 	deploy(t, executor, connector, config, placement)
+	if !t.Failed() && config.Profile == runtime.ProfileGateway {
+		t.Run("IR3-B-01/CrossNamespaceGateway", func(t *testing.T) {
+			testOperatorGateway(t, adminREST, restricted, admin, config, executor, placement)
+		})
+	}
 }
 
 func enforceBoundaries(t *testing.T, admin, limited client.Interface, ns string) {
@@ -107,7 +112,8 @@ func runtimeConfig(t *testing.T, ns string) adapter.Config {
 	return adapter.Config{
 		Target:       work.TargetRef{Kind: work.RuntimeKubernetes, TargetID: work.ID{1}, AgentID: work.ID{2}},
 		Installation: work.ID{3}, Namespace: ns, Profile: profile, EnableExperimentalIngress: profile == runtime.ProfileIngress,
-		Class: ns, Controller: controller, Gateway: "r3b-gateway", Listener: "websecure", TLSSecret: "r3b-tls",
+		Class: ns, Controller: controller, GatewayName: "r3b-gateway", Listener: "websecure", TLSSecret: "r3b-tls",
+		GatewayNamespace: os.Getenv("R3B_GATEWAY_NAMESPACE"),
 		Evidence: func(context.Context, runtime.TargetRef) adapter.Evidence {
 			return adapter.Evidence{
 				ExpiresAt: time.Now().Add(time.Minute), NetworkPolicyEnforced: true,
@@ -242,8 +248,10 @@ func deploy(t *testing.T, executor *adapter.Executor, limited client.Interface, 
 func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.Config, placement runtime.ResolvedPlacement) {
 	t.Helper()
 	api := "networking.k8s.io/v1"
+	var gatewayHostname string
 	if config.Profile == runtime.ProfileGateway {
 		api = "gateway.networking.k8s.io/v1"
+		gatewayHostname = hostname
 	}
 	runtimeconformance.Run(t, runtimeconformance.Fixture{
 		Planner: planner.Planner{}, Executor: executor, Placement: placement,
@@ -253,6 +261,7 @@ func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.C
 		WantCapabilities: runtime.CapabilitySet{
 			Runtime: work.RuntimeKubernetes, Version: "v1.37.2+k3s1", APIVersion: "v1",
 			RoutingProfile: config.Profile, Controller: config.Controller, Class: config.Class, APIs: []string{api},
+			GatewayHostname: gatewayHostname,
 		},
 		WantActions: []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute},
 		Timeout:     90 * time.Second,

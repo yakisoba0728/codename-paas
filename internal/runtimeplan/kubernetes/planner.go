@@ -27,7 +27,7 @@ func (Planner) Plan(placement runtime.ResolvedPlacement, observation runtime.Obs
 	if observation.Kubernetes != nil {
 		capabilities = observation.Kubernetes.Capabilities
 	} else if !requiresExclusivePlacement(placement.Kubernetes) {
-		return runtime.RuntimePlan{}, fmt.Errorf("%w: target observation required", runtime.ErrObservationOnly)
+		return runtime.RuntimePlan{}, fmt.Errorf("%w: %w: target observation required", errcode.RUN002, runtime.ErrObservationOnly)
 	}
 	result, diagnostics := plan(placement, capabilities)
 	if len(diagnostics) == 0 {
@@ -36,9 +36,9 @@ func (Planner) Plan(placement runtime.ResolvedPlacement, observation runtime.Obs
 	diagnostic := diagnostics[0]
 	switch diagnostic.Code {
 	case "unsupported":
-		return runtime.RuntimePlan{}, fmt.Errorf("%w: %s", runtime.ErrUnsupported, diagnostic.Field)
+		return runtime.RuntimePlan{}, fmt.Errorf("%w: %w: %s", errcode.RUN001, runtime.ErrUnsupported, diagnostic.Field)
 	case "observation_only":
-		return runtime.RuntimePlan{}, fmt.Errorf("%w: %s", runtime.ErrObservationOnly, diagnostic.Field)
+		return runtime.RuntimePlan{}, fmt.Errorf("%w: %w: %s", errcode.RUN002, runtime.ErrObservationOnly, diagnostic.Field)
 	default:
 		return runtime.RuntimePlan{}, fmt.Errorf("%w: %s", runtime.ErrInvalidPlacement, diagnostic.Field)
 	}
@@ -70,6 +70,8 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet)
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: "invalid", Field: "placement"}}
 	case !route.Valid():
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: "invalid", Field: "hostname"}}
+	case !capability.AllowsKubernetesHostname(route.Hostname):
+		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: "observation_only", Field: "gateway_hostname"}}
 	}
 	return runtime.RuntimePlan{
 		Resource: placement.Resource, Target: placement.Target, Actions: []work.TypedAction{revision, route},

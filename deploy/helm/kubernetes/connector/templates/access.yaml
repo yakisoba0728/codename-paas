@@ -2,6 +2,7 @@
 {{- if not (has $profile (list "gateway" "ingress")) -}}
 {{- fail "profile must be gateway or ingress" -}}
 {{- end -}}
+{{- $gatewayNamespace := default .Release.Namespace .Values.gatewayNamespace -}}
 {{- $name := printf "%s-%s" .Release.Namespace .Release.Name -}}
 apiVersion: v1
 kind: ServiceAccount
@@ -24,10 +25,6 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes"]
     verbs: ["get", "create", "patch"]
-  - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["gateways"]
-    resourceNames: [{{ required "gatewayName is required" .Values.gatewayName | quote }}]
-    verbs: ["get"]
   {{- else }}
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
@@ -46,6 +43,33 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ .Release.Name }}
+{{- if eq $profile "gateway" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-gateway
+  namespace: {{ $gatewayNamespace | quote }}
+rules:
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways"]
+    resourceNames: [{{ required "gatewayName is required" .Values.gatewayName | quote }}]
+    verbs: ["get", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-gateway
+  namespace: {{ $gatewayNamespace | quote }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-gateway
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

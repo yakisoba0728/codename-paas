@@ -44,6 +44,8 @@ type Config struct {
 	Class                     string
 	Controller                string
 	Gateway                   string
+	GatewayName               string `json:"gatewayName"`
+	GatewayNamespace          string `json:"gatewayNamespace"`
 	Listener                  string
 	TLSSecret                 string
 	Evidence                  func(context.Context, runtime.TargetRef) Evidence
@@ -95,6 +97,12 @@ func OpenServiceAccount(ctx context.Context, account ServiceAccount, config Conf
 }
 
 func New(clientConfig *rest.Config, config Config) (*Executor, error) {
+	if config.GatewayName == "" {
+		config.GatewayName = config.Gateway
+	}
+	if config.GatewayNamespace == "" {
+		config.GatewayNamespace = config.Namespace
+	}
 	if clientConfig == nil || !config.valid() {
 		return nil, errors.New("invalid Kubernetes connector configuration")
 	}
@@ -118,7 +126,10 @@ func (c Config) valid() bool {
 	}
 	switch c.Profile {
 	case runtime.ProfileGateway:
-		return len(validation.IsDNS1123Subdomain(c.Gateway)) == 0 && len(validation.IsDNS1123Label(c.Listener)) == 0
+		return (c.Gateway == "" || c.Gateway == c.GatewayName) &&
+			len(validation.IsDNS1123Subdomain(c.GatewayName)) == 0 &&
+			len(validation.IsDNS1123Label(c.GatewayNamespace)) == 0 &&
+			len(validation.IsDNS1123Label(c.Listener)) == 0
 	case runtime.ProfileIngress:
 		return c.EnableExperimentalIngress
 	default:
@@ -133,39 +144,44 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 	switch action := envelope.Action().(type) {
 	case runtime.KubernetesRevision:
 		if action.Valid() {
-			return e.applyVerified(ctx, action.Ref, func(ctx context.Context) error {
+			return e.applyVerified(ctx, action.Ref, "", func(ctx context.Context) error {
 				return e.applyRevision(ctx, action)
 			})
 		}
 	case runtime.KubernetesRoute:
 		if action.Valid() && action.Profile == e.config.Profile {
-			return e.applyVerified(ctx, action.Ref, func(ctx context.Context) error {
+			return e.applyVerified(ctx, action.Ref, action.Hostname, func(ctx context.Context) error {
 				return e.applyRoute(ctx, action)
 			})
 		}
 	}
-	return reject(runtime.ResourceRef{}, "unsupported", runtime.ErrUnsupported)
+	return reject(runtime.ResourceRef{}, string(errcode.RUN001), fmt.Errorf("%w: %w", errcode.RUN001, runtime.ErrUnsupported))
 }
 
 func reject(ref runtime.ResourceRef, code string, err error) (runtime.Receipt, error) {
 	return runtime.Receipt{Outcome: runtime.OutcomeRejected, Resource: ref, Code: code}, err
 }
 
-func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, apply func(context.Context) error) (runtime.Receipt, error) {
-	capability, err := e.Capabilities(ctx, e.config.Target)
-	if err != nil {
-		return reject(ref, "observation_only", err)
-	}
-	if len(capability.Diagnostics) > 0 {
-		return reject(ref, "observation_only", fmt.Errorf("%w: %s", runtime.ErrObservationOnly, capability.Diagnostics[0].Field))
-	}
-	retried, err := retryConflict(ctx, apply)
+func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, host runtime.ApprovedHostname, apply func(context.Context) error) (runtime.Receipt, error) {
+	retried, err := retryConflict(ctx, func(ctx context.Context) error {
+		capability, err := e.Capabilities(ctx, e.config.Target)
+		if err != nil {
+			return fmt.Errorf("%w: %w: %w", errcode.RUN002, runtime.ErrObservationOnly, err)
+		}
+		if len(capability.Diagnostics) > 0 {
+			return fmt.Errorf("%w: %w: %s", errcode.RUN002, runtime.ErrObservationOnly, capability.Diagnostics[0].Field)
+		}
+		if host != "" && !capability.AllowsKubernetesHostname(host) {
+			return fmt.Errorf("%w: %w: gateway_hostname", errcode.RUN002, runtime.ErrObservationOnly)
+		}
+		return apply(ctx)
+	})
 	if err != nil {
 		switch {
 		case !retried && (errors.Is(err, ErrForeignResource) || errors.Is(err, ErrStaleResource)):
 			return reject(ref, "ownership", err)
-		case !retried && errors.Is(err, runtime.ErrUnsupported):
-			return reject(ref, "unsupported", err)
+		case !retried && errors.Is(err, runtime.ErrObservationOnly):
+			return reject(ref, string(errcode.RUN002), err)
 		case !retried && errors.Is(err, ErrBackend):
 			return reject(ref, "backend_unavailable", err)
 		}

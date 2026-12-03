@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,8 +20,13 @@ import (
 const gatewayAPI = "/apis/gateway.networking.k8s.io"
 
 func (e *Executor) Capabilities(ctx context.Context, target runtime.TargetRef) (runtime.CapabilitySet, error) {
+	capability, _, err := e.capabilities(ctx, target)
+	return capability, err
+}
+
+func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef) (runtime.CapabilitySet, *gateway.Gateway, error) {
 	if target != e.config.Target {
-		return runtime.CapabilitySet{}, errcode.RUN002
+		return runtime.CapabilitySet{}, nil, errcode.RUN002
 	}
 	c := runtime.CapabilitySet{
 		Runtime: work.RuntimeKubernetes, RoutingProfile: e.config.Profile,
@@ -30,11 +34,11 @@ func (e *Executor) Capabilities(ctx context.Context, target runtime.TargetRef) (
 	}
 	raw, err := e.kube.Discovery().RESTClient().Get().AbsPath("/version").Do(ctx).Raw()
 	if err != nil {
-		return c, err
+		return c, nil, err
 	}
 	var info version.Info
 	if err := json.Unmarshal(raw, &info); err != nil {
-		return c, err
+		return c, nil, err
 	}
 	c.Version = info.GitVersion
 	ns, err := e.kube.CoreV1().Namespaces().Get(ctx, e.config.Namespace, meta.GetOptions{})
@@ -42,14 +46,15 @@ func (e *Executor) Capabilities(ctx context.Context, target runtime.TargetRef) (
 		unverified(&c, "psa")
 	}
 	e.checkEvidence(ctx, &c)
+	var gw *gateway.Gateway
 	if e.config.Profile == runtime.ProfileGateway {
 		if ns != nil && err == nil {
-			e.checkGateway(ctx, &c, labels.Set(ns.Labels))
+			gw = e.checkGateway(ctx, &c, labels.Set(ns.Labels))
 		}
 	} else {
 		e.checkIngress(ctx, &c)
 	}
-	return c, ctx.Err()
+	return c, gw, ctx.Err()
 }
 
 func unverified(c *runtime.CapabilitySet, field string) {
@@ -108,10 +113,10 @@ func (e *Executor) checkIngress(ctx context.Context, c *runtime.CapabilitySet) {
 	}
 }
 
-func (e *Executor) checkGateway(ctx context.Context, c *runtime.CapabilitySet, namespaceLabels labels.Set) {
+func (e *Executor) checkGateway(ctx context.Context, c *runtime.CapabilitySet, namespaceLabels labels.Set) *gateway.Gateway {
 	if !e.hasAPIs(ctx, gatewayAPI+"/v1", "gatewayclasses", "gateways", "httproutes") {
 		unverified(c, "gateway_api")
-		return
+		return nil
 	}
 	c.APIVersion = "v1"
 	c.APIs = []string{"gateway.networking.k8s.io/v1"}
@@ -120,16 +125,43 @@ func (e *Executor) checkGateway(ctx context.Context, c *runtime.CapabilitySet, n
 		!trueCondition(class.Status.Conditions, "Accepted", class.Generation) {
 		unverified(c, "gateway_class")
 	}
-	gw, err := e.gateway.Gateways(e.config.Namespace).Get(ctx, e.config.Gateway, meta.GetOptions{})
-	if err != nil || string(gw.Spec.GatewayClassName) != e.config.Class ||
-		!trueCondition(gw.Status.Conditions, "Programmed", gw.Generation) {
-		unverified(c, "gateway")
-		return
+	gw, err := e.gateway.Gateways(e.config.GatewayNamespace).Get(ctx, e.config.GatewayName, meta.GetOptions{})
+	switch {
+	case apierrors.IsForbidden(err):
+		unverified(c, "gateway_rbac")
+		return nil
+	case err != nil:
+		unverified(c, "gateway_read")
+		return nil
+	case string(gw.Spec.GatewayClassName) != e.config.Class:
+		unverified(c, "gateway_class")
+		return nil
+	case !trueCondition(gw.Status.Conditions, "Programmed", gw.Generation):
+		unverified(c, "gateway_programmed")
+		return nil
 	}
 	listener := e.listener(gw)
-	if listener == nil || !e.listenerAllowed(listener, namespaceLabels) || !listenerReady(gw, e.config.Listener) {
+	if listener == nil {
 		unverified(c, "gateway_listener")
+		return nil
 	}
+	if listener.Hostname != nil {
+		c.GatewayHostname = string(*listener.Hostname)
+	}
+	if listener.Protocol != gateway.HTTPSProtocolType || listener.TLS == nil ||
+		len(listener.TLS.CertificateRefs) != 1 || !localCertificate(listener.TLS.CertificateRefs[0], e.config) {
+		unverified(c, "gateway_certificate")
+	}
+	sameNamespace := e.config.Namespace == e.config.GatewayNamespace
+	allowed := listener.AllowedRoutes
+	if allowed == nil {
+		allowed = &gateway.AllowedRoutes{}
+	}
+	if !allowsHTTPRoute(allowed.Kinds) || !allowsNamespace(allowed.Namespaces, namespaceLabels, sameNamespace) {
+		unverified(c, "gateway_allowed_routes")
+	}
+	checkListenerStatus(gw, e.config.Listener, c)
+	return gw
 }
 
 func (e *Executor) listener(gw *gateway.Gateway) *gateway.Listener {
@@ -141,18 +173,9 @@ func (e *Executor) listener(gw *gateway.Gateway) *gateway.Listener {
 	return nil
 }
 
-func (e *Executor) listenerAllowed(listener *gateway.Listener, namespaceLabels labels.Set) bool {
-	if listener.Protocol != gateway.HTTPSProtocolType || listener.TLS == nil ||
-		len(listener.TLS.CertificateRefs) != 1 || !localCertificate(listener.TLS.CertificateRefs[0], e.config) {
-		return false
-	}
-	allowed := listener.AllowedRoutes
-	return allowed == nil || (allowsHTTPRoute(allowed.Kinds) && allowsNamespace(allowed.Namespaces, namespaceLabels))
-}
-
 func localCertificate(ref gateway.SecretObjectReference, config Config) bool {
 	return string(ref.Name) == config.TLSSecret &&
-		(ref.Namespace == nil || string(*ref.Namespace) == config.Namespace) &&
+		(ref.Namespace == nil || string(*ref.Namespace) == config.GatewayNamespace) &&
 		(ref.Group == nil || *ref.Group == "") && (ref.Kind == nil || *ref.Kind == "Secret")
 }
 
@@ -162,12 +185,14 @@ func allowsHTTPRoute(kinds []gateway.RouteGroupKind) bool {
 	})
 }
 
-func allowsNamespace(namespaces *gateway.RouteNamespaces, namespaceLabels labels.Set) bool {
+func allowsNamespace(namespaces *gateway.RouteNamespaces, namespaceLabels labels.Set, sameNamespace bool) bool {
 	if namespaces == nil || namespaces.From == nil {
-		return true
+		return sameNamespace
 	}
 	switch *namespaces.From {
-	case gateway.NamespacesFromSame, gateway.NamespacesFromAll:
+	case gateway.NamespacesFromSame:
+		return sameNamespace
+	case gateway.NamespacesFromAll:
 		return true
 	case gateway.NamespacesFromSelector:
 		selector, err := meta.LabelSelectorAsSelector(namespaces.Selector)
@@ -178,31 +203,25 @@ func allowsNamespace(namespaces *gateway.RouteNamespaces, namespaceLabels labels
 	return false
 }
 
-func listenerReady(gw *gateway.Gateway, name string) bool {
-	return slices.ContainsFunc(gw.Status.Listeners, func(status gateway.ListenerStatus) bool {
-		return string(status.Name) == name &&
-			trueCondition(status.Conditions, "Accepted", gw.Generation) &&
-			trueCondition(status.Conditions, "Programmed", gw.Generation) &&
-			trueCondition(status.Conditions, "ResolvedRefs", gw.Generation)
+func checkListenerStatus(gw *gateway.Gateway, name string, c *runtime.CapabilitySet) {
+	index := slices.IndexFunc(gw.Status.Listeners, func(status gateway.ListenerStatus) bool {
+		return string(status.Name) == name
 	})
+	if index < 0 {
+		unverified(c, "gateway_listener_status")
+		return
+	}
+	conditions := gw.Status.Listeners[index].Conditions
+	if !trueCondition(conditions, "Accepted", gw.Generation) || !trueCondition(conditions, "Programmed", gw.Generation) {
+		unverified(c, "gateway_listener_status")
+	}
+	if !trueCondition(conditions, "ResolvedRefs", gw.Generation) {
+		unverified(c, "gateway_resolved_refs")
+	}
 }
 
 func trueCondition(conditions []meta.Condition, kind string, generation int64) bool {
 	return slices.ContainsFunc(conditions, func(condition meta.Condition) bool {
 		return condition.Type == kind && condition.Status == meta.ConditionTrue && condition.ObservedGeneration == generation
 	})
-}
-
-func matchesListener(listener *gateway.Listener, host runtime.ApprovedHostname) bool {
-	if listener == nil {
-		return false
-	}
-	if listener.Hostname == nil {
-		return true
-	}
-	pattern := string(*listener.Hostname)
-	if suffix, wildcard := strings.CutPrefix(pattern, "*"); wildcard {
-		return strings.HasSuffix(string(host), suffix)
-	}
-	return pattern == string(host)
 }

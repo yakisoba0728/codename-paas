@@ -47,15 +47,16 @@ func (p ResolvedPlacement) ValidRuntimePlacement() bool {
 }
 
 type CapabilitySet struct {
-	Runtime        work.RuntimeKind
-	Version        string
-	APIVersion     string
-	RoutingProfile string
-	Controller     string
-	Class          string
-	Unsupported    bool
-	Diagnostics    Diagnostics
-	APIs           []string
+	Runtime         work.RuntimeKind
+	Version         string
+	APIVersion      string
+	RoutingProfile  string
+	Controller      string
+	Class           string
+	GatewayHostname string
+	Unsupported     bool
+	Diagnostics     Diagnostics
+	APIs            []string
 }
 
 type Diagnostic struct {

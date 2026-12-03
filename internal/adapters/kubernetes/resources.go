@@ -206,13 +206,6 @@ func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRout
 	if action.Profile == runtime.ProfileIngress {
 		return applyRouteObject(ctx, e.kube.NetworkingV1().Ingresses(e.config.Namespace), e.ingress(stamp, action), stamp)
 	}
-	gw, err := e.gateway.Gateways(e.config.Namespace).Get(ctx, e.config.Gateway, meta.GetOptions{})
-	if err != nil {
-		return err
-	}
-	if !matchesListener(e.listener(gw), action.Hostname) {
-		return runtime.ErrUnsupported
-	}
 	return applyRouteObject(ctx, e.gateway.HTTPRoutes(e.config.Namespace), e.httpRoute(stamp, action), stamp)
 }
 
@@ -230,7 +223,9 @@ func (e *Executor) httpRoute(stamp meta.ObjectMeta, action runtime.KubernetesRou
 		ObjectMeta: stamp,
 		Spec: gateway.HTTPRouteSpec{
 			CommonRouteSpec: gateway.CommonRouteSpec{ParentRefs: []gateway.ParentReference{{
-				Name: gateway.ObjectName(e.config.Gateway), SectionName: new(gateway.SectionName(e.config.Listener)),
+				Name:        gateway.ObjectName(e.config.GatewayName),
+				Namespace:   new(gateway.Namespace(e.config.GatewayNamespace)),
+				SectionName: new(gateway.SectionName(e.config.Listener)),
 			}}},
 			Hostnames: []gateway.Hostname{gateway.Hostname(action.Hostname)},
 			Rules: []gateway.HTTPRouteRule{{BackendRefs: []gateway.HTTPBackendRef{{

@@ -18,7 +18,7 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 	if target != e.config.Target {
 		return runtime.Observation{}, errcode.RUN002
 	}
-	capabilities, err := e.Capabilities(ctx, target)
+	capabilities, gw, err := e.capabilities(ctx, target)
 	observation := runtime.Observation{Target: target, Resource: ref, Kubernetes: &runtime.KubernetesObservation{Capabilities: capabilities}, ObservedAt: time.Now().UTC()}
 	if len(capabilities.Diagnostics) > 0 {
 		observation.Conditions = []work.ResourceCondition{work.ResourceIsolationDegraded}
@@ -44,7 +44,7 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 	}
 	observation.Conditions = append(observation.Conditions, work.ResourceReady)
 	if len(capabilities.Diagnostics) == 0 {
-		err = e.observeRoute(ctx, stamp, &observation)
+		err = e.observeRoute(ctx, stamp, gw, &observation)
 	}
 	return observation, err
 }
@@ -55,14 +55,19 @@ func deploymentReady(deployment *apps.Deployment) bool {
 		status.Replicas == *replicas && status.UpdatedReplicas == *replicas && status.AvailableReplicas == *replicas
 }
 
-func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, observation *runtime.Observation) error {
+func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, gw *gateway.Gateway, observation *runtime.Observation) error {
 	backend, exists, err := readOwned(ctx, e.kube.CoreV1().Services(e.config.Namespace), stamp)
 	if err != nil || !exists || !matchesStamp(backend, stamp) {
 		return err
 	}
-	host, addresses, err := e.routeStatus(ctx, stamp)
+	host, addresses, err := e.routeStatus(ctx, stamp, gw)
 	if err != nil || !runtime.ValidKubernetesHostname(host) {
 		return err
+	}
+	if capabilities := &observation.Kubernetes.Capabilities; !capabilities.AllowsKubernetesHostname(host) {
+		unverified(capabilities, "gateway_hostname")
+		observation.Conditions = append(observation.Conditions, work.ResourceIsolationDegraded)
+		return nil
 	}
 	observation.RouteAddress = addresses
 	if e.config.Probe == nil {
@@ -77,7 +82,7 @@ func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, obse
 	return err
 }
 
-func (e *Executor) routeStatus(ctx context.Context, stamp meta.ObjectMeta) (runtime.ApprovedHostname, *runtime.RouteAddressEvidence, error) {
+func (e *Executor) routeStatus(ctx context.Context, stamp meta.ObjectMeta, gw *gateway.Gateway) (runtime.ApprovedHostname, *runtime.RouteAddressEvidence, error) {
 	if e.config.Profile == runtime.ProfileIngress {
 		ingress, exists, err := readOwned(ctx, e.kube.NetworkingV1().Ingresses(e.config.Namespace), stamp)
 		if err != nil || !exists || !matchesStamp(ingress, stamp) || len(ingress.Spec.Rules) != 1 ||
@@ -90,25 +95,24 @@ func (e *Executor) routeStatus(ctx context.Context, stamp meta.ObjectMeta) (runt
 	if err != nil || !exists || !matchesStamp(route, stamp) || len(route.Spec.Hostnames) != 1 || !e.routeAccepted(route) {
 		return "", nil, err
 	}
-	gw, err := e.gateway.Gateways(e.config.Namespace).Get(ctx, e.config.Gateway, meta.GetOptions{})
-	if err != nil || string(gw.Spec.GatewayClassName) != e.config.Class ||
-		!trueCondition(gw.Status.Conditions, "Programmed", gw.Generation) {
-		return "", nil, err
-	}
 	return runtime.ApprovedHostname(route.Spec.Hostnames[0]), gatewayAddresses(gw), nil
 }
 
 func (e *Executor) routeAccepted(route *gateway.HTTPRoute) bool {
-	return slices.ContainsFunc(route.Status.Parents, func(parent gateway.RouteParentStatus) bool {
-		return string(parent.ControllerName) == e.config.Controller && e.expectedParent(parent.ParentRef) &&
-			trueCondition(parent.Conditions, "Accepted", route.Generation) &&
-			trueCondition(parent.Conditions, "ResolvedRefs", route.Generation)
-	})
+	return len(route.Spec.ParentRefs) == 1 && e.expectedParent(route.Spec.ParentRefs[0]) &&
+		slices.ContainsFunc(route.Status.Parents, func(parent gateway.RouteParentStatus) bool {
+			return string(parent.ControllerName) == e.config.Controller && e.expectedParent(parent.ParentRef) &&
+				trueCondition(parent.Conditions, "Accepted", route.Generation) &&
+				trueCondition(parent.Conditions, "ResolvedRefs", route.Generation)
+		})
 }
 
 func (e *Executor) expectedParent(parent gateway.ParentReference) bool {
-	return string(parent.Name) == e.config.Gateway &&
-		(parent.Namespace == nil || string(*parent.Namespace) == e.config.Namespace) &&
+	namespace := e.config.Namespace
+	if parent.Namespace != nil {
+		namespace = string(*parent.Namespace)
+	}
+	return string(parent.Name) == e.config.GatewayName && namespace == e.config.GatewayNamespace &&
 		(parent.Group == nil || *parent.Group == gateway.GroupName) &&
 		(parent.Kind == nil || *parent.Kind == "Gateway") && parent.Port == nil &&
 		parent.SectionName != nil && string(*parent.SectionName) == e.config.Listener

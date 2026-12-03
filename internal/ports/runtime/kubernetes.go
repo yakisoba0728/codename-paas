@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -62,6 +63,16 @@ func (a KubernetesRoute) Resource() ResourceRef { return a.Ref }
 func (a KubernetesRoute) Valid() bool {
 	return ValidResource(a.Ref) && a.Port > 0 && ValidKubernetesHostname(a.Hostname) &&
 		(a.Profile == ProfileGateway || a.Profile == ProfileIngress)
+}
+
+func (c CapabilitySet) AllowsKubernetesHostname(host ApprovedHostname) bool {
+	if c.RoutingProfile != ProfileGateway || c.GatewayHostname == "" {
+		return true
+	}
+	if suffix, wildcard := strings.CutPrefix(c.GatewayHostname, "*."); wildcard {
+		return strings.HasSuffix(string(host), "."+suffix)
+	}
+	return c.GatewayHostname == string(host)
 }
 
 func ValidKubernetesHostname(host ApprovedHostname) bool {
