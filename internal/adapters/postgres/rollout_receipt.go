@@ -86,7 +86,7 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 	if err := clearStepLease(ctx, tx.queries, fence, result.Effect != releases.Unknown); err != nil {
 		return err
 	}
-	if cmd.Token.Phase == releases.Shift && result.Effect == releases.Succeeded {
+	if cmd.Token.Target.Kind == work.RuntimeDocker && cmd.Token.Phase == releases.Shift && result.Effect == releases.Succeeded {
 		if err := tx.recordDockerRouteShift(ctx, fence.Key, cmd); err != nil {
 			return err
 		}
@@ -170,7 +170,8 @@ func (release *rolloutReceipt) matches(cmd releases.Command, fence ports.LeaseFe
 	}
 	if binding := cmd.Receipt; binding != nil {
 		return fence.Key.Step == binding.Step && receipt.WorkDigest == binding.Digest && binding.RestartOrdinal == cmd.Ordinal &&
-			receipt.Result.Resource.ID == binding.ResourceID && receipt.Result.Resource.Generation == binding.Generation
+			receipt.Result.Resource.ID == binding.ResourceID &&
+			(receipt.Result.Outcome != runtime.OutcomeObserved || receipt.Result.Resource.Generation == binding.Generation)
 	}
 	// Existing first-step intents may have been issued before the checkpoint recorded the binding.
 	return !cmd.Restart && cmd.Token.Target.Kind == work.RuntimeDocker && cmd.Token.Sequence == 1 &&

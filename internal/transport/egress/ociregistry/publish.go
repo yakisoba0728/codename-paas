@@ -1,4 +1,4 @@
-package registry
+package ociregistry
 
 import (
 	"context"
@@ -12,17 +12,17 @@ import (
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
-	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 const uploadChunk = 256 << 10
 
 var uploadID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-type OCIContent func(ports.Digest, int64) (io.Reader, error)
+type OCIContent func(work.Digest, int64) (io.Reader, error)
 
 // PublishOCI publishes by digest to this client’s approved repository.
-func (client *Client) PublishOCI(ctx context.Context, digest ports.Digest, manifest []byte, open OCIContent,
+func (client *Client) PublishOCI(ctx context.Context, digest work.Digest, manifest []byte, open OCIContent,
 	credential secretvalue.Value) (PinnedImage, error) {
 	if client == nil || client.send == nil || open == nil || len(manifest) == 0 || len(manifest) > 1<<20 ||
 		sha256.Sum256(manifest) != digest || !validManifest(ociManifest, manifest) {
@@ -62,7 +62,7 @@ type manifestBlob struct {
 }
 
 func (client *Client) publishBlob(ctx context.Context, blob manifestBlob, open OCIContent, credential secretvalue.Value) error {
-	if !validDigest(blob.Digest) || blob.Size < 0 || blob.Size > 1<<30 {
+	if !ValidDigest(blob.Digest) || blob.Size < 0 || blob.Size > 1<<30 {
 		return ErrManifest
 	}
 	blobs := strings.TrimSuffix(client.scope, "/manifests") + "/blobs/"
@@ -80,7 +80,7 @@ func (client *Client) publishBlob(ctx context.Context, blob manifestBlob, open O
 	default:
 		return statusError(probe.status)
 	}
-	var digest ports.Digest
+	var digest work.Digest
 	if _, err := hex.Decode(digest[:], []byte(strings.TrimPrefix(blob.Digest, "sha256:"))); err != nil {
 		return ErrManifest
 	}
@@ -123,7 +123,7 @@ func (client *Client) uploadBlob(ctx context.Context, base string, blob manifest
 		}
 		offset += int64(len(data))
 	}
-	if digestText(ports.Digest(hash.Sum(nil))) != blob.Digest {
+	if digestText(work.Digest(hash.Sum(nil))) != blob.Digest {
 		return ErrManifest
 	}
 	query := location.Query()

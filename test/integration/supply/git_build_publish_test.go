@@ -3,12 +3,14 @@
 package supply_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -20,11 +22,16 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/buildkit"
 	"github.com/codename-dev/codename/internal/adapters/github"
 	"github.com/codename-dev/codename/internal/adapters/registry"
+	"github.com/codename-dev/codename/internal/adapters/registry/attestation"
 	"github.com/codename-dev/codename/internal/builder"
+	buildagent "github.com/codename-dev/codename/internal/builder/agent"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/egress/githubread"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 func TestApprovedGitBuildPublishesPinnedOCI(t *testing.T) {
@@ -87,20 +94,68 @@ func TestApprovedGitBuildPublishesPinnedOCI(t *testing.T) {
 	checkDistributionOCIProof(t, ctx, registryClient, job)
 }
 
+func TestAgentRepositoryTokenBuildPublishesReceiptDigest(t *testing.T) {
+	if os.Getenv("CODENAME_TEST_BUILDKIT") != "1" {
+		t.Skip("isolated Docker supply fixture required")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	docker := newDockerLab(t)
+	docker.ensureImage(t, ctx, buildkit.Image)
+	docker.ensureImage(t, ctx, buildkit.NetworkImage)
+	server := distributionFixture(t, ctx, docker)
+	artifacts := t.TempDir()
+	requireNoError(t, os.Chmod(artifacts, 0o700))
+	host, err := buildkit.New(buildkit.Config{DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifacts,
+		ResourcePrefix: cacheFixturePrefix(t, docker, "cn-rb"), Egress: buildkit.EgressConfig{
+			DNS: netip.MustParseAddr("1.1.1.1"), Protected: []netip.Prefix{netip.MustParsePrefix("1.0.0.1/32")},
+		}})
+	requireNoError(t, err)
+	commit := strings.Repeat("a", 40)
+	githubTransport := buildGitHubTransport(t, commit)
+	githubClient := github.New(githubTransport)
+	source, jwt := github.Source{InstallationID: 12, RepositoryID: 34, Branch: "main"}, secretvalue.New([]byte("jwt.fixture"))
+	defer jwt.Destroy()
+	build := buildagent.Build{RepositoryID: source.RepositoryID, Branch: source.Branch, Commit: commit, Context: "service", Repository: server.URL + "/fixture/gc",
+		Request: buildkit.Request{Trusted: true, Dockerfile: "Containerfile", Target: "fixture", CacheScope: fixtureCacheScope()}}
+	if err := githubClient.WithBuildReadToken(ctx, source, "https://github.com/example/other", commit, jwt, func(secretvalue.Value) error {
+		t.Fatal("a repository claim mismatch reached the build")
+		return nil
+	}); !errors.Is(err, github.ErrRepositoryClaim) || errcode.Of(err) != errcode.RUN002 {
+		t.Fatalf("repository claim mismatch: %v", err)
+	}
+	var digest work.Digest
+	requireNoError(t, githubClient.WithBuildReadToken(ctx, source, "https://github.com/example/approved", commit, jwt, func(token secretvalue.Value) error {
+		build.SourceToken = token
+		var err error
+		digest, err = build.Run(ctx, githubread.New(githubTransport), host, distributionTransport(t, server))
+		return err
+	}))
+	image, err := distributionClient(t, server).Resolve(ctx, "sha256:"+digest.String(), secretvalue.Value{})
+	requireNoError(t, err)
+	receipt := &workcodec.Receipt{ReceiptPhase: workcodec.Completed}
+	workcodec.RecordVerifiedBuild(receipt, &work.VerifiedBuild{Source: work.ID{6}, Repository: "34", Ref: "refs/heads/main",
+		Commit: commit, Image: digest, VerifiedAt: time.Now().UTC()})
+	if digest == (work.Digest{}) || image.Digest != digest || !bytes.Equal(receipt.GetVerifiedGitBuild().GetImageDigest(), digest[:]) {
+		t.Fatal("the published result did not reach the build receipt")
+	}
+	assertEmpty(t, artifacts)
+}
+
 func checkDistributionOCIProof(t *testing.T, ctx context.Context, client *registry.Client, job ports.SupplyJob) {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(nil)
 	requireNoError(t, err)
 	defer clear(private)
-	verify := registry.OCIKeys(func(org, registry work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
+	verify := attestation.OCIKeys(func(org, registry work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
 		return public, org == job.Ref.Organization && registry == job.Source.Registry && generation == job.Source.RegistryGeneration
 	})
-	proof, err := client.VerifyPinned(ctx, job, secretvalue.Value{}, func(_ context.Context, image registry.PinnedImage) (ports.OCIApproval, error) {
+	proof, err := attestation.VerifyPinned(ctx, client, job, secretvalue.Value{}, func(_ context.Context, image registry.PinnedImage) (ports.OCIApproval, error) {
 		if image.Digest != job.Source.Image {
 			t.Fatal("registry resolved a digest other than the approved build")
 		}
 		approval := ports.OCIApproval{Platforms: []string{"linux/amd64"}}
-		message, err := registry.OCIApprovalMessage(job, approval.Platforms)
+		message, err := attestation.OCIApprovalMessage(job, approval.Platforms)
 		if err != nil {
 			return ports.OCIApproval{}, err
 		}
@@ -117,6 +172,11 @@ func checkDistributionOCIProof(t *testing.T, ctx context.Context, client *regist
 
 func newBuildGitHub(t *testing.T, commit string) *github.Client {
 	t.Helper()
+	return github.New(buildGitHubTransport(t, commit))
+}
+
+func buildGitHubTransport(t *testing.T, commit string) githubread.Call {
+	t.Helper()
 	tree := strings.Repeat("b", 40)
 	files := map[string][]byte{"Containerfile": []byte("FROM scratch AS fixture\nCOPY asset.txt /asset.txt\n"), "asset.txt": []byte("approved build output")}
 	content := make(map[string][]byte, len(files))
@@ -129,13 +189,24 @@ func newBuildGitHub(t *testing.T, commit string) *github.Client {
 		content[sha] = data
 		entries = append(entries, map[string]any{"path": "service/" + name, "type": "blob", "mode": "100644", "sha": sha, "size": len(data)})
 	}
-	return github.New(bindMock(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	return bindMock(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		key := req.URL.Path
+		want := "Bearer ghs_fixture"
+		if key == "/app/installations/12/access_tokens" {
+			want = "Bearer jwt.fixture"
+		}
+		if req.Header.Get("Authorization") != want {
+			t.Error("GitHub credential crossed its request boundary")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		switch key {
 		case "/app/installations/12/access_tokens":
 			w.WriteHeader(http.StatusCreated)
-			writeGitFixture(t, w, map[string]any{"token": "install.fixture", "expires_at": time.Now().Add(time.Minute),
+			writeGitFixture(t, w, map[string]any{"token": "ghs_fixture", "expires_at": time.Now().Add(time.Minute),
 				"permissions": map[string]string{"contents": "read"}})
+		case "/installation/token":
+			w.WriteHeader(http.StatusNoContent)
 		case "/installation/repositories":
 			writeGitFixture(t, w, map[string]any{"total_count": 1, "repositories": []map[string]any{
 				{"id": 34, "full_name": "example/approved", "default_branch": "main"},
@@ -155,7 +226,7 @@ func newBuildGitHub(t *testing.T, commit string) *github.Client {
 				w.WriteHeader(http.StatusNotFound)
 			}
 		}
-	})))
+	}))
 }
 
 func writeGitFixture(t *testing.T, w http.ResponseWriter, body any) {

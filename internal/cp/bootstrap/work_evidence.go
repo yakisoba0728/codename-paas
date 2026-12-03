@@ -25,6 +25,13 @@ type workEvidenceStore struct {
 
 func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run func(context.Context, signer.WorkTx) error) error {
 	err := s.store.InSigningStep(ctx, s.installation, key, func(tx *postgres.SigningStepTx) error {
+		if role, err := tx.IntentRole(ctx); err != nil {
+			return err
+		} else if role == connectorRole {
+			return s.kubernetesStep(ctx, tx, key, run)
+		} else if role == "builder" {
+			return s.buildStep(ctx, tx, key, run)
+		}
 		evidence, err := tx.Evidence(ctx)
 		if err != nil {
 			return err
@@ -141,28 +148,66 @@ func (s workEvidenceStore) retiring(ctx context.Context, tx *postgres.SigningSte
 }
 
 type workEvidence struct {
-	tx            *postgres.SigningStepTx
-	evidence      postgres.ManagedStepEvidence
-	node          trust.Identity
-	key           postgres.WorkSigningKeyRow
-	scope         model.ScopeRef
-	resource      work.ResourceRef
-	approvedInput agentwire.SignerInput
-	approvedBytes []byte
-	action        work.ActionKind
-	role          work.AgentRole
+	tx               *postgres.SigningStepTx
+	evidence         postgres.ManagedStepEvidence
+	node             trust.Identity
+	key              postgres.WorkSigningKeyRow
+	scope            model.ScopeRef
+	resource         work.ResourceRef
+	role             work.AgentRole
+	action           work.ActionKind
+	approvedInput    agentwire.SignerInput
+	approvedBytes    []byte
+	restoringRestart bool
 }
 
 func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence, row postgres.AgentIdentityRow,
 	key postgres.WorkSigningKeyRow, installation work.ID, retired retiredInstance, route []byte) (*workEvidence, error) {
-	role, roleName := work.RoleWorkload, "workload"
+	roleName, role := "workload", work.RoleWorkload
 	if evidence.Stage == postgres.StageShift {
-		role, roleName = work.RoleEdge, "edge"
+		roleName, role = "edge", work.RoleEdge
 	}
+	view, err := nodeWorkEvidence(tx, evidence, row, key, installation, roleName, role, trust.Server)
+	if err != nil {
+		return nil, err
+	}
+	switch evidence.Stage {
+	case postgres.StageShift:
+		view.action, view.approvedBytes = work.ActionApplyRoute, route
+		view.approvedInput, err = agentwire.DecodeSignerInput(route)
+	case postgres.StageDrain:
+		view.action = work.ActionRetireRevision
+		view.approvedInput, view.approvedBytes, err = agentwire.PrepareDockerRetirement(agentwire.DockerRetirementInput{
+			Application: evidence.Application, Service: evidence.Service, Revision: retired.Revision,
+			RestartOrdinal: retired.Ordinal, DrainTimeout: evidence.Limits.DrainTimeout,
+		})
+	case postgres.StagePrepare:
+		view.action = work.ActionEnsureRevision
+		view.approvedInput, view.approvedBytes, err = agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
+			Application: evidence.Application, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
+			Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: checkedEvidencePort(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
+		})
+	case postgres.StageVerify:
+		return nil, trust.ErrDenied
+	}
+	return view, err
+}
+
+func checkedEvidencePort(port int32) uint32 {
+	if port <= 0 || port > 65535 {
+		return 0
+	}
+	return uint32(port)
+}
+
+// nodeWorkEvidence binds a step to the single-role node identity it addresses.
+// The caller supplies the input it approved for that node.
+func nodeWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence, row postgres.AgentIdentityRow,
+	key postgres.WorkSigningKeyRow, installation work.ID, roleName string, role work.AgentRole, kind trust.TargetKind) (*workEvidence, error) {
 	certs, err := x509.ParseCertificates(row.Certificate)
 	if err != nil || len(certs) == 0 || len(row.RoleNames) != 1 || row.RoleNames[0] != roleName ||
 		row.Enrollment != evidence.Enrollment || row.Target != evidence.Target || row.Trust != uint64(evidence.Lease.Key.TrustGeneration) ||
-		evidence.Port <= 0 || evidence.Port > 65535 || evidence.Lease.Attempt == 0 || evidence.Nonce == ([32]byte{}) {
+		checkedEvidencePort(evidence.Port) == 0 || evidence.Lease.Attempt == 0 || evidence.Nonce == ([32]byte{}) {
 		return nil, trust.ErrDenied
 	}
 	scope := model.ScopeRef{InstallationID: installation, OrganizationID: evidence.Lease.Key.OrganizationID,
@@ -173,37 +218,12 @@ func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEv
 		Certificate: ports.Certificate{ExpiresAt: row.ExpiresAt}, Fingerprint: sha256.Sum256(certs[0].Raw), IssuedAt: certs[0].NotBefore,
 	}
 	node := trust.Identity{
-		Target:  trust.Target{InstallationID: installation, OrganizationID: scope.OrganizationID, TargetID: row.Target, Kind: trust.Server},
+		Target:  trust.Target{InstallationID: installation, OrganizationID: scope.OrganizationID, TargetID: row.Target, Kind: kind},
 		AgentID: evidence.Agent, Roles: []work.AgentRole{role}, EnrollmentGeneration: certificate.EnrollmentGeneration,
 		TrustGeneration: certificate.TrustGeneration, PublicKey: row.PublicKey, SealingKeyID: row.SealID, Current: certificate,
 	}
-	var action work.ActionKind
-	var input agentwire.SignerInput
-	var raw []byte
-	switch evidence.Stage {
-	case postgres.StageShift:
-		action, raw = work.ActionApplyRoute, route
-		input, err = agentwire.DecodeSignerInput(raw)
-	case postgres.StageDrain:
-		action = work.ActionRetireRevision
-		input, raw, err = agentwire.PrepareDockerRetirement(agentwire.DockerRetirementInput{
-			Application: evidence.Application, Service: evidence.Service, Revision: retired.Revision,
-			RestartOrdinal: retired.Ordinal, DrainTimeout: evidence.Limits.DrainTimeout,
-		})
-	case postgres.StagePrepare:
-		action = work.ActionEnsureRevision
-		input, raw, err = agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
-			Application: evidence.Application, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
-			Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: uint32(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
-		})
-	case postgres.StageVerify:
-		return nil, trust.ErrDenied
-	}
-	if err != nil {
-		return nil, err
-	}
 	return &workEvidence{tx: tx, evidence: evidence, node: node, key: key, scope: scope, resource: resource,
-		approvedInput: input, approvedBytes: raw, action: action, role: role}, nil
+		role: role}, nil
 }
 
 func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) {
@@ -220,6 +240,7 @@ func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) 
 		Approval: signer.WorkApproval{Writer: trust.API, Origin: signer.Managed, Plan: plan, Step: row.Lease.Key.Step,
 			AssignmentGroup: row.Group, ResourceID: row.Resource, InputDigest: e.approvedInput.Digest,
 			RuntimeAction: e.action, CredentialID: row.Credential, RestartOrdinal: row.RestartOrdinal,
+			PreviousOrdinal: row.PreviousOrdinal, RestoringRestart: e.restoringRestart,
 			Operation: ports.AuthorizedOperation{
 				Operation: ports.Operation{ID: row.Lease.Key.OperationID, Scope: e.scope, PlanID: plan.ID, Action: action,
 					Status: model.PhaseChange{Phase: row.Phase}},
@@ -279,7 +300,7 @@ func (e *workEvidence) restore(now time.Time) ([]byte, error) {
 			InputDigest: e.approvedInput.Digest, PolicyGeneration: work.Generation(row.Policy), KeyID: e.key.ID, ExpiresAt: row.Expires,
 		},
 		InstallationID: e.scope.InstallationID, OrganizationID: e.scope.OrganizationID, ProjectID: e.scope.ProjectID,
-		EnvironmentID: e.scope.EnvironmentID, ResourceID: e.resource.ID, Role: e.role,
+		EnvironmentID: e.scope.EnvironmentID, ResourceID: e.resource.ID, ClusterTarget: e.node.Kind == trust.Cluster, Role: e.role,
 		Scope: work.ScopeEnvironment, IssuedAt: row.Issued, Input: e.approvedInput,
 	})
 	if err != nil || envelope.WorkDigest != row.Lease.WorkDigest {

@@ -66,13 +66,13 @@ var stagePhases = [...]releases.Phase{
 	postgres.StageShift: releases.Shift, postgres.StageDrain: releases.Drain,
 }
 
-// Submit runs the stage the notice names. A Docker target takes four steps in order,
-// so the notice of step n drives the command of sequence n+1.
+// Submit runs the stage the notice names. The notice of step n drives the command of
+// sequence n+1. A Docker target takes four steps in order.
 func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Application, cmd releases.Command) error {
 	notice, ok := ctx.Value(releaseDispatchNotice{}).(ports.DispatchNotice)
 	token, scope := cmd.Token, app.Scope.Ref()
 	if !ok || notice.OrganizationID != scope.OrganizationID || work.ID(notice.OperationID) != token.OperationID ||
-		token.Target.Kind != work.RuntimeDocker {
+		(token.Target.Kind != work.RuntimeDocker && token.Target.Kind != work.RuntimeKubernetes) {
 		return errcode.WORK001
 	}
 	// Apply publishes step 1 and source intake publishes step 2. Once the release
@@ -86,6 +86,9 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	if notice.Step+1 != token.Sequence {
 		// The stage this notice names has settled.
 		return nil
+	}
+	if token.Target.Kind == work.RuntimeKubernetes {
+		return d.submitKubernetes(ctx, app, cmd, notice)
 	}
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, Step: notice.Step,
 		TrustGeneration: notice.TrustGeneration, HolderID: d.holder}

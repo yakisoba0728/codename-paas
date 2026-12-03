@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -185,5 +186,42 @@ func serviceAccountFixture(t *testing.T, deny bool) *KubernetesRuntimeConfig {
 			Namespace: "workloads", Profile: runtime.ProfileIngress, EnableExperimentalIngress: true,
 			Class: "fixture", TLSSecret: "fixture-tls", Controller: "fixture.example/controller",
 		},
+	}
+}
+
+// The registration and the command line are all an agent process reads. Neither
+// may vouch for the cluster: evidence comes only from a verifier in the process.
+func TestRegistrationCannotCarryClusterEvidence(t *testing.T) {
+	fixture := serviceAccountFixture(t, false).ServiceAccount
+	register := func(routing string) {
+		t.Setenv(runtimeConfigEnv, fmt.Sprintf(`{"role":"cluster-connector","runtime":"kubernetes",`+
+			`"installationId":"01000000-0000-0000-0000-000000000000","targetId":"02000000-0000-0000-0000-000000000000",`+
+			`"agentId":"03000000-0000-0000-0000-000000000000","kubernetes":{"serviceAccount":{"server":%q,"caFile":%q,"tokenFile":%q},`+
+			`"routing":{"Namespace":"workloads","Profile":"ingress","EnableExperimentalIngress":true,"Class":"fixture",`+
+			`"TLSSecret":"fixture-tls","Controller":"fixture.example/controller"%s}}}`, fixture.Server, fixture.CAFile, fixture.TokenFile, routing))
+	}
+	register("")
+	components, err := openConfiguredRuntime(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps, err := components.Executor.Capabilities(t.Context(), work.TargetRef{Kind: work.RuntimeKubernetes, TargetID: work.ID{2}, AgentID: work.ID{3}})
+	if err != nil || len(caps.Diagnostics) == 0 {
+		t.Fatalf("a registered connector is not observation-only: %+v, %v", caps, err)
+	}
+	for _, member := range []string{
+		`"Evidence":true`, `"Evidence":{}`, `"Evidence":null`, `"evidence":true`,
+		`"Evidence":{"SecretsEncrypted":true,"RestrictedRBAC":true,"NetworkPolicyEnforced":true,"CertificateReady":true,"IngressControllerReady":true}`,
+		`"Probe":{}`,
+	} {
+		register("," + member)
+		components, err := openConfiguredRuntime(t.Context())
+		assertRuntimeError(t, components, err, errcode.AGENT001)
+	}
+	register("")
+	var output bytes.Buffer
+	if code := Run(t.Context(), []string{"--gateway", "https://gateway.example", "--cluster-evidence=verified"}, &output); code != 2 ||
+		!strings.Contains(output.String(), usage) {
+		t.Fatalf("an evidence argument started the agent: %d, %q", code, output.String())
 	}
 }

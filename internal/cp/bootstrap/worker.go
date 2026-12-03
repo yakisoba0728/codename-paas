@@ -118,7 +118,7 @@ func runWorkerSession(ctx context.Context, config WorkerConfig, deps WorkerDepen
 		}
 	}
 	if deps.productGitHub != nil {
-		if err := deps.productGitHub.configure(&config, &deps, store); err != nil {
+		if err := deps.productGitHub.configure(&config, &deps, store, keys, signer); err != nil {
 			return err
 		}
 	}

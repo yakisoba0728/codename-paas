@@ -3,6 +3,7 @@ package buildkit
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"runtime"
 
@@ -40,7 +41,7 @@ func (session buildSession) pruneCache(ctx context.Context) error {
 	_, err := session.docker(ctx, nil, "exec", session.name, "buildctl", "prune", "--all",
 		fmt.Sprintf("--keep-storage=%d", session.builder.cacheMaxMB))
 	if err != nil {
-		return sessionError("prune scoped cache", err)
+		return errors.Join(ErrBuildInterrupted, sessionError("prune scoped cache", err))
 	}
 	return nil
 }

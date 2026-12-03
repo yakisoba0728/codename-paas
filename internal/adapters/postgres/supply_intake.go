@@ -130,13 +130,16 @@ func (db *tenantTx) loadApprovedSupply(ctx context.Context, ref ports.SupplyWork
 		return nil, err
 	}
 	db.session.scope = env
-	work := approvedSupply{job: ports.SupplyJob{
+	approved := approvedSupply{job: ports.SupplyJob{
 		Ref: ref, Scope: scope, Application: row.SubjectID.Bytes, Source: *plans[0].Intent.Source, Ready: row.ReleaseID.Valid,
 	}, row: row, review: plans[0]}
-	if !work.job.Ready {
-		err = db.verifyApprovedSupply(ctx, &work)
+	if approved.job.Source.Git != nil {
+		approved.job.Artifact = work.BuildArtifactID(ref.Organization, work.ID(ref.Operation), row.PlanID.Bytes)
 	}
-	return &work, err
+	if !approved.job.Ready {
+		err = db.verifyApprovedSupply(ctx, &approved)
+	}
+	return &approved, err
 }
 
 func (db *tenantTx) verifyApprovedSupply(ctx context.Context, approved *approvedSupply) error {
@@ -264,4 +267,17 @@ func validOCIPlatforms(platforms []string) bool {
 	return len(platforms) > 0 && len(platforms) <= 2 &&
 		!slices.ContainsFunc(platforms, func(platform string) bool { return platform != "linux/amd64" && platform != "linux/arm64" }) &&
 		(len(platforms) == 1 || platforms[0] != platforms[1])
+}
+
+func (s *Store) HasSupplyApproval(ctx context.Context, notice ports.DispatchNotice) (bool, error) {
+	var approved bool
+	err := s.inWorkerTx(ctx, notice.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+		return databaseError("could not check source deployment recipe", tx.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT FROM operations op JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(op.org_id,op.plan_id,op.plan_digest)
+  WHERE op.org_id=$1 AND op.id=$2 AND op.action='planAppDeploy' AND p.phase='Applied'
+    AND p.sanitized_diff->0->'Intent'->'Source' IS NOT NULL
+)`, postgresID(notice.OrganizationID), postgresID(work.ID(notice.OperationID))).Scan(&approved))
+	})
+	return approved, err
 }

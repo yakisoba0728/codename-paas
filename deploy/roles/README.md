@@ -163,11 +163,12 @@ codename-server install database --installation "$installation_id" \
 ```
 
 명령은 기반 역할, 역할별 로그인, River 스키마와 접근 정책, 내장 이관을 준비한다.
-성공하면 자격 디렉터리(`/etc/codename/db/initial`)의 경로만 표준 출력에 쓴다.
+성공하면 root 소유 `0755` 자격 디렉터리(`/etc/codename/db/initial`)의 경로만 표준 출력에 쓴다.
+각 DSN은 해당 UID 소유 `0600` 파일이다.
 각 서비스의 `DatabaseDSNFile` 또는 `CODENAME_DATABASE_DSN_FILE`을 해당 역할의 `<role>.dsn`에 연결한다.
 `backup.passfile`은 백업 도구에서 사용한다. 기본 goose 위치는 `/usr/local/libexec/codename/goose`이며
 고정 도구를 다른 경로에 설치했다면 `--goose`에 절대 경로를 넘긴다.
-중단되면 같은 설정과 UUID로 다시 실행한다. 기존 자격과 적용된 이관은 보존한다.
+중단되면 같은 설정과 UUID로 다시 실행한다. 기존 자격과 적용된 이관을 보존하며 이전 `0711` 자격 디렉터리는 `0755`로 갱신한다.
 
 DB 준비가 끝나면 설치 호스트의 root에서 다음 명령을 실행한다. DSN 파일은
 `codename_recovery` 역할 전용 로그인 자격을 담고, 신원 키 파일은 API와 동일한 32바이트 키를
@@ -264,8 +265,8 @@ PostgreSQL 로그인과 멤버십은 클러스터 전체에 적용되므로 복�
 복원 전에 대상 DB의 구 로그인에서 CONNECT를 회수하고 세션을 종료합니다. 이전 migrator를
 복원 연결에 쓰는 경우 그 연결만 허용합니다. 회전을 시작하면 구 로그인의 LOGIN을 회수하고
 세션을 종료한 뒤 잠금을 획득합니다. 복원 초기 상태와 함께 구 멤버십과 비밀번호를 회수하고
-새 로그인에 CONNECT를 부여합니다. 명령이 출력한 `databaseCredentials` 디렉터리에서 역할별 `<역할>.dsn`
-파일을 사용합니다. 역할 프로세스에는 각자 `CODENAME_DATABASE_DSN_FILE`, 로컬 복구 도구에는
+새 로그인에 CONNECT를 부여합니다. 명령이 출력한 root 소유 `0755` `databaseCredentials` 디렉터리에서 역할별 `<역할>.dsn`
+파일을 사용합니다(해당 UID 소유 `0600`). 역할 프로세스에는 각자 `CODENAME_DATABASE_DSN_FILE`, 로컬 복구 도구에는
 `CODENAME_RECOVERY_DATABASE_DSN_FILE`을 설정합니다. 덤프 도구에는 `--dsn-file`과 `--passfile`에
 `backup.dsn`과 `backup.passfile`을 전달합니다. 자격을 인수한 뒤 이전 역할 파일을 폐기합니다.
 

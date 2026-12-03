@@ -5,6 +5,7 @@ package supply_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"io"
@@ -134,7 +135,7 @@ func registryTestRequest(t *testing.T, ctx context.Context, client *http.Client,
 func distributionFixture(t *testing.T, ctx context.Context, docker dockerLab) *httptest.Server {
 	t.Helper()
 	docker.ensureImage(t, ctx, distributionImage)
-	id := docker.must(t, ctx, "container", "run", "--detach", "--pull=never", "--publish=127.0.0.1::5000",
+	id := docker.must(t, ctx, "container", "run", "--detach", "--pull=never", "--name=cn-build-registry-"+strings.ToLower(rand.Text()), "--publish=127.0.0.1::5000",
 		"--env=REGISTRY_STORAGE_DELETE_ENABLED=true", "--env=REGISTRY_HTTP_RELATIVEURLS=true", distributionImage)
 	t.Cleanup(func() { docker.must(t, context.WithoutCancel(ctx), "container", "rm", "--force", "--volumes", id) })
 	endpoint := "http://" + docker.must(t, ctx, "container", "port", id, "5000/tcp")
@@ -151,8 +152,16 @@ func distributionFixture(t *testing.T, ctx context.Context, docker dockerLab) *h
 
 func distributionClient(t *testing.T, server *httptest.Server) *registry.Client {
 	t.Helper()
+	client, err := registry.New(server.URL, "fixture/gc", distributionTransport(t, server))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func distributionTransport(t *testing.T, server *httptest.Server) func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error) {
 	httpClient := server.Client()
-	client, err := registry.New(server.URL, "fixture/gc", func(ctx context.Context, scope, method, address string,
+	return func(ctx context.Context, scope, method, address string,
 		headers map[string][]string, body []byte) (int, map[string][]string, []byte, error) {
 		if scope != address || !strings.HasPrefix(address, server.URL+"/v2/fixture/gc/") {
 			t.Errorf("registry request left approved repository: %s", address)
@@ -169,9 +178,5 @@ func distributionClient(t *testing.T, server *httptest.Server) *registry.Client 
 		defer resp.Body.Close()
 		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return resp.StatusCode, resp.Header, data, err
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	return client
 }

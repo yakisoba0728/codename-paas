@@ -55,6 +55,12 @@ func (b *Builder) RunIsolationChecks(ctx context.Context, reloads <-chan struct{
 func (b *Builder) monitorIsolation(ctx context.Context, reloads <-chan struct{}, interval time.Duration) error {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
+	var retry <-chan time.Time
+	if b.managed {
+		held := time.NewTicker(filterCheckInterval)
+		defer held.Stop()
+		retry = held.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -69,6 +75,10 @@ func (b *Builder) monitorIsolation(ctx context.Context, reloads <-chan struct{},
 			b.inspectIdle(ctx, true)
 		case <-tick.C:
 			b.inspectIdle(ctx, false)
+		case <-retry:
+			if !b.isolation.ready.Load() {
+				b.inspectIdle(ctx, false)
+			}
 		}
 	}
 }

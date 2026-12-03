@@ -115,6 +115,35 @@ func TestShiftReobservesForeignSlicesUntilVerifyBy(t *testing.T) {
 	}
 }
 
+// TestShiftUsesTheCandidateAnEarlierWorkPrepared runs the SHIFT as a work of
+// its own after the PREPARE that staged the candidate. The candidate keeps the
+// stamp of the work that made it; only a later work's candidate is stale.
+func TestShiftUsesTheCandidateAnEarlierWorkPrepared(t *testing.T) {
+	for _, sample := range []struct {
+		name  string
+		fence work.ResourceFence
+		want  error
+	}{
+		{name: "prepared by an earlier work", fence: 3},
+		{name: "prepared by a later work", fence: 1, want: errcode.RUN002},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			c, active, shift, _ := switchFixture(t, 5*time.Second)
+			shift.Ref.Fence = sample.fence
+			if err := c.executor.applyRevision(t.Context(), shift); !errors.Is(err, sample.want) {
+				t.Fatalf("SHIFT at fence %d = %v, want %v", sample.fence, err, sample.want)
+			}
+			selected := active.Spec.Selector[revisionKey]
+			if sample.want == nil {
+				selected = shift.RevisionID.String()
+			}
+			if live := c.service(active.Name); live.Spec.Selector[revisionKey] != selected {
+				t.Fatalf("SHIFT at fence %d selected %q", sample.fence, live.Spec.Selector[revisionKey])
+			}
+		})
+	}
+}
+
 // TestResumedShiftKeepsStoredVerifyBy resumes a switch that a previous attempt
 // left pending. The stored deadline decides the outcome: a resumed attempt
 // never earns a fresh verification window.

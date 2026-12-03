@@ -20,15 +20,16 @@ import (
 )
 
 type GatewayConfig struct {
-	DatabaseDSN   string
-	Installation  work.ID
-	ListenAddress string
-	TLS           tls.Certificate
-	ClientCA      *x509.CertPool
-	Compatibility agentwire.Compatibility
-	Actions       map[work.ActionKind]agentwire.ActionRequirement
-	EdgeSocket    *cpipc.Endpoint
-	LogSocket     *cpipc.Endpoint
+	DatabaseDSN    string
+	Installation   work.ID
+	ListenAddress  string
+	TLS            tls.Certificate
+	ClientCA       *x509.CertPool
+	Compatibility  agentwire.Compatibility
+	Actions        map[work.ActionKind]agentwire.ActionRequirement
+	ClusterActions map[work.ActionKind]agentwire.ActionRequirement
+	EdgeSocket     *cpipc.Endpoint
+	LogSocket      *cpipc.Endpoint
 }
 
 type GatewayDependencies struct {
@@ -111,12 +112,10 @@ func startGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(config.Compatibility.Capabilities, agentwire.KubernetesInventoryCapability) {
-		config.Compatibility.Capabilities = append(slices.Clone(config.Compatibility.Capabilities), agentwire.KubernetesInventoryCapability)
-	}
 	service := gateway.Gateway{
 		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Rotation: deps.Rotation, Quarantine: deps.Quarantine, Logs: deps.Logs, LogGrants: deps.LogGrants,
 		Inbox: gatewayInbox{store, config.Installation}, Compatibility: config.Compatibility, Actions: config.Actions,
+		ClusterActions: config.ClusterActions,
 	}
 	server, err := service.Operations(config.TLS, config.ClientCA)
 	if err != nil {

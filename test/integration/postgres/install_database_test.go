@@ -23,6 +23,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
 
 func TestInstallDatabaseCommand(t *testing.T) {
@@ -58,6 +59,7 @@ func TestInstallDatabaseCommand(t *testing.T) {
 	if result := cli.run(t, true, command...); result != loginDirectory {
 		t.Fatalf("installation returned an unexpected credential path")
 	}
+	cli.run(t, true, "chmod", "0711", loginDirectory)
 	assertRepeatedDatabaseSetup(t, admin, cli, command, loginDirectory, owners, initial)
 	other := slices.Clone(command)
 	other[4] = newFixtureID(t).String()
@@ -73,6 +75,11 @@ func TestInstallDatabaseCommand(t *testing.T) {
 		local[role] = dsn.String()
 	}
 	verifyInstalledProcesses(t, admin, cli, binary, directory, installation, loginDirectory, local)
+	cli.run(t, true, "chmod", "0755", cli.dir, cli.path("server"))
+	assertPublishedSigner(t, admin, cli, installation, loginDirectory, initial["signer"], owners["signer"])
+	rotated := rotateInstalledLogins(t, admin, cli, installation, owners, initial)
+	replacement := readInstalledDSNs(t, cli, rotated, owners)
+	assertPublishedSigner(t, admin, cli, installation, rotated, replacement["signer"], owners["signer"])
 }
 
 func configureInstallDatabase(t *testing.T, cli setupCommandFixture, owners map[string]int) {
@@ -116,6 +123,9 @@ CREATE EVENT TRIGGER fail_installation_test ON ddl_command_end EXECUTE FUNCTION 
 
 func readInstalledDSNs(t *testing.T, cli setupCommandFixture, directory string, owners map[string]int) map[string]string {
 	t.Helper()
+	if mode := cli.run(t, true, "stat", "-c", "%a %u", directory); mode != "755 0" {
+		t.Fatalf("unexpected credential directory permissions: %s", mode)
+	}
 	dsns := make(map[string]string, len(owners))
 	for role, uid := range owners {
 		path := filepath.Join(directory, role+".dsn")
@@ -233,4 +243,78 @@ func startInstalledDatabaseRoles(t *testing.T, ctx context.Context, binary, dire
 		stops = append(stops, stop)
 	}
 	return stops
+}
+
+func rotateInstalledLogins(t *testing.T, admin *pgx.Conn, cli setupCommandFixture, installation work.ID,
+	owners map[string]int, initial map[string]string) string {
+	t.Helper()
+	_, err := admin.Exec(cli.ctx, "UPDATE codename.installations SET issuance_locked=true WHERE id=$1", installation.String())
+	require(t, err)
+	roles := make(map[string]map[string]any, len(owners))
+	for role, uid := range owners {
+		address, err := url.Parse(initial[role])
+		require(t, err)
+		roles[role] = map[string]any{"uid": uid, "previous_login": address.User.Username()}
+	}
+	config, err := json.Marshal(map[string]any{
+		"dsn_file": cli.path("administrator.dsn"), "directory": cli.path("credentials"), "roles": roles,
+	})
+	require(t, err)
+	require(t, cli.node.CopyToContainer(cli.ctx, config, cli.path("rotation.json"), 0o400))
+	return cli.run(t, true, "env", "CODENAME_INSTALLATION_ID="+installation.String(),
+		cli.path("server"), "install", "rotate-db-logins", "--db-logins-file", cli.path("rotation.json"))
+}
+
+func assertPublishedSigner(t *testing.T, admin *pgx.Conn, cli setupCommandFixture, installation work.ID, directory, dsn string, uid int) {
+	t.Helper()
+	roleUID := strconv.Itoa(uid)
+	live := cli.path("signer-" + strings.ToLower(rand.Text()))
+	cli.run(t, true, "install", "-d", "-m", "0700", "-o", roleUID, live)
+	seed := make([]byte, ed25519.SeedSize)
+	rand.Read(seed)
+	defer clear(seed)
+	raw, caKey, err := pki.CreateRoot(time.Now().Add(-time.Second), time.Hour)
+	require(t, err)
+	clear(caKey)
+	ca := filepath.Join(live, "node.pem")
+	require(t, cli.node.CopyToContainer(cli.ctx, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}), ca, 0o644))
+	config, err := json.Marshal(map[string]any{
+		"Installation": installation, "DatabaseDSNFile": filepath.Join(directory, "signer.dsn"),
+		"SigningSeed": filepath.Join(live, "seed"), "SigningKeyID": "initial-work", "NodeCA": ca,
+		"GatewaySocket": map[string]any{"Path": filepath.Join(live, "gateway.sock"), "PeerUID": 21002},
+		"WorkerSocket":  map[string]any{"Path": filepath.Join(live, "worker.sock"), "PeerUID": 21001},
+	})
+	require(t, err)
+	seedPath, configPath := filepath.Join(live, "seed"), filepath.Join(live, "role.json")
+	require(t, cli.node.CopyToContainer(cli.ctx, seed, seedPath, 0o600))
+	require(t, cli.node.CopyToContainer(cli.ctx, config, configPath, 0o600))
+	cli.run(t, true, "chown", roleUID, seedPath, configPath)
+
+	result := make(chan string, 1)
+	go func() {
+		status, output, err := cli.node.Exec(cli.ctx, []string{"timeout", "5s", "env",
+			"CODENAME_ROLE_CONFIG=" + configPath, cli.path("server"), "--role", "signer"}, tcexec.WithUser(roleUID+":"+roleUID), tcexec.Multiplexed())
+		switch {
+		case err != nil:
+			result <- err.Error()
+		case status != 124:
+			body, _ := io.ReadAll(output)
+			result <- strings.TrimSpace(string(body))
+		default:
+			result <- ""
+		}
+	}()
+	address, err := url.Parse(dsn)
+	require(t, err)
+	var connected bool
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		require(t, admin.QueryRow(cli.ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+WHERE datname=current_database() AND usename=$1)`, address.User.Username()).Scan(&connected))
+		if connected {
+			break
+		}
+	}
+	if failure := <-result; !connected || failure != "" {
+		t.Fatalf("signer UID %d could not start with the published credential: %s", uid, failure)
+	}
 }

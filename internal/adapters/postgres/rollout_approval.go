@@ -146,6 +146,14 @@ func (db *tenantTx) approvedRolloutTargets(ctx context.Context, org pgtype.UUID,
 		}
 		active[a.ID.Bytes] = a.AgentID.Bytes
 	}
+	if kind == work.RuntimeKubernetes {
+		// A cluster placement has no host assignment. Its one connector is the target.
+		if p.DesiredReplicas != 1 || len(agents) != 1 {
+			return nil, errcode.PLAN003
+		}
+		return []releases.Target{{ResourceID: p.ID.Bytes, Exclusive: p.Availability != "replicated",
+			Ref: work.TargetRef{Kind: kind, TargetID: agents[0].ID.Bytes, AgentID: agents[0].AgentID.Bytes}}}, nil
+	}
 	slots, err := db.queries.ReadAssignmentReservations(ctx, sqlgen.ReadAssignmentReservationsParams{OrgID: org, PlacementID: p.ID})
 	if err != nil {
 		return nil, databaseError("could not find release reservations", err)

@@ -85,8 +85,11 @@ func readHello(s stream, peer Peer) (*agentwire.Hello, error) {
 
 func (g *Gateway) handshake(ctx context.Context, s stream, peer Peer, hello *agentwire.Hello) (*agentwire.HelloResult, agentwire.ObservationMode, error) {
 	compatibility := g.Compatibility
-	if slices.Equal(hello.Roles, []agentwire.AgentRole{agentwire.EdgeRole}) &&
-		slices.Contains(compatibility.Capabilities, agentwire.EdgeRouteCapability) {
+	switch {
+	case slices.Equal(hello.Roles, []agentwire.AgentRole{agentwire.ClusterConnector}):
+		compatibility = agentwire.KubernetesCompatibility(compatibility)
+	case slices.Equal(hello.Roles, []agentwire.AgentRole{agentwire.EdgeRole}) &&
+		slices.Contains(compatibility.Capabilities, agentwire.EdgeRouteCapability):
 		compatibility.Version = agentwire.EdgeRouteRequirement().Version
 	}
 	version, capabilities, _ := compatibility.Negotiate(hello)
@@ -285,7 +288,11 @@ func (g *Gateway) dispatch(ctx context.Context, s stream, l live, envelope *agen
 		return nil
 	}
 	action, err := agentwire.EnvelopeAction(envelope)
-	if err != nil || !g.Actions[action].Allows(l.hello.AgentVersion, l.checkpoint.Capabilities) ||
+	actions := g.Actions
+	if agentwire.KubernetesInventoryPeer(l.hello) {
+		actions = g.ClusterActions
+	}
+	if err != nil || !actions[action].Allows(l.hello.AgentVersion, l.checkpoint.Capabilities) ||
 		!agentwire.AllowsRestartInput(envelope, l.checkpoint.Capabilities) {
 		return nil
 	}

@@ -77,18 +77,15 @@ func (b *Builder) verifyIdle(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
-	if !b.isolation.recovered {
-		if err := b.cleanSessions(ctx); err != nil {
-			return err
-		}
-		b.isolation.recovered = true
-	}
 	if b.isolation.missingEvents.Load() {
 		return ErrIsolationHeld
 	}
-	// Holds are cleared only by a new network independent of all build sessions.
-	if (b.isolation.probe == nil || !b.isolation.verified) && !time.Now().Before(b.isolation.nextProbe) {
-		if err := b.replaceIdleProbe(ctx); err != nil {
+	// A failed replacement must never make the old probe eligible to clear a hold.
+	if !b.isolation.verified {
+		if time.Now().Before(b.isolation.nextProbe) {
+			return ErrIsolationHeld
+		}
+		if err := b.refreshIdleProbe(ctx); err != nil {
 			b.isolation.nextProbe = time.Now().Add(filterCheckInterval)
 			return err
 		}
@@ -101,9 +98,14 @@ func (b *Builder) verifyIdle(ctx context.Context) error {
 	return probe.session.checkFilter(ctx, probe.filters)
 }
 
-func (b *Builder) replaceIdleProbe(ctx context.Context) error {
-	// A failing probe can itself generate Docker and netfilter events. Pace
-	// recreation while continuing to verify any complete filter snapshots.
+func (b *Builder) refreshIdleProbe(ctx context.Context) error {
+	if !b.isolation.recovered {
+		if err := b.cleanSessions(ctx); err != nil {
+			return err
+		}
+		b.isolation.recovered = true
+		b.isolation.probe = nil
+	}
 	if err := b.removeIdleProbe(ctx); err != nil {
 		return err
 	}
@@ -151,6 +153,8 @@ func (b *Builder) closeIdleProbe(ctx context.Context) {
 		defer func() { <-b.slot }()
 		b.isolation.verified = false
 		if lostCoverage {
+			b.isolation.recovered = false
+			b.isolation.nextProbe = time.Time{}
 			_ = b.holdIsolation(ErrIsolationHeld)
 		}
 		_ = b.removeIdleProbe(ctx)

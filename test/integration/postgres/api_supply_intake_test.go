@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/adapters/registry"
+	"github.com/codename-dev/codename/internal/adapters/registry/attestation"
 	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
@@ -59,7 +59,7 @@ FROM codename.applications WHERE org_id=$1 AND name='scoped-ci'`, ref.Organizati
 	fixture.signature = priv
 	fixture.exec(t, "UPDATE codename.installations SET issuance_locked=false WHERE id=$1", ref.InstallationID.String())
 	defer clear(priv)
-	keys := registry.OCIKeys(func(org, registry work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
+	keys := attestation.OCIKeys(func(org, registry work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
 		return pub, org == ref.OrganizationID && registry == fixture.registry && generation == 1
 	})
 	fixture.intake, err = store.NewSupplyIntake(ref.InstallationID, fixture.actor, id.Random{}, keys)
@@ -116,12 +116,12 @@ func (f deploymentSupplyFixture) checkOCI(t *testing.T) {
 	proof := ports.OCIApproval{Platforms: []string{"linux/amd64", "linux/arm64"}}
 	other := *job
 	other.Source.Image[0]++
-	message, err := registry.OCIApprovalMessage(other, proof.Platforms)
+	message, err := attestation.OCIApprovalMessage(other, proof.Platforms)
 	require(t, err)
 	proof.Signature = ed25519.Sign(f.signature, message)
 	_, err = f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: ref, OCI: &proof})
 	expectCode(t, err, errcode.WORK001)
-	message, err = registry.OCIApprovalMessage(*job, proof.Platforms)
+	message, err = attestation.OCIApprovalMessage(*job, proof.Platforms)
 	require(t, err)
 	proof.Signature = ed25519.Sign(f.signature, message)
 	result := ports.SupplyResult{Ref: ref, OCI: &proof}
@@ -157,11 +157,24 @@ func (f deploymentSupplyFixture) checkGit(t *testing.T, store *postgres.Store, w
 		f.exec(t, "INSERT INTO codename.build_pools(org_id,id,name,architecture,max_concurrent) VALUES ($1,$2,$3,'amd64',1)", org, poolID.String(), []string{"supply-first", "supply-second"}[index])
 		f.exec(t, "INSERT INTO codename.build_pool_members(org_id,pool_id,server_id) VALUES ($1,$2,$3)", org, poolID.String(), host.String())
 	}
-	ref := f.apply(t, deploy.Request{Git: &deploy.GitInput{BuildPoolRef: &pool, SourceSHA: strings.Repeat("4", 40)}})
+	input := deploy.Request{BaseGeneration: f.generation(t), Git: &deploy.GitInput{BuildPoolRef: &pool, SourceSHA: strings.Repeat("4", 40)}}
+	_, err := f.service.Create(f.ctx, plans.CreateRequest{
+		Scope: f.scope, RequestID: model.RequestID(newFixtureID(t)), Action: deploy.Action, Target: f.app,
+		IdempotencyKey: rand.Text(), Input: input,
+	})
+	expectCode(t, err, errcode.RUN002)
+	secret, push := newFixtureID(t), newFixtureID(t)
+	f.exec(t, `INSERT INTO codename.secret_refs(org_id,id,secret_key,delivery_mode) VALUES ($1,$2,'SUPPLY_REGISTRY_PUSH','file')`,
+		org, secret.String())
+	f.exec(t, `INSERT INTO codename.secret_versions(org_id,id,secret_id,version_no,purpose) VALUES ($1,$2,$3,1,'registry-push')`,
+		org, push.String(), secret.String())
+	f.exec(t, "UPDATE codename.registry_accounts SET push_version_id=$1 WHERE org_id=$2 AND id=$3", push.String(), org, f.registry.String())
+	ref := f.apply(t, input)
 	job, err := f.intake.Load(f.ctx, ref)
 	require(t, err)
-	if job == nil || job.Source.Git == nil || job.Source.Git.Pool != pool || job.Source.Git.Builders[0].Server != host {
-		t.Fatalf("did not read the explicitly selected build pool: %v", job)
+	if job == nil || job.Source.Git == nil || job.Source.Git.Pool != pool || job.Source.Git.Builders[0].Server != host ||
+		job.Source.PushCredential != push {
+		t.Fatal("the approved Git job did not bind the selected build pool and registry push credential")
 	}
 	f.checkPoolLock(t, workerDSN, *job)
 	_, err = f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: ref, VerifiedBuild: newFixtureID(t)})

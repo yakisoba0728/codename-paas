@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
@@ -94,7 +95,7 @@ JOIN LATERAL (
 JOIN agent_sealing_keys AS seal ON (seal.org_id, seal.agent_id, seal.enrollment_generation) = (a.org_id, a.id, a.enrollment_generation)
   AND seal.revoked_at IS NULL AND seal.retired_at IS NULL
 JOIN targets AS t ON (t.org_id, t.id) = (a.org_id, a.target_id)
-JOIN servers AS s ON (s.org_id, s.id) = (t.org_id, t.server_id)
+LEFT JOIN servers AS s ON (s.org_id, s.id) = (t.org_id, t.server_id)
 WHERE a.org_id = $1 AND a.id = $2 AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
   AND a.trust_generation = i.trust_generation
   AND (NOT $4::boolean OR NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked))
@@ -104,7 +105,8 @@ WHERE a.org_id = $1 AND a.id = $2 AND a.approved_at IS NOT NULL AND a.revoked_at
           (a.org_id,a.id,a.enrollment_generation,a.trust_generation)
       AND q.released_at IS NULL
   )
-  AND t.runtime = 'docker' AND s.decommissioned_at IS NULL
+  AND ((t.runtime = 'docker' AND s.id IS NOT NULL AND s.decommissioned_at IS NULL)
+    OR (t.runtime = 'kubernetes' AND a.approved_roles = ARRAY['cluster-connector']::agent_role[]))
   AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp()`
 
 func (tx *AgentTx) Identity(ctx context.Context) (AgentIdentityRow, error) {
@@ -186,6 +188,8 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
   active_session_id = excluded.active_session_id, observed_at = excluded.observed_at,
   docker_workload_capable = agent_progress_checkpoints.docker_workload_capable
       AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
+  restart_capable = agent_progress_checkpoints.restart_capable
+      AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
   docker_workload_lease_until = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
       THEN agent_progress_checkpoints.docker_workload_lease_until END`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Enrollment), signedStepGeneration(identity.Trust),
@@ -193,20 +197,21 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
 	return databaseError("could not save agent checkpoint", err)
 }
 
-func (tx *AgentTx) ConfirmDockerWorkload(ctx context.Context, session work.ID) error {
+func (tx *AgentTx) ConfirmWorkloadCapabilities(ctx context.Context, session work.ID, docker, restart bool) error {
 	_, err := tx.tx.Exec(ctx, `
-UPDATE agent_progress_checkpoints SET docker_workload_capable=true
+UPDATE agent_progress_checkpoints SET docker_workload_capable=$4, restart_capable=$5
 WHERE org_id=$1 AND agent_id=$2 AND active_session_id=$3`,
-		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session))
-	return databaseError("could not confirm Docker workload capability", err)
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session), docker, restart)
+	return databaseError("could not confirm workload capabilities", err)
 }
 
-func (tx *AgentTx) RecordDockerWorkloadLease(ctx context.Context, session work.ID, expires time.Time) error {
+// RecordWorkloadLease shares the lease column with older Docker-only binaries.
+func (tx *AgentTx) RecordWorkloadLease(ctx context.Context, session work.ID, expires time.Time) error {
 	_, err := tx.tx.Exec(ctx, `
 UPDATE agent_progress_checkpoints SET docker_workload_lease_until=$4
-WHERE org_id=$1 AND agent_id=$2 AND active_session_id=$3 AND docker_workload_capable`,
+WHERE org_id=$1 AND agent_id=$2 AND active_session_id=$3 AND (docker_workload_capable OR restart_capable)`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session), timestamp(expires))
-	return databaseError("could not record Docker workload lease", err)
+	return databaseError("could not record workload lease", err)
 }
 
 func (tx *AgentTx) HoldInstallation(ctx context.Context, digest work.Digest) error {
@@ -308,6 +313,16 @@ SET max_generation = greatest(agent_receipt_watermarks.max_generation, excluded.
 }
 
 func (tx *AgentTx) PendingWork(ctx context.Context, identity AgentIdentityRow) (*SigningStepTx, error) {
+	if slices.Equal(identity.RoleNames, []string{"builder"}) {
+		receipt, intent, err := tx.PendingBuilderWork(ctx, identity)
+		if err != nil {
+			return nil, err
+		}
+		return &SigningStepTx{tx: tx.tx, installation: tx.scope.Installation,
+			key: ports.StepKey{OrganizationID: tx.scope.Org, OperationID: ports.OperationID(receipt.Operation),
+				Step: work.StepNumber(receipt.Step), TrustGeneration: work.Generation(identity.Trust)},
+			builder: &PendingBuildEvidence{Receipt: receipt, Intent: intent}}, nil
+	}
 	var operation pgtype.UUID
 	var step int32
 	err := tx.tx.QueryRow(ctx, `
@@ -317,11 +332,12 @@ JOIN signed_envelopes AS signed USING (org_id, operation_id, step_no, sequence_n
 JOIN operation_steps AS s ON (s.org_id, s.operation_id, s.step_no) = (intent.org_id, intent.operation_id, intent.step_no)
 WHERE intent.org_id = $1 AND intent.agent_id = $2 AND intent.target_id = $3
   AND intent.trust_generation = $4 AND intent.enrollment_generation = $5
-  AND (intent.role='workload' OR EXISTS (
+  AND intent.role::text = ANY($6::text[])
+  AND (intent.role IN ('workload', 'cluster-connector') OR (intent.role='edge' AND EXISTS (
       SELECT FROM approved_docker_route_shifts approved
       WHERE (approved.org_id,approved.operation_id,approved.route_id,approved.route_generation)
           =(intent.org_id,intent.operation_id,intent.resource_id,intent.resource_generation)
-  ))
+  )))
   AND s.completed_at IS NULL AND s.attempt = intent.attempt AND s.lease_fence = intent.lease_fence
   AND s.lease_expires_at > statement_timestamp() AND intent.expires_at > statement_timestamp()
   AND NOT EXISTS (
@@ -330,7 +346,7 @@ WHERE intent.org_id = $1 AND intent.agent_id = $2 AND intent.target_id = $3
       (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no)
   )
 ORDER BY signed.signed_at, intent.operation_id, intent.step_no LIMIT 1`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent),
-		postgresID(identity.Target), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment)).Scan(&operation, &step)
+		postgresID(identity.Target), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment), identity.RoleNames).Scan(&operation, &step)
 	if err != nil {
 		return nil, rowError("could not read pending work", err)
 	}

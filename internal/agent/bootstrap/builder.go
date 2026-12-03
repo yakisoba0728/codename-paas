@@ -11,14 +11,17 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 type BuilderRuntimeConfig struct {
-	DockerPath     string                `json:"dockerPath"`
-	ArtifactDir    string                `json:"artifactDir"`
-	ResourcePrefix string                `json:"resourcePrefix"`
-	CacheMaxMB     uint32                `json:"cacheMaxMB"`
-	Egress         buildkit.EgressConfig `json:"egress"`
+	SealingKeyFile   string                `json:"sealingKeyFile"`
+	SealingPublicKey string                `json:"sealingPublicKey"`
+	DockerPath       string                `json:"dockerPath"`
+	ArtifactDir      string                `json:"artifactDir"`
+	ResourcePrefix   string                `json:"resourcePrefix"`
+	CacheMaxMB       uint32                `json:"cacheMaxMB"`
+	Egress           buildkit.EgressConfig `json:"egress"`
 }
 
 func (config RuntimeConfig) openBuilder() (RuntimeComponents, error) {
@@ -27,10 +30,14 @@ func (config RuntimeConfig) openBuilder() (RuntimeComponents, error) {
 		return RuntimeComponents{}, errcode.AGENT001
 	}
 	settings := config.Builder
+	status := config.builderStatus
+	if status == nil {
+		status = logBuilderIsolation
+	}
 	host, err := buildkit.New(buildkit.Config{
 		DockerPath: settings.DockerPath, SocketPath: config.DockerSocket, ArtifactDir: settings.ArtifactDir,
 		Managed: true, ResourcePrefix: settings.ResourcePrefix, CacheMaxMB: settings.CacheMaxMB, Egress: settings.Egress,
-		IsolationStatus: logBuilderIsolation,
+		IsolationStatus: status,
 	})
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
@@ -71,6 +78,7 @@ func (c RuntimeComponents) runBuilder(ctx context.Context, gateway string, outpu
 }
 
 type builderWork struct {
+	vault *buildMaterialVault
 	admit func(context.Context) error
 	build func(context.Context, runtime.VerifiedEnvelope) (runtime.Receipt, error)
 }
@@ -83,8 +91,21 @@ func (builderWork) Observe(context.Context, runtime.TargetRef, runtime.ResourceR
 	return runtime.Observation{}, runtime.ErrObservationOnly
 }
 
+func (b builderWork) Close() error {
+	if b.vault != nil {
+		return b.vault.Close()
+	}
+	return nil
+}
+
 func (b builderWork) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
 	action := envelope.Action()
+	if delivery, ok := action.(workcodec.BuildDelivery); ok && b.vault != nil {
+		if err := b.vault.deliver(ctx, envelope, delivery); err != nil {
+			return runtime.Receipt{Outcome: runtime.OutcomeRejected, Resource: action.Resource(), Code: string(errcode.RUN002)}, nil
+		}
+		return runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: action.Resource()}, nil
+	}
 	if action == nil || action.Kind() != work.ActionRunBuild {
 		return runtime.Receipt{}, errcode.WORK001
 	}
@@ -105,13 +126,19 @@ func (b builderWork) Apply(ctx context.Context, envelope runtime.VerifiedEnvelop
 func buildFailure(resource work.ResourceRef, err error) runtime.Receipt {
 	result := runtime.Receipt{Resource: resource, Code: string(errcode.RUN002)}
 	switch {
-	case errors.Is(err, buildkit.ErrBuildInterrupted):
-		result.Outcome = runtime.OutcomeObserved
-	case errors.Is(err, buildkit.ErrIsolationHeld), errors.Is(err, buildkit.ErrDiskUnavailable), errors.Is(err, buildkit.ErrBuilderBusy):
+	case errors.Is(err, buildkit.ErrBeforeSession) && !errors.Is(err, buildkit.ErrInput):
 		result.Outcome = runtime.OutcomeRejected
-	case errors.Is(err, buildkit.ErrBuild):
+	case errors.Is(err, buildkit.ErrBuildInterrupted), errors.Is(err, buildkit.ErrCleanup):
+		result.Outcome = runtime.OutcomeObserved
+	case errors.Is(err, buildkit.ErrIsolationHeld), errors.Is(err, buildkit.ErrDiskUnavailable), errors.Is(err, buildkit.ErrBuilderBusy), errors.Is(err, errBuildMaterial):
+		result.Outcome = runtime.OutcomeRejected
+	case errors.Is(err, buildkit.ErrInput):
+		result.Outcome, result.Code = runtime.OutcomeRejected, string(errcode.RUN001)
+	case errors.Is(err, buildkit.ErrBuild), errors.Is(err, buildkit.ErrArchive):
 		slog.Warn("build failed", "requirement", "F-BLD-007", "cause", err)
 		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.RUN001)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		result.Outcome = runtime.OutcomeObserved
 	default:
 		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.PLATFORM001)
 	}

@@ -147,6 +147,10 @@ func buildR2Binaries(t *testing.T, packages ...string) string {
 		buildArgs = append(buildArgs, "-cover", "-covermode=atomic", "-coverpkg="+strings.Join(covered, ","))
 	}
 	runR2Build(t, append(buildArgs, packages...)...)
+	// The role containers run as other users, so the binaries must not depend on the caller's umask.
+	for _, entry := range must(os.ReadDir(root)) {
+		check(t, os.Chmod(filepath.Join(root, entry.Name()), 0o755))
+	}
 	return root
 }
 
@@ -784,6 +788,7 @@ func (f *r2Fixture) query(stmt string, out any, args ...any) {
 func (f *r2Fixture) write(name string, body []byte, mode os.FileMode) {
 	f.t.Helper()
 	check(f.t, os.WriteFile(filepath.Join(f.root, name), body, mode))
+	check(f.t, os.Chmod(filepath.Join(f.root, name), mode))
 }
 
 func (f *r2Fixture) mkdir(path string, mode os.FileMode) {

@@ -45,6 +45,7 @@ type SigningStepTx struct {
 	tx           pgx.Tx
 	installation ports.ID
 	key          ports.StepKey
+	builder      *PendingBuildEvidence
 }
 
 func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, key ports.StepKey, run func(*SigningStepTx) error) error {
@@ -128,7 +129,7 @@ JOIN placements AS placement ON (placement.org_id, placement.application_id) = (
                                 WHEN o.release_id IS NOT NULL THEN released.placement_id::text
                                 ELSE p.typed_input->'placementRefs'->>stage.target_index END
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
-` + rolloutLimitsJoin + dockerRevisionJoin + dockerRouteShiftJoin + `
+` + rolloutLimitsJoin + revisionImageJoin + dockerRouteShiftJoin + `
 JOIN placement_group_grants AS grant_row ON (grant_row.org_id, grant_row.project_id, grant_row.environment_id, grant_row.group_id)
   = (o.org_id, o.project_id, o.environment_id, placement.group_id)
 JOIN placement_group_targets AS member ON (member.org_id, member.group_id, member.target_id)
@@ -152,7 +153,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND h.expires_at > statement_timestamp() AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
   AND placement.desired_replicas = 1 AND member.runtime = 'docker'
   AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
-` + matchesDockerImage + `
+` + matchesRevisionImage + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planReleaseRollback' AND o.release_id IS NOT NULL

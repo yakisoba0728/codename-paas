@@ -134,10 +134,18 @@ components:
     in: internal/adapters/buildkit
   builder-wiring:
     in: internal/builder
+  agent-build:
+    in: internal/builder/agent
+  github-read:
+    in: internal/transport/egress/githubread
+  oci-registry:
+    in: internal/transport/egress/ociregistry
   github:
     in: internal/adapters/github
   registry:
     in: internal/adapters/registry
+  registry-attestation:
+    in: internal/adapters/registry/attestation
   secrets:
     in: internal/adapters/secrets
   cloudflare:
@@ -407,6 +415,7 @@ deps:
     - tailscale
     - github
     - registry
+    - registry-attestation
     - backup
     - egress
     - data-probe
@@ -535,6 +544,8 @@ deps:
     - swarm
     - traefik
     - builder
+    - agent-build
+    - github-read
     - runtime-planners
     - docker-planner
     - kubernetes-planner
@@ -704,8 +715,12 @@ deps:
     - linux-syscalls
   github:
     mayDependOn:
+    - github-read
     - ports
     - model
+  registry:
+    mayDependOn:
+    - oci-registry
   builder-wiring:
     mayDependOn:
     - builder
@@ -713,10 +728,16 @@ deps:
     - registry
     - ports
     - runtime-ports
-  registry:
+  registry-attestation:
     mayDependOn:
+    - registry
     - ports
-    - model
+  agent-build:
+    mayDependOn:
+    - builder
+    - github-read
+    - oci-registry
+    - runtime-ports
   secrets:
     mayDependOn:
     - ports
@@ -792,6 +813,8 @@ deps:
     mayDependOn:
     - request-proof
     - builder-wiring
+    - agent-build
+    - registry-attestation
     - data-probe
     - cp-rest
     - cp-local
@@ -825,6 +848,7 @@ deps:
     - tailscale
     - backup
     - github
+    - github-read
     - registry
     - egress
     - gen-server

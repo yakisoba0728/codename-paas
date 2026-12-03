@@ -221,7 +221,7 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 
 func observedReceiptGeneration(receipt runtime.Receipt) int64 {
 	if receipt.Outcome == runtime.OutcomeObserved {
-		return int64(receipt.Resource.Generation)
+		return signedStepGeneration(uint64(receipt.Resource.Generation))
 	}
 	return 0
 }
@@ -235,6 +235,10 @@ func nodeReceiptCode(code string) pgtype.Text {
 
 func (tx *tenantTx) finishNodeReceipt(ctx context.Context, key ports.StepKey, fence ports.LeaseFence, receipt ports.StepReceipt, cancelling bool) error {
 	if !cancelling && key.Step > 1 {
+		buildWork, err := tx.finishBuildReceipt(ctx, key, fence, receipt)
+		if err != nil || buildWork {
+			return err
+		}
 		pathWork, err := tx.finishRoutePathReceipt(ctx, fence, receipt)
 		if err != nil || pathWork {
 			return err

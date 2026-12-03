@@ -258,3 +258,46 @@ func TestManagedFailedProbeDoesNotChurnOnItsOwnEvents(t *testing.T) {
 		t.Fatal("실패한 검사의 이벤트가 새 네트워크 생성을 반복시킴")
 	}
 }
+
+func TestManagedHoldRequiresFreshProbeAfterFailedReplacement(t *testing.T) {
+	fixture := new(argvFixture)
+	builder, _ := testBuild(t, fixture)
+	builder.managed = true
+	builder.isolation.recovered = true
+	builder.inspectIdle(t.Context(), false)
+	old := builder.isolation.probe
+	if old == nil || !builder.isolation.ready.Load() {
+		t.Fatal("첫 확인 네트워크에서 수락이 열리지 않음")
+	}
+	fixture.failAt = "filter read"
+	builder.inspectIdle(t.Context(), true)
+	fixture.failAt = "network rm"
+	builder.inspectIdle(t.Context(), true)
+	fixture.failAt = ""
+	builder.inspectIdle(t.Context(), true)
+	if builder.isolation.ready.Load() || builder.isolation.probe != old {
+		t.Fatal("교체 대기 중인 옛 네트워크로 보류를 해제함")
+	}
+	builder.isolation.nextProbe = time.Time{}
+	builder.inspectIdle(t.Context(), false)
+	if !builder.isolation.ready.Load() || builder.isolation.probe == old {
+		t.Fatal("새 확인 네트워크를 검증한 뒤 수락이 열리지 않음")
+	}
+}
+
+func TestManagedBuildCleanupFailureHoldsAdmission(t *testing.T) {
+	fixture := &argvFixture{failAt: "rm"}
+	builder, request := testBuild(t, fixture)
+	builder.managed = true
+	builder.isolation.recovered = true
+	builder.isolation.monitor.Store(true)
+	builder.isolation.ready.Store(true)
+	builder.diskCheck = func(string, uint64) error { return nil }
+	got, err := builder.Build(t.Context(), request)
+	if got.Path != "" || !errors.Is(err, ErrCleanup) || !errors.Is(err, ErrIsolationHeld) {
+		t.Fatalf("정리 실패가 산출물 폐기와 보류를 적용하지 않음: %v", err)
+	}
+	if builder.isolation.recovered || builder.isolation.ready.Load() {
+		t.Fatal("잔여 세션 재정리 전에 수락을 허용함")
+	}
+}

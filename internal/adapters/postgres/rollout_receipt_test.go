@@ -114,3 +114,30 @@ func TestRolloutReceiptRequiresTheIssuedDigestAndActiveStep(t *testing.T) {
 		t.Fatalf("실패 코드를 가진 완료 영수증의 결과: %+v, %v", result, err)
 	}
 }
+
+func TestKubernetesShiftReceiptRequiresItsConnector(t *testing.T) {
+	target := work.TargetRef{Kind: work.RuntimeKubernetes, TargetID: work.ID{1}, AgentID: work.ID{2}}
+	operation := work.ID{3}
+	binding := releases.ReceiptBinding{Step: 2, Digest: work.Digest{4}, ResourceID: work.ID{5}, Generation: 1}
+	token := releases.Token{OperationID: operation, Sequence: 3, Phase: releases.Shift, Target: target}
+	release := rolloutReceipt{state: releases.State{Run: &releases.Run{Current: &releases.Command{Token: token, Receipt: &binding}}}}
+	fence := ports.LeaseFence{
+		Key: ports.StepKey{OperationID: ports.OperationID(operation), Step: binding.Step}, WorkDigest: binding.Digest,
+	}
+	receipt := ports.StepReceipt{WorkDigest: binding.Digest, Result: runtime.Receipt{
+		Resource: work.ResourceRef{ID: binding.ResourceID, Generation: binding.Generation, Fence: 1},
+		Outcome:  runtime.OutcomeObserved,
+	}}
+	now := time.Now()
+	if _, err := release.result(fence, receipt, target.TargetID, work.ID{6}, now); !errors.Is(err, errcode.AGENT003) {
+		t.Fatalf("다른 커넥터의 전환 영수증 결과: %v", err)
+	}
+	if _, err := release.result(fence, receipt, target.TargetID, target.AgentID, now); !errors.Is(err, errcode.AGENT003) {
+		t.Fatalf("대상과 커넥터에 결속되지 않은 전환 영수증 결과: %v", err)
+	}
+	binding.Target, binding.Agent = target.TargetID, target.AgentID
+	result, err := release.result(fence, receipt, target.TargetID, target.AgentID, now)
+	if err != nil || result.Token != token || result.Effect != releases.Succeeded {
+		t.Fatalf("서명된 커넥터의 전환 영수증 결과: %+v, %v", result, err)
+	}
+}
