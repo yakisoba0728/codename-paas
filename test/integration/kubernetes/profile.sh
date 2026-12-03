@@ -26,7 +26,7 @@ inventory() {
   if [[ -n "$(kubectl get crd gatewayclasses.gateway.networking.k8s.io --ignore-not-found -o name)" ]]; then
     kubectl get gatewayclass "$ns" --ignore-not-found -o name
   fi
-  if [[ -z "${R3B_SHARED_CERT_MANAGER:-}" ]]; then
+  if [[ -z "${R3B_SHARED_CERT_MANAGER:-}" && ${CN_PERF_K3S:-} != 1 ]]; then
     kubectl get crd,mutatingwebhookconfigurations,validatingwebhookconfigurations -o json |
       jq -r --arg release "$ns-cert" --arg namespace "$edge_ns" '
         .items[]
@@ -174,7 +174,7 @@ printf 'CNI NetworkPolicy 적용 전후 차단 및 연결 복구 확인\n'
 openssl req -x509 -newkey rsa:2048 -noenc -sha256 -days 1 -subj /CN=R3B-Fixture-CA \
   -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
   -keyout "$tmp/ca.key" -out "$tmp/ca.pem" 2>/dev/null
-if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then
+if [[ ${CODENAME_TEST_MIXED:-} == 1 || ${CN_PERF_K3S:-} == 1 ]]; then
   openssl req -new -newkey rsa:2048 -noenc -subj /CN=route.r3b.test \
     -keyout "$tmp/route.key" -out "$tmp/route.csr" 2>/dev/null
   printf 'subjectAltName=DNS:route.r3b.test\nextendedKeyUsage=serverAuth\n' > "$tmp/route.ext"

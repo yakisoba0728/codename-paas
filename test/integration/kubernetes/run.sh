@@ -130,12 +130,14 @@ if [[ "$profile" == ingress ]]; then
   ./profile.sh ingress
   exit
 fi
-(
-  cd ../../..
-  CODENAME_TEST_K3S=1 CODENAME_K3S_FIXTURE_CONFIG="$KUBECONFIG" \
-    go test -tags=integration -p 4 -race -count=1 -timeout=90s -v \
-      -run '^TestK3s_NamespaceBoundary$' ./internal/testkit
-)
+if [[ ${CN_PERF_K3S:-} != 1 ]]; then
+  (
+    cd ../../..
+    CODENAME_TEST_K3S=1 CODENAME_K3S_FIXTURE_CONFIG="$KUBECONFIG" \
+      go test -tags=integration -p 4 -race -count=1 -timeout=90s -v \
+        -run '^TestK3s_NamespaceBoundary$' ./internal/testkit
+  )
+fi
 IFS='|' read -r _ _ R3B_GATEWAY_VERSION _ gateway_digest < <(
   awk -F '|' '$1 == "artifact" && $2 == "gateway-api" { print }' ../../../tools/versions.lock
 )
