@@ -40,6 +40,7 @@ var exposedOperations = map[string]exposure{
 	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
 	"BootstrapBegin":           {unix, "bootstrapBegin"},
 	"BootstrapComplete":        {unix, "bootstrapComplete"},
+	"ReceiveGitHubWebhook":     {webhook, "receiveGitHubWebhook"},
 }
 
 func (s *strictServer) GetAccess(ctx context.Context, request server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {

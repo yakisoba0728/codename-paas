@@ -31,4 +31,5 @@ unix:
   - getOnboardingStatus
   - bootstrapBegin
   - bootstrapComplete
-webhook: []
+webhook:
+  - receiveGitHubWebhook

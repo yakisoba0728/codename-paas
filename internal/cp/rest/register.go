@@ -74,7 +74,7 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 		return nil, err
 	}
 	var receive ReceiveWebhook
-	if config.AccessProfile == "public" {
+	if config.AccessProfile == "public" && operations[routeKey{http.MethodPost, webhookPath}].surface == webhook {
 		receive = deps.ReceiveWebhook
 	}
 	listeners.webhook = webhookRouter(receive)
@@ -101,6 +101,9 @@ func catalog(doc *openapi3.T) (map[routeKey]operation, error) {
 			policy, _ := contract.Extensions["x-codename-policy"].(string)
 			if err := checkExposure(entry, strict, contract, policy); err != nil {
 				return nil, fmt.Errorf("%s: %w", contract.OperationID, err)
+			}
+			if entry.surface == webhook && (method != http.MethodPost || path != webhookPath) {
+				return nil, errors.New("GitHub webhook contract does not match the raw-body route")
 			}
 			route := routers.Route{Spec: doc, Path: path, PathItem: item, Method: method, Operation: contract}
 			operations[routeKey{method, path}] = operation{entry, route, policy}
@@ -132,7 +135,10 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 			return nil
 		}
 	case webhook:
-		return errors.New("webhook exposure requires a raw-body handler")
+		if entry.id == "receiveGitHubWebhook" && policy == "github-signed-trigger" &&
+			contract.Servers != nil && len(*contract.Servers) == 1 {
+			return nil
+		}
 	}
 	return errors.New("operation policy or server does not match the listener")
 }
