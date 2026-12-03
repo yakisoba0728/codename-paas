@@ -170,7 +170,7 @@ CROSS JOIN generate_series(1,1000) AS n`, agent, newFixtureID(t), s.orgID(), s.a
 func (s *surfaces) mcpToolsets(t *testing.T) {
 	session := s.mcp(t, s.reader, []string{"servers"}, 64<<10)
 	tools := session.tools()
-	if !tools[s.ops["getServer"].MCP.Name] || tools[s.ops["getOrg"].MCP.Name] {
+	if !tools[s.ops["explainPlacement"].MCP.Name] || tools[s.ops["getOrg"].MCP.Name] {
 		t.Fatalf("servers 도구 묶음의 노출 목록이 올바르지 않음: %v", tools)
 	}
 }
