@@ -35,13 +35,4 @@ $access$;
 
 GRANT USAGE ON SEQUENCE codename_queue.river_job_id_seq, codename_queue.river_notification_id_seq TO codename_worker;
 GRANT EXECUTE ON FUNCTION codename_queue.river_job_state_in_bitmask(bit, codename_queue.river_job_state) TO codename_worker;
-
--- queue_delivery는 보안 장벽이므로 leakproof가 아닌 enum 비교(state = ...)는 River 기본 인덱스의 조건이 되지 못한다.
--- 상태를 술어로 고정한 부분 인덱스는 술어 증명으로 선택되므로 조회, 예약 승격, 정체 구조가 river_job 전체를 훑지 않는다.
-CREATE INDEX IF NOT EXISTS codename_river_job_available ON codename_queue.river_job (queue, priority, scheduled_at, id)
-    WHERE state = 'available';
-CREATE INDEX IF NOT EXISTS codename_river_job_scheduled ON codename_queue.river_job (priority, scheduled_at, id)
-    WHERE state IN ('retryable', 'scheduled');
-CREATE INDEX IF NOT EXISTS codename_river_job_running ON codename_queue.river_job (id)
-    WHERE state = 'running';
 COMMIT;
