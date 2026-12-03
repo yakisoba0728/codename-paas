@@ -154,7 +154,7 @@ func rejectPolicyArguments(t *testing.T, session *wire) {
 
 func logRecord(cursor, text string) object {
 	return object{"cursor": cursor, "at": "2026-12-03T00:00:00Z", "kind": "log", "stream": "runtime",
-		"entry": object{"untrusted": true, "source": "forged-source", "text": text, "truncated": false}}
+		"entry": object{"untrusted": true, "source": "runtime", "text": text, "truncated": false}}
 }
 
 func requireLogDefaults(t *testing.T, r *http.Request) {

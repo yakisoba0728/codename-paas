@@ -91,7 +91,7 @@ func (t tool) result(response apiResponse, args object, problem *jsonschema.Reso
 			limitLogPage(payload, args)
 		}
 		budget := textBudget{remaining: untrustedTextBudget}
-		if budget.project(payload, t.MCP.Name) && t.ID == "getAppLogs" {
+		if budget.project(payload) && t.ID == "getAppLogs" {
 			payload["truncated"] = true
 		}
 		if !validSchema(t.output, payload) {
@@ -168,22 +168,18 @@ type textBudget struct {
 	remaining int
 }
 
-func (budget *textBudget) project(value any, source string) (truncated bool) {
+func (budget *textBudget) project(value any) (truncated bool) {
 	switch node := value.(type) {
 	case object:
 		if isUntrusted(node) {
-			return budget.projectBlock(node, source)
+			return budget.projectBlock(node)
 		}
 		for _, key := range slices.Sorted(maps.Keys(node)) {
-			childSource := source
-			if source == "app_logs" && key == "entry" && (node["stream"] == "runtime" || node["stream"] == "build") {
-				childSource = node["stream"].(string)
-			}
-			truncated = budget.project(node[key], childSource) || truncated
+			truncated = budget.project(node[key]) || truncated
 		}
 	case []any:
 		for _, child := range node {
-			truncated = budget.project(child, source) || truncated
+			truncated = budget.project(child) || truncated
 		}
 	}
 	return truncated
@@ -196,14 +192,15 @@ func isUntrusted(node object) bool {
 	return node["untrusted"] == true && hasSource && hasText && hasTruncated
 }
 
-func (budget *textBudget) projectBlock(node object, source string) bool {
-	text := redactText(node["text"].(string), maxAPIResponse)
+// projectBlock only spends the budget: sanitize already cleaned the text, and the server's source label stays.
+func (budget *textBudget) projectBlock(node object) bool {
+	text := node["text"].(string)
 	end := min(len(text), budget.remaining)
 	for end < len(text) && !utf8.RuneStart(text[end]) {
 		end--
 	}
 	budget.remaining -= end
 	truncated := node["truncated"] == true || end < len(text)
-	node["source"], node["text"], node["truncated"] = source, text[:end], truncated
+	node["text"], node["truncated"] = text[:end], truncated
 	return truncated
 }

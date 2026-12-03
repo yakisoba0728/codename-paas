@@ -336,12 +336,31 @@ func TestProblemRevalidatesAfterSanitize(t *testing.T) {
 }
 
 func TestLogTextBudgetDoesNotSplitUTF8(t *testing.T) {
-	block := object{"untrusted": true, "source": "untrusted-source", "text": "가나다라", "truncated": false}
+	block := object{"untrusted": true, "source": "build", "text": "가나다라", "truncated": false}
 	budget := textBudget{remaining: 8}
-	nested := object{"items": []any{object{"stream": "build", "entry": block}}}
-	if !budget.project(nested, "app_logs") || block["text"] != "가나" || block["source"] != "build" ||
-		block["truncated"] != true || budget.remaining != 2 {
+	nested := object{"items": []any{object{"stream": "runtime", "entry": block}}}
+	if !budget.project(nested) || block["text"] != "가나" || block["truncated"] != true || budget.remaining != 2 {
 		t.Fatalf("UTF-8 잘림: %+v, 예산 %d", block, budget.remaining)
+	}
+}
+
+// R6AB-008: the budget only shortens text; the server's source label stays whatever the block said.
+func TestTextBudgetKeepsSourceLabels(t *testing.T) {
+	blocks := []object{
+		{"untrusted": true, "source": "github.branch", "text": "main", "truncated": false},
+		{"untrusted": true, "source": "server-label", "text": strings.Repeat("a", 32), "truncated": false},
+		{"untrusted": true, "source": "build", "text": "", "truncated": true},
+	}
+	payload := object{"approvedBranch": blocks[0], "metadata": object{"labels": object{"zone": blocks[1]}},
+		"items": []any{object{"stream": "runtime", "entry": blocks[2]}}}
+	budget := textBudget{remaining: 8}
+	if !budget.project(payload) {
+		t.Fatal("잘림 표시 누락")
+	}
+	for i, source := range []string{"github.branch", "server-label", "build"} {
+		if blocks[i]["source"] != source || blocks[i]["untrusted"] != true {
+			t.Errorf("출처 변경: %v → %v", source, blocks[i]["source"])
+		}
 	}
 }
 
