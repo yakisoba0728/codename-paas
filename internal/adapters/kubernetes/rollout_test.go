@@ -197,3 +197,19 @@ func TestShiftRequiresExpectedActiveRevision(t *testing.T) {
 		t.Fatal("a rejected SHIFT changed the live Service")
 	}
 }
+
+func TestPrepareDoesNotBindInitialService(t *testing.T) {
+	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
+	spec := guardedRevision()
+	spec.Stage = runtime.KubernetesPrepare
+	checkApply(t, executor, revisionAction(t, spec))
+	stamp := executor.metadata(spec.Ref)
+	candidate, err := executor.revisionDeployment(t.Context(), stamp, spec.RevisionID)
+	if err != nil || candidate == nil {
+		t.Fatalf("PREPARE did not stage the candidate: %v", err)
+	}
+	_, err = executor.kube.CoreV1().Services(executor.config.Namespace).Get(t.Context(), stamp.Name, meta.GetOptions{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("PREPARE bound a Service before SHIFT: %v", err)
+	}
+}
