@@ -216,7 +216,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	identityService, err := identity.New(backend, clock.Real{}, id.Random{}, env.installation, key)
+	identityService, err := identity.New(identity.Store(backend), clock.Real{}, id.Random{}, env.installation, key)
 	if err != nil {
 		return err
 	}
@@ -243,7 +243,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		}
 		config.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
-	deps := rest.IdentityDependencies(identityService, backend, operator, func(ctx context.Context) (AccessState, error) {
+	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
 		state, err := backend.Access(ctx)
 		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: true}, err
 	})
