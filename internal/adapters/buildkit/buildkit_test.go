@@ -42,7 +42,18 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		return execargv.Result{}, ctx.Err()
 	}
 	operation := commandName(args)
+	if operation == "wait" {
+		if fixture.failAt == "wait" {
+			return execargv.Result{}, errFake
+		}
+		<-ctx.Done()
+		return execargv.Result{}, ctx.Err()
+	}
 	fixture.commands = append(fixture.commands, operation)
+	if operation == "export" && fixture.failAt == "wait" {
+		<-ctx.Done()
+		return execargv.Result{}, ctx.Err()
+	}
 	if operation == fixture.failAt {
 		if fixture.cancel != nil {
 			fixture.cancel()
@@ -230,6 +241,7 @@ func TestBuildCleansUpAfterErrors(t *testing.T) {
 		removed bool
 	}{
 		{"network creation", argvFixture{failAt: "network create", noID: true}, ErrBuild, false},
+		{"network stopped", argvFixture{failAt: "wait"}, ErrBuild, true},
 		{"network removal", argvFixture{failAt: "network rm"}, ErrCleanup, true},
 		{"filter read", argvFixture{failAt: "filter read", noID: true}, ErrBuild, false},
 		{"filter installation", argvFixture{failAt: "filter install", noID: true}, ErrBuild, false},

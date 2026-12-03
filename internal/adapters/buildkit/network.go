@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -126,12 +127,22 @@ func (session buildSession) removeNetwork(ctx context.Context) error {
 
 func (session buildSession) export(ctx context.Context, expected string, args []string) error {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var processes sync.WaitGroup
+	defer func() {
+		cancel()
+		processes.Wait()
+	}()
 	done := make(chan error, 1)
-	go func() {
+	processes.Go(func() {
 		_, err := session.docker(ctx, nil, args...)
 		done <- err
-	}()
+	})
+	// An anchor stop or daemon disconnect invalidates the namespace check.
+	stopped := make(chan error, 1)
+	processes.Go(func() {
+		_, err := session.docker(ctx, nil, "wait", session.name+"-net")
+		stopped <- err
+	})
 	ticker := time.NewTicker(filterCheckInterval)
 	defer ticker.Stop()
 	for {
@@ -141,6 +152,8 @@ func (session buildSession) export(ctx context.Context, expected string, args []
 				return sessionError("export", err)
 			}
 			return session.checkFilter(ctx, expected)
+		case err := <-stopped:
+			return sessionError("network stopped", errors.Join(ErrBuild, err))
 		case <-ticker.C:
 			check, stop := context.WithTimeout(ctx, commandTimeout)
 			err := session.checkFilter(check, expected)
