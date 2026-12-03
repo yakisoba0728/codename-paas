@@ -178,9 +178,9 @@ func (s *session) printReview(plan client.ChangePlan, link Connection) {
 	if s.output == "table" || s.canConfirm() {
 		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.review-plan"), plan.Metadata.Uid, plan.Status.Digest)
 		_, _ = fmt.Fprintln(s.Stderr, s.t("review.origin"), link.Origin)
-		_, _ = fmt.Fprintln(s.Stderr, s.t("review.org"), reviewScope(plan.Metadata.Org, link.Organization))
-		_, _ = fmt.Fprintln(s.Stderr, s.t("review.project"), reviewScope(plan.Metadata.Project, link.Project))
-		_, _ = fmt.Fprintln(s.Stderr, s.t("review.environment"), reviewScope(plan.Metadata.Environment, link.Environment))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.org"), reviewScope(plan.Metadata.Org))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.project"), reviewScope(plan.Metadata.Project))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.environment"), reviewScope(plan.Metadata.Environment))
 		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.plan-target"), cell(string(plan.Spec.SubjectRef.Kind)), plan.Spec.SubjectRef.Uid)
 		if plan.Status.SubjectName != nil {
 			_, _ = fmt.Fprintln(s.Stderr, s.t("review.name"), cell(*plan.Status.SubjectName))
@@ -191,12 +191,9 @@ func (s *session) printReview(plan client.ChangePlan, link Connection) {
 	}
 }
 
-func reviewScope(id *client.UID, fallback string) string {
+func reviewScope(id *client.UID) string {
 	if id != nil {
 		return id.String()
-	}
-	if fallback != "" {
-		return fallback
 	}
 	return "–"
 }

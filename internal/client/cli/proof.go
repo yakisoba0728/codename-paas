@@ -28,6 +28,9 @@ func privateInput(cmd *cobra.Command, flag string, limit int64) (string, error) 
 		return "", issue(errcode.CLI001, "required", "--"+flag)
 	}
 	invalid := issue(errcode.CLI001, "invalid", "--"+flag)
+	if os.IsPathSeparator(path[len(path)-1]) {
+		return "", invalid
+	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return "", invalid
@@ -73,6 +76,9 @@ func newSecretOutput(cmd *cobra.Command, flag string) (*secretOutput, error) {
 	path, _ := cmd.Flags().GetString(flag)
 	if path == "" {
 		return nil, issue(errcode.CLI001, "required", "--"+flag)
+	}
+	if os.IsPathSeparator(path[len(path)-1]) {
+		return nil, issue(errcode.CLI001, "invalid", "--"+flag)
 	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {

@@ -1,11 +1,13 @@
 package bootstrap
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/client/cli"
+	"github.com/codename-dev/codename/internal/client/rest"
 )
 
 func TestSSHHostPromptRequiresExactFingerprint(t *testing.T) {
@@ -43,5 +45,24 @@ func TestSavedSSHRoutePersistsWithoutExplicitPin(t *testing.T) {
 	fresh, err := (&contextStore{dir: dir}).Load(t.Context(), "team")
 	if err != nil || fresh.SSH.Endpoint != ssh.Endpoint || fresh.SSH.RemotePort != ssh.RemotePort || fresh.SSH.Fingerprint != "" || fresh.Server != saved.Server {
 		t.Fatalf("wrong saved route: %+v, err=%v", fresh.SSH, err)
+	}
+}
+
+func TestSSHConnectorOmitsPromptWhenNonInteractive(t *testing.T) {
+	for _, noninteractive := range []bool{true, false} {
+		options := Options{Getenv: func(string) string { return "" }}
+		called := false
+		_, _, err := options.managementClientWithSSH(t.Context(), cli.SSHConnection{
+			Endpoint: "operator@bastion", NonInteractive: noninteractive,
+		}, rest.Options{}, true, func(_ context.Context, _ rest.Options, settings rest.SSHOptions) (*rest.Client, func(), error) {
+			called = true
+			if (settings.ConfirmHost == nil) != noninteractive {
+				t.Errorf("noninteractive=%t supplied wrong host confirmation callback", noninteractive)
+			}
+			return nil, nil, nil
+		})
+		if !called || err != nil {
+			t.Fatalf("SSH connector not reached: %v", err)
+		}
 	}
 }
