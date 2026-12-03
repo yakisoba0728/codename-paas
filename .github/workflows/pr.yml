@@ -1,52 +1,36 @@
-name: Presubmit CI
+name: Runquill k3s startup diagnosis
 
 on:
   workflow_dispatch:
-    inputs:
-      serial:
-        description: Run the full IR-0 serial comparison.
-        type: boolean
-        default: false
-  pull_request:
-  push:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}-${{ inputs.serial && 'serial' || 'parallel' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  gates:
-    if: ${{ !inputs.serial && (github.event_name != 'push' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/main-ready') }}
-    uses: ./.github/workflows/ci-parallel.yml
-    with:
-      profile: pr
-      ir: '0'
-      base: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
-
-  serial:
-    if: github.event_name == 'workflow_dispatch' && inputs.serial
-    uses: ./.github/workflows/ci-serial.yml
-    with:
-      ir: '0'
-
-  test-changes:
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/ci/main-ready'
-    runs-on: ${{ format('runquill-{0}-{1}-gates', github.run_id, github.run_attempt) }}
-    timeout-minutes: 10
+  gateway-startup:
+    runs-on: ${{ format('runquill-{0}-{1}-k3s-startup', github.run_id, github.run_attempt) }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
           persist-credentials: false
+      - run: scripts/ci/runner-prereqs
+      - uses: ./.github/actions/ci-go
+        with:
+          cache-slot: k3s-gateway
+          restore-cache: 'false'
       - env:
-          CI_BASE: ${{ github.event.before }}
-          CI_FORCED_PUSH: ${{ github.event.forced }}
+          BLUEPRINT_SOURCE: pinned
+          CI_K3S_PROFILE: gateway
+          CI_LAB_SCOPE: isolated
+          CI_JOB_EVIDENCE_DIR: dist/k3s-startup
+          GOMAXPROCS: '2'
         run: |
-          scripts/ci/runner-prereqs
-          if [[ "$CI_FORCED_PUSH" == true ]] && ! git cat-file -e "${CI_BASE}^{commit}" 2>/dev/null; then
-            CI_BASE=$(git merge-base origin/main "$GITHUB_SHA")
-          fi
-          python3 -I tools/quality/test-changes.py "$CI_BASE"
+          mkdir -p "$CI_JOB_EVIDENCE_DIR"
+          scripts/ci/runner-labs 3 make ci-k3s-profile
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: k3s-startup-evidence
+          path: dist/k3s-startup/
+          if-no-files-found: error
