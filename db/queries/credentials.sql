@@ -53,7 +53,7 @@ UPDATE confirmation_tokens SET revoked_at = $3 WHERE org_id = $1 AND id = $2 AND
 
 -- name: ConsumeConfirmationCredential :execrows
 INSERT INTO confirmation_consumptions (org_id,token_id,plan_id,consumed_at) VALUES ($1,$2,$3,$4)
-ON CONFLICT (org_id,token_id) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 -- name: ReadPlanEnvironment :one
 SELECT generation::bigint, policy_generation::bigint, protected

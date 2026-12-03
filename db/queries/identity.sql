@@ -137,7 +137,7 @@ WHERE id = $1 AND verified_at IS NULL;
 
 -- name: ConsumeStepUpProof :execrows
 INSERT INTO mfa_consumptions (challenge_id,session_id,consumed_at) VALUES ($1,$2,$3)
-ON CONFLICT (challenge_id) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 -- name: WriteInstallationAudit :exec
 INSERT INTO installation_audit (installation_id,request_id,action,decision,safe_fields)

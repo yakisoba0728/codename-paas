@@ -169,7 +169,7 @@ func (q *Queries) ConsumeRecoveryCode(ctx context.Context, arg ConsumeRecoveryCo
 
 const consumeStepUpProof = `-- name: ConsumeStepUpProof :execrows
 INSERT INTO mfa_consumptions (challenge_id,session_id,consumed_at) VALUES ($1,$2,$3)
-ON CONFLICT (challenge_id) DO NOTHING
+ON CONFLICT DO NOTHING
 `
 
 type ConsumeStepUpProofParams struct {

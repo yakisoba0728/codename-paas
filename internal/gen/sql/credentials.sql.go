@@ -14,7 +14,7 @@ import (
 
 const consumeConfirmationCredential = `-- name: ConsumeConfirmationCredential :execrows
 INSERT INTO confirmation_consumptions (org_id,token_id,plan_id,consumed_at) VALUES ($1,$2,$3,$4)
-ON CONFLICT (org_id,token_id) DO NOTHING
+ON CONFLICT DO NOTHING
 `
 
 type ConsumeConfirmationCredentialParams struct {
