@@ -18,9 +18,10 @@ import (
 )
 
 type SignerConfig struct {
-	SeedPath string
-	Socket   cpipc.Endpoint
-	key      signer.SigningKey
+	SeedPath   string
+	Socket     cpipc.Endpoint
+	key        signer.SigningKey
+	connectors cpipc.ConnectorSigning
 }
 
 func StartSigner(ctx context.Context, config SignerConfig, evidence signer.WorkStore) (*cpipc.Server, error) {
@@ -42,7 +43,7 @@ func StartSigner(ctx context.Context, config SignerConfig, evidence signer.WorkS
 	if err != nil {
 		return nil, err
 	}
-	return cpipc.StartSigner(ctx, config.Socket, approvedSigner{service}.SignApprovedStep)
+	return cpipc.StartWorkSigner(ctx, config.Socket, approvedSigner{service}.SignApprovedStep, nil, config.connectors)
 }
 
 type approvedSigner struct{ service *signer.Service }

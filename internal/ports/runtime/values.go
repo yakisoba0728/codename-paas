@@ -149,11 +149,17 @@ const (
 	OutcomeUnknown
 )
 
+type TunnelConnectorObservation struct {
+	ID      work.ID
+	Current bool
+}
+
 type Receipt struct {
-	Outcome    Outcome
-	Code       string
-	Resource   ResourceRef
-	ObservedAt time.Time
+	TunnelConnectors []TunnelConnectorObservation
+	Outcome          Outcome
+	Code             string
+	Resource         ResourceRef
+	ObservedAt       time.Time
 }
 
 type RouteIntent struct {

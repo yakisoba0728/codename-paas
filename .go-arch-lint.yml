@@ -3,6 +3,8 @@ workdir: .
 # The external cross-layer test needs the TUF package's test-only signing fixture.
 excludeFiles:
   - '/internal/platform/update/signed_transition_test\.go$'
+  # The integration fixture provisions Docker and seals synthetic connector material.
+  - '/internal/agent/bootstrap/connector_dind_test\.go$'
 allow:
   depOnAnyVendor: false
   ignoreNotFoundComponents: true
@@ -96,6 +98,8 @@ components:
     in: internal/transport/release
   release-update:
     in: internal/platform/update
+  request-proof:
+    in: internal/platform/requestproof
   exec:
     in: internal/platform/execargv
   postgres:
@@ -420,6 +424,7 @@ deps:
     - swarm-planner
   cp-rest:
     mayDependOn:
+    - request-proof
     - cp-rest
     - model
     - ports
@@ -568,6 +573,7 @@ deps:
     - yaml
   cli:
     mayDependOn:
+    - request-proof
     - rest-client
     - gen-client
     - exec
@@ -771,6 +777,7 @@ deps:
     - runtime-ports
   integration:
     mayDependOn:
+    - request-proof
     - builder-wiring
     - data-probe
     - cp-rest
@@ -877,6 +884,7 @@ deps:
     - crypto
   domain-plans:
     mayDependOn:
+    - request-proof
     - domain-plans
     - domain-policy
     - domain-audit

@@ -65,7 +65,7 @@ func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 	if config.EdgeSocket == nil {
 		return startGateway(ctx, config, deps)
 	}
-	if deps.Relay == nil || deps.EdgeSessions == nil {
+	if deps.Relay == nil {
 		return nil, cpipc.ErrConfig
 	}
 	run, cancel := context.WithCancel(ctx)
@@ -74,17 +74,21 @@ func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 	actions := make(map[work.ActionKind]agentwire.ActionRequirement, len(config.Actions)+1)
 	maps.Copy(actions, config.Actions)
 	actions[work.ActionApplyRoute] = agentwire.EdgeRouteRequirement()
+	actions[work.ActionEnsureTunnelConnector] = agentwire.ConnectorRequirement()
+	actions[work.ActionRetireTunnelConnector] = agentwire.ConnectorRequirement()
 	config.Actions = actions
-	if !slices.Contains(config.Compatibility.Capabilities, agentwire.EdgeRouteCapability) {
-		config.Compatibility.Capabilities = append(slices.Clone(config.Compatibility.Capabilities), agentwire.EdgeRouteCapability)
-	}
-	ipc, err := cpipc.StartEdgeWorkRelay(run, *config.EdgeSocket, relay.Publish, func(ctx context.Context, request ports.RouteReportSessionRequest) (ports.RouteReportSession, error) {
-		session, err := deps.EdgeSessions(ctx, request.Organization, request.Session)
-		if errors.Is(err, errcode.AGENT003) {
-			return ports.RouteReportSession{}, cpipc.ErrDenied
+	config.Compatibility.Capabilities = edgeCapabilities(config.Compatibility.Capabilities)
+	var sessions func(context.Context, ports.RouteReportSessionRequest) (ports.RouteReportSession, error)
+	if deps.EdgeSessions != nil {
+		sessions = func(ctx context.Context, request ports.RouteReportSessionRequest) (ports.RouteReportSession, error) {
+			session, err := deps.EdgeSessions(ctx, request.Organization, request.Session)
+			if errors.Is(err, errcode.AGENT003) {
+				return ports.RouteReportSession{}, cpipc.ErrDenied
+			}
+			return session, err
 		}
-		return session, err
-	})
+	}
+	ipc, err := cpipc.StartEdgeWorkRelay(run, *config.EdgeSocket, relay.Publish, sessions)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -242,4 +246,14 @@ func receiveEnrollment[I, O agentwire.Message](ctx context.Context, body []byte,
 		return nil, err
 	}
 	return agentwire.Encode(response)
+}
+
+func edgeCapabilities(capabilities []string) []string {
+	result := slices.Clone(capabilities)
+	for _, capability := range []string{agentwire.EdgeRouteCapability, agentwire.ConnectorCapability} {
+		if !slices.Contains(result, capability) {
+			result = append(result, capability)
+		}
+	}
+	return result
 }

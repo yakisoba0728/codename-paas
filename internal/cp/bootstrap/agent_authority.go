@@ -59,7 +59,7 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(identity.RoleNames, []string{"workload"}) {
+		if !slices.Equal(identity.RoleNames, []string{"workload"}) && !slices.Equal(identity.RoleNames, []string{"edge"}) {
 			return cpipc.ErrDenied
 		}
 		key, err := tx.SigningKey(ctx, a.keyID, identity.Trust)
@@ -131,10 +131,16 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 	}
 }
 
+func (a agentAuthorityTx) isEdge() bool { return slices.Equal(a.row.RoleNames, []string{"edge"}) }
+
 func (a agentAuthorityTx) identity() *agentwire.Hello {
+	role := agentwire.WorkloadRole
+	if a.isEdge() {
+		role = agentwire.EdgeRole
+	}
 	return &agentwire.Hello{
 		InstallationId: a.scope.Installation.String(), OrgId: a.scope.Org.String(), AgentId: a.scope.Agent.String(),
-		TargetId: a.row.Target.String(), TargetKind: agentwire.ServerTarget, Roles: []agentwire.AgentRole{agentwire.WorkloadRole},
+		TargetId: a.row.Target.String(), TargetKind: agentwire.ServerTarget, Roles: []agentwire.AgentRole{role},
 		TrustGeneration: a.row.Trust, EnrollmentGeneration: a.row.Enrollment,
 	}
 }
@@ -147,7 +153,11 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 		h.EnrollmentGeneration != a.row.Enrollment || len(h.ClientNonce) != 32 {
 		return nil, cpipc.ErrDenied
 	}
-	version, capabilities, compatible := agentwire.DockerCompatibility().Negotiate(h)
+	compatibility := agentwire.DockerCompatibility()
+	if a.isEdge() {
+		compatibility.Capabilities = edgeCapabilities(nil)
+	}
+	version, capabilities, compatible := compatibility.Negotiate(h)
 	if version != req.Protocol || !slices.Equal(capabilities, req.Capabilities) {
 		return nil, cpipc.ErrDenied
 	}
@@ -434,6 +444,9 @@ func (a agentAuthorityTx) regression(ctx context.Context, req cpipc.AgentRequest
 }
 
 func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, error) {
+	if a.isEdge() {
+		return nil, nil
+	}
 	state, err := a.tx.Checkpoint(ctx, a.row)
 	if err != nil {
 		return nil, err

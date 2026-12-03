@@ -10,7 +10,12 @@
 
 키 파일은 `active`(목적별 공개 수신 키)와 `wrapped`(목적별 봉인된 저장 키 배열)를 담은 JSON이다. 지원 목적은 `provider-cloudflare`, `provider-tailscale`, `connector`, `tailnet-join`이다. worker가 가입 키 수령 요청도 맡으면 `CODENAME_TAILNET_CLAIM_SOCKET`과 `CODENAME_TAILNET_CLAIM_API_UID`를 추가한다.
 
-터널 커넥터는 Docker 에지 에이전트의 서명 작업과 버전별 토큰 파일 전달이 필요하다. 해당 실행기가 연결될 때까지 기본 worker의 터널 작업은 `ExecutorUnavailable` 상태로 재시도한다.
+### Docker 에지 터널
+
+- worker의 `CODENAME_TUNNEL_CONNECTOR_EDGE_FILE`은 `Organization`, `Group`, `Server` UUID와 Cloudflare가 관측하는 에지 공인 IP `Origin`을 담은 전용 JSON이다. `CODENAME_EDGE_SIGNER_SOCKET`과 `CODENAME_EDGE_SIGNER_UID`는 signer IPC를, `CODENAME_EDGE_WORK_SOCKET`과 `CODENAME_EDGE_WORK_GATEWAY_UID`는 gateway IPC를 지정한다. 구성하지 않은 그룹의 터널 작업은 `ExecutorUnavailable` 상태로 재시도한다.
+- gateway 역할 구성의 `EdgeRelay`에 같은 작업 소켓과 worker UID(`Path`, `PeerUID`)를 지정한다. signer의 worker용 소켓은 커넥터 서명 요청도 처리한다. gateway는 에지의 mTLS 작업 스트림으로 서명 봉투를 보낸다.
+- 에지 에이전트의 런타임 구성에서 `dockerSocket`을 로컬 루트리스 Docker 소켓으로 지정한다. `edge.connector`의 `groupId`, `network`, `tokenDirectory`, `sealingKeyFile`, `sealingPublicKey`는 각각 에지 그룹, Traefik의 로컬 브리지, 에이전트 소유 tmpfs 하위 디렉터리, 해당 등록의 age X25519 키 파일, 등록 공개 키의 32바이트 hex 값이다. 에이전트는 해당 루트리스 Docker 사용자로 실행한다. 소켓과 tmpfs 상위 디렉터리를 서비스에서 사용할 수 있게 하고 버전 고정 cloudflared 이미지를 준비한다.
+- 커넥터 토큰은 등록 키에 봉인해 전달한다. 에이전트는 서명과 터널·노드 결속을 검증한 뒤 토큰을 `0700` tmpfs 디렉터리의 버전별 파일에 쓰고, 읽기 전용 마운트와 로그 드라이버 `none`으로 커넥터를 시작한다. 에지가 다시 연결되면 worker는 현재 연결된 세대의 토큰을 새 세션에 다시 봉인한다.
 
 
 ## 호스트 업그레이드

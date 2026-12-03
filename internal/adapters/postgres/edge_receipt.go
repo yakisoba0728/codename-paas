@@ -80,7 +80,7 @@ func (tx *tenantTx) finishRoutePathReceipt(ctx context.Context, fence ports.Leas
 	key := fence.Key
 	var edge bool
 	err := tx.raw.QueryRow(ctx, `SELECT EXISTS(SELECT FROM step_signing_intents WHERE org_id=$1 AND operation_id=$2
-		AND step_no=$3 AND attempt=$4 AND authorized_action='ApplyRoute')`, tx.org(), postgresID(work.ID(key.OperationID)),
+		AND step_no=$3 AND attempt=$4 AND authorized_action IN ('ApplyRoute','EnsureTunnelConnector','RetireTunnelConnector'))`, tx.org(), postgresID(work.ID(key.OperationID)),
 		signedStepNumber(uint32(key.Step)), signedStepNumber(fence.Attempt)).Scan(&edge)
 	if err != nil || !edge {
 		return edge, databaseError("could not classify route path receipt", err)

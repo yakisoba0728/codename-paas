@@ -41,6 +41,7 @@ type productConfig struct {
 	WorkerPrincipal                           work.ID
 	CheckpointReplication                     bool
 	WorkerSocket, GatewaySocket               cpipc.Endpoint
+	EdgeRelay                                 *cpipc.Endpoint
 }
 
 func runProductRole(ctx context.Context, role, configPath string) error {
@@ -129,7 +130,7 @@ func (c productConfig) runGateway(ctx context.Context, dsn string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	service, err := StartGateway(ctx, GatewayConfig{
-		DatabaseDSN: dsn, Installation: c.Installation, ListenAddress: c.Listen, TLS: tlsCertificate, ClientCA: pool,
+		DatabaseDSN: dsn, Installation: c.Installation, ListenAddress: c.Listen, TLS: tlsCertificate, ClientCA: pool, EdgeSocket: c.EdgeRelay,
 		Compatibility: agentwire.DockerCompatibility(), Actions: agentwire.DockerActions(),
 	}, GatewayDependencies{Authority: sessions, Relay: sessions, Renewal: sessions, Rotation: sessions, Quarantine: client})
 	if err != nil {
@@ -183,7 +184,8 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	evidence := workEvidenceStore{store: store, installation: c.Installation, keyID: c.SigningKeyID}
-	workIPC, err := StartSigner(ctx, SignerConfig{Socket: c.WorkerSocket, key: key}, evidence)
+	edge := EdgeSigner{Store: store, Installation: c.Installation, Key: key}
+	workIPC, err := StartSigner(ctx, SignerConfig{Socket: c.WorkerSocket, key: key, connectors: cpipc.ConnectorSigning{Sign: edge.SignTunnelConnector, Reconnect: edge.SignConnectorReconnect}}, evidence)
 	if err != nil {
 		return err
 	}

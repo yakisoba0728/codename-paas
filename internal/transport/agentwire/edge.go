@@ -1,6 +1,7 @@
 package agentwire
 
 import (
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -9,6 +10,7 @@ type WorkReceiptProof = workcodec.WorkReceiptProof
 
 const (
 	EdgeRouteCapability = workcodec.EdgeRouteCapability
+	EdgeRole            = workcodec.EdgeRole
 )
 
 func EdgeRouteRequirement() ActionRequirement { return workcodec.EdgeRouteRequirement() }
@@ -17,4 +19,24 @@ func BindEdgeRoute(w *SignedEnvelope) (runtime.VerifiedEnvelope, error) {
 }
 func DecodeWorkReceiptProof(raw []byte) (WorkReceiptProof, error) {
 	return workcodec.DecodeWorkReceiptProof(raw)
+}
+
+func ConnectorRequirement() ActionRequirement { return workcodec.TunnelConnectorRequirement() }
+
+const ConnectorCapability = workcodec.TunnelConnectorCapability
+
+func BindTunnelConnector(w *SignedEnvelope) (runtime.VerifiedEnvelope, error) {
+	return workcodec.BindTunnelConnector(w)
+}
+
+func EncodeTunnelConnector(tunnel, group, remote, secret, version, session work.ID, key work.Digest, sealed []byte, retire bool) ([]byte, error) {
+	return workcodec.EncodeTunnelConnector(tunnel, group, remote, secret, version, session, key, sealed, retire)
+}
+
+func TunnelTokenBinding(key work.WorkKey, agent, secret, version work.ID, enrollment work.Generation, deliveryKey work.Digest) ([]byte, error) {
+	return workcodec.TunnelTokenBinding(key, agent, secret, version, enrollment, deliveryKey)
+}
+
+func DecodeCommittedReceipt(body, signature []byte) (*Receipt, error) {
+	return workcodec.DecodeCommittedReceipt(body, signature)
 }
