@@ -36,6 +36,7 @@ func (s session) TraceID() ports.RequestID { return s.trace }
 type tenantTx struct {
 	session         session
 	queries         *sqlgen.Queries
+	raw             pgx.Tx
 	store           *Store
 	pendingPlan     model.ChangePlan
 	planSubjectName string
@@ -78,7 +79,7 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 		if trace == (ports.RequestID{}) {
 			trace = audit.RequestID(ctx)
 		}
-		bound := &tenantTx{session: session{scope: scope, trace: trace}, queries: queries, store: store}
+		bound := &tenantTx{session: session{scope: scope, trace: trace}, queries: queries, raw: tx, store: store}
 		if err := fn(ctx, bound); err != nil {
 			return err
 		}

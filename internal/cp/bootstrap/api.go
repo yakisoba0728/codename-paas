@@ -27,6 +27,12 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
+type ProviderMaterialSocket struct {
+	Path      string
+	WorkerUID uint32
+	Intake    ports.ProviderMaterialIntake
+}
+
 type APIConfig struct {
 	ManagementAddress string
 	ManagementOrigin  string
@@ -35,6 +41,7 @@ type APIConfig struct {
 	IsolationProfile  string
 	TLSTermination    string
 	TLS               *tls.Config
+	ProviderMaterial  *ProviderMaterialSocket
 }
 
 type APIDependencies = rest.Dependencies
@@ -80,6 +87,12 @@ func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API
 		_ = tcp.Close()
 		return nil, err
 	}
+	serveMaterial, err := config.providerMaterial()
+	if err != nil {
+		_ = tcp.Close()
+		_ = socket.Close()
+		return nil, err
+	}
 	api := &API{ManagementAddress: address.String(), done: make(chan struct{})}
 	go func() {
 		defer close(api.done)
@@ -87,7 +100,8 @@ func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API
 			_ = tcp.Close()
 			_ = socket.Close()
 		}()
-		api.err = routers.Serve(ctx, tcp, socket, config.TLS)
+		serve := func(ctx context.Context) error { return routers.Serve(ctx, tcp, socket, config.TLS) }
+		api.err = serveAPI(ctx, serve, serveMaterial)
 	}()
 	return api, nil
 }
@@ -289,4 +303,30 @@ func readAPISecret(path string, limit int64) ([]byte, error) {
 		return nil, errAPIConfiguration
 	}
 	return data, nil
+}
+
+func (config APIConfig) providerMaterial() (func(context.Context) error, error) {
+	if config.ProviderMaterial == nil {
+		return nil, nil
+	}
+	if config.ProviderMaterial.Intake == nil {
+		return nil, errors.New("missing provider material intake")
+	}
+	return prepareMaterial(*config.ProviderMaterial, config.ProviderMaterial.Intake)
+}
+
+func serveAPI(ctx context.Context, rest, intake func(context.Context) error) error {
+	if intake == nil {
+		return rest(ctx)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- intake(ctx)
+		cancel()
+	}()
+	err := rest(ctx)
+	cancel()
+	return errors.Join(err, <-done)
 }

@@ -68,7 +68,14 @@ func (t *Tunnel) WithConnectorToken(ctx context.Context, ref ports.ProviderTunne
 		return err
 	}
 	defer token.Destroy()
-	if t.verifyConnectorToken(ref, token, nil) != nil || accept(token) != nil {
+	if t.verifyConnectorToken(ref, token, nil) != nil {
+		return errcode.SECRET001
+	}
+	if err := accept(token); err != nil {
+		var uncertain interface{ OutcomeUnknown() bool }
+		if errors.As(err, &uncertain) && uncertain.OutcomeUnknown() {
+			return &Failure{unknown: true, code: errcode.SECRET001}
+		}
 		return errcode.SECRET001
 	}
 	return nil
