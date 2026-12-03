@@ -67,12 +67,25 @@ LEFT JOIN LATERAL (
     WHERE ("Placement", "Target") = (placement.id, target.id)
 ) AS restart ON true`
 
+const connectorApprovedRevisionJoin = `
+JOIN revisions AS revision ON (revision.org_id,revision.application_id)=(application.org_id,application.id)
+  AND (revision.id=restart.revision_id
+    OR (o.action='planAppDeploy' AND (revision.id::text=p.typed_input->>'revisionRef'
+         OR (revision.origin_operation_id=o.id AND revision.origin_plan_id=p.id AND p.typed_input ? 'oci')))
+    OR (o.action='planReleaseRollback' AND revision.id=release.revision_id))`
+
 const connectorReleaseApproval = `
   AND ((o.action='planAppDeploy' AND p.typed_input->'placementRefs' ? placement.id::text AND
     (p.typed_input ? 'revisionRef' OR (
         p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
         AND coalesce(p.typed_input->'oci'->>'registryRef', application.registry_id::text) = registry.id::text
     )))
+    OR (o.action='planReleaseRollback' AND p.typed_input->>'placementRef'=placement.id::text
+        AND coalesce(p.typed_input->>'revisionRef',revision.id::text)=revision.id::text
+        AND EXISTS (
+            SELECT FROM release_placements approved
+            WHERE (approved.org_id,approved.release_id,approved.placement_id)=(o.org_id,release.id,placement.id)
+        ))
     OR (o.action='planAppRestart' AND o.release_id IS NULL AND NOT restart.interrupts
         AND restart.issued_ordinal=placement.issued_restart_ordinal AND EXISTS (
             SELECT FROM agent_progress_checkpoints c
@@ -97,10 +110,7 @@ JOIN placement_group_targets AS member ON (member.org_id, member.group_id) = (pl
 JOIN targets AS target ON (target.org_id, target.id) = (member.org_id, member.target_id)
 JOIN cluster_bindings AS binding ON (binding.org_id, binding.project_id, binding.environment_id, binding.cluster_id)
     = (o.org_id, o.project_id, o.environment_id, target.cluster_id)
-JOIN agents AS agent ON (agent.org_id, agent.target_id) = (target.org_id, target.id)` + connectorRestartReviewJoin + `
-JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
-    AND (revision.id=restart.revision_id OR (o.action='planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
-         OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))))
+JOIN agents AS agent ON (agent.org_id, agent.target_id) = (target.org_id, target.id)` + connectorRestartReviewJoin + connectorApprovedRevisionJoin + `
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + revisionImageJoin + rolloutLimitsJoin + connectorPlacementLabelsJoin + `
