@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -83,7 +84,7 @@ func verificationFailure(err error) error {
 
 type archiveCommand struct {
 	mode, socket, credential, dir, dsn, passfile, program, key, recipient, reader string
-	uid                                                                           uint
+	uid                                                                           uint32
 	maxBytes                                                                      int64
 }
 
@@ -96,7 +97,8 @@ func parseArchiveCommand(args []string) (archiveCommand, error) {
 	flags := flag.NewFlagSet("backup "+c.mode, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&c.socket, "socket", "", "root executor socket")
-	flags.UintVar(&c.uid, "worker-uid", 0, "approved River worker UID")
+	var uid uint
+	flags.UintVar(&uid, "worker-uid", 0, "approved River worker UID")
 	flags.StringVar(&c.credential, "backup-credential-file", "", "local backup credential compared by checkpoint verification")
 	flags.StringVar(&c.dir, "scratch", "", "private scratch directory")
 	flags.StringVar(&c.dsn, "dsn-file", "", "passwordless PostgreSQL DSN file for the dump or isolated rehearsal target")
@@ -111,11 +113,12 @@ func parseArchiveCommand(args []string) (archiveCommand, error) {
 		flags.StringVar(&c.recipient, "recipient", "", "backup age recipient for backup run")
 	}
 	flags.Int64Var(&c.maxBytes, "max-bytes", 32<<30, "maximum encrypted archive size")
-	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || c.socket == "" || c.uid == 0 ||
-		uint64(c.uid) > uint64(^uint32(0)) || c.credential == "" || c.dir == "" || c.dsn == "" ||
+	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || c.socket == "" || uid == 0 ||
+		uid > math.MaxUint32 || c.credential == "" || c.dir == "" || c.dsn == "" ||
 		c.program == "" || c.key == "" || c.recipient == "" || c.maxBytes < 1 || c.mode == "verify" && c.reader == "" {
 		return archiveCommand{}, errUsage
 	}
+	c.uid = uint32(uid)
 	return c, nil
 }
 
@@ -162,7 +165,7 @@ func (c archiveCommand) serve(ctx context.Context) error {
 	defer closeKeys()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	return cpipc.ServeBackupArchive(ctx, cpipc.BackupArchiveSocket(c.socket, c.mode == "verify"), uint32(c.uid), func(ctx context.Context, input ports.BackupArchiveRequest) (ports.BackupArchiveResult, error) {
+	return cpipc.ServeBackupArchive(ctx, cpipc.BackupArchiveSocket(c.socket, c.mode == "verify"), c.uid, func(ctx context.Context, input ports.BackupArchiveRequest) (ports.BackupArchiveResult, error) {
 		proof, err := credential.proof(input)
 		if err != nil {
 			return ports.BackupArchiveResult{}, cpipc.ErrDenied

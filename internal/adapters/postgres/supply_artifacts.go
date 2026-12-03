@@ -47,7 +47,7 @@ func (s *PlanStore) ArtifactOrigin(ctx context.Context, transaction ports.Tenant
 	if application.Generation != base {
 		return ArtifactRegistry{}, errcode.PLAN003
 	}
-	return ArtifactRegistry{Origin: source.Origin, Repository: source.Repository, Generation: work.Generation(source.Generation),
+	return ArtifactRegistry{Origin: source.Origin, Repository: source.Repository, Generation: work.Generation(unsignedCounter(source.Generation)),
 		PullCredential: source.PullVersionID.Bytes, Scope: scope.Ref(), TrustGeneration: trust}, nil
 }
 
@@ -89,7 +89,7 @@ func (tx *tenantTx) planArtifact(ctx context.Context, id pgtype.UUID, input port
 	if err != nil {
 		return nil, err
 	}
-	if work.Generation(source.Generation) != input.RegistryGeneration {
+	if work.Generation(unsignedCounter(source.Generation)) != input.RegistryGeneration {
 		return nil, errcode.PLAN003
 	}
 	setSupplyTarget(review, app.Name, app.Generation)

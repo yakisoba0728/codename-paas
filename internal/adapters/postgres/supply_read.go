@@ -126,14 +126,14 @@ func readSupplyAs[R, T any](ctx context.Context, store *PlanStore, q ports.Suppl
 
 func registryRecord(row sqlgen.ReadSupplyRegistriesRow) ports.RegistryRecord {
 	return ports.RegistryRecord{
-		SupplyMetadata: ports.SupplyMetadata{ID: row.ID.Bytes, Name: row.RName, Generation: work.Generation(row.RGeneration)},
+		SupplyMetadata: ports.SupplyMetadata{ID: row.ID.Bytes, Name: row.RName, Generation: work.Generation(unsignedCounter(row.RGeneration))},
 		Origin:         row.Origin, Repository: row.Repository,
 	}
 }
 
 func sourceRecord(row sqlgen.ReadSupplySourcesRow) ports.SourceRecord {
 	return ports.SourceRecord{
-		SupplyMetadata: ports.SupplyMetadata{ID: row.ID.Bytes, Name: row.SName, Generation: work.Generation(row.SGeneration)},
+		SupplyMetadata: ports.SupplyMetadata{ID: row.ID.Bytes, Name: row.SName, Generation: work.Generation(unsignedCounter(row.SGeneration))},
 		Branch:         row.ApprovedBranch, RepositoryID: row.RepositoryID,
 	}
 }
@@ -185,7 +185,7 @@ func (s *PlanStore) EnvironmentProject(ctx context.Context, org, environment wor
 func supplyMetadata(id pgtype.UUID, name string, generation int64, created, updated pgtype.Timestamptz) ports.SupplyMetadata {
 	// Legacy pools and empty secret references have no recorded creation time.
 	epoch := time.Unix(0, 0).UTC()
-	out := ports.SupplyMetadata{ID: id.Bytes, Name: name, Generation: work.Generation(generation), CreatedAt: epoch, UpdatedAt: epoch}
+	out := ports.SupplyMetadata{ID: id.Bytes, Name: name, Generation: work.Generation(unsignedCounter(generation)), CreatedAt: epoch, UpdatedAt: epoch}
 	if created.Valid {
 		out.CreatedAt = created.Time
 	}
