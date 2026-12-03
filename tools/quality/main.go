@@ -22,6 +22,7 @@ func main() {
 		os.Exit(1)
 	}
 
+	testMain := len(os.Args) == 2 && os.Args[1] == "--test-main"
 	failed := false
 	records := bytes.Split(paths, []byte{0})
 	if len(records)%2 != 1 || len(records[len(records)-1]) != 0 {
@@ -29,7 +30,7 @@ func main() {
 		os.Exit(1)
 	}
 	for i := 0; i < len(records)-1; i += 2 {
-		if !inspect(string(records[i]), records[i+1]) {
+		if !inspect(string(records[i]), records[i+1], testMain) {
 			failed = true
 		}
 	}
@@ -38,12 +39,15 @@ func main() {
 	}
 }
 
-func inspect(path string, source []byte) bool {
+func inspect(path string, source []byte, testMain bool) bool {
 	positions := token.NewFileSet()
 	file, err := parser.ParseFile(positions, path, source, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return false
+	}
+	if testMain {
+		return inspectTestMain(positions, file)
 	}
 	if ast.IsGenerated(file) {
 		return true

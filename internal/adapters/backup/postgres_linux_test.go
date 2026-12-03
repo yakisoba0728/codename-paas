@@ -16,13 +16,13 @@ const fixtureArchive = "private postgres stream"
 
 func TestMain(m *testing.M) {
 	args := os.Args[1:]
-	if len(args) == 0 || args[0] != "--no-password" {
-		os.Exit(m.Run())
+	if len(args) > 0 && args[0] == "--no-password" {
+		if err := fakePostgres(args); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
-	if err := fakePostgres(args); err != nil {
-		os.Exit(1)
-	}
-	os.Exit(0)
+	os.Exit(m.Run())
 }
 
 func fakePostgres(args []string) error {

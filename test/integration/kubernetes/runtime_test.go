@@ -77,7 +77,7 @@ func enforceBoundaries(t *testing.T, admin, limited client.Interface, ns string)
 	_, err = admin.CoreV1().Pods(ns).Create(t.Context(), &core.Pod{
 		ObjectMeta: meta.ObjectMeta{Name: "cn-r3b-privileged"},
 		Spec: core.PodSpec{Containers: []core.Container{{
-			Name: "denied", Image: "docker.io/library/busybox:1.37.0",
+			Name: "denied", Image: testkit.OCIImage,
 			SecurityContext: &core.SecurityContext{Privileged: new(true)},
 		}}},
 	}, meta.CreateOptions{DryRun: []string{meta.DryRunAll}})

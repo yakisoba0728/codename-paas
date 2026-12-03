@@ -32,6 +32,15 @@ changed_go() {
     git ls-files --others --exclude-standard -z -- '*.go'
 }
 
+go_sources() {
+    sort -zu | while IFS= read -r -d '' path; do
+        [[ -f "$path" && ! -L "$path" ]] || continue
+        printf '%s\0' "$path"
+        cat -- "$path"
+        printf '\0'
+    done
+}
+
 lint() {
     local lint_tool staticcheck
     lint_tool=$("$install_tool" golangci-lint)
@@ -43,12 +52,10 @@ lint() {
     "$staticcheck" ./...
     python3 -I "$quality/check-suppressions.py" .
 
-    changed_go | sort -zu | while IFS= read -r -d '' path; do
-        [[ -f "$path" && ! -L "$path" ]] || continue
-        printf '%s\0' "$path"
-        cat -- "$path"
-        printf '\0'
-    done | go run "./$quality"
+
+    changed_go | go_sources | go run "./$quality"
+    git ls-files --cached --others --exclude-standard -z -- '*_test.go' |
+        go_sources | go run "./$quality" --test-main
 }
 
 build() {
@@ -69,6 +76,7 @@ regression() {
     arch=$("$install_tool" go-arch-lint)
     lint_tool=$("$install_tool" golangci-lint)
     python3 -I "$quality/test_test_changes.py"
+    python3 -I "$quality/test_gate_checks.py"
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
 }
 
@@ -108,7 +116,10 @@ coverage() {
     if [[ ! -s "$evidence/postgres-coverage.out" ]]; then
         run test-migrations
     fi
-    go test -p 8 -parallel 4 "$@" -covermode=atomic -coverprofile="$profile" ./...
+    local tests="$evidence/unit.test.jsonl"
+    printf '단위 시험 이벤트 %s\n' "$tests"
+    go test -p 8 -parallel 4 -count=1 -json "$@" -covermode=atomic -coverprofile="$profile" ./... >"$tests"
+    python3 -I "$quality/check-test-counts.py" "$quality/test-counts.json" "$tests"
     # The live profile includes the adapter's unit tests, so replace its unit-only entries.
     awk 'FNR == NR {
              if ($0 !~ /^github\.com\/codename-dev\/codename\/internal\/adapters\/postgres\//) print
@@ -221,9 +232,7 @@ run() {
 
 round_zero() {
     local gate
-    if [[ -n ${CI_BASE:-} ]]; then
-        python3 -I "$quality/test-changes.py" "$CI_BASE"
-    fi
+    python3 -I "$quality/test-changes.py" "${CI_BASE:-}"
     for gate in ci-preflight vet lint build check-generated check-contracts check-postgres-source check-sql-generated arch-lint test-regression test-migrations test-race boot-smoke test-docker-smoke test-k3s-smoke vuln sec; do
         run "$gate"
     done
