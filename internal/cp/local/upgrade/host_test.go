@@ -21,6 +21,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/update"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 // The test binary doubles as the approved hook, the systemctl and cosign
@@ -117,8 +118,6 @@ type fenceRecord struct {
 	Events            []Audit
 }
 
-var errFence = errors.New("fence compare-and-set failed")
-
 // fileFence keeps the SetUpgradeFence contract in a file: the hold changes
 // only from the expected value, and a beginning attempt also needs the
 // installation to be free of restore and history locks.
@@ -155,7 +154,7 @@ func (f fileFence) SetUpgradeFence(_ context.Context, installation, attempt work
 		return err
 	}
 	if record.Locked != expected || (beginning && record.Restoring) {
-		return errFence
+		return ports.ErrUpgradeFence
 	}
 	record.Locked = next
 	record.Installations = append(record.Installations, installation)
@@ -418,7 +417,7 @@ func TestUPF11DatabaseFence(t *testing.T) {
 	if err := fence.Begin(ctx, event, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := fence.Begin(ctx, event, false); !errors.Is(err, errFence) {
+	if err := fence.Begin(ctx, event, false); !errors.Is(err, ports.ErrUpgradeFence) {
 		t.Fatalf("second begin on a held installation: %v", err)
 	}
 	if err := fence.Finish(ctx, event, true); err != nil {
@@ -430,7 +429,7 @@ func TestUPF11DatabaseFence(t *testing.T) {
 	if err := fence.Finish(ctx, event, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := fence.Finish(ctx, event, false); !errors.Is(err, errFence) {
+	if err := fence.Finish(ctx, event, false); !errors.Is(err, ports.ErrUpgradeFence) {
 		t.Fatalf("finish without a hold: %v", err)
 	}
 	if err := fence.Reject(ctx, event); err != nil {
@@ -444,7 +443,7 @@ func TestUPF11DatabaseFence(t *testing.T) {
 	if err := store.store(record); err != nil {
 		t.Fatal(err)
 	}
-	if err := fence.Begin(ctx, event, true); !errors.Is(err, errFence) {
+	if err := fence.Begin(ctx, event, true); !errors.Is(err, ports.ErrUpgradeFence) {
 		t.Fatalf("begin under a restore lock: %v", err)
 	}
 	if err := fence.Finish(ctx, event, false); err != nil {

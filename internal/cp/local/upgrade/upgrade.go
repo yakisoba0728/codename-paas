@@ -13,6 +13,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/update"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
@@ -41,6 +42,7 @@ var (
 	ErrCompatibility = errors.New("upgrade rollback is outside the signed compatibility window")
 	ErrClock         = errors.New("system clock is behind the last release observation")
 	ErrInterrupted   = errors.New("closed an upgrade attempt that an earlier run left open; run the command again")
+	ErrRepository    = errors.New("the interrupted upgrade attempt needs the release repository to restore a verified binary")
 )
 
 type ReleaseView interface {
@@ -315,8 +317,9 @@ func (c Coordinator) Revert(ctx context.Context, view ReleaseView) error {
 	return c.close(ctx, j, RolledBack, "revert", false, nil)
 }
 
-// begin writes the attempt ahead of the fence. When Begin fails its commit
-// outcome is unknown, so the attempt stays for the next run to reconcile.
+// begin writes the attempt ahead of the fence. A refused compare-and-set
+// committed nothing, so the attempt is dropped. Any other Begin failure has an
+// unknown commit outcome, and the attempt stays for the next run to reconcile.
 func (c Coordinator) begin(ctx context.Context, j *Journal, attempt Attempt, stage string) error {
 	var err error
 	if attempt.ID, err = (id.Random{}).New(); err != nil {
@@ -327,7 +330,12 @@ func (c Coordinator) begin(ctx context.Context, j *Journal, attempt Attempt, sta
 	if err := c.Host.Save(*j); err != nil {
 		return err
 	}
-	return c.Fence.Begin(ctx, Audit{ID: attempt.ID, Action: Started, Version: attempt.Target.Version, Stage: stage}, attempt.Resume)
+	err = c.Fence.Begin(ctx, Audit{ID: attempt.ID, Action: Started, Version: attempt.Target.Version, Stage: stage}, attempt.Resume)
+	if errors.Is(err, ports.ErrUpgradeFence) {
+		j.Attempt = Attempt{}
+		return errors.Join(err, c.Host.Save(*j))
+	}
+	return err
 }
 
 func (c Coordinator) advance(j *Journal, stage string) error {
@@ -384,6 +392,7 @@ func (j Journal) settle() Journal {
 
 // recover loads the journal and closes an attempt that an earlier run left
 // open. A run that closes one stops there instead of starting a transition.
+// Without a view it closes only attempts that need no earlier binary.
 func (c Coordinator) recover(ctx context.Context, view ReleaseView) (Journal, bool, error) {
 	j, err := c.Host.Load()
 	if err != nil {
@@ -409,6 +418,9 @@ func (c Coordinator) recover(ctx context.Context, view ReleaseView) (Journal, bo
 		case stageExpand:
 			a.Outcome = Outcome{Action: Failed, Stage: a.Stage, Lock: true}
 		default:
+			if view == nil {
+				return j, locked, ErrRepository
+			}
 			a.Outcome, cause = c.recoverBinary(ctx, view, *a)
 		}
 		if err := c.Host.Save(j); err != nil {
@@ -441,8 +453,10 @@ func (c Coordinator) recoverBinary(ctx context.Context, view ReleaseView, a Atte
 }
 
 // Reject audits a refusal that happened before the release could be opened.
+// An interrupted attempt is closed first when it needs no release, so an
+// unreachable repository does not keep the write hold.
 func (c Coordinator) Reject(ctx context.Context, version, stage string, cause error) error {
-	j, err := c.Host.Load()
+	j, _, err := c.recover(ctx, nil)
 	if err != nil {
 		return errors.Join(cause, err)
 	}

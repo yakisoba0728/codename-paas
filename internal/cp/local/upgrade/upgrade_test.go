@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/update"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
@@ -102,7 +104,7 @@ func (t *trial) Save(j Journal) error {
 func (t *trial) Locked(context.Context) (bool, error) { return t.locked, nil }
 func (t *trial) Begin(_ context.Context, audit Audit, resume bool) error {
 	if resume != t.locked {
-		return ErrLocked
+		return ports.ErrUpgradeFence
 	}
 	t.locked = true
 	t.events = append(t.events, audit)
@@ -111,7 +113,7 @@ func (t *trial) Begin(_ context.Context, audit Audit, resume bool) error {
 }
 func (t *trial) Finish(_ context.Context, audit Audit, locked bool) error {
 	if !t.locked {
-		return ErrLocked
+		return ports.ErrUpgradeFence
 	}
 	t.locked = locked
 	t.events = append(t.events, audit)
@@ -605,6 +607,81 @@ func TestUPF11CrashDuringBackup(t *testing.T) {
 		!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@backup"}) {
 		t.Fatalf("revert after the window: %v locked=%v %v", err, state.locked, state.trail())
 	}
+}
+
+// R6DRO-004: a Begin that the fence refused committed nothing, so no later
+// run may close that attempt with a terminal event.
+func TestUPF11RefusedBeginLeavesNoAttempt(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	fence := fileFence{path: filepath.Join(privateDir(t), "fence.json")}
+	run.Fence = DatabaseFence{Store: fence, Installation: fixtureInstallation}
+	state.failure = "expand"
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) {
+		t.Fatalf("partial expand: %v", err)
+	}
+	record, err := fence.load()
+	if err != nil || !record.Locked {
+		t.Fatalf("hold: %+v %v", record, err)
+	}
+	record.Restoring = true
+	if err := fence.store(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Revert(t.Context(), release); !errors.Is(err, ports.ErrUpgradeFence) || state.journal().Attempt != (Attempt{}) {
+		t.Fatalf("revert under a restore lock: %v %+v", err, state.journal().Attempt)
+	}
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrLocked) || errors.Is(err, ErrInterrupted) {
+		t.Fatalf("run after the refusal: %v", err)
+	}
+	record, err = fence.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireStarts(t, record.Events)
+}
+
+// requireStarts checks that every terminal event closes a started attempt.
+func requireStarts(t *testing.T, events []Audit) {
+	t.Helper()
+	started := map[work.ID]bool{}
+	for _, event := range events {
+		if event.Action == Started {
+			started[event.ID] = true
+		} else if !started[event.ID] {
+			t.Errorf("terminal %s@%s without a start: %v", event.Action, event.Stage, trailOf(events))
+		}
+	}
+}
+
+// R6DRO-002: a run that cannot open the repository still closes an attempt
+// that needs no earlier binary. Only a binary stage waits for the repository.
+func TestUPF11UnreachableRepositoryClosesInterruptedAttempt(t *testing.T) {
+	outage := errors.Join(update.ErrUnavailable, errInjected)
+	t.Run("backup", func(t *testing.T) {
+		run, release, state, _ := testCoordinator()
+		state.crash = func(p string, _ Journal) bool { return p == "backup" }
+		if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+			t.Fatal("the crash point was not reached")
+		}
+		if err := run.Reject(t.Context(), "", "verification", outage); !errors.Is(err, ErrInterrupted) || !errors.Is(err, update.ErrUnavailable) ||
+			state.locked || !reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@backup"}) {
+			t.Fatalf("closing without the repository: %v locked=%v %v", err, state.locked, state.trail())
+		}
+	})
+	t.Run("activate", func(t *testing.T) {
+		run, release, state, _ := testCoordinator()
+		state.crash = func(p string, _ Journal) bool { return p == "activate" }
+		if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+			t.Fatal("the crash point was not reached")
+		}
+		if err := run.Reject(t.Context(), "", "verification", outage); !errors.Is(err, ErrRepository) || !state.locked ||
+			state.journal().Attempt.Stage != stageActivate || len(state.events) != 1 {
+			t.Fatalf("binary stage without the repository: %v locked=%v %v", err, state.locked, state.trail())
+		}
+		if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrInterrupted) || state.locked || state.active != priorVersion {
+			t.Fatalf("closing with the repository: %v locked=%v active=%s", err, state.locked, state.active)
+		}
+	})
 }
 
 func TestUPF11RecoversInterruptedRevert(t *testing.T) {

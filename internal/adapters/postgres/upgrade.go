@@ -2,15 +2,15 @@ package postgres
 
 import (
 	"context"
-	"errors"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 )
 
-var ErrUpgradeFence = errors.New("installation upgrade fence could not advance")
+var ErrUpgradeFence = ports.ErrUpgradeFence
 
 func (s *Store) UpgradeLocked(ctx context.Context, installation work.ID) (locked bool, err error) {
 	err = s.withUpgrade(ctx, installation, func(tx pgx.Tx) error {
