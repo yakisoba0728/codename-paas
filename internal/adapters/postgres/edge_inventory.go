@@ -113,7 +113,9 @@ func (s *PlanStore) Routes(ctx context.Context, query ports.EdgeQuery) ([]ports.
 				Exposure: row.ExposureMode, Tunnel: row.TunnelID.Bytes, Account: row.AccountID.Bytes,
 				DNS: row.DnsMode, Routing: row.RoutingMode, Groups: groups, ObservedGeneration: row.ObservedGeneration,
 				TLS: tls, LastProbe: edgeTime(row.LastProbeAt), CertificateExpiry: edgeTime(row.CertificateExpiresAt),
-				Changing: row.PendingChange.Valid,
+				PendingChange: row.PendingChange.String, PendingExposure: row.PendingExposureMode.String,
+				PendingOperation: row.PendingOperationID.Bytes, PendingTunnel: row.PendingTunnelID.Bytes,
+				Ownership: ports.PendingTXT{Value: row.OwnershipToken.String, ExpiresAt: row.OwnershipExpiresAt.Time},
 			})
 		}
 		return result, nil

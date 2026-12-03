@@ -57,10 +57,19 @@ func routeView(scope ports.TenantScope, row ports.EdgeRoute) (server.Route, erro
 		LastProbeAt: row.LastProbe, CertificateExpiresAt: row.CertificateExpiry,
 	}
 	switch {
-	case row.Changing:
+	case row.PendingChange != "":
 		status.Phase = server.CommonPhaseProgressing
+		status.PendingChange = new(server.RouteStatusPendingChange(row.PendingChange))
+		status.PendingOperationRef = optionalUID(row.PendingOperation)
+		if row.PendingExposure != "" {
+			status.PendingExposure = &server.RouteExposure{Mode: server.RouteExposureMode(row.PendingExposure), TunnelRef: optionalUID(row.PendingTunnel)}
+		}
 	case row.ObservedGeneration == row.Generation:
 		status.Phase = server.CommonPhaseReconciled
+	}
+	if row.Ownership.Value != "" {
+		status.OwnershipChallenge = &server.RouteOwnershipChallenge{TxtName: "_codename-verify." + row.Host,
+			TxtValue: row.Ownership.Value, ExpiresAt: row.Ownership.ExpiresAt}
 	}
 	if len(row.DNSRecords) > 0 {
 		records := make([]server.DNSRecordObservation, 0, len(row.DNSRecords))

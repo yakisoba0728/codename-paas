@@ -10225,6 +10225,50 @@ components:
             $ref: '#/components/schemas/DNSRecordObservation'
           minItems: 0
           maxItems: 32
+        pendingChange:
+          type: string
+          enum:
+          - delete
+          - dns-change
+          - exposure-change
+          readOnly: true
+        pendingOperationRef:
+          $ref: '#/components/schemas/UID'
+          readOnly: true
+        pendingExposure:
+          $ref: '#/components/schemas/RouteExposure'
+          readOnly: true
+          description: 승인 Operation에서 준비하는 새 경로. 전환이 끝날 때까지 spec.exposure는 이전 경로다.
+        ownershipChallenge:
+          $ref: '#/components/schemas/RouteOwnershipChallenge'
+          readOnly: true
+          description: 해당 라우트의 첫 수동 DNS 호스트 결속을 기다리는 경우에만 있다.
+      dependentRequired:
+        pendingChange:
+        - pendingOperationRef
+        pendingOperationRef:
+        - pendingChange
+        pendingExposure:
+        - pendingChange
+        - pendingOperationRef
+      allOf:
+      - if:
+          required:
+          - pendingChange
+          properties:
+            pendingChange:
+              const: exposure-change
+          additionalProperties: true
+        then:
+          properties:
+            pendingExposure: {}
+          required:
+          - pendingExposure
+          additionalProperties: true
+        else:
+          properties:
+            pendingExposure: false
+          additionalProperties: true
     Route:
       type: object
       additionalProperties: false

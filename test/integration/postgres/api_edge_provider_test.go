@@ -369,6 +369,12 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 	if pending != "delete" {
 		t.Fatal("route deletion should be staged for River")
 	}
+	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
+	if route.Status.PendingChange == nil || *route.Status.PendingChange != "delete" ||
+		route.Status.PendingOperationRef == nil || *route.Status.PendingOperationRef != deleted.Metadata.Uid ||
+		route.Status.PendingExposure != nil || route.Status.OwnershipChallenge != nil {
+		t.Fatal("staged route deletion missing from route status")
+	}
 }
 
 func (f *edgeProviderFixture) checkRouteExecution(t *testing.T, plan server.ChangePlan, generation int64, removal bool) {

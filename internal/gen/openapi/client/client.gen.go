@@ -1822,6 +1822,27 @@ func (e RouteRoutingMode) Valid() bool {
 	}
 }
 
+// Defines values for RouteStatusPendingChange.
+const (
+	Delete         RouteStatusPendingChange = "delete"
+	DnsChange      RouteStatusPendingChange = "dns-change"
+	ExposureChange RouteStatusPendingChange = "exposure-change"
+)
+
+// Valid indicates whether the value is a known member of the RouteStatusPendingChange enum.
+func (e RouteStatusPendingChange) Valid() bool {
+	switch e {
+	case Delete:
+		return true
+	case DnsChange:
+		return true
+	case ExposureChange:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RouteStatusTlsTermination.
 const (
 	RouteStatusTlsTerminationCloudflare RouteStatusTlsTermination = "cloudflare"
@@ -4549,15 +4570,26 @@ type RouteSpec struct {
 
 // RouteStatus defines model for RouteStatus.
 type RouteStatus struct {
-	CertificateExpiresAt *Timestamp                 `json:"certificateExpiresAt,omitempty"`
-	Conditions           []Condition                `json:"conditions"`
-	DnsRecords           *[]DNSRecordObservation    `json:"dnsRecords,omitempty"`
-	LastProbeAt          *Timestamp                 `json:"lastProbeAt,omitempty"`
-	ObservedGeneration   int                        `json:"observedGeneration"`
-	Phase                CommonPhase                `json:"phase"`
-	RouteGeneration      *int                       `json:"routeGeneration,omitempty"`
-	TlsTermination       *RouteStatusTlsTermination `json:"tlsTermination,omitempty"`
+	CertificateExpiresAt *Timestamp              `json:"certificateExpiresAt,omitempty"`
+	Conditions           []Condition             `json:"conditions"`
+	DnsRecords           *[]DNSRecordObservation `json:"dnsRecords,omitempty"`
+	LastProbeAt          *Timestamp              `json:"lastProbeAt,omitempty"`
+	ObservedGeneration   int                     `json:"observedGeneration"`
+
+	// OwnershipChallenge 해당 라우트의 첫 수동 DNS 호스트 결속을 기다리는 경우에만 있다.
+	OwnershipChallenge *RouteOwnershipChallenge  `json:"ownershipChallenge,omitempty"`
+	PendingChange      *RouteStatusPendingChange `json:"pendingChange,omitempty"`
+
+	// PendingExposure 승인 Operation에서 준비하는 새 경로. 전환이 끝날 때까지 spec.exposure는 이전 경로다.
+	PendingExposure     *RouteExposure             `json:"pendingExposure,omitempty"`
+	PendingOperationRef *UID                       `json:"pendingOperationRef,omitempty"`
+	Phase               CommonPhase                `json:"phase"`
+	RouteGeneration     *int                       `json:"routeGeneration,omitempty"`
+	TlsTermination      *RouteStatusTlsTermination `json:"tlsTermination,omitempty"`
 }
+
+// RouteStatusPendingChange defines model for RouteStatus.PendingChange.
+type RouteStatusPendingChange string
 
 // RouteStatusTlsTermination defines model for RouteStatus.TlsTermination.
 type RouteStatusTlsTermination string

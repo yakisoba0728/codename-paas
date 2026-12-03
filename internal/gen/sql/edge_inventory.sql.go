@@ -162,7 +162,8 @@ func (q *Queries) ReadProviderAccounts(ctx context.Context, arg ReadProviderAcco
 const readRoutes = `-- name: ReadRoutes :many
 SELECT r.id, coalesce(r.name::text, r.id::text)::text AS name, r.created_at, r.updated_at,
     r.route_generation::bigint AS route_generation, r.observed_generation::bigint AS observed_generation, r.last_probe_at, r.certificate_expires_at,
-    r.pending_change, r.tls_termination, r.application_id, s.name::text AS service,
+    r.pending_change, r.pending_operation_id, r.pending_exposure_mode, r.pending_tunnel_id,
+    c.token AS ownership_token, c.expires_at AS ownership_expires_at, r.tls_termination, r.application_id, s.name::text AS service,
     r.host::text, r.port_name::text, r.exposure_mode, r.tunnel_id, r.dns_mode, r.account_id,
     r.routing_mode, ARRAY(SELECT g.group_id FROM route_groups g WHERE g.org_id=r.org_id AND g.route_id=r.id
         AND g.group_id<>r.selected_group_id ORDER BY g.group_id)::uuid[] AS other_groups, r.selected_group_id,
@@ -174,6 +175,9 @@ SELECT r.id, coalesce(r.name::text, r.id::text)::text AS name, r.created_at, r.u
 FROM routes r
 JOIN services s ON (s.org_id,s.project_id,s.environment_id,s.application_id,s.id) =
     (r.org_id,r.project_id,r.environment_id,r.application_id,r.service_id)
+LEFT JOIN route_dns_challenges c ON (c.org_id,c.host)=(r.org_id,r.host)
+    AND r.dns_mode='manual' AND c.expires_at > clock_timestamp()
+    AND NOT EXISTS (SELECT FROM host_reservations h WHERE (h.org_id,h.host)=(r.org_id,r.host))
 WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3
     AND ($4::uuid IS NULL OR r.id = $4)
     AND ($5::uuid IS NULL OR r.application_id = $5)
@@ -209,6 +213,11 @@ type ReadRoutesRow struct {
 	LastProbeAt          pgtype.Timestamptz
 	CertificateExpiresAt pgtype.Timestamptz
 	PendingChange        pgtype.Text
+	PendingOperationID   pgtype.UUID
+	PendingExposureMode  pgtype.Text
+	PendingTunnelID      pgtype.UUID
+	OwnershipToken       pgtype.Text
+	OwnershipExpiresAt   pgtype.Timestamptz
 	TlsTermination       pgtype.Text
 	ApplicationID        pgtype.UUID
 	Service              string
@@ -255,6 +264,11 @@ func (q *Queries) ReadRoutes(ctx context.Context, arg ReadRoutesParams) ([]ReadR
 			&i.LastProbeAt,
 			&i.CertificateExpiresAt,
 			&i.PendingChange,
+			&i.PendingOperationID,
+			&i.PendingExposureMode,
+			&i.PendingTunnelID,
+			&i.OwnershipToken,
+			&i.OwnershipExpiresAt,
 			&i.TlsTermination,
 			&i.ApplicationID,
 			&i.Service,
