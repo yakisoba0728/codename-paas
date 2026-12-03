@@ -96,12 +96,13 @@ func processVerifier(t *testing.T, binary string, limited *rest.Config, config a
 		check(t, err)
 		return out
 	}
-	type routingConfig adapter.Config
-	routing := struct {
-		routingConfig
-		Evidence any `json:"-"`
-		Probe    any `json:"-"`
-	}{routingConfig: routingConfig(config)}
+	routing := map[string]any{
+		"Namespace": config.Namespace, "WorkloadServiceAccount": config.WorkloadServiceAccount,
+		"Profile": config.Profile, "EnableExperimentalIngress": config.EnableExperimentalIngress,
+		"Class": config.Class, "Controller": config.Controller, "TLSSecret": config.TLSSecret,
+		"gatewayName": config.GatewayName, "gatewayNamespace": config.GatewayNamespace,
+		"gatewayListener": config.GatewayListener, "listener": config.Listener,
+	}
 	evidence := adapter.Evidence{}
 	if config.Evidence != nil {
 		evidence = config.Evidence(t.Context(), config.Target)
