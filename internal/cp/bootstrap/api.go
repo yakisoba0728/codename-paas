@@ -25,7 +25,14 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
+
+type ProviderMaterialSocket struct {
+	Path      string
+	WorkerUID uint32
+	Intake    ports.ProviderMaterialIntake
+}
 
 type APIConfig struct {
 	ManagementAddress string
@@ -35,6 +42,7 @@ type APIConfig struct {
 	IsolationProfile  string
 	TLSTermination    string
 	TLS               *tls.Config
+	ProviderMaterial  *ProviderMaterialSocket
 }
 
 type APIDependencies = rest.Dependencies
@@ -80,6 +88,14 @@ func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API
 		_ = tcp.Close()
 		return nil, err
 	}
+	run, cancel := context.WithCancel(ctx)
+	material, err := config.providerMaterial(run)
+	if err != nil {
+		cancel()
+		_ = tcp.Close()
+		_ = socket.Close()
+		return nil, err
+	}
 	api := &API{ManagementAddress: address.String(), done: make(chan struct{})}
 	go func() {
 		defer close(api.done)
@@ -87,7 +103,8 @@ func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API
 			_ = tcp.Close()
 			_ = socket.Close()
 		}()
-		api.err = routers.Serve(ctx, tcp, socket, config.TLS)
+		serve := func(ctx context.Context) error { return routers.Serve(ctx, tcp, socket, config.TLS) }
+		api.err = serveAPI(run, cancel, serve, material)
 	}()
 	return api, nil
 }
@@ -236,6 +253,10 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	config := APIConfig{ManagementAddress: env.address, ManagementOrigin: state.Origin,
 		BootstrapSocket: env.socket, AccessProfile: state.Profile, IsolationProfile: state.Isolation,
 		TLSTermination: env.termination}
+	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation)
+	if err != nil {
+		return err
+	}
 	if env.certificate != "" || env.privateKey != "" {
 		pair, err := tls.LoadX509KeyPair(env.certificate, env.privateKey)
 		if err != nil {
@@ -289,4 +310,27 @@ func readAPISecret(path string, limit int64) ([]byte, error) {
 		return nil, errAPIConfiguration
 	}
 	return data, nil
+}
+
+func (config APIConfig) providerMaterial(ctx context.Context) (*cpipc.Server, error) {
+	socket := config.ProviderMaterial
+	if socket == nil {
+		return nil, nil
+	}
+	return cpipc.StartMaterial(ctx, cpipc.Endpoint{Path: socket.Path, PeerUID: socket.WorkerUID}, socket.Intake)
+}
+
+func serveAPI(ctx context.Context, cancel context.CancelFunc, rest func(context.Context) error, intake *cpipc.Server) error {
+	defer cancel()
+	if intake == nil {
+		return rest(ctx)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- intake.Wait()
+		cancel()
+	}()
+	err := rest(ctx)
+	cancel()
+	return errors.Join(err, <-done)
 }

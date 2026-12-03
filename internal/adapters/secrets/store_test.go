@@ -309,3 +309,29 @@ func wantError(t *testing.T, got, want error) {
 		t.Errorf("unexpected error class, expected %v", want)
 	}
 }
+
+func TestStageForApprovedVersionUsesPublicRecipient(t *testing.T) {
+	s := testStore(t, "runtime")
+	value := secretvalue.New([]byte("fixture"))
+	defer value.Destroy()
+	intent := ports.SecretStageIntent{Plan: s.rows.intent.Plan, Stage: s.rows.intent.Value, Version: s.rows.promote.Version}
+	first := checked(SealApprovedVersionStage(s.writer.keys, s.writer.mac, intent, value))
+	retry := checked(SealApprovedVersionStage(s.writer.keys, s.writer.mac, intent, value))
+	if first.MAC != retry.MAC || bytes.Equal(first.Payload.Data, retry.Payload.Data) {
+		t.Fatal("same input must reuse the MAC with fresh ciphertext")
+	}
+	binding := versionContext(intent.Plan.Scope, intent.Version)
+	opened := checked(decryptStorage(s.worker.keys, intent.Version.Purpose, binding, Ciphertext(first.Payload)))
+	defer opened.Destroy()
+	if err := opened.Reveal(func(data []byte) error {
+		if !bytes.Equal(data, []byte("fixture")) {
+			return ErrOpen
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decryptStorage(s.writer.keys, intent.Version.Purpose, binding, Ciphertext(first.Payload)); !errors.Is(err, ErrOpen) {
+		t.Fatalf("API recipient gained decryption access: %v", err)
+	}
+}

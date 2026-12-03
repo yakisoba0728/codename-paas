@@ -119,13 +119,18 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 	case management:
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
 			policy == "credentials" || policy == "login-proof" ||
-			(policy == "operations:read" && entry.id == "getOperation")) {
+			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy)) {
 			return nil
 		}
 	case webhook:
 		return errors.New("webhook exposure requires a raw-body handler")
 	}
 	return errors.New("operation policy or server does not match the listener")
+}
+
+func verificationPolicy(operation, policy string) bool {
+	return (operation == "VerifyRoute" && policy == "routes:read") ||
+		(operation == "VerifyProviderAccount" && policy == "providers:read")
 }
 
 type operationKey struct{}

@@ -83,9 +83,8 @@ func (s *Store) StageInTx(ctx context.Context, tx ports.TenantTx, ref ports.Plan
 		(plan.Phase != model.PlanPlanned && plan.Phase != model.PlanAwaitingApproval) {
 		return ports.StagedValueRef{}, ErrBinding
 	}
-	record := StageRecord{ID: intent.Value, Plan: ref, ExpiresAt: plan.ExpiresAt}
-	binding := stageContext(plan.Scope, plan.Subject, record, purpose)
-	if err := s.stageValue(&record, purpose, value, binding); err != nil {
+	record, err := s.prepareStage(intent, purpose, value, ports.SecretVersionRef{})
+	if err != nil {
 		return ports.StagedValueRef{}, err
 	}
 	if err := s.rows.InsertStage(ctx, tx, record); err != nil {
@@ -94,10 +93,43 @@ func (s *Store) StageInTx(ctx context.Context, tx ports.TenantTx, ref ports.Plan
 	return record.ID, nil
 }
 
-func (s *Store) stageValue(record *StageRecord, purpose ports.SecretPurpose, value ports.WriteOnlyValue, binding []byte) error {
+// SealApprovedVersionStage uses the public recipient for the future version.
+// The apply transaction can copy this envelope without opening it.
+func SealApprovedVersionStage(keys *StorageKeyring, mac ports.WriteOnlyValue, intent ports.SecretStageIntent, value ports.WriteOnlyValue) (ports.SealedSecretStage, error) {
+	if keys == nil || !validVersion(intent.Version) {
+		return ports.SealedSecretStage{}, ErrBinding
+	}
+	s := Store{keys: keys, mac: mac}
+	record, err := s.prepareStage(StageIntent{Plan: intent.Plan, Value: intent.Stage}, intent.Version.Purpose, value, intent.Version)
+	if err != nil {
+		return ports.SealedSecretStage{}, err
+	}
+	return ports.SealedSecretStage{Payload: ports.StorageCiphertext(record.Payload), MAC: record.RequestMAC()}, nil
+}
+
+func (s *Store) prepareStage(intent StageIntent, purpose ports.SecretPurpose, value ports.WriteOnlyValue, version ports.SecretVersionRef) (StageRecord, error) {
+	plan := intent.Plan
+	record := StageRecord{ID: intent.Value, Plan: plan.ID, ExpiresAt: plan.ExpiresAt}
+	binding := stageContext(plan.Scope, plan.Subject, record, purpose)
+	storageBinding := binding
+	if version != (ports.SecretVersionRef{}) {
+		if !validVersion(version) || version.Purpose != purpose {
+			return StageRecord{}, ErrBinding
+		}
+		storageBinding = versionContext(plan.Scope, version)
+		binding = append(binding, version.SecretID[:]...)
+		binding = append(binding, version.VersionID[:]...)
+	}
+	if err := s.stageValue(&record, purpose, value, binding, storageBinding); err != nil {
+		return StageRecord{}, err
+	}
+	return record, nil
+}
+
+func (s *Store) stageValue(record *StageRecord, purpose ports.SecretPurpose, value ports.WriteOnlyValue, binding, storageBinding []byte) error {
 	if err := value.Reveal(func(raw []byte) error {
 		var err error
-		record.Payload, err = encryptStorage(s.keys, purpose, binding, raw)
+		record.Payload, err = encryptStorage(s.keys, purpose, storageBinding, raw)
 		if err != nil {
 			return err
 		}

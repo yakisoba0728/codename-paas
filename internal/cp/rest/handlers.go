@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -25,15 +26,17 @@ type AccessState struct {
 }
 
 type Dependencies struct {
-	ReadOperation     OperationReader
-	Identity          *IdentityHandlers
-	ReadAccess        func(context.Context) (AccessState, error)
-	Authorize         func(context.Context, Authorization) (ports.Principal, error)
-	StartLogin        func(context.Context, server.LoginInput) (server.MFAChallenge, error)
-	FinishLogin       func(context.Context, server.MFAInput) (server.SessionIssued, error)
-	CreateToken       func(context.Context, server.CreateTokenRequestObject) (server.TokenIssued, error)
-	BootstrapBegin    func(context.Context, secretvalue.Value, server.BootstrapBegin) (server.BootstrapChallenge, error)
-	BootstrapComplete func(context.Context, secretvalue.Value, server.BootstrapComplete) (server.BootstrapResult, error)
+	ReadOperation         OperationReader
+	Identity              *IdentityHandlers
+	ReadAccess            func(context.Context) (AccessState, error)
+	Authorize             func(context.Context, Authorization) (ports.Principal, error)
+	StartLogin            func(context.Context, server.LoginInput) (server.MFAChallenge, error)
+	FinishLogin           func(context.Context, server.MFAInput) (server.SessionIssued, error)
+	CreateToken           func(context.Context, server.CreateTokenRequestObject) (server.TokenIssued, error)
+	BootstrapBegin        func(context.Context, secretvalue.Value, server.BootstrapBegin) (server.BootstrapChallenge, error)
+	BootstrapComplete     func(context.Context, secretvalue.Value, server.BootstrapComplete) (server.BootstrapResult, error)
+	VerifyRoute           func(context.Context, ports.Principal, server.VerifyRouteRequestObject) (server.Verification, error)
+	VerifyProviderAccount func(context.Context, ports.Principal, server.VerifyProviderAccountRequestObject) (server.Verification, error)
 }
 
 func (d Dependencies) validate() error {
@@ -108,4 +111,20 @@ func (s *strictServer) bootstrapBegin(ctx context.Context, request server.Bootst
 func (s *strictServer) bootstrapComplete(ctx context.Context, request server.BootstrapCompleteRequestObject) (server.BootstrapCompleteResponseObject, error) {
 	body, err := s.deps.BootstrapComplete(ctx, setupBearer(ctx), *request.Body)
 	return server.BootstrapComplete200JSONResponse{Body: body}, err
+}
+
+func (s *strictServer) verifyRoute(ctx context.Context, request server.VerifyRouteRequestObject) (server.VerifyRouteResponseObject, error) {
+	if s.deps.VerifyRoute == nil {
+		return nil, errcode.RES001
+	}
+	body, err := s.deps.VerifyRoute(ctx, Principal(ctx), request)
+	return server.VerifyRoute200JSONResponse(body), err
+}
+
+func (s *strictServer) verifyProviderAccount(ctx context.Context, request server.VerifyProviderAccountRequestObject) (server.VerifyProviderAccountResponseObject, error) {
+	if s.deps.VerifyProviderAccount == nil {
+		return nil, errcode.RES001
+	}
+	body, err := s.deps.VerifyProviderAccount(ctx, Principal(ctx), request)
+	return server.VerifyProviderAccount200JSONResponse(body), err
 }

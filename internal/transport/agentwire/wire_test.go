@@ -152,3 +152,44 @@ func TestCodecRejectsAlternateRepresentations(t *testing.T) {
 		t.Fatal("missing transport status")
 	}
 }
+
+func TestLogDataStreamRoundTrip(t *testing.T) {
+	_, handler := AgentHandlerWithData(nil, func(_ context.Context, stream AgentReceiver) error {
+		first, err := stream.Receive()
+		if err != nil {
+			return err
+		}
+		hello, ok := first.(*DataStreamHello)
+		if !ok || hello.SessionId != testID {
+			return ErrFrame
+		}
+		frame, err := stream.Receive()
+		if err != nil {
+			return err
+		}
+		page, ok := frame.(*LogGap)
+		if !ok || page.SpoolEpoch != hello.Cursor.SpoolEpoch || page.StartOffset != hello.Cursor.NextOffset {
+			return ErrFrame
+		}
+		return stream.Send(&LogAck{Cursor: &SpoolCursor{SpoolEpoch: page.SpoolEpoch, NextOffset: page.EndOffset}})
+	})
+	s, root, pin := server(t, handler)
+	client, err := NewClient(s.URL, root, pin, s.TLS.Certificates[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	stream := client.OpenData(t.Context())
+	defer func() { _ = stream.CloseRequest(); _ = stream.CloseResponse() }()
+	if err := stream.Send(&DataStreamHello{SessionId: testID, Cursor: &SpoolCursor{SpoolEpoch: testID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&LogGap{SpoolEpoch: testID, EndOffset: 4, Reason: LogCapacity}); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := stream.Receive()
+	ack, ok := frame.(*LogAck)
+	if err != nil || !ok || ack.Cursor.NextOffset != 4 {
+		t.Fatalf("unexpected log acknowledgement: %v, %v", frame, err)
+	}
+}

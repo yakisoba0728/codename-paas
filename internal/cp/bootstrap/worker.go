@@ -8,6 +8,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/cp/worker"
+	"github.com/codename-dev/codename/internal/cp/worker/providers"
 	"github.com/codename-dev/codename/internal/domain/operations"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -16,17 +17,19 @@ import (
 )
 
 type WorkerConfig struct {
-	DatabaseDSN  string
-	Installation ports.ID
-	Principal    ports.SubjectID
-	LeaseTTL     time.Duration
-	ScanInterval time.Duration
-	Signer       cpipc.Endpoint
+	DatabaseDSN      string
+	Installation     ports.ID
+	Principal        ports.SubjectID
+	LeaseTTL         time.Duration
+	ScanInterval     time.Duration
+	Signer           cpipc.Endpoint
+	ProviderMaterial *cpipc.Endpoint
 }
 
 type WorkerDependencies struct {
-	Verifier operations.ReceiptVerifier
-	Dispatch func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
+	Verifier        operations.ReceiptVerifier
+	Dispatch        func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
+	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
@@ -50,9 +53,13 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err != nil {
 		return err
 	}
+	handle, err := providerDispatch(config, deps, store, deps.Dispatch(store, signer))
+	if err != nil {
+		return err
+	}
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
 	loop := worker.Worker{
-		Dispatcher: dispatcher, Outbox: store, Handle: deps.Dispatch(store, signer), Interval: config.ScanInterval,
+		Dispatcher: dispatcher, Outbox: store, Handle: handle, Interval: config.ScanInterval,
 		ProcessReceipts: func(ctx context.Context, org ports.ID) error {
 			scope, err := model.NewTenantScope(principal, work.ScopeOrganization, model.ScopeRef{
 				InstallationID: config.Installation, OrganizationID: org,
@@ -70,4 +77,23 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		},
 	}
 	return loop.Run(ctx)
+}
+
+func providerDispatch(config WorkerConfig, deps WorkerDependencies, leases ports.StepLeases, next ports.DispatchHandler) (ports.DispatchHandler, error) {
+	if deps.ResolveProvider == nil && config.ProviderMaterial == nil {
+		return next, nil
+	}
+	if deps.ResolveProvider == nil || config.ProviderMaterial == nil {
+		return nil, cpipc.ErrConfig
+	}
+	intake, err := cpipc.NewMaterialClient(*config.ProviderMaterial)
+	if err != nil {
+		return nil, err
+	}
+	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: leases, Next: next,
+		Resolve: func(ctx context.Context, notice ports.DispatchNotice) (providers.Effect, error) {
+			return deps.ResolveProvider(ctx, notice, intake)
+		},
+	}
+	return dispatch.Handle, nil
 }

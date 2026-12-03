@@ -11,16 +11,16 @@ import (
 
 var ErrRowsUnavailable = errors.New("postgres row port is not wired")
 
-func (tx *tenantTx) Plans() ports.PlanRows            { return tx }
-func (tx *tenantTx) Operations() ports.OperationRows  { return tx }
-func (*tenantTx) Trust() ports.TrustRows              { return unavailableRows{} }
-func (*tenantTx) Inventory() ports.InventoryRows      { return unavailableRows{} }
-func (*tenantTx) Workloads() ports.WorkloadRows       { return unavailableRows{} }
-func (*tenantTx) Routes() ports.RouteRows             { return unavailableRows{} }
-func (*tenantTx) Observations() ports.ObservationRows { return unavailableRows{} }
-func (*tenantTx) Secrets() ports.SecretMetadataRows   { return unavailableRows{} }
-func (tx *tenantTx) Outbox() ports.OutboxRows         { return tx }
-func (tx *tenantTx) StepLeases() ports.StepLeases     { return tx }
+func (tx *tenantTx) Plans() ports.PlanRows             { return tx }
+func (tx *tenantTx) Operations() ports.OperationRows   { return tx }
+func (*tenantTx) Trust() ports.TrustRows               { return unavailableRows{} }
+func (*tenantTx) Inventory() ports.InventoryRows       { return unavailableRows{} }
+func (*tenantTx) Workloads() ports.WorkloadRows        { return unavailableRows{} }
+func (*tenantTx) Routes() ports.RouteRows              { return unavailableRows{} }
+func (*tenantTx) Observations() ports.ObservationRows  { return unavailableRows{} }
+func (tx *tenantTx) Secrets() ports.SecretMetadataRows { return tx }
+func (tx *tenantTx) Outbox() ports.OutboxRows          { return tx }
+func (tx *tenantTx) StepLeases() ports.StepLeases      { return tx }
 
 type unavailableRows struct{}
 
@@ -38,7 +38,4 @@ func (unavailableRows) Route(context.Context, ports.ID) (runtime.RouteIntent, er
 }
 func (unavailableRows) Observation(context.Context, ports.ID) (runtime.Observation, error) {
 	return runtime.Observation{}, ErrRowsUnavailable
-}
-func (unavailableRows) SecretVersion(context.Context, ports.ID) (ports.SecretVersionRef, error) {
-	return ports.SecretVersionRef{}, ErrRowsUnavailable
 }

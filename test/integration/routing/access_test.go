@@ -45,6 +45,8 @@ func TestTraefikAccessBoundaries(t *testing.T) {
 
 	direct := newChange(10, appHost, routing.DirectEdge, appIP)
 	tunneled := newChange(11, tunnelHost, routing.CloudflareTunnel, tunnelIP)
+	direct.claim = proveTXT(t, direct.spec)
+	tunneled.claim = proveTXT(t, tunneled.spec)
 	active := apply(t, entry, direct, routing.DockerRouteEvidence{}, routing.TraefikACME)
 	apply(t, entry, tunneled, routing.DockerRouteEvidence{}, routing.Cloudflare)
 	before := public.expect(appHost, "/", http.StatusOK, "direct application")
@@ -124,7 +126,7 @@ func makeChange(spec routing.RouteSpec, ip string) change {
 	return change{
 		spec: spec,
 		claim: routing.HostClaim{Host: spec.Host, Installation: spec.Installation, Organization: spec.Organization,
-			Route: spec.Resource.ID, VerifiedUntil: time.Now().Add(time.Minute)},
+			Route: spec.Resource.ID},
 		backend: routing.BackendBinding{
 			Scope: spec.Scope, Resource: spec.Resource, Path: spec.Path, Service: spec.Service, Port: spec.Port,
 			ServicePort: 8080, Endpoints: []runtime.ApprovedEndpoint{{Host: ip, Port: 8080}},
@@ -209,4 +211,28 @@ func privateAccessEvidence(t *testing.T) routing.AccessEvidence {
 		t.Fatalf("사설 관리 증거=%+v", access)
 	}
 	return access
+}
+
+type txtRecords map[string][]string
+
+func (r txtRecords) LookupTXT(_ context.Context, name string) ([]string, error) {
+	return r[name], nil
+}
+
+func proveTXT(t *testing.T, spec routing.RouteSpec) routing.HostClaim {
+	t.Helper()
+	now := time.Now()
+	challenge, err := routing.IssueDNSChallenge(spec, now.Add(routing.DefaultChallengeTTL))
+	check(t, err)
+	name, value := challenge.Record()
+	authority := txtRecords{name + ".": {value}}
+	public := txtRecords{}
+	if _, err := challenge.Verify(t.Context(), routing.ObserveTXT(authority, public), now); !errors.Is(err, errcode.ROUTE002) {
+		t.Fatalf("독립 재귀 조회에 없는 TXT가 승인됨: %v", err)
+	}
+	public[name+"."] = []string{value}
+	claim, err := challenge.Verify(t.Context(), routing.ObserveTXT(authority, public), now)
+	check(t, err)
+	t.Logf("권한·재귀 TXT 양쪽에서 %s의 소유 증명 확인", name)
+	return claim
 }

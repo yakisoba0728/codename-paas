@@ -54,11 +54,10 @@ type RouteSpec struct {
 // HostClaim joins the global name reservation to a trusted verification of
 // domain control. Management and reserved names have no application route.
 type HostClaim struct {
-	Host          runtime.ApprovedHostname
-	Installation  runtime.ID
-	Organization  runtime.ID
-	Route         runtime.ID
-	VerifiedUntil time.Time
+	Host         runtime.ApprovedHostname
+	Installation runtime.ID
+	Organization runtime.ID
+	Route        runtime.ID
 }
 
 // BackendBinding describes the approved application service at the requested
@@ -139,9 +138,6 @@ func Authorize(ctx context.Context, authority Authority, spec RouteSpec, now tim
 	if claim.Host != spec.Host || claim.Installation != spec.Installation || claim.Organization != spec.Organization ||
 		claim.Route != spec.Resource.ID {
 		return RoutePlan{}, errcode.ROUTE001
-	}
-	if !claim.VerifiedUntil.After(now) {
-		return RoutePlan{}, errcode.ROUTE002
 	}
 	backend, err := authority.Backend(ctx, spec)
 	if err != nil {
