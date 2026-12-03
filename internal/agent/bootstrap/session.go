@@ -58,11 +58,14 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	if bind == nil {
 		return components, errcode.RUN001
 	}
-	local, err := journal.Open(ctx, config.JournalPath, config.Target.AgentID.String())
-	if err != nil {
-		return components, errcode.AGENT002
+	local := components.Journal
+	if local == nil {
+		local, err = journal.Open(ctx, config.JournalPath, config.Target.AgentID.String())
+		if err != nil {
+			return components, errcode.AGENT002
+		}
+		components.Journal = local
 	}
-	components.Journal = local
 	runner.Journal = local
 	runner.Executor = executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
@@ -87,6 +90,11 @@ func (s *configuredSession) run(ctx context.Context, gateway string) error {
 
 func sessionAction(config RuntimeConfig, hello *workcodec.Hello, verify session.Verify) (executor.Bind, work.ActionKind) {
 	switch {
+	case config.Role == work.RoleWorkload && config.DockerSocket != "":
+		hello.TargetKind, hello.Roles = workcodec.ServerTarget, []workcodec.AgentRole{workcodec.WorkloadRole}
+		return (executor.DockerRevisionBinder{
+			Target: config.Target, Installation: config.Installation, Verify: verify,
+		}).Bind, work.ActionEnsureRevision
 	case config.Role == work.RoleEdge && config.Edge != nil && len(config.Edge.Peers) != 0:
 		hello.TargetKind, hello.Roles = workcodec.ServerTarget, []workcodec.AgentRole{workcodec.EdgeRole}
 		return (executor.EdgeRouteBinder{

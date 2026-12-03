@@ -35,6 +35,8 @@ type (
 
 const (
 	ServerTarget               = agentv1.TargetKind_TARGET_KIND_SERVER
+	WorkloadRole               = agentv1.AgentRole_AGENT_ROLE_WORKLOAD
+	EnvironmentWorkScope       = agentv1.WorkScope_WORK_SCOPE_ENVIRONMENT
 	EdgeRole                   = agentv1.AgentRole_AGENT_ROLE_EDGE
 	EdgeProfile                = agentv1.RouteProfile_ROUTE_PROFILE_EDGE
 	HTTPProbe                  = agentv1.ProbeKind_PROBE_KIND_HTTP
