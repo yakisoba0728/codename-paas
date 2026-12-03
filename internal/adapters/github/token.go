@@ -30,9 +30,8 @@ func (c *Client) WithReadToken(ctx context.Context, source Source, appJWT secret
 }
 
 func (c *Client) withReadToken(ctx context.Context, source Source, appJWT secretvalue.Value, use func(Repository, secretvalue.Value, time.Time) error) error {
-	endpoint, err := source.endpoint()
-	if err != nil {
-		return err
+	if !source.valid() {
+		return ErrInput
 	}
 	address := fmt.Sprintf("%s/app/installations/%d/access_tokens", apiOrigin, source.InstallationID)
 	body, err := json.Marshal(tokenRequest{
@@ -60,7 +59,7 @@ func (c *Client) withReadToken(ctx context.Context, source Source, appJWT secret
 	token := secretvalue.New(plaintext)
 	clear(plaintext)
 	defer token.Destroy()
-	repo, err := c.repository(ctx, source, endpoint, token)
+	repo, err := c.repository(ctx, source.RepositoryID, token)
 	if err != nil {
 		return err
 	}

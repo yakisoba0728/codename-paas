@@ -88,13 +88,16 @@ func (fixture *githubFixture) handler(t *testing.T, w http.ResponseWriter, r *ht
 		t.Error("unexpected repository credential")
 	}
 	switch r.URL.Path {
-	case repoPath:
+	case "/installation/repositories":
+		if r.URL.Query().Get("per_page") != "2" {
+			t.Error("repository list was unbounded")
+		}
 		fixture.repoCalls.Add(1)
 		id := 34
 		if fixture.wrongRepository.Load() {
 			id = 35
 		}
-		_, _ = fmt.Fprintf(w, `{"id":%d,"full_name":"acme/demo","default_branch":"main","private":true}`, id)
+		_, _ = fmt.Fprintf(w, `{"total_count":1,"repositories":[{"id":%d,"full_name":"acme/demo","default_branch":"main","private":true}]}`, id)
 	case branchPath:
 		if r.Header.Get("If-None-Match") == expectedTag {
 			w.WriteHeader(http.StatusNotModified)
@@ -121,7 +124,7 @@ func TestGitHubPollAndCommitVerification(t *testing.T) {
 	client := github.New(bindMock(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fixture.handler(t, w, r)
 	})))
-	source := github.Source{Owner: "acme", Name: "demo", Branch: "release/v1", InstallationID: 12, RepositoryID: 34}
+	source := github.Source{Branch: "release/v1", InstallationID: 12, RepositoryID: 34}
 	jwt := secretvalue.New([]byte("jwt.fixture"))
 	t.Cleanup(jwt.Destroy)
 	ctx := t.Context()

@@ -47,7 +47,6 @@ type response struct {
 type Source struct {
 	InstallationID int64
 	RepositoryID   int64
-	Owner, Name    string
 	Branch         string
 }
 
@@ -65,12 +64,12 @@ type PollResult struct {
 	NotModified bool
 }
 
-func (source Source) endpoint() (string, error) {
-	if source.InstallationID <= 0 || source.RepositoryID <= 0 ||
-		!validRepoSegment(source.Owner) || !validRepoSegment(source.Name) || !validBranch(source.Branch) {
-		return "", ErrInput
-	}
-	return apiOrigin + "/repos/" + source.Owner + "/" + source.Name, nil
+func (source Source) valid() bool {
+	return source.InstallationID > 0 && source.RepositoryID > 0 && validBranch(source.Branch)
+}
+
+func (repo Repository) endpoint() string {
+	return apiOrigin + "/repos/" + repo.FullName
 }
 
 func validRepoSegment(segment string) bool {
@@ -102,17 +101,25 @@ func (c *Client) Repository(ctx context.Context, source Source, appJWT secretval
 	return repository, err
 }
 
-func (c *Client) repository(ctx context.Context, source Source, endpoint string, token secretvalue.Value) (Repository, error) {
-	var repo Repository
-	response, err := c.request(ctx, endpoint, endpoint, "GET", token, "", nil)
+func (c *Client) repository(ctx context.Context, repositoryID int64, token secretvalue.Value) (Repository, error) {
+	const endpoint = apiOrigin + "/installation/repositories"
+	var accessible struct {
+		Total        int `json:"total_count"`
+		Repositories []Repository
+	}
+	response, err := c.request(ctx, endpoint, endpoint+"?per_page=2", "GET", token, "", nil)
 	if err != nil {
 		return Repository{}, err
 	}
-	if err := decode(response, 200, &repo); err != nil {
+	if err := decode(response, 200, &accessible); err != nil {
 		return Repository{}, err
 	}
-	if repo.ID != source.RepositoryID || !strings.EqualFold(repo.FullName, source.Owner+"/"+source.Name) ||
-		!validBranch(repo.DefaultBranch) {
+	if accessible.Total != 1 || len(accessible.Repositories) != 1 {
+		return Repository{}, ErrResponse
+	}
+	repo := accessible.Repositories[0]
+	owner, name, _ := strings.Cut(repo.FullName, "/")
+	if repo.ID != repositoryID || !validRepoSegment(owner) || !validRepoSegment(name) || !validBranch(repo.DefaultBranch) {
 		return Repository{}, ErrResponse
 	}
 	return repo, nil
@@ -192,12 +199,8 @@ func (c *Client) VerifyCommit(ctx context.Context, source Source, appJWT secretv
 }
 
 func (c *Client) withSource(ctx context.Context, source Source, appJWT secretvalue.Value, use func(string, secretvalue.Value) error) error {
-	endpoint, err := source.endpoint()
-	if err != nil {
-		return err
-	}
-	return c.WithReadToken(ctx, source, appJWT, func(token secretvalue.Value, _ time.Time) error {
-		return use(endpoint, token)
+	return c.withReadToken(ctx, source, appJWT, func(repo Repository, token secretvalue.Value, _ time.Time) error {
+		return use(repo.endpoint(), token)
 	})
 }
 
