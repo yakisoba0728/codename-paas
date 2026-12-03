@@ -6,14 +6,18 @@ import (
 	"context"
 	"errors"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"io"
 	apps "k8s.io/api/apps/v1"
 	authorization "k8s.io/api/authorization/v1"
 	discovery "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
+	"net/http"
 	"os"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -307,4 +311,41 @@ func scaleFixture(t *testing.T, admin client.Interface, namespace, name string, 
 	scale.Spec.Replicas = replicas
 	_, err = deployments.UpdateScale(t.Context(), name, scale, meta.UpdateOptions{})
 	check(t, err)
+}
+
+type delayedEndpoints struct {
+	next    http.RoundTripper
+	blocked *atomic.Bool
+}
+
+func (d delayedEndpoints) RoundTrip(request *http.Request) (*http.Response, error) {
+	if d.blocked.Load() && request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/endpointslices") {
+		const body = `{"apiVersion":"discovery.k8s.io/v1","kind":"EndpointSliceList","items":[]}`
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: request,
+		}, nil
+	}
+	return d.next.RoundTrip(request)
+}
+
+func testDelayedEndpointObservation(t *testing.T, credentials *rest.Config, config adapter.Config, placement runtime.ResolvedPlacement) {
+	t.Helper()
+	t.Run("DelayedEndpointObservation", func(t *testing.T) {
+		var blocked atomic.Bool
+		blocked.Store(true)
+		limited := rest.CopyConfig(credentials)
+		limited.Wrap(func(next http.RoundTripper) http.RoundTripper {
+			return delayedEndpoints{next: next, blocked: &blocked}
+		})
+		executor, err := adapter.New(limited, config)
+		check(t, err)
+		current, err := executor.Observe(t.Context(), config.Target, placement.Resource)
+		check(t, err)
+		if current.Ready {
+			t.Fatal("missing EndpointSlice evidence was confirmed")
+		}
+		blocked.Store(false)
+		waitForRollout(t, executor, placement)
+	})
 }
