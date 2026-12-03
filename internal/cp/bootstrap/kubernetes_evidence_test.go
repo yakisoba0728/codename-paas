@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -27,6 +28,9 @@ type connectorLab struct {
 	private      ed25519.PrivateKey
 	rows         []postgres.ConnectorIntent
 	keys         map[connectorSigner][][ed25519.PublicKeySize]byte
+	observation  *postgres.SignedObservation
+	unread       error
+	unreadable   map[connectorSigner]error
 }
 
 type connectorWork struct {
@@ -115,7 +119,31 @@ func (lab *connectorLab) ConnectorIntents(_ context.Context, step postgres.Kuber
 }
 
 func (lab *connectorLab) CertifiedKeys(_ context.Context, agent ports.ID, trustGeneration, enrollment uint64) ([][ed25519.PublicKeySize]byte, error) {
-	return lab.keys[connectorSigner{agent: agent, trust: trustGeneration, enrollment: enrollment}], nil
+	signer := connectorSigner{agent: agent, trust: trustGeneration, enrollment: enrollment}
+	return lab.keys[signer], lab.unreadable[signer]
+}
+
+func (lab *connectorLab) ConnectorObservation(context.Context, postgres.KubernetesStepEvidence) (postgres.SignedObservation, error) {
+	switch {
+	case lab.unread != nil:
+		return postgres.SignedObservation{}, lab.unread
+	case lab.observation == nil:
+		return postgres.SignedObservation{}, postgres.ErrNotFound
+	}
+	return *lab.observation, nil
+}
+
+// observe stores a connector report naming the revision a Service selects, signed with key.
+func (lab *connectorLab) observe(key ed25519.PrivateKey, agent, resource, revision work.ID) *postgres.SignedObservation {
+	lab.t.Helper()
+	report := agentwire.RuntimeObservation(runtime.ResourceRef{ID: resource}, runtime.Observation{RevisionID: revision}, runtime.AppliedResource{})
+	report.Sequence, report.ReportProof = 1, &agentwire.ReportProof{AgentId: agent.String(), SessionId: restartEvidenceID(12).String(), KeyId: "node-key"}
+	raw, err := agentwire.SigningInput(report)
+	if err != nil {
+		lab.t.Fatal(err)
+	}
+	lab.observation = &postgres.SignedObservation{SigningBytes: raw, Signature: ed25519.Sign(key, raw)}
+	return lab.observation
 }
 
 func (lab *connectorLab) history() connectorHistory {
@@ -210,6 +238,100 @@ func TestConnectorExpectedRevisionComesFromNodeReports(t *testing.T) {
 				t.Fatalf("serving revision = %s, %v; want a hold with %s", active, err, test.err)
 			}
 		})
+	}
+}
+
+// Without verifiable reports the connector identity's latest signed
+// observation names the serving revision. Reports and holds still win.
+func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
+	first, second := restartEvidenceID(0x70), restartEvidenceID(0x71)
+	_, stranger, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrecorded := func(lab *connectorLab) { lab.shift(0x11, first, work.ID{}, completed, "").Enrollment = 1 }
+	for _, test := range []struct {
+		name  string
+		build func(*connectorLab)
+		want  work.ID
+		err   error
+	}{
+		{name: "the observation decides when reports cannot", want: second, build: func(lab *connectorLab) {
+			unrecorded(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+		}},
+		{name: "no observation", err: errcode.RUN002, build: unrecorded},
+		{name: "an observation signed by another key", err: errcode.RUN002, build: func(lab *connectorLab) {
+			unrecorded(lab)
+			lab.observe(stranger, lab.step.Agent, lab.step.Service, second)
+		}},
+		{name: "an observation altered after signing", err: errcode.RUN002, build: func(lab *connectorLab) {
+			unrecorded(lab)
+			stored := lab.observe(lab.private, lab.step.Agent, lab.step.Service, first)
+			stored.SigningBytes = []byte(strings.Replace(string(stored.SigningBytes), first.String(), second.String(), 1))
+		}},
+		{name: "an observation claimed by another agent", err: errcode.RUN002, build: func(lab *connectorLab) {
+			unrecorded(lab)
+			lab.observe(lab.private, restartEvidenceID(0x99), lab.step.Service, second)
+		}},
+		{name: "an observation of another Service", err: errcode.RUN002, build: func(lab *connectorLab) {
+			unrecorded(lab)
+			lab.observe(lab.private, lab.step.Agent, restartEvidenceID(0x55), second)
+		}},
+		{name: "an observation without a serving revision", err: errcode.RUN002, build: func(lab *connectorLab) {
+			unrecorded(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, work.ID{})
+		}},
+		{name: "a verified report outranks the observation", want: first, build: func(lab *connectorLab) {
+			lab.shift(0x11, first, work.ID{}, completed, "")
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+		}},
+		{name: "verified failures leave no serving revision", build: func(lab *connectorLab) {
+			lab.shift(0x11, first, work.ID{}, rejected, string(errcode.RUN002))
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+		}},
+		{name: "an unanswered shift holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
+			lab.shift(0x11, first, work.ID{}, unanswered, "")
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lab := newConnectorLab(t)
+			test.build(lab)
+			serving, err := lab.history().servingRevision()
+			if test.err == nil && (err != nil || serving != test.want) {
+				t.Fatalf("serving revision = %s, %v; want %s", serving, err, test.want)
+			}
+			if test.err != nil && (!errors.Is(err, test.err) || !errors.Is(err, trust.ErrDenied) || serving != (work.ID{})) {
+				t.Fatalf("serving revision = %s, %v; want a hold with %s", serving, err, test.err)
+			}
+		})
+	}
+
+	// A ledger that cannot be read holds the work instead of reading as no observation.
+	down := errors.New("ledger unavailable")
+	for name, fail := range map[string]func(*connectorLab){
+		"observation": func(lab *connectorLab) { lab.unread = down },
+		"keys": func(lab *connectorLab) {
+			lab.unreadable = map[connectorSigner]error{{agent: lab.step.Agent, trust: 1, enrollment: lab.step.Enrollment}: down}
+		},
+	} {
+		lab := newConnectorLab(t)
+		unrecorded(lab)
+		lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+		fail(lab)
+		if serving, err := lab.history().servingRevision(); !errors.Is(err, down) || errors.Is(err, errcode.RUN002) || serving != (work.ID{}) {
+			t.Fatalf("serving revision with unreadable %s: %s, %v", name, serving, err)
+		}
+	}
+
+	// The signed shift input carries the observed revision as the expected one.
+	lab := newConnectorLab(t)
+	unrecorded(lab)
+	lab.add(connectorWork{operation: restartEvidenceID(0x20), step: 0, stage: runtime.KubernetesPrepare, revision: lab.step.Revision, phase: completed})
+	lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+	if got, err := lab.input(); err != nil || got.Stage != runtime.KubernetesShift || got.Expected != second {
+		t.Fatalf("shift input after the fallback: %+v, %v", got, err)
 	}
 }
 

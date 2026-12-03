@@ -28,8 +28,7 @@ type KubernetesStep struct {
 
 const kubernetesStepInput = `
 SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placement.id, target.id, agent.id,
-       binding.namespace::text, registry.repository, artifact.digest::bytea,
-       CASE WHEN revision.immutable_spec->>'port' ~ '^[0-9]{1,5}$' THEN (revision.immutable_spec->>'port')::integer ELSE 0 END,
+       binding.namespace::text, image.repository, artifact.digest::bytea, backend.number,
        o.policy_generation::bigint, app.generation::bigint, agent.enrollment_generation::bigint
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
@@ -46,12 +45,14 @@ JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (app.
          OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
-JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + revisionImageJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND placement.id = $4
   AND o.authority = 'managed' AND o.action = 'planAppDeploy' AND o.scope_kind = 'environment' AND p.phase = 'Applied'
-  AND p.typed_input->'placementRefs' ? placement.id::text
-  AND revision.immutable_spec->>'port' = service.spec->>'port'
-  AND revision.immutable_spec->>'repository' = registry.repository
+  AND p.typed_input->'placementRefs' ? placement.id::text` + matchesRevisionImage + `
+  AND (p.typed_input ? 'revisionRef' OR (
+    p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
+    AND coalesce(p.typed_input->'oci'->>'registryRef', app.registry_id::text) = registry.id::text
+  ))
   AND placement.desired_replicas = 1 AND member.runtime = 'kubernetes' AND target.runtime = 'kubernetes'
   AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL AND agent.trust_generation = o.trust_generation
   AND agent.approved_roles = ARRAY['cluster-connector']::agent_role[]
@@ -107,14 +108,13 @@ func (store *Store) PrepareKubernetesStep(ctx context.Context, key ports.StepKey
 }
 
 func kubernetesIntentAction(action work.ActionKind) string {
-	switch action {
-	case work.ActionEnsureRevision:
+	if action == work.ActionEnsureRevision {
 		return "EnsureRevision"
-	case work.ActionRetireRevision:
-		return "RetireRevision"
-	default:
-		return ""
 	}
+	if action == work.ActionRetireRevision {
+		return "RetireRevision"
+	}
+	return ""
 }
 
 func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, placementID ports.ID) (KubernetesStep, error) {
@@ -242,7 +242,7 @@ func settlesWithoutNodeWork(run *releases.Run) bool {
 		return last.Token.Phase == releases.VerifyServing
 	case releases.Retire:
 		return last.Token.Phase == releases.Drain && cmd.Retiring == (releases.Revision{})
-	default:
-		return false
+	case releases.Prepare, releases.Shift, releases.VerifyServing, releases.RestoreSelector, releases.Restore:
 	}
+	return false
 }

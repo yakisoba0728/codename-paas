@@ -134,7 +134,7 @@ JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, inte
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
 JOIN resource_fences AS fence ON (fence.org_id, fence.target_id, fence.resource_id)
   = (o.org_id, member.target_id, intent.resource_id)
-LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)` + rolloutLimitsJoin + dockerRevisionJoin + `
+LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)` + rolloutLimitsJoin + revisionImageJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
   AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND ((stage.phase = 0 AND o.phase IN ('Queued', 'Prepare', 'Drain')) OR (stage.phase = 3 AND o.phase IN ('Shift', 'Drain')))
   AND o.cancel_requested_at IS NULL AND step.lease_expires_at > statement_timestamp() AND step.completed_at IS NULL
@@ -148,7 +148,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND h.expires_at > statement_timestamp() AND (placement.server_pin IS NULL OR placement.server_pin = target.server_id)
   AND placement.desired_replicas = 1 AND member.runtime = 'docker'
   AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
-` + matchesDockerImage + `
+` + matchesRevisionImage + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planReleaseRollback' AND o.release_id IS NOT NULL

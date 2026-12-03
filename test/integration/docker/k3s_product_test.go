@@ -14,8 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,6 +66,9 @@ type k3sLab struct {
 	admin              client.Interface
 	connector          agentboot.RuntimeConfig
 	session            agentboot.RuntimeSession
+	key                ed25519.PublicKey
+	// ended counts connector sessions that closed while the test still ran.
+	ended atomic.Int32
 }
 
 // TestK3sProductRollout deploys twice through the product control-plane
@@ -91,6 +96,8 @@ func TestK3sProductRollout(t *testing.T) {
 	f.publishOperationStep(first.operation, first.outbox, 0)
 	lab.waitSucceeded(first)
 	lab.assertServing(first.revision)
+	lab.waitObserved(first.revision)
+	sessions := lab.ended.Load()
 	lab.assertSigned(first, []k3sStage{
 		{"EnsureRevision", runtime.KubernetesPrepare, first.revision, ""},
 		{"EnsureRevision", runtime.KubernetesShift, first.revision, ""},
@@ -107,6 +114,7 @@ ON CONFLICT (org_id,placement_id) DO UPDATE SET active_revision_id=excluded.acti
 	f.publishOperationStep(second.operation, second.outbox, 0)
 	lab.waitSucceeded(second)
 	lab.assertServing(second.revision)
+	lab.waitObserved(second.revision)
 	lab.assertSigned(second, []k3sStage{
 		{"EnsureRevision", runtime.KubernetesPrepare, second.revision, ""},
 		{"EnsureRevision", runtime.KubernetesShift, second.revision, first.revision},
@@ -126,7 +134,11 @@ ON CONFLICT (org_id,placement_id) DO UPDATE SET active_revision_id=excluded.acti
 	if unsettled != 0 {
 		t.Fatalf("signed connector works without a completed node receipt: %d", unsettled)
 	}
+	if ended := lab.ended.Load() - sessions; ended != 0 {
+		t.Fatalf("the connector session ended %d times after its first shift", ended)
+	}
 	t.Log("리비전 전환: signer가 직전 SHIFT 영수증에서 기대 리비전을 정해 서명, 전환 뒤 이전 리비전 회수, 모든 서명 작업에 Completed 영수증")
+	t.Log("커넥터 세션: 첫 SHIFT 뒤 끊기지 않음, 서명된 관측이 자원당 한 행으로 기록되고 현재 리비전을 가리킴")
 }
 
 func (f *r2Fixture) seedK3sProduct(namespace, gateway string) *k3sLab {
@@ -169,7 +181,7 @@ func (f *r2Fixture) seedK3sProduct(namespace, gateway string) *k3sLab {
 
 	fingerprint := sha256.Sum256(public)
 	signing := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
-	return &k3sLab{r2Fixture: f, namespace: namespace, gateway: gateway, admin: admin,
+	return &k3sLab{r2Fixture: f, namespace: namespace, gateway: gateway, admin: admin, key: public,
 		connector: agentboot.RuntimeConfig{
 			Role: work.RoleClusterConnector, Installation: r2ID(r2Installation), JournalPath: filepath.Join(f.root, "connector-journal.db"),
 			Target: work.TargetRef{Kind: work.RuntimeKubernetes, TargetID: r2ID(k3sTarget), AgentID: r2ID(k3sAgent)},
@@ -199,36 +211,9 @@ func (f *r2Fixture) seedK3sProduct(namespace, gateway string) *k3sLab {
 
 func (lab *k3sLab) seedRelease(release k3sRelease) {
 	lab.t.Helper()
-	const session = "00000000-0000-4000-8000-0000000000df"
-	lab.sql(`INSERT INTO change_plans
-(org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,plan_digest,
-typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
-SELECT p.org_id,$1,p.project_id,p.environment_id,p.actor_id,p.actor_kind,'planAppDeploy',p.subject_kind,$2,
-p.input_digest,p.diff_digest,sha256($1::text::bytea),
-jsonb_build_object('baseGeneration',1,'placementRefs',jsonb_build_array($3::text),
-    'oci',jsonb_build_object('digest','sha256:' || $4::text,'registryRef',$5::text)),
-'[]',p.base_generation,p.base_policy_generation,p.trust_generation,'change','rolling',1,'Applied',p.expires_at
-FROM change_plans p WHERE p.id='00000000-0000-4000-8000-0000000000a9'`, release.plan, k3sApp, k3sPlacement, k3sImage, k3sRegistry)
-	lab.sql("INSERT INTO plan_index VALUES ($1,$2)", release.plan, r2Org)
-	lab.sql(`INSERT INTO operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,
-scope_kind,authority,authority_ref,trust_generation,policy_generation)
-SELECT org_id,$1,project_id,environment_id,id,plan_digest,actor_id,subject_kind,subject_id,action,'environment','managed',$3,1,1
-FROM change_plans WHERE id=$2`, release.operation, release.plan, session)
-	lab.sql("INSERT INTO operation_index(id,org_id) VALUES ($1,$2)", release.operation, r2Org)
-	lab.sql(`INSERT INTO operation_authorizations (org_id,operation_id,policy_generation,subject_id,authorized_by,plan_digest,authority,
-principal_user_id,principal_session_id)
-SELECT org_id,id,1,subject_id,actor_id,plan_digest,'managed',actor_id,$2 FROM operations WHERE id=$1`, release.operation, session)
-	lab.sql(`INSERT INTO revisions (org_id,project_id,environment_id,application_id,id,spec_digest,immutable_spec,origin_operation_id,origin_plan_id)
-SELECT org_id,project_id,environment_id,subject_id,$2,sha256($2::text::bytea),jsonb_build_object('port',80,'repository',$3::text),id,plan_id
-FROM operations WHERE id=$1`, release.operation, release.revision, k3sRepository)
-	lab.sql(`INSERT INTO revision_artifacts (org_id,project_id,environment_id,application_id,revision_id,artifact_id)
-SELECT org_id,project_id,environment_id,application_id,id,$2 FROM revisions WHERE id=$1`, release.revision, k3sArtifact)
-	lab.sql(`INSERT INTO releases (org_id,project_id,environment_id,application_id,id,revision_id,generation,phase)
-SELECT org_id,project_id,environment_id,application_id,$2,id,$3,'Pending' FROM revisions WHERE id=$1`,
-		release.revision, release.operation, release.generation)
-	lab.sql(`INSERT INTO release_placements (org_id,project_id,environment_id,application_id,release_id,placement_id)
-SELECT org_id,project_id,environment_id,application_id,$1,id FROM placements WHERE id=$2`, release.operation, k3sPlacement)
-	lab.sql("UPDATE operations SET release_id=$1 WHERE id=$1", release.operation)
+	lab.sql(strings.NewReplacer("RELEASE_PLAN", release.plan, "RELEASE_OPERATION", release.operation,
+		"RELEASE_REVISION", release.revision, "RELEASE_GENERATION", strconv.Itoa(release.generation),
+		"IMG_HEX", k3sImage).Replace(lab.source("k3s_product_release.sql")))
 }
 
 // startConnector serves the product connector assembly from the test process
@@ -245,6 +230,7 @@ func (lab *k3sLab) startConnector() {
 				_ = components.Close()
 			}
 			if ctx.Err() == nil {
+				lab.ended.Add(1)
 				lab.t.Logf("connector session ended: %v", err)
 				time.Sleep(time.Second)
 			}
@@ -277,6 +263,39 @@ func (lab *k3sLab) waitSucceeded(release k3sRelease) {
 			lab.t.Fatalf("rollout %s ended %s\n%s", release.operation, phase, lab.progress())
 		}
 		return phase == "Succeeded"
+	})
+}
+
+// waitObserved waits until the recorded observation of the stable Service,
+// read back from the bytes the connector signed, names the revision.
+func (lab *k3sLab) waitObserved(revision string) {
+	lab.t.Helper()
+	lab.wait("a signed observation of revision "+revision, 30*time.Second, func() bool {
+		rows, err := lab.r2Fixture.admin.Query(lab.ctx, `SELECT report_signing_bytes, report_signature, report_key_id
+FROM resource_observations WHERE agent_id=$1 AND observation->>'resource_id'=$2`, k3sAgent, k3sService)
+		check(lab.t, err)
+		defer rows.Close()
+		var seen []string
+		for rows.Next() {
+			var signing, signature []byte
+			var key string
+			check(lab.t, rows.Scan(&signing, &signature, &key))
+			fingerprint := sha256.Sum256(lab.key)
+			if key != hex.EncodeToString(fingerprint[:]) || !ed25519.Verify(lab.key, signing, signature) {
+				lab.t.Fatalf("the recorded observation is not signed by the connector key %s", key)
+			}
+			report := must(agentwire.DecodeCommittedObservation(signing, signature))
+			if report.GetReportProof().GetAgentId() != k3sAgent || len(report.GetResources()) != 1 ||
+				report.GetResources()[0].GetResourceId() != k3sService {
+				lab.t.Fatalf("the recorded observation reports %v", report.GetResources())
+			}
+			seen = append(seen, report.GetResources()[0].GetRevisionId())
+		}
+		check(lab.t, rows.Err())
+		if len(seen) > 1 {
+			lab.t.Fatalf("the Service has %d observation rows", len(seen))
+		}
+		return len(seen) == 1 && seen[0] == revision
 	})
 }
 

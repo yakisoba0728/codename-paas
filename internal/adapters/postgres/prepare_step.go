@@ -90,7 +90,7 @@ func rolloutLimits(minReady, drain int32) (releases.Limits, error) {
 
 // The approved route binds the service and port by name. The revision retains
 // the corresponding port number even if the current application declares a new one.
-const dockerRevisionJoin = `
+const revisionImageJoin = `
 CROSS JOIN LATERAL (
     SELECT substr(registry.origin, length('https://') + 1) || '/' || registry.repository AS repository,
            revision.immutable_spec->'services'->(service.name::text) AS service_spec
@@ -113,7 +113,7 @@ JOIN LATERAL (
 
 // A tag is only used to identify the repository. The approved artifact always
 // pins the actual image digest, which must agree with any digest in the spec.
-const matchesDockerImage = `
+const matchesRevisionImage = `
   AND (
     SELECT suffix ~ '^(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$'
        AND (strpos(suffix, '@') = 0 OR split_part(suffix, '@', 2) = 'sha256:' || encode(artifact.digest::bytea, 'hex'))
@@ -167,10 +167,10 @@ JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (app.
 LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
-JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + rolloutLimitsJoin + dockerRevisionJoin + `
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + rolloutLimitsJoin + revisionImageJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 'managed'
   AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment' AND p.phase = 'Applied'
-` + matchesDockerImage + `
+` + matchesRevisionImage + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (

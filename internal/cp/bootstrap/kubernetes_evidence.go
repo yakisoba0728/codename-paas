@@ -3,7 +3,9 @@ package bootstrap
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/signer"
@@ -91,6 +93,7 @@ type connectorSigner struct {
 type connectorLedger interface {
 	ConnectorIntents(ctx context.Context, step postgres.KubernetesStepEvidence, operation ports.ID, before uint64, limit int32) ([]postgres.ConnectorIntent, error)
 	CertifiedKeys(ctx context.Context, agent ports.ID, trust, enrollment uint64) ([][ed25519.PublicKeySize]byte, error)
+	ConnectorObservation(ctx context.Context, step postgres.KubernetesStepEvidence) (postgres.SignedObservation, error)
 }
 
 // connectorHistory reads what a connector resource serves from the node's own
@@ -126,7 +129,7 @@ func (h connectorHistory) approvedInput() (agentwire.SignerInput, []byte, error)
 		return agentwire.SignerInput{}, nil, err
 	}
 	if step.Retire {
-		active, err := h.activeRevision()
+		active, err := h.servingRevision()
 		if err != nil {
 			return agentwire.SignerInput{}, nil, err
 		}
@@ -138,7 +141,7 @@ func (h connectorHistory) approvedInput() (agentwire.SignerInput, []byte, error)
 	stage, expected := runtime.KubernetesPrepare, work.ID{}
 	if prepared {
 		stage = runtime.KubernetesShift
-		if expected, err = h.activeRevision(); err != nil {
+		if expected, err = h.servingRevision(); err != nil {
 			return agentwire.SignerInput{}, nil, err
 		}
 	}
@@ -218,6 +221,51 @@ func (h connectorHistory) activeRevision() (work.ID, error) {
 		err = errSelectionPending
 	}
 	return active, err
+}
+
+// servingRevision is the revision of the last shift that succeeded. When the
+// signed history cannot tell, the connector identity's own latest report of
+// the Service decides; without one the selection stays unknown.
+func (h connectorHistory) servingRevision() (work.ID, error) {
+	active, err := h.activeRevision()
+	if errors.Is(err, errSelectionUnknown) {
+		return h.observedRevision()
+	}
+	return active, err
+}
+
+// observedRevision reads the revision the stable Service selects from the
+// latest observation signed by a key certified for the step's identity. A
+// ledger that cannot be read holds the work; it is not a missing observation.
+func (h connectorHistory) observedRevision() (work.ID, error) {
+	step := h.step
+	stored, err := h.ledger.ConnectorObservation(h.ctx, step)
+	if errors.Is(err, postgres.ErrNotFound) {
+		return work.ID{}, errSelectionUnknown
+	}
+	if err != nil {
+		return work.ID{}, err
+	}
+	keys, err := h.ledger.CertifiedKeys(h.ctx, step.Agent, uint64(step.Lease.Key.TrustGeneration), step.Enrollment)
+	if err != nil {
+		return work.ID{}, err
+	}
+	signed := func(key [ed25519.PublicKeySize]byte) bool {
+		return ed25519.Verify(key[:], stored.SigningBytes, stored.Signature)
+	}
+	if !slices.ContainsFunc(keys, signed) {
+		return work.ID{}, errSelectionUnknown
+	}
+	report, err := agentwire.DecodeCommittedObservation(stored.SigningBytes, stored.Signature)
+	if err != nil || report.GetReportProof().GetAgentId() != step.Agent.String() || len(report.GetResources()) != 1 {
+		return work.ID{}, errSelectionUnknown
+	}
+	seen := report.GetResources()[0]
+	revision, err := work.ParseID(seen.GetRevisionId())
+	if err != nil || seen.GetResourceId() != step.Service.String() || revision == (work.ID{}) {
+		return work.ID{}, errSelectionUnknown
+	}
+	return revision, nil
 }
 
 func (h connectorHistory) each(operation work.ID, visit func(postgres.ConnectorIntent, agentwire.ConnectorRevision) (bool, error)) error {

@@ -38,7 +38,7 @@ WHERE (step.org_id, step.operation_id, step.step_no) = ($1,$2,$3)`, postgresID(t
 const kubernetesStepEvidence = `
 SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, application.id, placement.id,
        service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
-       registry.repository, CASE WHEN revision.immutable_spec->>'port' ~ '^[0-9]{1,5}$' THEN (revision.immutable_spec->>'port')::integer ELSE 0 END, o.policy_generation::bigint,
+       image.repository, backend.number, o.policy_generation::bigint,
        application.generation::bigint, h.expires_at,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
@@ -84,7 +84,7 @@ JOIN cluster_bindings AS binding ON (binding.org_id, binding.project_id, binding
   = (o.org_id, o.project_id, o.environment_id, target.cluster_id)
 JOIN resource_fences AS fence ON (fence.org_id, fence.target_id, fence.resource_id)
   = (o.org_id, member.target_id, intent.resource_id)
-LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)
+LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)` + revisionImageJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
   AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked)
   AND o.phase IN ('Queued', 'Prepare', 'Verify', 'Shift', 'Drain')
@@ -100,11 +100,10 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND placement.desired_replicas = 1 AND placement.server_pin IS NULL
   AND member.runtime = 'kubernetes' AND target.runtime = 'kubernetes' AND service.availability = 'replicated'
   AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
-  AND revision.immutable_spec->>'port' = service.spec->>'port'
-  AND revision.immutable_spec->>'repository' = registry.repository
+` + matchesRevisionImage + `
   AND (p.typed_input ? 'revisionRef' OR (
     p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
-    AND p.typed_input->'oci'->>'registryRef' = registry.id::text
+    AND coalesce(p.typed_input->'oci'->>'registryRef', application.registry_id::text) = registry.id::text
   ))
   AND intent.resource_generation = application.generation
   AND intent.resource_fence = fence.fence_token AND fence.resource_generation = application.generation
@@ -223,6 +222,24 @@ LIMIT $6`, postgresID(tx.key.OrganizationID), postgresID(step.Target), postgresI
 		result = append(result, row)
 	}
 	return result, databaseError("could not finish connector work history", rows.Err())
+}
+
+// SignedObservation is a stored node report kept with the bytes its node signed.
+type SignedObservation struct {
+	SigningBytes, Signature []byte
+}
+
+// ConnectorObservation reads the latest stored report of the step's Service by
+// the step's connector. The worker writes the projection that locates the row,
+// so the caller trusts only the signed bytes.
+func (tx *SigningStepTx) ConnectorObservation(ctx context.Context, step KubernetesStepEvidence) (SignedObservation, error) {
+	var stored SignedObservation
+	err := tx.tx.QueryRow(ctx, `
+SELECT report_signing_bytes, report_signature FROM resource_observations
+WHERE (org_id, target_id, agent_id) = ($1,$2,$3) AND observation->>'resource_id' = $4
+ORDER BY observed_at DESC LIMIT 1`, postgresID(tx.key.OrganizationID), postgresID(step.Target), postgresID(step.Agent),
+		step.Service.String()).Scan(&stored.SigningBytes, &stored.Signature)
+	return stored, rowError("could not read the connector observation", err)
 }
 
 // CertifiedKeys lists the identity keys this signer certified for an agent in
