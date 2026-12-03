@@ -38,7 +38,7 @@ func TestPostgresBackupAPI(t *testing.T) {
 }
 
 func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.Context, auth *identity.Service,
-	scope model.ScopeRef, session ports.HumanSession, clock *testClock, token, limited string) {
+	scope model.ScopeRef, approver *planApprover, clock *testClock, token, limited string) {
 	t.Helper()
 	_, err := admin.Exec(ctx, "UPDATE codename.installations SET isolation_profile='evaluation' WHERE id=$1", scope.InstallationID)
 	require(t, err)
@@ -74,8 +74,7 @@ func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.
 	wrong.PolicyRef = server.UID(newFixtureID(t))
 	f.callHeaders(t, false, "POST", createURL, token, wrong, newPlanKey(), 404, nil)
 	createPlan := f.reviewBackupConfig(t, createURL, token, create)
-	step := max(clock.now.Unix()/30, f.step+19) + 1
-	approval := f.approveBackupConfig(t, ctx, auth, scope, session, clock, token, createPlan, step)
+	approval := f.approveBackupConfig(t, auth, clock, approver, scope, token, createPlan)
 	backupID := f.applyBackupJob(t, ctx, admin, dispatcher, completed, token, createPlan, approval)
 	var record server.Backup
 	backupURL := "/api/v1/backups/" + backupID.String()
@@ -89,7 +88,7 @@ func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.
 	f.callHeaders(t, false, "POST", verifyURL, token, server.BaseGeneration{BaseGeneration: 0}, newPlanKey(), 422, nil)
 	f.callHeaders(t, false, "POST", "/api/v1/backups/"+newFixtureID(t).String()+"/verify/plan", token, server.BaseGeneration{BaseGeneration: 1}, newPlanKey(), 404, nil)
 	verifyPlan := f.reviewBackupConfig(t, verifyURL, token, server.BaseGeneration{BaseGeneration: 1})
-	approval = f.approveBackupConfig(t, ctx, auth, scope, session, clock, token, verifyPlan, step+1)
+	approval = f.approveBackupConfig(t, auth, clock, approver, scope, token, verifyPlan)
 	f.applyBackupJob(t, ctx, admin, dispatcher, completed, token, verifyPlan, approval)
 	f.call(t, false, "GET", backupURL, token, nil, 200, &record)
 	if record.Status == nil || record.Status.Phase != server.BackupStatusPhaseVerified || record.Status.VerifiedAt == nil {
