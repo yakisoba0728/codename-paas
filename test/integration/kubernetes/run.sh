@@ -40,9 +40,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+runtime_flags=()
+if [[ -n ${K3S_SNAPSHOTTER:-} ]]; then
+  runtime_flags+=(--snapshotter="$K3S_SNAPSHOTTER")
+fi
 net=$(docker network create --label "$label" "$name")
-id=$(docker create --privileged --env K3S_SNAPSHOTTER --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 \
-  docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332 server \
+id=$(docker create --privileged --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 \
+  docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332 server "${runtime_flags[@]}" \
   --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller \
   --cluster-cidr=10.68.0.0/16 --service-cidr=10.69.0.0/16 --cluster-dns=10.69.0.10 --secrets-encryption)
 volumes=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$id")
@@ -50,13 +54,20 @@ docker start "$id" >/dev/null
 listen=$(docker port "$id" 6443/tcp)
 export KUBECONFIG="$tmp/kubeconfig"
 for ((attempt=0; attempt<120; attempt++)); do
+  if [[ "$(docker inspect --format '{{.State.Running}}' "$id")" != true ]]; then
+    docker logs --tail 80 "$id" >&2
+    exit 1
+  fi
   if docker exec "$id" cat /etc/rancher/k3s/k3s.yaml > "$tmp/server-config" 2>/dev/null; then
     sed "s|https://127.0.0.1:6443|https://$listen|" "$tmp/server-config" > "$KUBECONFIG"
     if [[ -n "$(kubectl --request-timeout=3s get node -o name 2>/dev/null)" ]]; then break; fi
   fi
   sleep 1
 done
-(( attempt < 120 ))
+if (( attempt == 120 )); then
+  docker logs --tail 80 "$id" >&2
+  exit 1
+fi
 kubectl wait node --all --for=condition=Ready --timeout=90s
 for ((attempt=0; attempt<30; attempt++)); do
   if encryption=$(docker exec "$id" k3s secrets-encrypt status 2>&1) &&
