@@ -28,7 +28,7 @@ func (s RepositoryStub) InInstallTx(ctx context.Context, action InstallAction, m
 	return s.Install(ctx, action, mode, fn)
 }
 
-func validMode(mode TxMode) bool { return mode == ReadOnly || mode == ReadWrite }
+func validMode(mode TxMode) bool { return mode == ReadOnly || mode == ReadWrite || mode == Revocation }
 
 type DispatcherStub struct {
 	Send func(context.Context, DispatchRef) error

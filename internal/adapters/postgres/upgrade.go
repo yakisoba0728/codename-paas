@@ -71,6 +71,11 @@ func (s *Store) withUpgrade(ctx context.Context, installation work.ID, run func(
 	})
 }
 
+// requireUpgradeWrites refuses a new API write while a failed upgrade holds
+// installation writes (UP-F-11). Only writes that narrow access stay open:
+// session touch and logout, token revocation with its step-up proof, user
+// updates that only narrow, login challenge cleanup and audit records.
+// Everything else checks this first.
 func requireUpgradeWrites(ctx context.Context, queries *sqlgen.Queries, installation work.ID) error {
 	if err := queries.ShareTrustLock(ctx, postgresID(installation)); err != nil {
 		return databaseError("could not lock upgrade admission", err)

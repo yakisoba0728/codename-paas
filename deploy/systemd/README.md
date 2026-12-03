@@ -40,6 +40,7 @@
   - expand 중 중단과 부분 expand 실패는 쓰기 잠금을 남긴다.
   - 바이너리 교체·헬스·롤백 중 중단은 서명된 호환 창 안에서 검증된 이전 바이너리로 되돌린다.
   - 성공 커밋 뒤 중단은 기록만 완성한다.
+- 쓰기 잠금 동안 API는 접근을 줄이는 쓰기만 받는다. 세션 갱신·로그아웃, step-up을 거친 토큰 폐기, 로그인 시도 정리와 감사 기록이다. 로그인과 세션 생성, 토큰 발급, 사용자·MFA 변경, 조직 쓰기는 `E-PLATFORM-002`로 거부하므로 잠금 전에 연 세션으로 상태를 확인한다.
 - 남은 쓰기 잠금은 서명된 호환 창 안에서 `codename-server upgrade --revert`로 검증된 이전 바이너리를 복귀해 푼다. 호환 창이 지나거나 이전 버전이 안전 하한 아래면 설치의 DR 절차를 사용한다. `transition.json`이 없거나 손상되었는데 잠금이 남으면 중단된 시도를 마무리할 수 없으므로 같은 DR 절차를 사용한다.
 - 상태 폴더의 `release-floor.json`은 TUF와 keyless 검증을 모두 마친 최신 릴리스와 이를 서명한 targets 키를 기록한다. 서명된 최신 릴리스가 이 하한보다 낮거나, 같은 버전인데 digest·게시 정보가 다르면 새 적용을 멈추고 진단을 남긴다. `--check`는 같은 오류로 끝나고 `--revert`는 계속 동작한다. D-058 키 복구로 새 root가 그 targets 키를 빼면 하한을 버리고 다음에 검증한 릴리스가 새 하한이 된다. 키 회전 없이 하한을 지워야 하면 root가 `codename-server upgrade --reset-floor`(에이전트는 `codename-agent upgrade --reset-floor`)를 실행한다.
 - `repository-binding.json`은 상태 폴더를 `repository`, `rootSHA256`, 채널, 구성 요소에 묶는다. D-058 재설치처럼 이 값을 바꾸면 다음 실행이 저장된 TUF 메타데이터와 하한을 버리고 새 root부터 다시 검증한다.

@@ -129,8 +129,8 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	f.checkApprovalStepUp(t, ctx, backend, auth, service, human, session, clock, items, sessionToken)
 	f.checkApprovedApply(t, ctx, service, aiScope, items[0])
 	f.checkHumanApply(t, ctx, service, planStore, human)
-	t.Log("revoke issued credential")
-	f.checkCredentialRevocation(t, ctx, auth, human, session, clock, ai, sessionToken)
+	t.Log("revoke issued credential under the upgrade write hold")
+	f.checkCredentialRevocation(t, admin, ctx, auth, human, session, clock, ai, sessionToken)
 	f.checkConfirmation(t, admin, ctx, backend, auth, human, session, clock, operation)
 	t.Run("HeldRetry", func(t *testing.T) {
 		f.checkHeldRetry(t, admin, ctx, backend, auth, human, session, clock, key, dsns["worker"], sessionToken)
@@ -392,9 +392,20 @@ func (f *apiFixture) checkApprovalStepUp(t *testing.T, ctx context.Context, back
 	expectCode(t, service.DecideApproval(ctx, request), errcode.APPROVAL001)
 }
 
-func (f *apiFixture) checkCredentialRevocation(t *testing.T, ctx context.Context, auth *identity.Service,
+func (f *apiFixture) checkCredentialRevocation(t *testing.T, admin *pgx.Conn, ctx context.Context, auth *identity.Service,
 	human model.TenantScope, session ports.HumanSession, clock *testClock, token identity.IssuedToken, sessionToken string) {
 	t.Helper()
+	// UP-F-11: revocation narrows access, so it stays open while a failed upgrade holds writes.
+	hold := func(locked bool) {
+		tag, err := admin.Exec(ctx, "UPDATE codename.installations SET upgrade_failed_locked=$1 WHERE id=$2",
+			locked, human.Ref().InstallationID.String())
+		require(t, err)
+		if tag.RowsAffected() != 1 {
+			t.Fatal("upgrade write hold did not match the installation")
+		}
+	}
+	hold(true)
+	defer hold(false)
 	clock.now = time.Unix((f.step+5)*30, 0)
 	intent, err := identity.RevokeTokenIntent(human.Ref(), token.ID)
 	require(t, err)

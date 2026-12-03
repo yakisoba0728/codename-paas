@@ -106,6 +106,9 @@ func (r *identityRows) credentialScope(org, project, env pgtype.UUID) model.Scop
 }
 
 func (r *identityRows) InsertToken(ctx context.Context, token identity.TokenRecord) error {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return err
+	}
 	scope := tokenScope(token.Scope)
 	tokenID, issuer := postgresID(token.ID), postgresID(work.ID(token.Issuer))
 	if token.Kind == identity.TokenConfirmation {
@@ -195,6 +198,9 @@ func (r *identityRows) ConfirmationByMAC(ctx context.Context, mac work.Digest) (
 }
 
 func (r *identityRows) ConsumeConfirmation(ctx context.Context, id work.ID, plan model.PlanID, now time.Time) (bool, error) {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return false, err
+	}
 	count, err := r.q.ConsumeConfirmationCredential(ctx, sqlgen.ConsumeConfirmationCredentialParams{
 		OrgID: postgresID(r.tenant.session.scope.Ref().OrganizationID), TokenID: postgresID(id),
 		PlanID: postgresID(work.ID(plan)), ConsumedAt: timestamp(now),

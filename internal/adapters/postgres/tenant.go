@@ -59,10 +59,10 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 	if err != nil {
 		return err
 	}
-	return store.inScopedTx(ctx, scope, options, fn)
+	return store.inScopedTx(ctx, scope, options, mode == ports.Revocation, fn)
 }
 
-func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, options pgx.TxOptions, fn func(context.Context, ports.TenantTx) error) error {
+func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, options pgx.TxOptions, revocation bool, fn func(context.Context, ports.TenantTx) error) error {
 	if fn == nil {
 		return ErrTxCallback
 	}
@@ -80,8 +80,10 @@ func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, opt
 			return databaseError("could not bind installation scope", err)
 		}
 		if store.role == API && options.AccessMode == pgx.ReadWrite {
-			if err := requireUpgradeWrites(ctx, queries, scope.Ref().InstallationID); err != nil {
-				return err
+			if !revocation {
+				if err := requireUpgradeWrites(ctx, queries, scope.Ref().InstallationID); err != nil {
+					return err
+				}
 			}
 			// Serialize organization mutations before taking identity or resource row locks.
 			if err := queries.LockPlanKey(ctx, "api-tenant/"+scope.Ref().OrganizationID.String()); err != nil {
@@ -149,7 +151,7 @@ func transactionOptions(mode ports.TxMode) (pgx.TxOptions, error) {
 	switch mode {
 	case ports.ReadOnly:
 		return pgx.TxOptions{AccessMode: pgx.ReadOnly}, nil
-	case ports.ReadWrite:
+	case ports.ReadWrite, ports.Revocation:
 		return pgx.TxOptions{AccessMode: pgx.ReadWrite}, nil
 	default:
 		return pgx.TxOptions{}, ErrTxMode

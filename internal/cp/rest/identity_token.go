@@ -139,7 +139,7 @@ func (s *strictServer) revokeToken(ctx context.Context, request server.RevokeTok
 	proof := secretvalue.New([]byte(stepUpPrefix + request.Params.CodenameStepUp))
 	defer proof.Destroy()
 	var revoked identity.RevokedToken
-	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+	err = h.backend.InTenantTx(ctx, scope, ports.Revocation, func(ctx context.Context, tx ports.TenantTx) error {
 		if err := h.backend.CheckTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest); err != nil {
 			return err
 		}
