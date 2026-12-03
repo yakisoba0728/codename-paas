@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+version=$(awk '$1 == "toolchain" { print $2 }' "$(dirname -- "$0")/../../go.mod")
+if [[ ! $version =~ ^go[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf 'go.mod에 정확한 toolchain 버전을 지정하세요.\n' >&2
+    exit 2
+fi
+printf '%s\n' "$version"

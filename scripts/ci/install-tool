@@ -10,18 +10,28 @@ entry=$(awk -F '|' -v name="$name" '$1 == "tool" && $2 == name { print $3 "|" $4
     exit 2
 }
 IFS='|' read -r package version <<<"$entry"
-compiler=$(awk -F '|' '$1 == "toolchain" && $2 == "go" { print $3 }' "$lock")
+compiler=$(scripts/ci/go-toolchain)
 export GOWORK=off GOTOOLCHAIN=local
 if [[ $(go env GOVERSION) != "$compiler" ]]; then
     printf '도구 설치에는 %s가 필요합니다.\n' "$compiler" >&2
     exit 2
 fi
 
-target="$PWD/bin/tools/$compiler/$(go env GOHOSTOS)-$(go env GOHOSTARCH)/$name/$version"
-if [[ $name == gosec ]]; then
-    loader_patch="$PWD/tools/quality/gosec-package-loading.patch"
-    read -r loader_hash _ < <(sha256sum "$loader_patch")
-    target="$target/$loader_hash"
+host_os=$(go env GOHOSTOS)
+host_arch=$(go env GOHOSTARCH)
+platform="$host_os-$host_arch"
+release=$(awk -F '|' -v name="$name" -v version="$version" -v platform="$platform" \
+    '$1 == "tool-release" && $2 == name && $3 == version && $4 == platform {
+        print $5 "|" $6 "|" $7; found++
+    } END { exit found > 1 }' "$lock" tools/runner-tool-releases.lock)
+IFS='|' read -r url digest archive_member <<< "$release"
+
+target="$PWD/bin/tools/$compiler/$platform/$name/$version"
+if [[ -n $release ]]; then target="$target/$digest"; fi
+prepared="/opt/codename-ci/tools/${target#"$PWD/bin/tools/"}"
+if [[ -x "$prepared/$name" ]]; then
+    printf '%s\n' "$prepared/$name"
+    exit 0
 fi
 mkdir -p "$target"
 exec 9>"$target/install.lock"
@@ -30,18 +40,43 @@ flock 9
 if [[ ! -x "$target/$name" ]]; then
     staging=$(mktemp -d "$target/.install.XXXXXXXX")
     trap 'rm -rf -- "$staging"' EXIT
-    if [[ $name == gosec ]]; then
-        module="${package%/cmd/gosec}"
-        source=$(GOSUMDB=sum.golang.org GONOSUMDB= go mod download -json "$module@$version" |
-            python3 -I -c 'import json, sys; print(json.load(sys.stdin)["Dir"])')
-        mkdir -p "$staging/source"
-        cp -R -- "$source/." "$staging/source/"
-        chmod -R u+w "$staging/source"
-        patch --directory "$staging/source" --strip=1 --fuzz=0 --input "$loader_patch" >&2
-        GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) \
-            go -C "$staging/source" build -mod=readonly -trimpath -o "$staging/$name" ./cmd/gosec >&2
+    if [[ -n $release ]]; then
+        curl --fail --silent --show-error --location --retry 3 "$url" -o "$staging/release"
+        printf '%s  %s\n' "$digest" "$staging/release" | sha256sum --check >&2
+        if [[ $archive_member == - ]]; then
+            mv -- "$staging/release" "$staging/$name"
+        else
+            tar -xOzf "$staging/release" "$archive_member" > "$staging/$name"
+        fi
+        go version -m "$staging/$name" | awk -v package="$package" -v version="$version" \
+            -v series="${compiler%.*}." '
+            NR == 1 { compatible = index($NF, series) == 1 }
+            $1 == "path" { matching_path = $2 == package }
+            $1 == "mod" { matching_version = $3 == version }
+            END { exit !(compatible && matching_path && matching_version) }
+        '
+        chmod 0755 "$staging/$name"
     else
-        GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH)         GOBIN="$staging" GOFLAGS=-trimpath GOSUMDB=sum.golang.org GONOSUMDB=         go install "$package@$version" >&2
+        log="$staging/go-install.log"
+        go_debug=${GODEBUG:-}
+        for delay in 1 2 0; do
+            if GOOS=$host_os GOARCH=$host_arch GOBIN="$staging" GOFLAGS=-trimpath \
+                GODEBUG="$go_debug" GOSUMDB=sum.golang.org GONOSUMDB='' \
+                go install "$package@$version" >"$log" 2>&1; then
+                cat -- "$log" >&2
+                break
+            else
+                status=$?
+            fi
+            cat -- "$log" >&2
+            if (( delay == 0 )) || ! grep -Eq 'stream error:.*INTERNAL_ERROR|connection reset by peer|i/o timeout|TLS handshake timeout' "$log"; then
+                exit "$status"
+            fi
+            if grep -Eq 'stream error:.*INTERNAL_ERROR' "$log"; then
+                go_debug="${GODEBUG:+$GODEBUG,}http2client=0"
+            fi
+            sleep "$delay"
+        done
     fi
     mv -- "$staging/$name" "$target/$name"
 fi

@@ -83,7 +83,11 @@ def execute(lab, evidence, gate, lock, report):
             binary = Path(build) / "lab.test"
             subprocess.run(["go", "test", "-tags=integration", "-c", "-o", binary, "./internal/testkit"],
                            check=True, timeout=420)
-            k3s_pid = output("pgrep", "-xo", "k3s-server") if lab == "k3s" else None
+            k3s_pid = None
+            if lab == "k3s":
+                k3s_pid = int(os.environ.get("CODENAME_CI_K3S_PID") or output("pgrep", "-xo", "k3s-server"))
+                if k3s_pid <= 0:
+                    raise RuntimeError("k3s 서버 PID가 올바르지 않습니다.")
             server_before = cgroup_stats(k3s_pid) if k3s_pid else None
             command = [
                 "go", "tool", "test2json", "-p", "github.com/codename-dev/codename/internal/testkit", "-t",

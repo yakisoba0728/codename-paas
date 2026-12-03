@@ -1,5 +1,4 @@
 # kind | name | install path or version/reference | version or index digest | platform digest
-toolchain|go|go1.27.4
 tool|golangci-lint|github.com/golangci/golangci-lint/v2/cmd/golangci-lint|v2.15.0
 tool|go-arch-lint|github.com/fe3dback/go-arch-lint|v1.19.3
 tool|staticcheck|honnef.co/go/tools/cmd/staticcheck|v0.8.2
@@ -15,9 +14,6 @@ tool|sqlc|github.com/sqlc-dev/sqlc/cmd/sqlc|v1.31.1
 tool|goose|github.com/pressly/goose/v3/cmd/goose|v3.30.2
 tool|cosign|github.com/sigstore/cosign/v3/cmd/cosign|v3.1.6
 tool|cmctl|github.com/cert-manager/cmctl/v2|v2.6.2
-module|github.com/theupdateframework/go-tuf/v2|v2.6.0
-module|github.com/sigstore/sigstore|v1.11.3
-module|golang.org/x/mod|v0.42.0
 reference|openapi|3.1.0
 reference|redocly|2.87.0
 reference|docker|29.10.1
@@ -32,12 +28,12 @@ image|traefik|docker.io/library/traefik:v3.8.0|sha256:00c9734983e74ae35a1fc18eae
 image|pebble|ghcr.io/letsencrypt/pebble:2.10.3|sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef|sha256:b436c398c723ca209129218e907a3c3fdcaeab71bc42e5bdef819645ad94ac37
 image|pebble-challtestsrv|ghcr.io/letsencrypt/pebble-challtestsrv:2.10.3|sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c|sha256:c390a96cc878a7d5bf5e27aaf99af532c46c4b38416d72f7219ab9ded51bb79f
 image|busybox|docker.io/library/busybox:1.37.0|sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec|sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4
-image|netshoot|docker.io/nicolaka/netshoot:v0.14|sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2|sha256:34eeca872db74067b1ed7fdc6201f278578bf57df7bd3081e99b5097a28464b5
 image|docker|docker.io/library/docker:29.10.1-dind|sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679|sha256:d367ae4192b30dd0559d1d21cfe7a9465c5b03344960eb51cdfcb5479e765d79
-image|docker-rootless|docker.io/library/docker:29.10.1-dind-rootless|sha256:5e9c9ba41ba85de700f2b27e8fca05e85c05c68a5412ac7fd790b07fe039262f|sha256:a35dc0ba082450cbb4d372f2decb416eb71676b4788fbebdb10d1cd70fb9edae
 image|buildkit|docker.io/moby/buildkit:v0.35.1-rootless|sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be|sha256:6f24907d444607e49a0049e4a117c76b6daf928e528248c5e43fa2db74bc8624
 image|registry|docker.io/library/registry:3|sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
 image|k3s|docker.io/rancher/k3s:v1.37.2-k3s1|sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332|sha256:bc340b84540f351ae23a1cef63b93d05bab20e12318d8186d60ce127c10d2124
+image|k3s-coredns|docker.io/rancher/mirrored-coredns-coredns:1.14.7|sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286
+image|k3s-pause|docker.io/rancher/mirrored-pause:3.10.2|sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
 image|cert-manager-controller|quay.io/jetstack/cert-manager-controller:v1.21.3|sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc|sha256:9b262e9493ab3e0daebc2c9cfbddc6df68b9ac91afc036a759584f3d49d607e5
 image|cert-manager-webhook|quay.io/jetstack/cert-manager-webhook:v1.21.3|sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458|sha256:fc2845cc042ab57c8b98c5ff62462d50dcd5d8d3302f9e6875cd05042ce1020b
 image|cert-manager-cainjector|quay.io/jetstack/cert-manager-cainjector:v1.21.3|sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f|sha256:165691f631d61931a27e4fbbb82bbed8205431d0446b3c14d170081aeff75f0a
@@ -48,8 +44,11 @@ artifact|cert-manager-helm|v1.21.3|sha256:e482675aec32862d323a9218293ff7de811923
 artifact|gateway-api|v1.7.0||sha256:4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
 artifact|cert-manager|v1.21.3||sha256:c04a51295adda2b1a775146751f973e787190778c7f35180861d9678876e5c74
 artifact|gateway-api-host|v1.6.3||sha256:356c2b8e286a964dc20995435659ad1095386329974793af10bbfe3eff977fe5
-fixture-image|codename-revision-fixture-v1|example.invalid/codename-revision-fixture:fixture|sha256:40fde32ec84992f3fc236181f84383fc2ca9710a74e2b9bcb56e8acc28825bdb|linux/amd64
-image|cloudflared|docker.io/cloudflare/cloudflared:2026.11.2|sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6|sha256:a402a90577df31aa392dbce73d056ece0fe9083642eeefff28a5a94656e9e4a2
-
-# Reproducible local OCI image, keyed by the build ID returned by the fixture.
-fixture-image|codename-revision-fixture-v2|example.invalid/codename-revision-fixture:fixture|sha256:4519164aa9240d1c7f34cebbb348772133b31f7f74e41803bb51730eea3b7245|linux/amd64
+runner-download|docker-x86_64||061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
+runner-download|docker-aarch64||a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
+runner-download|helm-amd64|v4.3.2|d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+runner-download|helm-arm64|v4.3.2|df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0
+tool-release|golangci-lint|v2.15.0|linux-amd64|https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz|9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea|golangci-lint-2.15.0-linux-amd64/golangci-lint
+tool-release|golangci-lint|v2.15.0|linux-arm64|https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz|b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998|golangci-lint-2.15.0-linux-arm64/golangci-lint
+tool-release|staticcheck|v0.8.2|linux-amd64|https://github.com/dominikh/go-tools/releases/download/2026.2.2/staticcheck_linux_amd64.tar.gz|14c081e0f0d05b5a4d4c53fd3d357d4a5af9d20501465fefc9024ee828d3aa5c|staticcheck/staticcheck
+tool-release|staticcheck|v0.8.2|linux-arm64|https://github.com/dominikh/go-tools/releases/download/2026.2.2/staticcheck_linux_arm64.tar.gz|ccbdaaf81c37eb246a6063f811ee3b89e02ff042cb068cd1ca73a7377e2f7045|staticcheck/staticcheck

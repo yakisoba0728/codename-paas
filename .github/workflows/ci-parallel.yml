@@ -1,0 +1,221 @@
+name: Parallel CI
+on:
+  workflow_call:
+    inputs:
+      profile:
+        required: true
+        type: string
+      ir:
+        required: true
+        type: string
+      base:
+        required: false
+        type: string
+        default: ''
+      cache-only:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOWORK: 'off'
+  GOMAXPROCS: ${{ vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && '3' || '2' }}
+  BLUEPRINT_SOURCE: pinned
+
+jobs:
+  plan:
+    if: ${{ !inputs.cache-only }}
+    runs-on: ${{ format('runquill-{0}-{1}-{2}plan', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
+    timeout-minutes: 10
+    outputs:
+      plain: ${{ steps.plan.outputs.plain }}
+      lab: ${{ steps.plan.outputs.lab }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/ci/runner-prereqs
+      - uses: ./.github/actions/ci-go
+        with:
+          cache-slot: plan
+          restore-cache: 'false'
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: dist/ci-parallel/history/package-times.json
+          key: codename-ci-times-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: codename-ci-times-v1-
+      - id: plan
+        env:
+          CI_PROFILE: ${{ inputs.profile }}
+          CI_IR: ${{ inputs.ir }}
+          CI_BASE: ${{ inputs.base }}
+          CI_FORCED_PUSH: ${{ github.event.forced }}
+        run: |
+          if [[ "$CI_IR" == auto ]]; then
+            CI_IR=$(python3 -I scripts/ci/round-suites.py --highest)
+          fi
+          if [[ "$CI_FORCED_PUSH" == true && -n "$CI_BASE" ]] && ! git cat-file -e "${CI_BASE}^{commit}" 2>/dev/null; then
+            CI_BASE=$(git merge-base origin/main "$GITHUB_SHA")
+          fi
+          mkdir -p dist/ci-parallel
+          export CI_TIMINGS_FILE=dist/ci-parallel/plan-timings.jsonl
+          source scripts/ci/phase-time
+          phase_time plan python3 -I scripts/ci/parallel.py plan --root dist/ci-parallel \
+            --profile "$CI_PROFILE" --ir "$CI_IR" --base "$CI_BASE" \
+            --history dist/ci-parallel/history/package-times.json
+        # The plan's path is also used by local GNU Make.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-plan-${{ github.run_attempt }}
+          path: |
+            dist/ci-parallel/plan.json
+            dist/ci-parallel/plan-timings.jsonl
+          if-no-files-found: error
+
+  plain:
+    needs: plan
+    name: ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 3 || 2 }}
+      matrix: ${{ fromJSON(needs.plan.outputs.plain) }}
+    runs-on: ${{ format('runquill-{0}-{1}-{2}{3}', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '', matrix.id) }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/ci-job
+        with:
+          job: ${{ matrix.id }}
+          node: ${{ matrix.node }}
+
+  lab:
+    needs: plan
+    name: ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.plan.outputs.lab) }}
+    runs-on: ${{ format('runquill-{0}-{1}-{2}{3}', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__lab__' || '', matrix.id) }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-job
+        with:
+          job: ${{ matrix.id }}
+          lab: ${{ matrix.lab }}
+
+  build-boot:
+    needs: plan
+    runs-on: ${{ format('runquill-{0}-{1}-{2}build-boot', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-job
+        with:
+          job: build-boot
+
+  sbom:
+    needs: [plan, build-boot]
+    runs-on: ${{ format('runquill-{0}-{1}-{2}sbom', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-job
+        with:
+          job: sbom
+
+  ci-required:
+    if: always() && !inputs.cache-only
+    needs: [plan, plain, lab, build-boot, sbom]
+    runs-on: ${{ format('runquill-{0}-{1}-{2}ci-required', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan-${{ github.run_attempt }}
+          path: dist/ci-parallel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ci-job-*-${{ github.run_attempt }}
+          path: dist/ci-parallel/results
+      - if: always()
+        run: scripts/ci/runner-prereqs
+      - if: always()
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set +e
+          python3 -I scripts/ci/parallel.py aggregate --root dist/ci-parallel \
+            --artifacts dist/ci-parallel/results
+          aggregate_status=$?
+          set -e
+          python3 -c 'import json, os, sys
+          jobs = json.loads(os.environ["NEEDS"])
+          failed = {name: value["result"] for name, value in jobs.items() if value["result"] != "success"}
+          print(failed)
+          sys.exit(bool(failed))'
+          exit "$aggregate_status"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-aggregate-${{ github.run_attempt }}
+          path: dist/ci-parallel/aggregate/
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: install -D dist/ci-parallel/aggregate/package-times.json dist/ci-parallel/history/package-times.json
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: dist/ci-parallel/history/package-times.json
+          key: codename-ci-times-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  prepare-cache:
+    if: |
+      !cancelled() && (
+        (github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.plan.result == 'success') ||
+        (inputs.cache-only && github.event_name == 'workflow_dispatch' &&
+         (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/main-ready'))
+      )
+    needs: [plan, ci-required]
+    runs-on: ${{ format('runquill-{0}-{1}-{2}prepare-cache', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: scripts/ci/runner-prereqs
+      - id: go
+        uses: ./.github/actions/ci-go
+        with:
+          cache-slot: lint
+      - run: scripts/ci/prepare-runner go
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.go.outputs.modules }}
+          key: ${{ steps.go.outputs.modules-key }}
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.go.outputs.build }}
+          key: ${{ steps.go.outputs.build-key }}
+      - run: make lint
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ steps.go.outputs.lint }}
+            ${{ steps.go.outputs.static }}
+          key: ${{ steps.go.outputs.lint-key }}
