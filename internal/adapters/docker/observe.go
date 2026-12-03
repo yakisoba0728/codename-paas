@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"slices"
 	"strconv"
@@ -53,7 +54,7 @@ func (e *Executor) Observe(ctx context.Context, target work.TargetRef, resource 
 		if replica.RevisionID == applied.RevisionID && replica.RestartOrdinal == applied.RestartOrdinal {
 			replica.Resource.Generation = applied.Generation
 			result.RevisionID = replica.RevisionID
-			if e.replicaReady(ctx, replica) {
+			if e.replicaReady(ctx, item, replica) {
 				result.Ready = true
 				result.Conditions = []work.ResourceCondition{work.ResourceReady, work.ResourceServing}
 			}
@@ -86,9 +87,14 @@ func sortReplicas(replicas []runtime.DockerReplica, current runtime.AppliedResou
 	})
 }
 
-func (e *Executor) replicaReady(ctx context.Context, replica runtime.DockerReplica) bool {
-	return replica.Running && (e.ready(ctx, replica) ||
-		(replica.RestartOrdinal != 0 && e.readiness == nil && e.probeRevision(ctx, replica, runtime.BackendHealth{})))
+func (e *Executor) replicaReady(ctx context.Context, item container.InspectResponse, replica runtime.DockerReplica) bool {
+	var health runtime.BackendHealth
+	if value := item.Config.Labels[readinessLabel]; value != "" {
+		if err := json.Unmarshal([]byte(value), &health); err != nil {
+			return false
+		}
+	}
+	return replica.Running && e.probeRevision(ctx, item, replica, health)
 }
 
 func (e *Executor) ready(ctx context.Context, replica runtime.DockerReplica) bool {

@@ -1,6 +1,7 @@
 package edge_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -13,8 +14,9 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/traefik"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/egress/probe"
-	"net/netip"
+	"github.com/moby/moby/client"
 )
 
 type routeAction struct {
@@ -30,7 +32,8 @@ const routeHost = "edge.r3c.test"
 type lab struct {
 	t                    *testing.T
 	address              string
-	management           netip.AddrPort
+	edge                 string
+	engine               *client.Client
 	client               *http.Client
 	renderer             *traefik.Renderer
 	last                 runtime.LastKnownRoute
@@ -45,11 +48,12 @@ func openLab(t *testing.T) *lab {
 	}
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	management, err := netip.ParseAddrPort(os.Getenv("CN_R3C_EDGE_API"))
+	engine, err := client.New(client.FromEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &lab{t: t, management: management, address: os.Getenv("CN_R3C_EDGE_ADDRESS"), client: &http.Client{
+	t.Cleanup(func() { _ = engine.Close() })
+	l := &lab{t: t, edge: os.Getenv("CN_R3C_EDGE_CONTAINER"), engine: engine, address: os.Getenv("CN_R3C_EDGE_ADDRESS"), client: &http.Client{
 		Transport: transport, Timeout: time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -92,7 +96,11 @@ func (l *lab) request(ctx context.Context, host runtime.ApprovedHostname) (reply
 		readErr = errors.Join(readErr, errors.New("public revision header was injected"))
 	}
 	closeErr := res.Body.Close()
-	revision, err := probe.LocalTraefikRevision(ctx, l.management, string(host))
+	state, err := testkit.DockerExecOutput(ctx, l.engine, l.edge, "wget", "-qO-", "http://127.0.0.1:8080/api/http/routers")
+	if err != nil {
+		return reply{}, errors.Join(readErr, closeErr, err)
+	}
+	revision, err := probe.TraefikRevision(bytes.NewReader(state), string(host))
 	return reply{ProbeResponse: traefik.ProbeResponse{StatusCode: res.StatusCode, Revision: revision},
 		body: string(body)}, errors.Join(readErr, closeErr, err)
 }

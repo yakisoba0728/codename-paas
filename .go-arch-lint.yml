@@ -351,6 +351,7 @@ deps:
     - cli-wiring
   cp-wiring:
     mayDependOn:
+    - kubernetes
     - cp-rest
     - cp-gateway
     - cp-worker

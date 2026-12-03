@@ -20,6 +20,7 @@ type EdgeRuntimeConfig struct {
 	Listener      string                     `json:"listener"`
 	EntryPoint    string                     `json:"entryPoint"`
 	Peers         []netip.AddrPort           `json:"peers"`
+	PeerRanges    []runtime.EdgePeerRange    `json:"peerRanges"`
 	ACMEResolver  string                     `json:"acmeResolver"`
 	ReservedHosts []runtime.ApprovedHostname `json:"reservedHosts"`
 }
@@ -29,6 +30,9 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	if edge == nil || config.Target.Kind != work.RuntimeDocker || config.Target.TargetID == (work.ID{}) ||
 		config.Target.AgentID == (work.ID{}) || config.Installation == (work.ID{}) {
 		return RuntimeComponents{}, errcode.RUN001
+	}
+	if slices.ContainsFunc(edge.PeerRanges, func(peer runtime.EdgePeerRange) bool { return !peer.Valid() }) {
+		return RuntimeComponents{}, errcode.RUN002
 	}
 	listener, err := netip.ParseAddrPort(edge.Listener)
 	if err != nil || !listener.Addr().IsLoopback() || listener.Port() == 0 {
@@ -61,7 +65,7 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
 	}, traefik.Options{
 		Target: config.Target, Installation: config.Installation,
-		BackendProbe: edgeBackendProbe(probes, slices.Clone(edge.Peers)),
+		BackendProbe: edgeBackendProbe(probes, slices.Clone(edge.Peers), slices.Clone(edge.PeerRanges)),
 		PublicProbe: func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 			status, err := probe.PublicHTTPS(ctx, string(host), "/")
 			return traefik.ProbeResponse{StatusCode: status}, err
@@ -72,7 +76,7 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
 	}
-	return RuntimeComponents{Executor: edgeRuntime{renderer: renderer}, Routes: renderer, Probes: probes}, nil
+	return RuntimeComponents{Executor: edgeRuntime{renderer: renderer, target: config.Target}, Routes: renderer, Probes: probes}, nil
 }
 
 func publicHTTPS(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {
@@ -82,14 +86,14 @@ func publicHTTPS(ctx context.Context, host runtime.ApprovedHostname, expect runt
 	}, err
 }
 
-func edgeBackendProbe(probes runtime.DataPlaneProbe, peers []netip.AddrPort) traefik.BackendProbe {
+func edgeBackendProbe(probes runtime.DataPlaneProbe, peers []netip.AddrPort, ranges []runtime.EdgePeerRange) traefik.BackendProbe {
 	return func(ctx context.Context, endpoint runtime.ApprovedEndpoint, path string) (int, error) {
 		address, err := netip.ParseAddr(endpoint.Host)
 		if err != nil {
 			return 0, probe.ErrDestination
 		}
 		peer := netip.AddrPortFrom(address, endpoint.Port)
-		if !slices.Contains(peers, peer) {
+		if !runtime.EdgePeerAllowed(peers, ranges, peer) {
 			return 0, probe.ErrDestination
 		}
 		if _, err := probes.ProbePrivate(ctx, endpoint); err != nil {
@@ -100,15 +104,29 @@ func edgeBackendProbe(probes runtime.DataPlaneProbe, peers []netip.AddrPort) tra
 }
 
 type edgeRuntime struct {
-	renderer *traefik.Renderer
+	renderer edgeRenderer
+	target   runtime.TargetRef
+}
+
+type edgeRenderer interface {
+	Observe(context.Context, runtime.ResourceRef) (runtime.RouteObservation, error)
+	ApplySigned(context.Context, runtime.VerifiedEnvelope) (runtime.RouteReceipt, error)
 }
 
 func (e edgeRuntime) Capabilities(context.Context, runtime.TargetRef) (runtime.CapabilitySet, error) {
 	return runtime.CapabilitySet{}, errcode.RUN001
 }
 
-func (e edgeRuntime) Observe(context.Context, runtime.TargetRef, runtime.ResourceRef) (runtime.Observation, error) {
-	return runtime.Observation{}, errcode.RUN001
+func (e edgeRuntime) Observe(ctx context.Context, target runtime.TargetRef, ref runtime.ResourceRef) (runtime.Observation, error) {
+	if target != e.target {
+		return runtime.Observation{}, errcode.RES001
+	}
+	route, err := e.renderer.Observe(ctx, ref)
+	result := runtime.Observation{Target: target, Resource: route.Resource, Edge: &route, Ready: !route.ReadyAt.IsZero(), ObservedAt: time.Now().UTC()}
+	if result.Ready {
+		result.Conditions = []work.ResourceCondition{work.ResourceReady, work.ResourceServing}
+	}
+	return result, err
 }
 
 func (e edgeRuntime) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
@@ -116,5 +134,11 @@ func (e edgeRuntime) Apply(ctx context.Context, envelope runtime.VerifiedEnvelop
 	if err != nil {
 		return runtime.Receipt{Outcome: runtime.OutcomeUnknown, Code: string(errcode.ROUTE002)}, err
 	}
-	return runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: receipt.Resource, ObservedAt: receipt.AppliedAt}, nil
+	report := runtime.Receipt{
+		Outcome: runtime.OutcomeObserved, Resource: receipt.Resource, ObservedAt: receipt.AppliedAt, PublicReadyAt: receipt.PublicReadyAt,
+	}
+	if report.PublicReadyAt.IsZero() {
+		report.Code = "public-readiness-pending"
+	}
+	return report, nil
 }

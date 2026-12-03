@@ -552,6 +552,12 @@ ON CONFLICT(id) DO UPDATE SET revision=CASE WHEN revision = ? AND ordinal = ? TH
 			envelope.ResourceId, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest,
 			revision, ordinal, revision, ordinal)
 		return err
+	case input.GetApplyRoute() != nil:
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO applied_resource (id, revision, generation, operation, step, digest) VALUES (?, '', ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET generation=excluded.generation, operation=excluded.operation, step=excluded.step, digest=excluded.digest`,
+			envelope.ResourceId, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest)
+		return err
 	default:
 		return nil
 	}

@@ -2,6 +2,7 @@ package docker
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -11,20 +12,21 @@ import (
 )
 
 const (
-	ownerLabel    = "codename.example/installation"
-	orgLabel      = "codename.example/organization"
-	targetLabel   = "codename.example/target"
-	appLabel      = "codename.example/application"
-	envLabel      = "codename.example/environment"
-	resourceLabel = "codename.example/resource"
-	revisionLabel = "codename.example/revision"
-	claimLabel    = "codename.example/claim"
-	genLabel      = "codename.example/generation"
-	fenceLabel    = "codename.example/fence"
-	digestLabel   = "codename.example/digest"
-	portLabel     = "codename.example/port"
-	specLabel     = "codename.example/spec"
-	instanceLabel = "codename.example/instance"
+	ownerLabel     = "codename.example/installation"
+	orgLabel       = "codename.example/organization"
+	targetLabel    = "codename.example/target"
+	appLabel       = "codename.example/application"
+	envLabel       = "codename.example/environment"
+	resourceLabel  = "codename.example/resource"
+	revisionLabel  = "codename.example/revision"
+	claimLabel     = "codename.example/claim"
+	genLabel       = "codename.example/generation"
+	fenceLabel     = "codename.example/fence"
+	digestLabel    = "codename.example/digest"
+	readinessLabel = "codename.example/readiness"
+	portLabel      = "codename.example/port"
+	specLabel      = "codename.example/spec"
+	instanceLabel  = "codename.example/instance"
 )
 
 func scope(input runtime.ResolvedPlacement) map[string]string {
@@ -58,6 +60,10 @@ func containerLabels(input runtime.ResolvedPlacement) map[string]string {
 	labels[digestLabel] = input.ImageDigest.String()
 	labels[portLabel] = strconv.Itoa(int(input.Docker.Port))
 	labels[specLabel] = specDigest(input)
+	if input.Docker.Readiness != (runtime.BackendHealth{}) {
+		readiness, _ := json.Marshal(input.Docker.Readiness)
+		labels[readinessLabel] = string(readiness)
+	}
 	return labels
 }
 

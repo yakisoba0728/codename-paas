@@ -11,6 +11,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/log"
 	"github.com/codename-dev/codename/internal/platform/validate"
+	"github.com/codename-dev/codename/internal/transport/egress/probe"
 	"github.com/codename-dev/codename/internal/transport/egress/uplink"
 )
 
@@ -23,6 +24,12 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	if len(args) > 0 && args[0] == "runtime-uplink" {
 		if err := uplink.Run(ctx, args[1:]); err != nil {
 			_, _ = fmt.Fprintln(output, "workload uplink failed")
+			return 2
+		}
+		return 0
+	}
+	if len(args) > 0 && args[0] == "runtime-probe" {
+		if probe.RunRuntime(ctx, args[1:]) != nil {
 			return 2
 		}
 		return 0

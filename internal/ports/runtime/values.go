@@ -88,6 +88,7 @@ type Observation struct {
 	Conditions   []work.ResourceCondition
 	ObservedAt   time.Time
 	RouteAddress *RouteAddressEvidence
+	Edge         *RouteObservation
 	Kubernetes   *KubernetesObservation
 }
 
@@ -148,10 +149,11 @@ const (
 )
 
 type Receipt struct {
-	Outcome    Outcome
-	Code       string
-	Resource   ResourceRef
-	ObservedAt time.Time
+	Outcome       Outcome
+	Code          string
+	Resource      ResourceRef
+	ObservedAt    time.Time
+	PublicReadyAt time.Time
 }
 
 type RouteIntent struct {
