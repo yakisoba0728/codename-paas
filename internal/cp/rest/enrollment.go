@@ -28,9 +28,32 @@ func (s *strictServer) approveEnrollment(ctx context.Context, req server.Approve
 	}
 	proof := secretvalue.New([]byte(stepUpPrefix + req.Params.CodenameStepUp))
 	defer proof.Destroy()
+	var incident work.ID
+	if req.Body.IncidentId != nil {
+		incident = work.ID(*req.Body.IncidentId)
+	}
 	value, err := f.Enrollment.ApproveEnrollment(ctx, scope, s.deps.Identity.service, ports.EnrollmentDecision{
-		ID: work.ID(req.EnrollmentId), BaseGeneration: req.Body.BaseGeneration, Fingerprint: fingerprint,
+		ID: work.ID(req.EnrollmentId), Incident: incident, BaseGeneration: req.Body.BaseGeneration, Fingerprint: fingerprint,
 		RequestDigest: sha256.Sum256(body), IdempotencyKey: req.Params.IdempotencyKey, Proof: proof, Session: authSession(ctx).session,
 	})
 	return server.ApproveEnrollment200JSONResponse(fleetEnrollmentView(scope, value)), err
+}
+
+func (s *strictServer) releaseAgentQuarantine(ctx context.Context, req server.ReleaseAgentQuarantineRequestObject) (server.ReleaseAgentQuarantineResponseObject, error) {
+	f := s.deps.Fleet
+	scope, err := f.scope(ctx, req.OrgId, server.UID{}, server.UID{})
+	if err != nil {
+		return nil, err
+	}
+	body, err := plans.CanonicalInput(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	proof := secretvalue.New([]byte(stepUpPrefix + req.Params.CodenameStepUp))
+	defer proof.Destroy()
+	err = f.Quarantine.ReleaseAgentQuarantine(ctx, scope, s.deps.Identity.service, ports.AgentQuarantineDecision{
+		Agent: work.ID(req.AgentId), Incident: work.ID(req.Body.IncidentId), RequestDigest: sha256.Sum256(body),
+		IdempotencyKey: req.Params.IdempotencyKey, Proof: proof, Session: authSession(ctx).session,
+	})
+	return server.ReleaseAgentQuarantine204Response{}, err
 }

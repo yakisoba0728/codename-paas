@@ -29,7 +29,7 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 	}
 	intent := ports.ActionIntent{Action: enrollmentApproval, Digest: input.RequestDigest,
 		Resource: ports.ScopedResource{Scope: scope.Ref(), Resource: work.ResourceRef{ID: input.ID}}}
-	replayDigest := work.Digest(sha256.Sum256(append(input.ID[:], input.RequestDigest[:]...)))
+	replayDigest := scopedEnrollmentDigest(input.ID, input.RequestDigest)
 	err := s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		rows, err := NewPlanStore(s, nil).InTenant(tx)
 		if err != nil {
@@ -58,17 +58,25 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 		result = fleetEnrollment(values[0])
 		return nil
 	})
+	return result, s.auditEnrollmentFailure(ctx, scope, enrollmentApproval, err)
+}
+
+func (s *IdentityStore) auditEnrollmentFailure(ctx context.Context, scope ports.TenantScope, action ports.Action, err error) error {
 	code := errcode.Of(err)
 	if err != nil && code != errcode.PLATFORM001 && code != errcode.PLATFORM002 {
 		auditErr := s.AppendDenied(ctx, ports.DeniedAudit{
-			AuditRecord: ports.AuditRecord{Action: enrollmentApproval, SubjectID: scope.Subject().ID(),
+			AuditRecord: ports.AuditRecord{Action: action, SubjectID: scope.Subject().ID(),
 				RequestID: ports.RequestIDFromContext(ctx), Code: string(code)}, AttemptedScope: scope.Ref(),
 		})
 		if auditErr != nil {
-			return result, errcode.New(errcode.PLATFORM001, auditErr)
+			return errcode.New(errcode.PLATFORM001, auditErr)
 		}
 	}
-	return result, err
+	return err
+}
+
+func scopedEnrollmentDigest(id work.ID, digest work.Digest) work.Digest {
+	return sha256.Sum256(append(id[:], digest[:]...))
 }
 
 func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,
@@ -105,12 +113,25 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	if row.Phase != "Pending" || row.RevokedAt.Valid || subtle.ConstantTimeCompare(row.Fingerprint, input.Fingerprint[:]) != 1 {
 		return errcode.AGENT001
 	}
+	incident, expired, err := activeQuarantine(ctx, rows, row.AgentID, trust)
+	if err != nil {
+		return err
+	}
+	if incident != input.Incident || (incident != (work.ID{}) && !expired) {
+		return errcode.PLAN003
+	}
 	receipt, err := stepUp.ConsumeInTx(ctx, tx, input.Session, intent, input.Proof)
 	if err != nil {
 		return err
 	}
 	if !row.ExpiresAt.Time.After(receipt.ConsumedAt) {
 		return errcode.PLAN002
+	}
+	if incident != (work.ID{}) {
+		if err := s.releaseQuarantine(ctx, tx, rows, row.AgentID.Bytes, incident, input.ID, input.Session.Subject,
+			receipt, "agent.identity.quarantine.release"); err != nil {
+			return err
+		}
 	}
 	approver := postgresID(work.ID(input.Session.Subject))
 	err = rows.queries.InsertFleetEnrollmentDecision(ctx, sqlgen.InsertFleetEnrollmentDecisionParams{

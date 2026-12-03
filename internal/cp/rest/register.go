@@ -120,6 +120,8 @@ func (d Dependencies) exposesFleet(action string) bool {
 	switch {
 	case model.FleetPlan(model.Action(action)):
 		return d.Fleet.Subjects != nil && d.PlanOperations != nil
+	case action == "releaseAgentQuarantine":
+		return d.Fleet.Quarantine != nil && d.Identity != nil
 	case action == "approveEnrollment":
 		return d.Fleet.Enrollment != nil && d.Identity != nil
 	case action == "explainPlacement":

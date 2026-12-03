@@ -2623,6 +2623,25 @@
     }
   },
   {
+    "operationId": "releaseAgentQuarantine",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release",
+    "stability": "alpha",
+    "policy": "human-fresh-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-SRV-001",
+      "F-SEC-002"
+    ],
+    "cli": {
+      "excludedReason": "사람 MFA 증명은 REST 클라이언트에서 제시"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람의 키 지문 확인"
+    }
+  },
+  {
     "operationId": "revokeToken",
     "method": "POST",
     "path": "/api/v1/organizations/{orgId}/tokens/{tokenId}/revoke",

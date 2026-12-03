@@ -7,13 +7,20 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/jackc/pgx/v5"
 )
@@ -160,6 +167,13 @@ func TestR2IdentityQuarantineSurvivesGatewayRestart(t *testing.T) {
 	f.releaseQuarantine()
 	resumed, _, _ := f.authenticatedStream(f.ctx)
 	defer func() { _ = resumed.CloseRequest(); _ = resumed.CloseResponse() }()
+	f.assertQuarantined()
+	var incidents, active int
+	f.query("SELECT count(*) FROM agent_identity_quarantines WHERE agent_id=$1", &incidents, r2Agent)
+	f.query("SELECT count(*) FROM agent_identity_quarantines WHERE agent_id=$1 AND released_at IS NULL", &active, r2Agent)
+	if incidents != 2 || active != 1 {
+		t.Fatalf("quarantine history=%d active=%d", incidents, active)
+	}
 }
 
 func (f *r2Fixture) assertQuarantined() {
@@ -175,25 +189,70 @@ func (f *r2Fixture) assertQuarantined() {
 
 func (f *r2Fixture) releaseQuarantine() {
 	f.t.Helper()
-	var detected time.Time
-	f.query("SELECT detected_at FROM agent_identity_quarantines WHERE agent_id=$1 AND released_at IS NULL", &detected, r2Agent)
-	var allowed bool
-	f.query("SELECT bool_or(has_function_privilege(role, 'codename.release_agent_identity_quarantine(uuid,uuid,uuid,bigint,bigint,timestamptz,text)', 'EXECUTE')) FROM unnest(ARRAY['codename_gateway','codename_worker','codename_signer','codename_api','codename_recovery']) AS roles(role)", &allowed)
-	if allowed {
-		f.t.Fatal("runtime role may release quarantines")
+	var rawID string
+	f.query("SELECT id::text FROM agent_identity_quarantines WHERE agent_id=$1 AND released_at IS NULL", &rawID, r2Agent)
+	actor := must(model.NewSubject(ports.SubjectID(r2ID(r2Approver)), model.SubjectHuman))
+	installation := r2ID(r2Installation)
+	scope := must(model.NewTenantScope(actor, work.ScopeOrganization, model.ScopeRef{
+		InstallationID: installation, OrganizationID: r2ID(r2Org),
+	}))
+	store := must(postgres.Open(f.ctx, f.dsns["api"], postgres.API, 1))
+	defer store.Close()
+	key := secretvalue.New([]byte("fixture identity key for release"))
+	defer key.Destroy()
+	backend := must(postgres.NewIdentityStore(store, installation, key))
+	session := ports.HumanSession{ID: r2ID(r2HumanSession), Subject: actor.ID()}
+	ctx := backend.WithSession(ports.WithRequestID(f.ctx, ports.RequestID(must((id.Random{}).New()))), session)
+	consumption := quarantineProof{backend: backend, challenge: must((id.Random{}).New()), at: time.Now().UTC().Truncate(time.Microsecond)}
+	f.apiEvidence(func(conn *pgx.Conn) {
+		_, err := conn.Exec(f.ctx, `
+INSERT INTO step_up_challenges (id,session_id,operation_id,request_digest,challenge_expires_at,verified_at,proof_mac,proof_expires_at)
+VALUES ($1,$2,'releaseAgentQuarantine',sha256('intent'::bytea),$3,$4,sha256($1::uuid::text::bytea),$3)`,
+			consumption.challenge.String(), r2HumanSession, consumption.at.Add(time.Minute), consumption.at)
+		check(f.t, err)
+	})
+	proof := secretvalue.New([]byte("quarantine fixture proof"))
+	defer proof.Destroy()
+	input := ports.AgentQuarantineDecision{
+		Agent: r2ID(r2Agent), Incident: r2ID(rawID), Session: session,
+		RequestDigest: work.Digest{1}, IdempotencyKey: "quarantine-test",
 	}
-	f.sql("SET ROLE codename_migrator")
-	var released bool
-	const release = "SELECT release_agent_identity_quarantine($1,$2,$3,2,1,$4,'operator confirmed the node')"
-	f.query(release, &released, r2Installation, r2Org, r2Agent, detected.Add(-time.Second))
-	if released {
-		f.t.Fatal("stale quarantine confirmation released the node")
+	err := backend.ReleaseAgentQuarantine(ctx, scope, consumption, input)
+	if !errors.Is(err, errcode.AUTH003) {
+		f.t.Fatalf("release without MFA: %v", err)
 	}
-	f.query(release, &released, r2Installation, r2Org, r2Agent, detected)
-	f.sql("RESET ROLE")
-	if !released {
-		f.t.Fatal("operator did not release the quarantine")
+	other := input
+	other.Incident, other.Proof = must((id.Random{}).New()), proof
+	err = backend.ReleaseAgentQuarantine(ctx, scope, consumption, other)
+	if !errors.Is(err, errcode.PLAN003) {
+		f.t.Fatalf("release with stale incident: %v", err)
 	}
+	input.Proof = proof
+	check(f.t, backend.ReleaseAgentQuarantine(ctx, scope, consumption, input))
+}
+
+type quarantineProof struct {
+	ports.StepUpAuthenticator
+	backend   *postgres.IdentityStore
+	challenge work.ID
+	at        time.Time
+}
+
+func (p quarantineProof) ConsumeInTx(ctx context.Context, tx ports.TenantTx, session ports.HumanSession,
+	intent ports.ActionIntent, token ports.StepUpToken) (ports.StepUpReceipt, error) {
+	if token.Reveal(func([]byte) error { return nil }) != nil {
+		return ports.StepUpReceipt{}, errcode.AUTH003
+	}
+	rows, err := p.backend.InTenant(tx)
+	if err != nil {
+		return ports.StepUpReceipt{}, err
+	}
+	challenge := ports.ChallengeID(p.challenge)
+	consumed, err := rows.ConsumeStepUp(ctx, challenge, session.ID, p.at, intent)
+	if err == nil && !consumed {
+		err = errcode.AUTH003
+	}
+	return ports.StepUpReceipt{ChallengeID: challenge, ConsumedAt: p.at}, err
 }
 
 func TestR2GatewayRejectsPublicTLSKey(t *testing.T) {

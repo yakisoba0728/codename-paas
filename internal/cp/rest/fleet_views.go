@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -97,6 +98,9 @@ func fleetAgentView(scope ports.TenantScope, row ports.FleetAgent) server.Agent 
 	meta := fleetMetadata(scope, row.FleetObject, row.LastSeen)
 	status := &server.AgentStatus{Phase: server.CommonPhasePending, Conditions: []server.Condition{}, LastSeenAt: row.LastSeen,
 		Fingerprint: new("sha256:" + row.Fingerprint.String()), CertificateExpiresAt: row.Expiry}
+	if scope.Subject().Kind() == model.SubjectHuman {
+		status.Quarantine = fleetQuarantineView(row.Quarantine)
+	}
 	if row.Revoked != nil {
 		status.Phase = server.CommonPhaseDecommissioned
 		meta.UpdatedAt = *row.Revoked
@@ -145,5 +149,16 @@ func fleetGroupView(scope ports.TenantScope, row ports.FleetGroup) server.Placem
 func fleetEnrollmentView(_ ports.TenantScope, row ports.FleetEnrollment) server.EnrollmentStatus {
 	return server.EnrollmentStatus{Uid: server.UID(row.ID), TargetRef: fleetTargetReference(row.Target),
 		Fingerprint: "sha256:" + row.Fingerprint.String(), Generation: row.Generation,
-		Phase: server.EnrollmentStatusPhase(row.Phase), ExpiresAt: row.Expires}
+		Phase: server.EnrollmentStatusPhase(row.Phase), ExpiresAt: row.Expires, Quarantine: fleetQuarantineView(row.Quarantine)}
+}
+
+func fleetQuarantineView(record *ports.IdentityQuarantine) *server.AgentIdentityQuarantine {
+	if record == nil {
+		return nil
+	}
+	return &server.AgentIdentityQuarantine{
+		IncidentId: server.UID(record.ID), DetectedAt: record.DetectedAt,
+		PreviousFingerprint: "sha256:" + record.Previous.CertificateFingerprint.String(), PreviousAddress: record.Previous.Address.String(),
+		NewFingerprint: "sha256:" + record.New.CertificateFingerprint.String(), NewAddress: record.New.Address.String(),
+	}
 }
