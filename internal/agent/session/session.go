@@ -223,6 +223,9 @@ func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
 	if err := l.time.validWork(w, received, received); err != nil {
 		return nil
 	}
+	if !received.Before(l.leaseUntil) {
+		return ErrAuthority
+	}
 	if err := l.verify(ctx, w, w.KeyId, w.Signature); err != nil {
 		return nil
 	}
