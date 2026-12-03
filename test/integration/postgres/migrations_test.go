@@ -47,6 +47,20 @@ func TestPostgresMigrations(t *testing.T) {
 	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
 }
 
+func TestProviderMaterialRecovery(t *testing.T) {
+	ctx, dsn := testkit.Postgres(t)
+	admin := connect(t, ctx, dsn)
+	dsns := provision(t, ctx, admin, dsn)
+	root, err := filepath.Abs("../../..")
+	require(t, err)
+	run(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migrationEnv(t, dsns["migrator"], "codename_migrator"),
+		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up")
+	runSQLFixture(t, ctx, admin, dsns, "seed.sql")
+	config := adapterRoleFile(t, dsns, dsn)
+	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), "-test.v", "-test.run=^TestProviderMaterialAcceptanceUsesApprovedStep$",
+		"-postgres-fixture="+config)
+}
+
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {
 	t.Helper()
 	var version int
@@ -189,6 +203,13 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 
 func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN string) {
 	t.Helper()
+	config := adapterRoleFile(t, dsns, adminDSN)
+	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), "-test.v",
+		"-test.coverprofile="+os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture="+config)
+}
+
+func adapterRoleFile(t *testing.T, dsns map[string]string, adminDSN string) string {
+	t.Helper()
 	roleDSNs := map[string]string{"test_admin": adminDSN}
 	for _, role := range roles[1:] {
 		if role != "backup" {
@@ -200,8 +221,7 @@ func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adm
 	work := t.TempDir()
 	config := filepath.Join(work, "roles.json")
 	require(t, os.WriteFile(config, data, 0600))
-	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), "-test.v",
-		"-test.coverprofile="+os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture="+config)
+	return config
 }
 
 func connect(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {

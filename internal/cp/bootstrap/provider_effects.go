@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 type IssuedMaterial struct {
@@ -21,7 +23,7 @@ type IssuedMaterial struct {
 	Approval ports.ProviderMaterialApproval
 }
 
-func (m IssuedMaterial) readApproval(ctx context.Context, step ports.ApprovedStepRef, target ports.ID, purpose ports.SecretPurpose) (ports.ApprovedProviderMaterial, error) {
+func (m IssuedMaterial) readApproval(ctx context.Context, step ports.ApprovedStepRef, target ports.ID, account ports.ProviderAccountRef, purpose ports.SecretPurpose) (ports.ApprovedProviderMaterial, error) {
 	if m.Keys == nil || m.Intake == nil || m.Approval == nil || target == (ports.ID{}) {
 		return ports.ApprovedProviderMaterial{}, errcode.SECRET001
 	}
@@ -29,7 +31,7 @@ func (m IssuedMaterial) readApproval(ctx context.Context, step ports.ApprovedSte
 	if err != nil {
 		return ports.ApprovedProviderMaterial{}, err
 	}
-	if approved.Step != step || approved.Target != target || approved.Version.Purpose != purpose {
+	if approved.Step != step || approved.Target != target || approved.Account != account || approved.Version.Purpose != purpose {
 		return ports.ApprovedProviderMaterial{}, errcode.SECRET001
 	}
 	return approved, nil
@@ -40,7 +42,7 @@ func (m IssuedMaterial) Connector(tunnel *cloudflare.Tunnel, target ports.ID, re
 		if tunnel == nil {
 			return errcode.SECRET001
 		}
-		approved, err := m.readApproval(ctx, step, target, "connector")
+		approved, err := m.readApproval(ctx, step, target, tunnel.AccountRef(), "connector")
 		if err != nil || approved.Recorded {
 			return err
 		}
@@ -56,7 +58,7 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 		if client == nil {
 			return errcode.SECRET001
 		}
-		approved, err := m.readApproval(ctx, step, node, "tailnet-join")
+		approved, err := m.readApproval(ctx, step, node, client.AccountRef(), "tailnet-join")
 		if err != nil || approved.Recorded {
 			return err
 		}
@@ -74,8 +76,9 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 		ref := ports.EnrollmentRef{OperationID: step.Key.OperationID, NodeID: node}
 		join, key, err := client.Issue(ctx, ref, tags, expires)
 		if err != nil {
-			if failure, ok := err.(*tailscale.Failure); ok {
-				return tailnetIssueFailure(ctx, attempt, err, failure.OutcomeUnknown())
+			if failure, ok := errors.AsType[*tailscale.Failure](err); ok {
+				// A joined error can include failure to revoke an already minted key.
+				return tailnetIssueFailure(ctx, attempt, err, failure.OutcomeUnknown() || err != failure)
 			}
 			return err
 		}
@@ -125,22 +128,42 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 		if client == nil || binding.Ref == "" {
 			return errcode.SECRET001
 		}
-		approved, err := m.readApproval(ctx, step, target, "connector")
+		approved, err := m.readApproval(ctx, step, target, client.AccountRef(), "connector")
 		if err != nil || approved.Recorded {
 			return err
 		}
+		replacement := secret
+		if step.Fence.Attempt > 1 {
+			var raw [32]byte
+			rand.Read(raw[:])
+			replacement = secretvalue.New(raw[:])
+			clear(raw[:])
+			defer replacement.Destroy()
+		}
 		previous := approved.Version
 		previous.VersionID = approved.Previous
+		var unconfirmedAcceptance bool
 		tunnel, err := client.Tunnel(binding, cloudflare.Rotation{
-			Step: step, Previous: previous, Secret: secret,
+			Step: step, Previous: previous, Secret: replacement,
 			Accept: func(ctx context.Context, _ ports.ApprovedStepRef, value secretvalue.Value) (ports.SecretVersionRef, error) {
-				return m.Keys.SealIssued(ctx, approved, value, m.Intake)
+				version, err := m.Keys.SealIssued(ctx, approved, value, m.Intake)
+				unconfirmedAcceptance = errors.Is(err, cpipc.UnconfirmedAcceptance{})
+				return version, err
 			},
 		})
 		if err != nil {
 			return err
 		}
 		_, err = tunnel.Rotate(ctx, binding.Ref, step)
+		var unknown interface{ OutcomeUnknown() bool }
+		if unconfirmedAcceptance || (errors.Is(err, errcode.TUN001) && errors.As(err, &unknown) && unknown.OutcomeUnknown()) {
+			return connectorRotationRetry{}
+		}
 		return err
 	}
 }
+
+type connectorRotationRetry struct{}
+
+func (connectorRotationRetry) Error() string             { return "connector rotation awaiting reissue" }
+func (connectorRotationRetry) RetryAfter() time.Duration { return time.Second }

@@ -9,9 +9,9 @@ import (
 	"net/netip"
 )
 
-// LocalFixture keeps URL validation, TLS and redirect handling in Client while
-// mapping a single approved resolver result to a loopback test server.
-func LocalFixture(host string, endpoint netip.AddrPort, roots *x509.CertPool) *Client {
+// TestFixture keeps URL validation, TLS and redirect handling in Client while
+// mapping a single approved resolver result to a loopback or private lab server.
+func TestFixture(host string, endpoint netip.AddrPort, roots *x509.CertPool) *Client {
 	public := netip.MustParseAddr("8.8.8.8")
 	return &Client{
 		roots: roots,
@@ -22,7 +22,7 @@ func LocalFixture(host string, endpoint netip.AddrPort, roots *x509.CertPool) *C
 			return []netip.Addr{public}, nil
 		},
 		dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			if address != netip.AddrPortFrom(public, 443).String() || !endpoint.Addr().IsLoopback() {
+			if address != netip.AddrPortFrom(public, 443).String() || (!endpoint.Addr().IsLoopback() && !endpoint.Addr().IsPrivate()) {
 				return nil, ErrDestination
 			}
 			return (&net.Dialer{}).DialContext(ctx, network, endpoint.String())

@@ -65,16 +65,33 @@ WHERE org_id = $1 AND operation_id = $2 AND step_no = $3 FOR UPDATE`, org, op, n
 	if err != nil {
 		return 0, databaseError("could not lock tailnet issue attempt", err)
 	}
+	// A pre-migration attempt may have called Tailscale without a marker.
+	// Wait once from the first observation of that legacy attempt.
+	legacy := begin && !started.Valid && step.Fence.Attempt > 1
+	if legacy {
+		started = pgtype.Timestamptz{Time: now, Valid: true}
+		if err := recordTailnetIssue(ctx, tx, key, now); err != nil {
+			return 0, err
+		}
+	}
 	until := started.Time.Add(tailnetWait)
 	if started.Valid && until.After(now) && (begin || uncertain) {
 		_, err := tx.Exec(ctx, `UPDATE operations SET phase = 'Held', reason = 'result-unknown', retry_at = $3
 WHERE org_id = $1 AND id = $2`, org, op, until)
 		return until.Sub(now), databaseError("could not hold unconfirmed tailnet issue", err)
 	}
-	_, err = tx.Exec(ctx, `UPDATE operation_steps
-SET tailnet_issue_started_at = CASE WHEN $4::boolean THEN clock_timestamp() END
-WHERE org_id = $1 AND operation_id = $2 AND step_no = $3`, org, op, number, begin)
-	return 0, databaseError("could not record tailnet issue attempt", err)
+	if !begin {
+		// Keep a record that the attempt was confirmed safe to retry.
+		now = time.Unix(0, 0)
+	}
+	return 0, recordTailnetIssue(ctx, tx, key, now)
+}
+
+func recordTailnetIssue(ctx context.Context, tx pgx.Tx, key ports.StepKey, startedAt time.Time) error {
+	_, err := tx.Exec(ctx, `UPDATE operation_steps SET tailnet_issue_started_at = $4
+WHERE org_id = $1 AND operation_id = $2 AND step_no = $3`, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)),
+		signedStepNumber(uint32(key.Step)), startedAt)
+	return databaseError("could not record tailnet issue attempt", err)
 }
 
 // resumeTailnetIssue only resumes holds set by an outstanding issue marker,
@@ -87,8 +104,9 @@ FROM operations o JOIN operation_steps s ON (s.org_id, s.operation_id) = (o.org_
 WHERE o.org_id = $1 AND o.id = $2 AND s.step_no = $3 AND o.trust_generation = $4
   AND o.action = 'planServerAdd' AND o.phase = 'Held' AND o.reason = 'result-unknown'
   AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL
-  AND o.retry_at = s.tailnet_issue_started_at + interval '11 minutes'
-FOR UPDATE OF o`, org, op, signedStepNumber(uint32(key.Step)), signedStepGeneration(uint64(key.TrustGeneration))).Scan(&until, &now)
+  AND o.retry_at = s.tailnet_issue_started_at + make_interval(secs => $5)
+FOR UPDATE OF o`, org, op, signedStepNumber(uint32(key.Step)), signedStepGeneration(uint64(key.TrustGeneration)),
+		tailnetWait.Seconds()).Scan(&until, &now)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil

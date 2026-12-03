@@ -64,7 +64,7 @@ func localHTTPS(t *testing.T, host, certificateName string, trust bool, handler 
 	if !ok {
 		t.Fatal("expected a TCP test listener")
 	}
-	return egress.LocalFixture(host, address.AddrPort(), roots)
+	return egress.TestFixture(host, address.AddrPort(), roots)
 }
 
 func serverCertificate(t *testing.T, name string, trust bool) (tls.Certificate, *x509.CertPool) {

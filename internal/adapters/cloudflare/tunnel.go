@@ -54,6 +54,8 @@ func (c *Client) Tunnel(binding TunnelBinding, rotation Rotation) (*Tunnel, erro
 	return &Tunnel{client: c, binding: binding, rotation: rotation}, nil
 }
 
+func (t *Tunnel) AccountRef() ports.ProviderAccountRef { return t.client.AccountRef() }
+
 func validRoute(route IngressRoute) bool {
 	host, err := validate.DNSName(string(route.Host))
 	return err == nil && host == string(route.Host) && validIngressTarget(route.Target) &&

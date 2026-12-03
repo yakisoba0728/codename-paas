@@ -45,7 +45,7 @@ openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc     -subj /C
 cat > "$tmp/server.ext" <<'EXT'
 basicConstraints=critical,CA:FALSE
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:app.r5b.test,DNS:manage.r5b.ts.net,DNS:pebble
+subjectAltName=DNS:app.r5b.test,DNS:manage.r5b.ts.net,DNS:pebble,DNS:pebble.r5b.test
 EXT
 openssl x509 -req -days 1 -in "$tmp/server.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key"     -extfile "$tmp/server.ext" -out "$tmp/server.pem"
 rm -f -- "$tmp/ca.key" "$tmp/server.csr" "$tmp/server.ext" "$tmp/ca.srl"

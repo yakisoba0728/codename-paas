@@ -16,7 +16,7 @@
   {"ir": 4, "ids": ["E2E-11", "QR-02", "QR-04"], "path": "test/integration/mixed", "labs": ["dind", "k3s"], "runner": "mixed", "required": ["TestRealMixedRelease"]},
   {"ir": 5, "ids": ["E2E-25", "IR5-A-01"], "path": "test/integration/secrets", "labs": []},
   {"ir": 5, "ids": ["E2E-04", "E2E-24", "CT-CERT-01", "CH-13"], "path": "test/integration/routing", "labs": ["docker"], "runner": "routing", "required": ["TestTraefikAccessBoundaries", "TestPebbleHTTP01Renewal"]},
-  {"ir": 5, "ids": ["E2E-24", "IR5-C-01"], "path": "test/integration/providers", "labs": []},
+  {"ir": 5, "ids": ["E2E-24", "IR5-C-01"], "path": "test/integration/providers", "labs": [], "required": ["TestCloudflareDNSReobservesLostWrite", "TestCloudflareRotationLostResponseAndIntakeReplay", "TestTailscaleDoesNotRepeatUnconfirmedMint", "TestTailscaleCommittedIntakeReplaysWithoutMinting", "TestUnconfirmedTunnelCreationRequiresOperator", "TestProviderRedirectRejection", "TestProviderTLSRejection", "TestProviderDenialCanaries"]},
   {"ir": 5, "ids": ["CT-LOG-01", "E2E-15"], "path": "test/integration/observability", "labs": []},
   {"ir": 5, "ids": ["E2E-13", "E2E-19", "CH-26", "IR5-E-01"], "path": "test/integration/backup", "labs": ["postgres"]},
   {"ir": 6, "ids": ["E2E-01", "E2E-25", "QR-15"], "path": "test/contract/cli", "labs": []},

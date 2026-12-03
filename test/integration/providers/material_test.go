@@ -141,14 +141,14 @@ func TestCloudflareRotationLostResponseAndIntakeReplay(t *testing.T) {
 		return effect.RotateConnector(client, approved.Target, connectorBinding(), secret(t, raw))(t.Context(), approved.Step)
 	}
 	err := rotate(oldTunnelSecret)
-	var unknown interface{ OutcomeUnknown() bool }
-	if !errors.As(err, &unknown) || !unknown.OutcomeUnknown() || accepted != 0 {
+	var retry interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &retry) || retry.RetryAfter() <= 0 || accepted != 0 {
 		t.Fatal("lost pre-commit intake was reported as confirmed")
 	}
 	lostToken := state.tokenValue(t, cfTunnel)
 	approved.Step.Fence.Attempt++
 	approved.Step.Fence.Token++
-	requireOK(t, rotate(newTunnelSecret))
+	requireOK(t, rotate(oldTunnelSecret))
 	if accepted != 1 || state.tokenValue(t, cfTunnel) == lostToken {
 		t.Fatal("rotation failed to overwrite lost connector material in the same approved version")
 	}
@@ -172,15 +172,13 @@ func (f *rotationFixture) patch(t *testing.T, drop bool) exchange {
 		var req struct {
 			Secret []byte `json:"tunnel_secret"`
 		}
-		want := newTunnelSecret
-		if drop {
-			want = oldTunnelSecret
-		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || string(req.Secret) != want {
-			t.Error("rotation PATCH lacks the approved replacement secret")
-		}
+		decodeErr := json.NewDecoder(r.Body).Decode(&req)
 		f.mu.Lock()
-		f.current = string(req.Secret)
+		replacement := string(req.Secret)
+		if decodeErr != nil || len(req.Secret) != 32 || replacement == f.current || (drop && replacement != oldTunnelSecret) {
+			t.Error("rotation PATCH lacks a fresh replacement secret")
+		}
+		f.current = replacement
 		f.mu.Unlock()
 		if drop {
 			loseResponse(t, w)
@@ -227,6 +225,11 @@ func TestProviderApprovalAndConnectorClaims(t *testing.T) {
 	if !errors.Is(effect(t.Context(), wrong), errcode.SECRET001) {
 		t.Fatal("stale fence was not rejected")
 	}
+	approved.Account[0]++
+	if !errors.Is(effect(t.Context(), approved.Step), errcode.SECRET001) {
+		t.Fatal("connector from another account was authorized")
+	}
+	approved.Account = account
 	if !errors.Is(effect(t.Context(), approved.Step), errcode.SECRET001) {
 		t.Fatal("connector token for a different tunnel was accepted")
 	}

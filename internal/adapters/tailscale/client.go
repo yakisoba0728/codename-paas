@@ -44,6 +44,8 @@ func New(outbound egress.Egress, scope Scope, clientSecret secretvalue.Value) (*
 	return &Client{outbound: outbound, scope: scope, secret: clientSecret}, nil
 }
 
+func (c *Client) AccountRef() ports.ProviderAccountRef { return c.scope.Account }
+
 func identifier(id string) bool {
 	return len(id) > 0 && len(id) <= 128 && strings.Trim(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == ""
 }

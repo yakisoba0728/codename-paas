@@ -43,6 +43,8 @@ func New(outbound egress.Egress, scope Scope, token secretvalue.Value) (*Client,
 	return &Client{outbound: outbound, scope: scope, token: token}, nil
 }
 
+func (c *Client) AccountRef() ports.ProviderAccountRef { return c.scope.Account }
+
 func hexID(id string) bool {
 	if len(id) != 32 || strings.ToLower(id) != id {
 		return false

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/traefik"
 	"github.com/codename-dev/codename/internal/domain/routing"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const acmeHost = "acme.r5b.test"
@@ -125,7 +127,31 @@ func (l *lab) startACMEAuthorities(network string) (challengeDNS, *x509.CertPool
 		})
 	l.expectNoPublication(dns)
 	l.expectNoPublication(pebble)
-	return challengeDNS{l, net.JoinHostPort(dnsIP, "8055"), &http.Client{Timeout: 2 * time.Second}}, l.loadIssuer(pebble)
+	issuer := l.loadIssuer(pebble)
+	l.checkACMEDirectory(pebble)
+	return challengeDNS{l, net.JoinHostPort(dnsIP, "8055"), &http.Client{Timeout: 2 * time.Second}}, issuer
+}
+
+func (l *lab) checkACMEDirectory(pebble testcontainers.Container) {
+	l.t.Helper()
+	const host = "pebble.r5b.test"
+	const address = "https://" + host + "/dir"
+	endpoint, err := netip.ParseAddrPort(net.JoinHostPort(l.ip(pebble), "14000"))
+	check(l.t, err)
+	destination, err := egress.ApproveDestination(address)
+	check(l.t, err)
+	request := egress.BoundedRequest{Method: http.MethodGet, URL: address}
+	response, err := egress.TestFixture(host, endpoint, l.ca).Do(l.t.Context(), destination, request)
+	check(l.t, err)
+	var directory map[string]json.RawMessage
+	check(l.t, json.Unmarshal(response.Body, &directory))
+	if response.Status != http.StatusOK || directory["newOrder"] == nil || directory["newNonce"] == nil {
+		l.t.Fatal("Pebble ACME 디렉터리 응답이 올바르지 않습니다.")
+	}
+	untrusted := egress.TestFixture(host, endpoint, x509.NewCertPool())
+	if _, err := untrusted.Do(l.t.Context(), destination, request); err == nil {
+		l.t.Fatal("시험 CA를 신뢰하지 않는 egress가 Pebble TLS 요청을 허용했습니다.")
+	}
 }
 
 func (l *lab) loadIssuer(pebble testcontainers.Container) *x509.CertPool {
