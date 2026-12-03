@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -166,16 +165,11 @@ func provisionSetup(t *testing.T, ctx context.Context, dsn string, installation 
 
 func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func() {
 	t.Helper()
-	master, private, err := secrets.GenerateMasterKey()
-	require(t, err)
-	private.Destroy()
-	recipient, _, err := secrets.GenerateStorageKey(master, "runtime")
-	require(t, err)
-	keyFile := filepath.Join(t.TempDir(), "recipients.json")
-	data, err := json.Marshal(map[string]string{"runtime": recipient})
-	require(t, err)
-	require(t, os.WriteFile(keyFile, data, 0o400))
-	env = append(env, "CODENAME_SECRET_RECIPIENTS_FILE="+keyFile)
+	return startControlPlaneBinary(t, ctx, root, directory, "api", env)
+}
+
+func startControlPlaneBinary(t *testing.T, ctx context.Context, root, directory, role string, env []string) func() {
+	t.Helper()
 	binary := filepath.Join(directory, "codename-server")
 	goBinary, err := exec.LookPath("go")
 	require(t, err)
@@ -190,7 +184,7 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("API binary build failed: %s", output)
 	}
-	proc := exec.CommandContext(ctx, binary, "--role", "api")
+	proc := exec.CommandContext(ctx, binary, "--role", role)
 	for _, value := range os.Environ() {
 		if !strings.HasPrefix(value, "CODENAME_") {
 			proc.Env = append(proc.Env, value)
@@ -208,9 +202,9 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 			stderr := logs.String()
 			tail := stderr[max(0, len(stderr)-4096):]
 			if err != nil {
-				t.Errorf("API process failed: %v\nstderr tail:\n%s", err, tail)
+				t.Errorf("%s process failed: %v\nstderr tail:\n%s", role, err, tail)
 			}
-			if !strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`) {
+			if role == "api" && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
 				t.Errorf("API process did not record its lifecycle\nstderr tail:\n%s", tail)
 			}
 		})

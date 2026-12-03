@@ -57,6 +57,11 @@ func TestRecipientAgreementDeniesOnlyAffectedPurpose(t *testing.T) {
 	if queries != 2 {
 		t.Fatalf("worker queried %d times after expiry", queries)
 	}
+	workerErr = nil
+	assertRecipient(t, &agreement, "runtime", recipientActive, nil)
+	if queries != 3 {
+		t.Fatalf("worker queried %d times after recovery", queries)
+	}
 }
 
 func TestRecipientMonitorReportsWithoutAWrite(t *testing.T) {
@@ -86,6 +91,8 @@ func TestRecipientMonitorReportsWithoutAWrite(t *testing.T) {
 		remote = ports.SecretKeyIDs{Active: "next", Retired: []string{keyID}}
 		time.Sleep(time.Minute)
 		synctest.Wait()
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
 		if !slices.Equal(reports, []recipientState{recipientRetired}) {
 			t.Fatalf("unexpected monitor reports: %v", reports)
 		}
@@ -113,7 +120,7 @@ func TestRecipientRotationConfirmsWorkerBeforePublishing(t *testing.T) {
 	publish(oldPublic)
 	worker := &workerSecretKeys{}
 	clock := &recipientTestClock{now: time.Now()}
-	agreement := recipientAgreement{clock: clock, read: func() (*secrets.StorageKeyring, error) { return readPublicRecipients(publicPath) }, worker: worker.reload}
+	agreement := recipientAgreement{clock: clock, read: func() (*secrets.StorageKeyring, error) { return readPublicRecipients(publicPath, false) }, worker: worker.reload}
 	assertRecipient(t, &agreement, purpose, recipientActive, nil)
 	if err := confirmSecretKey(t.Context(), worker.reload, purpose, nextKey.KeyID, oldKey.KeyID); !errors.Is(err, cpipc.ErrDenied) {
 		t.Fatal("rotation confirmation succeeded before worker reload")
@@ -139,8 +146,8 @@ func TestRecipientRotationConfirmsWorkerBeforePublishing(t *testing.T) {
 	clock.now = clock.now.Add(time.Minute)
 	assertRecipient(t, &agreement, purpose, recipientActive, nil)
 	writeKeyTest(t, listPath, marshalManifestTest(t, nextKey), 0o400)
-	if _, err := worker.reload(t.Context()); err == nil || worker.current.Load() != nil {
-		t.Fatal("worker accepted a reload that dropped a retired key")
+	if _, err := worker.reload(t.Context()); err == nil || worker.current.Load() == nil {
+		t.Fatal("worker acknowledged a dropped retired key or discarded the last readable keyring")
 	}
 }
 
@@ -159,4 +166,52 @@ func assertRecipient(t *testing.T, agreement *recipientAgreement, purpose ports.
 	if state != want || !errors.Is(err, wantErr) || (keys == nil) != (wantErr != nil) {
 		t.Fatalf("%s key decision = %s, %v; want %s, %v", purpose, state, err, want, wantErr)
 	}
+}
+
+func TestRecipientAgreementDoesNotReuseCancelledOrInvalidResults(t *testing.T) {
+	public, private, err := secrets.GenerateMasterKey()
+	requireKeyTest(t, err)
+	private.Destroy()
+	ring, err := secrets.NewPublicKeyring(map[ports.SecretPurpose]string{"runtime": public})
+	requireKeyTest(t, err)
+	clk := &recipientTestClock{now: time.Now()}
+	agreement := &recipientAgreement{clock: clk, changed: make(chan struct{}, 1),
+		read: func() (*secrets.StorageKeyring, error) { return ring, nil },
+		worker: func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+			return map[ports.SecretPurpose]ports.SecretKeyIDs{"runtime": {Active: ring.ActiveKeyIDs()["runtime"]}}, nil
+		}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	agreement.current(ctx, true)
+	if !agreement.expires.IsZero() {
+		t.Fatal("cancelled check set a cache lifetime")
+	}
+	assertRecipient(t, agreement, "runtime", recipientActive, nil)
+	select {
+	case <-agreement.changed:
+	default:
+		t.Fatal("write-side refresh did not notify monitor")
+	}
+	clk.now = clk.now.Add(recipientCheckInterval)
+	agreement.read = func() (*secrets.StorageKeyring, error) { return nil, errSecretKeyConfiguration }
+	assertRecipient(t, agreement, "runtime", recipientInvalid, errcode.PLATFORM002)
+	agreement.read = func() (*secrets.StorageKeyring, error) { return ring, nil }
+	assertRecipient(t, agreement, "runtime", recipientActive, nil)
+}
+
+func TestMalformedRecipientDeniesOnlyItsPurpose(t *testing.T) {
+	public, private, err := secrets.GenerateMasterKey()
+	requireKeyTest(t, err)
+	private.Destroy()
+	id, err := secrets.StorageKeyID(public)
+	requireKeyTest(t, err)
+	path := filepath.Join(t.TempDir(), "recipients")
+	writeKeyTest(t, path, marshalKeyTest(t, map[string]any{"runtime": public, "backup": 17}), 0o400)
+	agreement := &recipientAgreement{clock: clock.Real{}, read: func() (*secrets.StorageKeyring, error) {
+		return readPublicRecipients(path, true)
+	}, worker: func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		return map[ports.SecretPurpose]ports.SecretKeyIDs{"runtime": {Active: id}, "backup": {Active: "backup"}}, nil
+	}}
+	assertRecipient(t, agreement, "runtime", recipientActive, nil)
+	assertRecipient(t, agreement, "backup", recipientInvalid, errcode.PLATFORM002)
 }

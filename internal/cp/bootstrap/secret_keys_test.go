@@ -22,11 +22,11 @@ func TestSecretRecipientFileMutations(t *testing.T) {
 	requireKeyTest(t, err)
 	master.Destroy()
 	valid := marshalKeyTest(t, map[string]string{"runtime": pub})
-	if _, err := readPublicRecipients(path); err == nil {
+	if _, err := readPublicRecipients(path, false); err == nil {
 		t.Fatal("missing file was accepted")
 	}
 	writeKeyTest(t, path, valid, 0o400)
-	keys, err := readPublicRecipients(path)
+	keys, err := readPublicRecipients(path, false)
 	requireKeyTest(t, err)
 	if len(keys.ActiveKeyIDs()) != 1 {
 		t.Fatal("recipient was not loaded")
@@ -35,23 +35,23 @@ func TestSecretRecipientFileMutations(t *testing.T) {
 	requireKeyTest(t, err)
 	stat := *info.Sys().(*syscall.Stat_t)
 	stat.Uid ^= 1
-	if validSecretKeyFile(keyFileInfo{info, &stat}, 32<<10) {
+	if validSecretKeyFile(keyFileInfo{info, &stat}, os.Geteuid()) {
 		t.Fatal("file owned by another UID accepted")
 	}
 	alias := filepath.Join(dir, "alias")
 	requireKeyTest(t, os.Symlink(path, alias))
-	if _, err := readPublicRecipients(alias); err == nil {
+	if _, err := readPublicRecipients(alias, false); err == nil {
 		t.Fatal("symbolic link accepted")
 	}
 	requireKeyTest(t, os.Remove(alias))
 	requireKeyTest(t, os.Link(path, alias))
-	if _, err := readPublicRecipients(path); err == nil {
+	if _, err := readPublicRecipients(path, false); err == nil {
 		t.Fatal("hard-linked file accepted")
 	}
 	requireKeyTest(t, os.Remove(alias))
 	for _, mode := range []os.FileMode{0o000, 0o440, 0o600, 0o444} {
 		requireKeyTest(t, os.Chmod(path, mode))
-		if _, err := readPublicRecipients(path); err == nil {
+		if _, err := readPublicRecipients(path, false); err == nil {
 			t.Fatalf("mode %04o accepted", mode)
 		}
 	}
@@ -61,7 +61,7 @@ func TestSecretRecipientFileMutations(t *testing.T) {
 		marshalKeyTest(t, map[string]string{"invalid-purpose": pub}),
 	} {
 		writeKeyTest(t, path, invalid, 0o400)
-		if _, err := readPublicRecipients(path); err == nil {
+		if _, err := readPublicRecipients(path, false); err == nil {
 			t.Fatal("invalid recipient document accepted")
 		}
 	}
@@ -74,20 +74,28 @@ type keyFileInfo struct {
 
 func (f keyFileInfo) Sys() any { return f.stat }
 
-func TestRolesRefuseMissingSecretKeyFiles(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(recipientsFile, filepath.Join(dir, "recipients"))
-	t.Setenv(secretMasterFile, filepath.Join(dir, "master"))
-	t.Setenv(wrappedKeysFile, filepath.Join(dir, "manifest"))
-	if err := (apiEnvironment{}).serve(t.Context(), &bytes.Buffer{}); !errors.Is(err, errSecretKeyConfiguration) {
-		t.Fatal("API served without its recipient file")
-	}
-	for _, socket := range []string{"", filepath.Join(dir, "backup.sock")} {
-		t.Setenv(backupExecutorSocket, socket)
-		var output bytes.Buffer
-		if code := runWorkerRole(t.Context(), &output); code != 1 ||
-			output.String() != "worker secret key configuration is missing or invalid\n" {
-			t.Fatal("worker started without its key files")
+func TestRolesContinueWithMissingOrMalformedSecretKeys(t *testing.T) {
+	for _, content := range []string{"", "invalid"} {
+		dir := t.TempDir()
+		recipientPath, masterPath, manifestPath := filepath.Join(dir, "recipients"), filepath.Join(dir, "master"), filepath.Join(dir, "manifest")
+		t.Setenv(recipientsFile, recipientPath)
+		t.Setenv(secretMasterFile, masterPath)
+		t.Setenv(wrappedKeysFile, manifestPath)
+		if content != "" {
+			for _, path := range []string{recipientPath, masterPath, manifestPath} {
+				writeKeyTest(t, path, []byte(content), 0o400)
+			}
+		}
+		if err := (apiEnvironment{}).serve(t.Context(), &bytes.Buffer{}); errors.Is(err, errSecretKeyConfiguration) || errors.Is(err, errSecretKeyPermissions) {
+			t.Error("API stopped before processing its database configuration")
+		}
+		for _, socket := range []string{"", filepath.Join(dir, "backup.sock")} {
+			t.Setenv(backupExecutorSocket, socket)
+			var output bytes.Buffer
+			runWorkerRole(t.Context(), &output)
+			if !bytes.Contains(output.Bytes(), []byte("startup or serving failed")) {
+				t.Error("worker stopped before processing its database configuration")
+			}
 		}
 	}
 }
@@ -186,5 +194,35 @@ func requireKeyTest(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInsecureRoleKeyFilesPreventStartup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "insecure")
+	writeKeyTest(t, path, []byte("malformed"), 0o600)
+	t.Setenv(recipientsFile, path)
+	t.Setenv(secretMasterFile, "")
+	t.Setenv(wrappedKeysFile, path)
+	if err := (apiEnvironment{}).serve(t.Context(), &bytes.Buffer{}); !errors.Is(err, errSecretKeyPermissions) {
+		t.Fatalf("API did not reject insecure file: %v", err)
+	}
+	var output bytes.Buffer
+	if code := runWorkerRole(t.Context(), &output); code != 1 ||
+		output.String() != "worker secret key file ownership or mode is invalid\n" {
+		t.Fatalf("worker did not reject insecure manifest with missing master: %s", output.String())
+	}
+}
+
+func TestSecretKeyFileRejectsReplacementBetweenStatAndOpen(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
+	writeKeyTest(t, first, []byte("first"), 0o400)
+	writeKeyTest(t, second, []byte("second"), 0o400)
+	before, err := os.Stat(first)
+	requireKeyTest(t, err)
+	opened, err := os.Stat(second)
+	requireKeyTest(t, err)
+	if sameSecretKeyFile(before, opened, masterKeyLimit) {
+		t.Fatal("accepted a replacement file with the same owner and mode")
 	}
 }

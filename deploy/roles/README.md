@@ -46,9 +46,14 @@ API는 공개 수신 키를 시작 시 읽고, 60초마다 파일을 다시 읽�
 `E-PLATFORM-002`로 거부한다. API 역할 UID와 소켓 설정으로 `codename-server status --secret-keys`를 실행하면
 용도별 대조 결과를 확인할 수 있다.
 
-회전 시 감싼 키 목록을 원자적으로 교체한다. API 역할 UID와 해당 소켓 설정으로 `codename-server install
-confirm-secret-key --purpose NAME --active-key-id SHA256 --retired-key-id SHA256`을 실행한다. 종료 코드가 0이면
-공개 수신 키 파일을 교체한다. 역할 IPC는 새 목록을 검증하고 worker 메모리에 반영한 뒤 응답한다.
+로컬 root는 `codename-server install rotate-secret-key --purpose NAME --api-uid UID --worker-uid UID`로
+용도 하나를 회전한다. 명령은 두 역할의 키 파일을 직접 대조하고 감싼 키 목록을 원자적으로 교체한다.
+API UID를 사용한 역할 IPC로 새 활성 키와 이전 은퇴 키를 확인한 뒤 공개 수신 키 파일을 교체한다.
+확인을 받지 못하면 같은 명령을 다시 실행해 보류된 회전을 완료할 수 있다.
+별도 확인 명령 `codename-server install confirm-secret-key --purpose NAME --active-key-id SHA256
+--retired-key-id SHA256`은 API UID로 실행한다. root로 실행할 때는 `--api-uid`와 `--worker-uid`도 지정한다.
+worker는 확인에 응답하기 전에 공개 키 ID 이력을 DB에 기록한다. 마스터 키와 감싼 키 목록은 역할 파일에 보존한다.
+
 Basic 자격은 `사용자명:비밀번호` 형식의 쓰기 전용 비밀 값으로 등록한다.
 등록한 레지스트리의 HTTPS 출처와 저장소 안에서만 자격을 사용한다.
 

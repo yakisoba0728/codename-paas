@@ -166,6 +166,10 @@ type Result struct {
 
 // Run executes one argv within the approved process and output budgets.
 func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args ...string) (Result, error) {
+	return executable.run(ctx, stdin, nil, args...)
+}
+
+func (executable ApprovedExecutable) run(ctx context.Context, stdin []byte, configure func(*exec.Cmd), args ...string) (Result, error) {
 	if executable.program == nil {
 		return Result{}, ErrPolicy
 	}
@@ -189,6 +193,9 @@ func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args
 	command.Stdin = bytes.NewReader(stdin)
 	command.WaitDelay = 250 * time.Millisecond
 	configureCancel(command)
+	if configure != nil {
+		configure(command)
+	}
 	output := capture{remaining: executable.policy.MaxOutput, cancel: cancel}
 	command.Stdout = output.writer(&output.stdout)
 	command.Stderr = output.writer(&output.stderr)

@@ -13,6 +13,10 @@ func OwnedByRootOrUser(info os.FileInfo) bool {
 }
 
 func OwnedByUser(info os.FileInfo) bool {
+	return OwnedByUID(info, os.Geteuid())
+}
+
+func OwnedByUID(info os.FileInfo, uid int) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int64(stat.Uid) == int64(os.Geteuid()) && stat.Nlink == 1
+	return ok && int64(stat.Uid) == int64(uid) && stat.Nlink == 1
 }

@@ -1,11 +1,12 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	secretpolicy "github.com/codename-dev/codename/internal/domain/secrets"
-	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -23,29 +23,47 @@ const recipientsFile = "CODENAME_SECRET_RECIPIENTS_FILE"
 const secretMasterFile = "CODENAME_SECRET_MASTER_KEY_FILE"
 const wrappedKeysFile = "CODENAME_SECRET_KEYS_FILE"
 
-var errSecretKeyConfiguration = errors.New("secret key configuration is missing or invalid")
+var (
+	errSecretKeyConfiguration = errors.New("secret key configuration is missing or invalid")
+	errSecretKeyPermissions   = errors.New("secret key file ownership or mode is invalid")
+)
 
-func readSecretKeyFile(path string, limit int64) ([]byte, error) {
+const (
+	masterKeyLimit    = 16 << 10
+	recipientKeyLimit = 32 << 10
+	manifestKeyLimit  = 1 << 20
+)
+
+func readSecretKeyFile(path string, uid int, limit int64) ([]byte, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errSecretKeyConfiguration
 	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return nil, errSecretKeyConfiguration
+		return nil, secretKeyFileError(err)
 	}
 	defer func() { _ = root.Close() }()
 	name := filepath.Base(path)
 	info, err := root.Lstat(name)
-	if err != nil || !validSecretKeyFile(info, limit) {
-		return nil, errSecretKeyConfiguration
+	if err != nil {
+		return nil, secretKeyFileError(err)
+	}
+	if !validSecretKeyFile(info, uid) {
+		return nil, errSecretKeyPermissions
 	}
 	file, err := openSecretKeyFile(root, name)
 	if err != nil {
-		return nil, errSecretKeyConfiguration
+		return nil, secretKeyFileError(err)
 	}
 	defer func() { _ = file.Close() }()
 	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) || !validSecretKeyFile(opened, limit) {
+	if err != nil {
+		return nil, errSecretKeyConfiguration
+	}
+	if !validSecretKeyFile(opened, uid) {
+		return nil, errSecretKeyPermissions
+	}
+	if !sameSecretKeyFile(info, opened, limit) {
 		return nil, errSecretKeyConfiguration
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
@@ -56,52 +74,80 @@ func readSecretKeyFile(path string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func validSecretKeyFile(info os.FileInfo, limit int64) bool {
-	return info.Mode() == 0o400 && validate.OwnedByUser(info) && info.Size() > 0 && info.Size() <= limit
+func sameSecretKeyFile(before, opened os.FileInfo, limit int64) bool {
+	return os.SameFile(before, opened) && opened.Size() > 0 && opened.Size() <= limit
 }
 
-func readPublicRecipients(path string) (*secrets.StorageKeyring, error) {
-	data, err := readSecretKeyFile(path, 32<<10)
+func secretKeyFileError(err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return errSecretKeyPermissions
+	}
+	return errSecretKeyConfiguration
+}
+
+func validSecretKeyFile(info os.FileInfo, uid int) bool {
+	return info.Mode() == 0o400 && validate.OwnedByUID(info, uid)
+}
+
+func readPublicRecipients(path string, allowPartial bool) (*secrets.StorageKeyring, error) {
+	data, err := readSecretKeyFile(path, os.Geteuid(), recipientKeyLimit)
 	if err != nil {
 		return nil, err
 	}
-	var recipients map[ports.SecretPurpose]string
-	if json.Unmarshal(data, &recipients) != nil || len(recipients) == 0 {
+	recipients, err := parseSecretRecipients(data, allowPartial)
+	if err != nil {
+		return nil, err
+	}
+	return secrets.NewPublicKeyring(recipients)
+}
+
+// ParseSecretRecipients decodes the API's purpose-to-public-recipient JSON.
+func ParseSecretRecipients(data []byte) (map[ports.SecretPurpose]string, error) {
+	return parseSecretRecipients(data, false)
+}
+
+func parseSecretRecipients(data []byte, allowPartial bool) (map[ports.SecretPurpose]string, error) {
+	var entries map[ports.SecretPurpose]jsontext.Value
+	if json.Unmarshal(data, &entries) != nil || len(entries) == 0 {
 		return nil, errSecretKeyConfiguration
 	}
-	for purpose := range recipients {
+	recipients := make(map[ports.SecretPurpose]string, len(entries))
+	for purpose, value := range entries {
 		if !secretpolicy.ValidPurpose(purpose) {
 			return nil, errSecretKeyConfiguration
 		}
+		public, err := parsePublicRecipient(value)
+		if err == nil {
+			recipients[purpose] = public
+		} else if !allowPartial {
+			return nil, err
+		}
 	}
-	keys, err := secrets.NewPublicKeyring(recipients)
-	if err != nil {
+	if len(recipients) == 0 {
 		return nil, errSecretKeyConfiguration
 	}
-	return keys, nil
+	return recipients, nil
+}
+
+func parsePublicRecipient(value jsontext.Value) (string, error) {
+	var public string
+	if json.Unmarshal(value, &public) != nil {
+		return "", errSecretKeyConfiguration
+	}
+	if _, err := secrets.StorageKeyID(public); err != nil {
+		return "", errSecretKeyConfiguration
+	}
+	return public, nil
 }
 
 func readWorkerSecretKeys() (*secrets.StorageKeyring, error) {
-	raw, err := readSecretKeyFile(os.Getenv(secretMasterFile), 16<<10)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(raw)
-	master := secretvalue.New(bytes.TrimSpace(raw))
-	defer master.Destroy()
-	data, err := readSecretKeyFile(os.Getenv(wrappedKeysFile), 1<<20)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(data)
-	entries, err := parseWorkerManifest(data)
-	if err != nil {
-		return nil, err
-	}
-	return secrets.UnlockStorageManifest(master, entries)
+	files := SecretKeyFiles{Master: os.Getenv(secretMasterFile), Manifest: os.Getenv(wrappedKeysFile), WorkerUID: os.Geteuid()}
+	keys, _, _, err := files.readWorker()
+	return keys, err
 }
 
-func parseWorkerManifest(data []byte) ([]secrets.WrappedStorageKey, error) {
+// ParseSecretKeyManifest decodes the worker's purpose-to-wrapped-key-list JSON.
+func ParseSecretKeyManifest(data []byte) ([]secrets.WrappedStorageKey, error) {
 	type entry struct {
 		KeyID   string             `json:"key_id"`
 		Wrapped secrets.Ciphertext `json:"wrapped"`
@@ -126,25 +172,40 @@ func parseWorkerManifest(data []byte) ([]secrets.WrappedStorageKey, error) {
 	return entries, nil
 }
 
+// MarshalSecretKeyManifest encodes the canonical worker manifest.
+func MarshalSecretKeyManifest(entries []secrets.WrappedStorageKey) ([]byte, error) {
+	byPurpose := make(map[ports.SecretPurpose][]secrets.WrappedStorageKey)
+	for _, entry := range entries {
+		byPurpose[entry.Purpose] = append(byPurpose[entry.Purpose], entry)
+	}
+	return json.Marshal(byPurpose)
+}
+
 type workerSecretKeys struct {
 	mu      sync.Mutex
 	current atomic.Pointer[secrets.StorageKeyring]
+	record  func(context.Context, map[ports.SecretPurpose]ports.SecretKeyIDs) error
 	loaded  map[ports.SecretPurpose]ports.SecretKeyIDs
 }
 
 // reload publishes a complete keyring before acknowledging its IDs to the API.
-func (state *workerSecretKeys) reload(_ context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+func (state *workerSecretKeys) reload(ctx context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	keys, err := readWorkerSecretKeys()
 	if err != nil {
-		state.current.Store(nil)
 		return nil, err
 	}
 	ids := keys.KeyIDs()
 	if !preservesWorkerKeys(state.loaded, ids) {
-		state.current.Store(nil)
 		return nil, errSecretKeyConfiguration
+	}
+	if state.record != nil && !maps.EqualFunc(state.loaded, ids, func(a, b ports.SecretKeyIDs) bool {
+		return a.Active == b.Active && slices.Equal(a.Retired, b.Retired)
+	}) {
+		if err := state.record(ctx, ids); err != nil {
+			return nil, err
+		}
 	}
 	state.current.Store(keys)
 	state.loaded = ids

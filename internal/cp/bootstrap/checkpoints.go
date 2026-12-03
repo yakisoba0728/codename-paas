@@ -102,11 +102,14 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer, keys *worker
 	if err != nil {
 		return checkpointWorkerError(output)
 	}
-	store, err := openCheckpointDB(ctx, os.Getenv("CODENAME_DATABASE_DSN_FILE"), postgres.Worker)
+	store, err := openCheckpointDBWithPool(ctx, os.Getenv("CODENAME_DATABASE_DSN_FILE"), postgres.Worker, 8)
 	if err != nil {
 		return checkpointWorkerError(output)
 	}
 	defer store.Close()
+	if err := loadWorkerSecretKeys(ctx, store, installation, keys); err != nil {
+		return checkpointWorkerError(output)
+	}
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	inspection, err := configuredRegistryWorker(run, store, installation, keys)
@@ -127,10 +130,14 @@ func checkpointWorkerError(output io.Writer) int {
 }
 
 func openCheckpointDB(ctx context.Context, path string, role postgres.Role) (*postgres.Store, error) {
+	return openCheckpointDBWithPool(ctx, path, role, 2)
+}
+
+func openCheckpointDBWithPool(ctx context.Context, path string, role postgres.Role, size int32) (*postgres.Store, error) {
 	data, err := readAPISecret(path, 4096)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(data)
-	return postgres.Open(ctx, strings.TrimSpace(string(data)), role, 2)
+	return postgres.Open(ctx, strings.TrimSpace(string(data)), role, size)
 }

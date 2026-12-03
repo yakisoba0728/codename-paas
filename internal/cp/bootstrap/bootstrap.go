@@ -52,11 +52,11 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 }
 
 func runWorkerRole(ctx context.Context, output io.Writer) int {
-	keys := &workerSecretKeys{}
-	if _, err := keys.reload(ctx); err != nil {
-		_, _ = io.WriteString(output, "worker secret key configuration is missing or invalid\n")
+	if _, err := readWorkerSecretKeys(); errors.Is(err, errSecretKeyPermissions) {
+		_, _ = io.WriteString(output, "worker secret key file ownership or mode is invalid\n")
 		return 1
 	}
+	keys := &workerSecretKeys{}
 	if os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" {
 		return runBackupWorkerRole(ctx, output, keys)
 	}

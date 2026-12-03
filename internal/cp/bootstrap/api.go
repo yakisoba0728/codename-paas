@@ -253,8 +253,8 @@ func runAPI(ctx context.Context, output io.Writer) int {
 		return 2
 	}
 	if err := env.serve(ctx, output); err != nil {
-		if errors.Is(err, errSecretKeyConfiguration) {
-			_, _ = fmt.Fprintln(output, "api secret key configuration is missing or invalid")
+		if errors.Is(err, errSecretKeyPermissions) {
+			_, _ = fmt.Fprintln(output, "api secret key file ownership or mode is invalid")
 		} else {
 			_, _ = fmt.Fprintln(output, "api startup or serving failed")
 		}

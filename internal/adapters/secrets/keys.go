@@ -208,3 +208,26 @@ func UnlockStorageManifest(master secretvalue.Value, entries []WrappedStorageKey
 	}
 	return worker, nil
 }
+
+// MasterRecipient derives the installation's public recipient from its master key.
+func MasterRecipient(master secretvalue.Value) (string, error) {
+	var recipient string
+	err := master.Reveal(func(raw []byte) error {
+		identity, err := parseStorageIdentity(string(raw))
+		if err != nil {
+			return err
+		}
+		recipient = identity.Recipient().String()
+		return nil
+	})
+	return recipient, err
+}
+
+// ActiveRecipients returns the public recipients derived from this keyring.
+func (r *StorageKeyring) ActiveRecipients() map[ports.SecretPurpose]string {
+	recipients := make(map[ports.SecretPurpose]string, len(r.active))
+	for purpose, recipient := range r.active {
+		recipients[purpose] = recipient.String()
+	}
+	return recipients
+}
