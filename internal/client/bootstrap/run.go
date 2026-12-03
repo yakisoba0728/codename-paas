@@ -1,0 +1,273 @@
+package bootstrap
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/codename-dev/codename/api/openapi"
+	"github.com/codename-dev/codename/internal/client/cli"
+	"github.com/codename-dev/codename/internal/client/mcp"
+	"github.com/codename-dev/codename/internal/client/rest"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+)
+
+type ServeStdio func(context.Context, io.Reader, *rest.Client, []string) error
+
+type Options struct {
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+	Getenv         func(string) string
+	ConfigDir      string
+	Version        string
+	MCP            ServeStdio
+	MCPSpec        io.Reader
+	MCPToolsets    []string
+}
+
+func Run(ctx context.Context, args []string, options Options) int {
+	return run(ctx, args, options, osCredentials())
+}
+
+func run(ctx context.Context, args []string, options Options, credentials credentialStore) int {
+	if options.Getenv == nil {
+		options.Getenv = os.Getenv
+	}
+	if options.Stdout == nil {
+		options.Stdout = io.Discard
+	}
+	if options.Stderr == nil {
+		options.Stderr = io.Discard
+	}
+	if options.ConfigDir == "" {
+		if dir, err := os.UserConfigDir(); err == nil {
+			options.ConfigDir = filepath.Join(dir, "codename")
+		}
+	}
+	store := &contextStore{dir: options.ConfigDir}
+	switch {
+	case len(args) > 0 && args[0] == "version":
+		return options.version(args[1:])
+	case len(args) > 0 && args[0] == "mcp":
+		return options.mcp(ctx, args[1:], store, credentials)
+	case slices.Equal(args, []string{"context", "credential", "set"}):
+		if _, err := selectContext(ctx, store, options.Getenv); err != nil {
+			return options.fail(2, "저장 컨텍스트를 선택할 수 없습니다")
+		}
+		if err := credentials.save(ctx, store.selected, options.Getenv); err != nil {
+			return options.fail(3, "키링에 자격을 저장할 수 없습니다")
+		}
+		return 0
+	default:
+		return options.cli(ctx, args, store, credentials)
+	}
+}
+
+func (options Options) cli(ctx context.Context, args []string, store *contextStore, credentials credentialStore) int {
+	var cleanups []func()
+	defer func() {
+		for _, closeIdle := range cleanups {
+			closeIdle()
+		}
+	}()
+	wiring := cli.Options{
+		Stdin: options.Stdin, Stdout: options.Stdout, Stderr: options.Stderr,
+		Getenv: options.Getenv, Contexts: store,
+		LoadCredential: func(ctx context.Context, ref string) (secretvalue.Value, error) {
+			if ref != store.selected.CredentialRef {
+				return secretvalue.Value{}, errCredential
+			}
+			return credentials.load(ctx, store.selected)
+		},
+		NewClient: func(_ context.Context, connection cli.Connection) (rest.API, error) {
+			origin, err := rest.Origin(connection.Origin)
+			if err != nil {
+				return nil, err
+			}
+			ca, err := store.ca(origin, options.Getenv)
+			if err != nil {
+				return nil, err
+			}
+			api, closeIdle, err := rest.New(rest.Options{
+				Server: origin, CAPEM: ca, Credential: connection.Credential,
+				Language: connection.Language, Accept: connection.Accept,
+			})
+			if err != nil {
+				return nil, err
+			}
+			cleanups = append(cleanups, closeIdle)
+			return api, nil
+		},
+	}
+	// IR-0 boot smoke checks the original lowercase usage prefix.
+	help := len(args) == 0 || slices.Equal(args, []string{"--help"}) || slices.Equal(args, []string{"-h"})
+	if help {
+		_, _ = fmt.Fprintln(options.Stdout, "usage: codename [flags] [command]")
+	}
+	exit := cli.Run(ctx, args, wiring)
+	if help && exit == 0 {
+		_, _ = fmt.Fprintln(options.Stdout, "  version\n  mcp serve\n  context credential set")
+	}
+	if exit == 2 && len(args) == 1 && !strings.HasPrefix(args[0], "-") {
+		root := cli.New(ctx, wiring)
+		if command, _, err := root.Find(args); err != nil || command == root {
+			_, _ = fmt.Fprintln(options.Stderr, "usage: codename --help")
+		}
+	}
+	return exit
+}
+
+func selectContext(ctx context.Context, store *contextStore, getenv func(string) string) (cli.SavedContext, error) {
+	name := getenv("CODENAME_CONTEXT")
+	if name == "" {
+		active, err := store.Active(ctx)
+		if err != nil || active == "" {
+			return cli.SavedContext{}, err
+		}
+		name = active
+	}
+	return store.Load(ctx, name)
+}
+
+func (options Options) version(args []string) int {
+	format := options.Getenv("CODENAME_OUTPUT")
+	switch {
+	case len(args) == 0:
+	case slices.Equal(args, []string{"--help"}), slices.Equal(args, []string{"-h"}):
+		_, _ = fmt.Fprintln(options.Stdout, "usage: codename version [-o json]")
+		return 0
+	case len(args) == 2 && (args[0] == "-o" || args[0] == "--output"):
+		format = args[1]
+	default:
+		return options.fail(2, "version 인수가 올바르지 않습니다")
+	}
+	version := options.Version
+	if version == "" {
+		version = "dev"
+	}
+	var err error
+	switch format {
+	case "json":
+		err = json.NewEncoder(options.Stdout).Encode(map[string]string{"version": version})
+	case "", "table":
+		_, err = fmt.Fprintln(options.Stdout, "codename", version)
+	default:
+		return options.fail(2, "version 출력 형식이 올바르지 않습니다")
+	}
+	if err != nil {
+		return options.fail(1, "버전을 출력할 수 없습니다")
+	}
+	return 0
+}
+
+func (options Options) fail(code int, message string) int {
+	_, _ = fmt.Fprintln(options.Stderr, message)
+	return code
+}
+
+var errMCP = errors.New("MCP stdio failed")
+
+// AssembleMCP shares the management transport with CLI while keeping stdio owned by the MCP implementation.
+func AssembleMCP(ctx context.Context, serve ServeStdio, spec io.Reader, connection rest.Options, toolsets []string) error {
+	origin, err := rest.Origin(connection.Server)
+	if err != nil || !strings.HasPrefix(origin, "https://") || serve == nil || spec == nil {
+		return errMCP
+	}
+	if err := connection.Credential.Reveal(func(token []byte) error {
+		if len(token) <= len("cdn_ai_") || string(token[:len("cdn_ai_")]) != "cdn_ai_" {
+			return errCredential
+		}
+		return nil
+	}); err != nil {
+		return errCredential
+	}
+	connection.Accept = "application/json"
+	api, closeIdle, err := rest.New(connection)
+	if err != nil {
+		return err
+	}
+	defer closeIdle()
+	if err := serve(ctx, spec, api, slices.Clone(toolsets)); err != nil && ctx.Err() == nil {
+		return errMCP
+	}
+	return nil
+}
+
+func (options Options) mcp(ctx context.Context, args []string, store *contextStore, credentials credentialStore) int {
+	switch {
+	case len(args) == 0, slices.Equal(args, []string{"--help"}), slices.Equal(args, []string{"serve", "--help"}):
+		_, _ = fmt.Fprintln(options.Stdout, "usage: codename mcp serve")
+		return 0
+	case !slices.Equal(args, []string{"serve"}):
+		return options.fail(2, "mcp 인수가 올바르지 않습니다")
+	}
+	saved, err := selectContext(ctx, store, options.Getenv)
+	if err != nil {
+		return options.fail(2, "저장 컨텍스트를 선택할 수 없습니다")
+	}
+	server, err := options.mcpOrigin(saved.Server)
+	if err != nil {
+		return options.fail(2, "MCP 관리 HTTPS 출처가 올바르지 않습니다")
+	}
+	ca, err := store.ca(server, options.Getenv)
+	if err != nil {
+		return options.fail(9, "관리 서버 CA를 사용할 수 없습니다")
+	}
+	credential, err := options.mcpCredential(ctx, store.selected, credentials)
+	if err != nil {
+		return options.fail(3, "MCP 자격을 사용할 수 없습니다")
+	}
+	defer credential.Destroy()
+	serve, spec := options.MCP, options.MCPSpec
+	if serve == nil {
+		serve = mcp.ServeStdio
+	}
+	if spec == nil {
+		spec, err = openapi.JSON()
+		if err != nil {
+			return options.fail(9, "임베드된 OpenAPI 명세를 읽을 수 없습니다")
+		}
+	}
+	err = AssembleMCP(ctx, serve, spec, rest.Options{
+		Server: server, CAPEM: ca, Credential: credential,
+	}, options.MCPToolsets)
+	if errors.Is(err, errCredential) || errors.Is(err, rest.ErrCredential) {
+		return options.fail(3, "MCP 자격을 사용할 수 없습니다")
+	}
+	if err != nil {
+		return options.fail(9, "MCP를 시작할 수 없습니다")
+	}
+	return 0
+}
+
+func (options Options) mcpOrigin(saved string) (string, error) {
+	server := options.Getenv("CODENAME_SERVER")
+	if server == "" {
+		server = saved
+	}
+	origin, err := rest.Origin(server)
+	if err != nil || !strings.HasPrefix(origin, "https://") || saved != "" && origin != saved {
+		return "", rest.ErrOrigin
+	}
+	return origin, nil
+}
+
+func (options Options) mcpCredential(ctx context.Context, selected contextEntry, credentials credentialStore) (secretvalue.Value, error) {
+	token := options.Getenv(tokenEnv)
+	org := options.Getenv("CODENAME_ORG")
+	if org != "" && selected.Organization != "" && !strings.EqualFold(org, selected.Organization) {
+		return secretvalue.Value{}, errCredential
+	}
+	if token == "" {
+		return credentials.load(ctx, selected)
+	}
+	data := []byte(token)
+	defer clear(data)
+	return secretvalue.New(data), nil
+}

@@ -189,6 +189,18 @@ func Connect(ctx context.Context, address string) (net.Conn, error) {
 }
 """
     lint_case(root / "허가_전송", {"internal/transport/egress/fixture.go": approved_dialers})
+    management_dialer = """package management
+import ("context"; "net"; "net/http")
+func Transport(socket string) *http.Transport {
+    dialer := net.Dialer{}
+    return &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+        return dialer.DialContext(ctx, "unix", socket)
+    }}
+}
+"""
+    lint_case(root / "허가_관리_전송", {"internal/client/rest/fixture.go": management_dialer})
+    lint_case(root / "관리_전송_경계", {"internal/client/bootstrap/fixture.go": management_dialer},
+              (r"net/http.*\(depguard\)", r"dialer\.DialContext.*\(forbidigo\)"))
     lint_case(root / "직접_프로세스", {"internal/adapters/docker/fixture.go": process}, (
         r"os\.StartProcess.*\(forbidigo\)", r"syscall\.Exec.*\(forbidigo\)",
         r"syscall\.ForkExec.*\(forbidigo\)", r"syscall\.StartProcess.*\(forbidigo\)",

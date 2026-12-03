@@ -1,21 +1,24 @@
 package main
 
 import (
-	"fmt"
-	"io"
+	"context"
 	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/codename-dev/codename/internal/client/bootstrap"
 )
 
+var version = "dev"
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stderr, os.Stdout))
+	os.Exit(run())
 }
 
-func run(args []string, stderr, stdout io.Writer) int {
-	const usage = "usage: codename --help"
-	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")) {
-		_, _ = fmt.Fprintln(stdout, usage)
-		return 0
-	}
-	_, _ = fmt.Fprintln(stderr, usage)
-	return 2
+func run() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return bootstrap.Run(ctx, os.Args[1:], bootstrap.Options{
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Version: version,
+	})
 }
