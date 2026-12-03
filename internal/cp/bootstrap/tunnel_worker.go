@@ -77,8 +77,10 @@ func (w TunnelWorker) Handle(ctx context.Context, notice ports.DispatchNotice) e
 	if connector, ok := w.Connectors.(interface{ Accepts(ports.ID, ports.ID) bool }); ok && !connector.Accepts(key.OrganizationID, state.Group) {
 		return edgeWorkerPending{}
 	}
-	if err := w.Store.EnsureStep(ctx, key, state.Digest, ports.ID{}, ports.ID{}); err != nil {
-		return err
+	if !state.RetryPending {
+		if err := w.Store.EnsureStep(ctx, key, state.Digest, ports.ID{}, ports.ID{}); err != nil {
+			return err
+		}
 	}
 	acquire := w.Store.Acquire
 	if state.Action != "planTunnelDelete" {

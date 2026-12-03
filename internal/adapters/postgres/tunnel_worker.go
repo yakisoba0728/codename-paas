@@ -40,6 +40,7 @@ type TunnelWorkNotice struct {
 	Found             bool
 	Complete          bool
 	ReconcileComplete bool
+	RetryPending      bool
 }
 
 func (store *Store) TunnelWorkStep(ctx context.Context, key ports.StepKey) (TunnelWorkNotice, error) {
@@ -60,11 +61,12 @@ func (store *Store) TunnelWorkStep(ctx context.Context, key ports.StepKey) (Tunn
 			ReconcileComplete: row.OperationPhase == sqlgen.OperationPhaseSucceeded,
 		}
 		if notice.Action != "planTunnelDelete" && row.OperationPhase == sqlgen.OperationPhaseHeld {
-			err := raw.QueryRow(ctx, `SELECT retry_at IS NULL FROM operations WHERE org_id=$1 AND id=$2`,
-				postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID))).Scan(&notice.Complete)
+			err := raw.QueryRow(ctx, `SELECT retry_at IS NOT NULL FROM operations WHERE org_id=$1 AND id=$2`,
+				postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID))).Scan(&notice.RetryPending)
 			if err != nil {
-				return databaseError("could not read tunnel rotation retry", err)
+				return databaseError("could not read tunnel provider retry", err)
 			}
+			notice.Complete = !notice.RetryPending
 		}
 		hash := sha256.New()
 		_, _ = hash.Write([]byte("codename/provider-tunnel-work/v1"))
