@@ -169,8 +169,8 @@ SET LOCAL ROLE codename_recovery;
 SELECT set_config('app.installation_id', :'I', true);
 INSERT INTO recovery_states (installation_id,cause,stage,trust_generation,floor_generation)
     VALUES (:'I','restore','awaiting-checkpoint',1,1);
-INSERT INTO recovery_checkpoint_destinations (installation_id,endpoint,bucket,org_id,verified_at)
-    VALUES (:'I','https://checkpoint.example.test','checkpoint-fixture',:'A',now());
+INSERT INTO recovery_checkpoint_destinations (installation_id,endpoint,bucket,org_id,verified_at,credential_generation)
+    VALUES (:'I','https://checkpoint.example.test','checkpoint-fixture',:'A',now(),1);
 UPDATE installations SET restore_locked=true;
 INSERT INTO trust_keys (installation_id,key_id,purpose,trust_generation,public_key,not_before,expires_at)
     VALUES (:'I','checkpoint-fixture','recovery',1,decode(repeat('3a',32),'hex'),now(),now()+interval '1 day');
@@ -236,7 +236,8 @@ SELECT qa4.expect_rows('DR-1b worker의 설치별 복구 단계 조회',
 SELECT qa4.expect_rows('CP-7 worker가 설치 범위의 체크포인트 항목을 읽음',
     $$SELECT sequence,entry_digest,signature FROM recovery_checkpoint_entries WHERE sequence>2$$, 2);
 SELECT qa4.expect_rows('CP-8 worker가 검증된 복제 위치를 읽음',
-    $$SELECT endpoint,bucket FROM recovery_checkpoint_destinations WHERE verified_at IS NOT NULL$$, 1);
+    $$SELECT endpoint,bucket,credential_generation FROM recovery_checkpoint_destinations
+        WHERE verified_at IS NOT NULL AND credential_generation=1$$, 1);
 SELECT qa4.expect_denied('CP-9 worker의 항목 추가 거부',
     'INSERT INTO recovery_checkpoint_entries SELECT * FROM recovery_checkpoint_entries WHERE false');
 SELECT qa4.expect_denied('CP-10 worker의 기존 항목 수정 거부',

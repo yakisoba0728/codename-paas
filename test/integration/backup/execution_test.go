@@ -246,6 +246,7 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	recoveryDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Recovery)
 	apiDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.API)
 	cli := newRestoreCLI(t, ctx, node, recoveryDSN)
+	t.Run("CheckpointCredentialUIDs", func(t *testing.T) { checkCheckpointCredentialUIDs(t, ctx, cli) })
 	cli.database(t, ctx, "/tmp/api-dsn", apiDSN)
 	local := openTargetStore(t, ctx, recoveryDSN, postgres.Recovery)
 	api := openTargetStore(t, ctx, apiDSN, postgres.API)

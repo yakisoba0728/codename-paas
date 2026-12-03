@@ -43,7 +43,9 @@ func TestPostgresMigrations(t *testing.T) {
 	runBoundaries(t, ctx, admin, dsns)
 	runLifecycle(t, ctx, admin, dsns)
 	runSQLFixture(t, ctx, admin, dsns, "db-round4.sql")
+	t.Log("db-round4.sql passed")
 	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
+	t.Log("db-backup-acl.sql passed")
 	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
 }
 

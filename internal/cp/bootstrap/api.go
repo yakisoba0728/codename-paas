@@ -316,12 +316,9 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if env.certificate != "" || env.privateKey != "" {
-		pair, err := tls.LoadX509KeyPair(env.certificate, env.privateKey)
-		if err != nil {
-			return err
-		}
-		config.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	config.TLS, err = apiServerTLS(env.certificate, env.privateKey)
+	if err != nil {
+		return err
 	}
 	deps := IdentityAPIDependencies(identityService, backend, operator)
 	run, cancel := context.WithCancel(ctx)
@@ -355,6 +352,17 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})
 	return nil
+}
+
+func apiServerTLS(certificate, privateKey string) (*tls.Config, error) {
+	if certificate == "" && privateKey == "" {
+		return nil, nil
+	}
+	pair, err := tls.LoadX509KeyPair(certificate, privateKey)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}, nil
 }
 
 func openAPIIdentity(store *postgres.Store, installation work.ID, keyFile string) (*postgres.IdentityStore, *identity.Service, secretvalue.Value, error) {

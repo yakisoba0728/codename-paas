@@ -64,7 +64,7 @@ func TestPostgresBackupRestore(t *testing.T) {
 	recovered, err := pgx.Connect(ctx, targetURL.String())
 	must(t, err)
 	t.Cleanup(func() { _ = recovered.Close(t.Context()) })
-	_, err = recovered.Exec(ctx, "REVOKE TEMPORARY ON DATABASE restored FROM PUBLIC; REVOKE ALL ON SCHEMA public FROM PUBLIC")
+	_, err = recovered.Exec(ctx, testkit.PostgresRoleSQL(t, "../../../db", "restored", false))
 	must(t, err)
 	must(t, archive.Restore(ctx, m, installation, key, identity, checkpointCredentialFreeRestore{target, credentialCanary}))
 	if got := tableCounts(t, ctx, recovered); !maps.Equal(counts, got) {

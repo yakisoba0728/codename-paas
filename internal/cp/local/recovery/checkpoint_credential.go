@@ -40,9 +40,9 @@ func PrepareCheckpointDirectory(path string) error {
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 || !fileOwner(info, os.Geteuid()) {
 		return ErrCheckpointCredential
 	}
-	// Only root may list the generations. The worker must traverse to its own 0400 file.
-	if os.Geteuid() == 0 && info.Mode().Perm()&0o111 != 0o111 {
-		return parent.Chmod(name, 0o711)
+	// Opening the directory requires read access. The worker's 0400 file protects the credential.
+	if os.Geteuid() == 0 && info.Mode().Perm()&0o055 != 0o055 {
+		return parent.Chmod(name, 0o755)
 	}
 	return nil
 }
