@@ -226,7 +226,7 @@ func recordGitHubObservation(ctx context.Context, q *sqlgen.Queries, installatio
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return ports.ID{}, databaseError("could not lock GitHub head", err)
 	}
-	if previous.LookupStartedAt.Valid && !started.After(previous.LookupStartedAt.Time) {
+	if obsoleteGitHubLookup(started, previous.LookupStartedAt) {
 		return ports.ID{}, nil
 	}
 	params := sqlgen.SaveGitHubHeadParams{
@@ -242,6 +242,10 @@ func recordGitHubObservation(ctx context.Context, q *sqlgen.Queries, installatio
 	}
 	params.TransitionNo++
 	return insertGitHubTransition(ctx, q, params, observation.Delivery, ids)
+}
+
+func obsoleteGitHubLookup(started time.Time, previous pgtype.Timestamptz) bool {
+	return previous.Valid && !started.After(previous.Time)
 }
 
 func insertGitHubTransition(ctx context.Context, q *sqlgen.Queries, head sqlgen.SaveGitHubHeadParams,

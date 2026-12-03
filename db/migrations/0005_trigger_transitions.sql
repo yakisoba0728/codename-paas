@@ -2,7 +2,6 @@
 SET LOCAL search_path = codename, pg_catalog;
 
 ALTER TABLE trigger_observations ADD COLUMN IF NOT EXISTS transition_no generation_no NOT NULL DEFAULT 1;
-ALTER TABLE trigger_observations ALTER COLUMN transition_no SET DEFAULT 1;
 
 -- +goose StatementBegin
 DO $migration$
@@ -22,15 +21,14 @@ BEGIN
         UPDATE trigger_observations o SET transition_no = n.transition_no
         FROM numbered n WHERE (o.org_id, o.id) = (n.org_id, n.id);
         EXECUTE format('ALTER TABLE trigger_observations DROP CONSTRAINT %I', old_key);
+        ALTER TABLE trigger_observations ADD CONSTRAINT trigger_observation_transition
+            UNIQUE (org_id, source_id, source_ref, transition_no);
+        ALTER TABLE trigger_observations ALTER COLUMN transition_no DROP DEFAULT;
         ALTER TABLE trigger_observations FORCE ROW LEVEL SECURITY;
     END IF;
 END
 $migration$;
 -- +goose StatementEnd
-
--- The named index also supplies the FK target on upgrades from the SHA key.
-CREATE UNIQUE INDEX IF NOT EXISTS trigger_observation_transition
-    ON trigger_observations (org_id, source_id, source_ref, transition_no);
 
 CREATE TABLE IF NOT EXISTS trigger_observation_heads (
     org_id uuid NOT NULL,
@@ -72,7 +70,15 @@ GRANT SELECT ON trigger_observation_heads TO codename_backup;
 
 -- +goose Down
 SET LOCAL search_path = codename, pg_catalog;
-DROP TABLE trigger_observation_heads;
-DROP INDEX trigger_observation_transition;
-ALTER TABLE trigger_observations ADD UNIQUE (org_id, source_id, source_ref, observed_sha);
-ALTER TABLE trigger_observations DROP COLUMN transition_no;
+-- +goose StatementBegin
+DO $migration$
+BEGIN
+    IF EXISTS (SELECT FROM pg_constraint
+            WHERE conrelid = 'trigger_observations'::regclass AND conname = 'trigger_observation_transition') THEN
+        DROP TABLE trigger_observation_heads;
+        ALTER TABLE trigger_observations ADD UNIQUE (org_id, source_id, source_ref, observed_sha);
+        ALTER TABLE trigger_observations DROP COLUMN transition_no;
+    END IF;
+END
+$migration$;
+-- +goose StatementEnd

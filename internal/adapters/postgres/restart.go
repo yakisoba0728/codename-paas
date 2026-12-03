@@ -123,16 +123,15 @@ func (DeploymentStore) ResolveRestart(ctx context.Context, transaction ports.Ten
 	return result, err
 }
 
-func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.TenantTx, plan model.ChangePlan,
+func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.TenantTx, _ model.ChangePlan,
 	resource ports.ScopedResource, review deploy.RestartReview) error {
 	tx, err := deployTx(transaction, resource.Scope)
 	if err != nil || len(review.Changes) == 0 {
 		return errcode.PLAN003
 	}
-	intent := deploymentIntent{Revision: review.Changes[0].Revision}
 	issued := make(map[work.ID]uint64)
 	for _, change := range review.Changes {
-		if change.Revision != intent.Revision || change.After == 0 {
+		if change.After == 0 {
 			return errcode.RUN002
 		}
 		if previous, found := issued[change.Placement]; found {
@@ -147,7 +146,6 @@ func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.Tena
 			return err
 		}
 		issued[change.Placement] = ordinal
-		intent.Placements = append(intent.Placements, postgresID(change.Placement))
 	}
-	return tx.insertRelease(ctx, plan, resource.Resource.ID, intent)
+	return nil
 }

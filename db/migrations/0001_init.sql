@@ -1773,12 +1773,26 @@ CREATE TABLE trigger_observations (
     source_id uuid NOT NULL,
     delivery_id uuid,
     source_ref text NOT NULL CHECK (length(source_ref) BETWEEN 1 AND 255),
+    transition_no generation_no NOT NULL,
     observed_sha text NOT NULL CHECK (observed_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
     observed_at timestamptz NOT NULL,
     PRIMARY KEY (org_id, id),
-    UNIQUE (org_id, source_id, source_ref, observed_sha),
+    UNIQUE (org_id, source_id, source_ref, transition_no),
     FOREIGN KEY (org_id, source_id) REFERENCES source_connections (org_id, id)
 );
+
+CREATE TABLE trigger_observation_heads (
+    org_id uuid NOT NULL,
+    source_id uuid NOT NULL,
+    source_ref text NOT NULL,
+    head_sha text NOT NULL CHECK (head_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
+    transition_no generation_no NOT NULL,
+    lookup_started_at timestamptz NOT NULL,
+    PRIMARY KEY (org_id, source_id, source_ref),
+    FOREIGN KEY (org_id, source_id, source_ref, transition_no)
+        REFERENCES trigger_observations (org_id, source_id, source_ref, transition_no)
+);
+
 CREATE TABLE verified_builder_evidence (
     org_id uuid NOT NULL,
     id uuid NOT NULL,
@@ -2186,7 +2200,8 @@ GRANT UPDATE (active_revision_id, previous_healthy_revision_id, observed_generat
 GRANT UPDATE (observed_generation, last_probe_at, certificate_expires_at, tls_termination) ON routes TO codename_worker;
 GRANT INSERT ON revisions, revision_artifacts, revision_secrets, enrollment_decisions, trigger_observations,
     scheduled_actions, revocations TO codename_api;
-GRANT SELECT (org_id, id, source_id, source_ref, observed_sha) ON trigger_observations TO codename_api;
+GRANT SELECT (org_id, id, source_id, source_ref, transition_no, observed_sha) ON trigger_observations TO codename_api;
+GRANT SELECT, INSERT, UPDATE (head_sha, transition_no, lookup_started_at) ON trigger_observation_heads TO codename_api;
 GRANT INSERT (org_id, source_id, delivery_id, event_type, raw_body, signature_header) ON webhook_deliveries TO codename_api;
 GRANT UPDATE (processed_at, verified), DELETE ON webhook_deliveries TO codename_worker;
 GRANT SELECT ON enrollment_decisions, trigger_observations, scheduled_actions, source_connections, backup_policies,

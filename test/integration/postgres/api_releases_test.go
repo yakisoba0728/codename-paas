@@ -169,8 +169,20 @@ WHERE org_id=$1 AND placement_id=$2 AND target_id=$3 AND serving_revision_id IS 
 		f.callHeaders(t, false, "POST", path+"/restart/plan", token, input, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
 		return plan
 	}
-	if plan := newPlan(); plan.Status == nil || plan.Status.Risk != "safe" || plan.Status.Phase != "Ready" {
-		t.Fatalf("rolling restart plan = %+v", plan.Status)
+	rolling := newPlan()
+	if rolling.Status == nil || rolling.Status.Risk != "safe" || rolling.Status.Phase != "Ready" {
+		t.Fatalf("rolling restart plan = %+v", rolling.Status)
+	}
+	var accepted server.Operation
+	f.callHeaders(t, false, "POST", "/api/v1/change-plans/"+work.ID(rolling.Metadata.Uid).String()+"/apply", token, map[string]string{},
+		map[string]string{"If-Match": `"` + rolling.Status.Digest + `"`, "Idempotency-Key": rand.Text()}, 202, &accepted)
+	var ordinal int64
+	var releaseCreated bool
+	require(t, admin.QueryRow(f.ctx, `SELECT issued_restart_ordinal,
+    EXISTS (SELECT FROM codename.releases r WHERE r.org_id=p.org_id AND r.id=$3)
+FROM codename.placements p WHERE p.org_id=$1 AND p.id=$2`, ref.OrganizationID.String(), placement, accepted.Metadata.Uid.String()).Scan(&ordinal, &releaseCreated))
+	if ordinal != 1 || releaseCreated {
+		t.Fatalf("restart acceptance = ordinal %d, release %t", ordinal, releaseCreated)
 	}
 	_, err = admin.Exec(f.ctx, `UPDATE codename.services SET availability='singleton' WHERE org_id=$1 AND id=$2`,
 		ref.OrganizationID.String(), service)

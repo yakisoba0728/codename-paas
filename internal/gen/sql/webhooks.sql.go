@@ -374,7 +374,6 @@ WHERE s.org_id = $5 AND s.id = $6
 ON CONFLICT (org_id, source_id, source_ref) DO UPDATE
 SET head_sha = excluded.head_sha, transition_no = excluded.transition_no,
     lookup_started_at = excluded.lookup_started_at
-WHERE trigger_observation_heads.lookup_started_at < excluded.lookup_started_at
 `
 
 type SaveGitHubHeadParams struct {

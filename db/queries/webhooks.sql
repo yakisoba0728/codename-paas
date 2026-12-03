@@ -63,8 +63,7 @@ WHERE s.org_id = sqlc.arg(org_id) AND s.id = sqlc.arg(source_id)
         ELSE 'refs/heads/' || s.approved_branch END) = sqlc.arg(source_ref)
 ON CONFLICT (org_id, source_id, source_ref) DO UPDATE
 SET head_sha = excluded.head_sha, transition_no = excluded.transition_no,
-    lookup_started_at = excluded.lookup_started_at
-WHERE trigger_observation_heads.lookup_started_at < excluded.lookup_started_at;
+    lookup_started_at = excluded.lookup_started_at;
 
 -- name: AdmitGitHubHead :execrows
 INSERT INTO trigger_observations (org_id, id, source_id, delivery_id, source_ref, observed_sha, observed_at, transition_no)

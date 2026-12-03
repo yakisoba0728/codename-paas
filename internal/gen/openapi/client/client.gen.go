@@ -8642,7 +8642,7 @@ type ClientInterface interface {
 
 	// ReceiveGitHubWebhookWithBody public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 	//
-	// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+	// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -8651,7 +8651,7 @@ type ClientInterface interface {
 
 	// ReceiveGitHubWebhook public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 	//
-	// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+	// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -8684,7 +8684,7 @@ type ClientInterface interface {
 
 	// PlanResolveHeldOperationWithBody Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 	//
-	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -8693,7 +8693,7 @@ type ClientInterface interface {
 
 	// PlanResolveHeldOperation Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 	//
-	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9087,14 +9087,18 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/releases/{releaseId} (the `GetRelease` operationId).
 	GetRelease(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, releaseId ReleaseId, params *GetReleaseParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanAppRestartWithBody 현재 Revision의 재시작을 계획한다.
+	// PlanAppRestartWithBody 현재 리비전의 인스턴스 교체를 계획한다.
+	//
+	// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/restart/plan (the `PlanAppRestart` operationId).
 	PlanAppRestartWithBody(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, params *PlanAppRestartParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanAppRestart 현재 Revision의 재시작을 계획한다.
+	// PlanAppRestart 현재 리비전의 인스턴스 교체를 계획한다.
+	//
+	// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -10275,7 +10279,7 @@ func (c *Client) ListEvents(ctx context.Context, params *ListEventsParams, reqEd
 
 // ReceiveGitHubWebhookWithBody public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 //
-// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -10294,7 +10298,7 @@ func (c *Client) ReceiveGitHubWebhookWithBody(ctx context.Context, hookId HookId
 
 // ReceiveGitHubWebhook public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 //
-// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -10377,7 +10381,7 @@ func (c *Client) PlanOperationCancel(ctx context.Context, operationId OperationI
 
 // PlanResolveHeldOperationWithBody Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 //
-// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -10396,7 +10400,7 @@ func (c *Client) PlanResolveHeldOperationWithBody(ctx context.Context, operation
 
 // PlanResolveHeldOperation Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 //
-// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -11430,7 +11434,9 @@ func (c *Client) GetRelease(ctx context.Context, orgId OrgId, projectId ProjectI
 	return c.Client.Do(req)
 }
 
-// PlanAppRestartWithBody 현재 Revision의 재시작을 계획한다.
+// PlanAppRestartWithBody 현재 리비전의 인스턴스 교체를 계획한다.
+//
+// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -11447,7 +11453,9 @@ func (c *Client) PlanAppRestartWithBody(ctx context.Context, orgId OrgId, projec
 	return c.Client.Do(req)
 }
 
-// PlanAppRestart 현재 Revision의 재시작을 계획한다.
+// PlanAppRestart 현재 리비전의 인스턴스 교체를 계획한다.
+//
+// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -23178,7 +23186,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveGitHubWebhookWithBodyWithResponse public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 	//
-	// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+	// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23187,7 +23195,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveGitHubWebhookWithResponse public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 	//
-	// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+	// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23224,7 +23232,7 @@ type ClientWithResponsesInterface interface {
 
 	// PlanResolveHeldOperationWithBodyWithResponse Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 	//
-	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23233,7 +23241,7 @@ type ClientWithResponsesInterface interface {
 
 	// PlanResolveHeldOperationWithResponse Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 	//
-	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23681,14 +23689,18 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/releases/{releaseId} (the `GetRelease` operationId).
 	GetReleaseWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, releaseId ReleaseId, params *GetReleaseParams, reqEditors ...RequestEditorFn) (*GetReleaseResponse, error)
 
-	// PlanAppRestartWithBodyWithResponse 현재 Revision의 재시작을 계획한다.
+	// PlanAppRestartWithBodyWithResponse 현재 리비전의 인스턴스 교체를 계획한다.
+	//
+	// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/restart/plan (the `PlanAppRestart` operationId).
 	PlanAppRestartWithBodyWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, params *PlanAppRestartParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanAppRestartResponse, error)
 
-	// PlanAppRestartWithResponse 현재 Revision의 재시작을 계획한다.
+	// PlanAppRestartWithResponse 현재 리비전의 인스턴스 교체를 계획한다.
+	//
+	// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40734,7 +40746,7 @@ func (c *ClientWithResponses) ListEventsWithResponse(ctx context.Context, params
 
 // ReceiveGitHubWebhookWithBodyWithResponse public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 //
-// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -40749,7 +40761,7 @@ func (c *ClientWithResponses) ReceiveGitHubWebhookWithBodyWithResponse(ctx conte
 
 // ReceiveGitHubWebhookWithResponse public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 //
-// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -40816,7 +40828,7 @@ func (c *ClientWithResponses) PlanOperationCancelWithResponse(ctx context.Contex
 
 // PlanResolveHeldOperationWithBodyWithResponse Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 //
-// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -40831,7 +40843,7 @@ func (c *ClientWithResponses) PlanResolveHeldOperationWithBodyWithResponse(ctx c
 
 // PlanResolveHeldOperationWithResponse Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 //
-// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41663,7 +41675,9 @@ func (c *ClientWithResponses) GetReleaseWithResponse(ctx context.Context, orgId 
 	return ParseGetReleaseResponse(rsp)
 }
 
-// PlanAppRestartWithBodyWithResponse 현재 Revision의 재시작을 계획한다.
+// PlanAppRestartWithBodyWithResponse 현재 리비전의 인스턴스 교체를 계획한다.
+//
+// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41676,7 +41690,9 @@ func (c *ClientWithResponses) PlanAppRestartWithBodyWithResponse(ctx context.Con
 	return ParsePlanAppRestartResponse(rsp)
 }
 
-// PlanAppRestartWithResponse 현재 Revision의 재시작을 계획한다.
+// PlanAppRestartWithResponse 현재 리비전의 인스턴스 교체를 계획한다.
+//
+// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
