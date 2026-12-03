@@ -9,10 +9,15 @@ import (
 	"net/url"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 )
@@ -50,10 +55,10 @@ func TestRecoveryTargetsExclusion(t *testing.T) {
 		}) {
 		t.Fatalf("replayed recovery target inventory = %+v", status)
 	}
-	setRecoveryStage(t, ctx, admin, recovery.AwaitingNodes)
 	signer := openTargetRole(t, ctx, admin, dsn, postgres.Signer)
 	api := openTargetRole(t, ctx, admin, dsn, postgres.API)
 	worker := openTargetRole(t, ctx, admin, dsn, postgres.Worker)
+	checkAdministratorRecovery(t, ctx, admin, api, service)
 	checkNodeExclusion(t, ctx, admin, service, signer, api, node, other)
 	checkProviderExclusion(t, ctx, admin, service, worker, api, account, revalidated)
 	checkExclusionAudits(t, ctx, admin)
@@ -135,6 +140,42 @@ func replayTargetInventory(t *testing.T, ctx context.Context, admin *pgx.Conn, s
 	must(t, admin.QueryRow(ctx, "SELECT bool_or(active) FROM codename.provider_accounts").Scan(&active))
 	if active {
 		t.Fatal("a restored provider remained active")
+	}
+}
+
+func checkAdministratorRecovery(t *testing.T, ctx context.Context, admin *pgx.Conn, api *postgres.Store, service *postgres.RecoveryStore) {
+	t.Helper()
+	account := work.ID{12}
+	_, err := admin.Exec(ctx, `INSERT INTO codename.users (id,installation_id,account_name,password_phc,mfa_ciphertext)
+		VALUES ($1,$2,'restore-admin','$argon2id$fixture','')`, account.String(), installation.String())
+	must(t, err)
+	_, err = admin.Exec(ctx, `INSERT INTO codename.installation_owners (installation_id,org_id) VALUES ($1,$2)`, installation.String(), restoreOrg)
+	must(t, err)
+	_, err = admin.Exec(ctx, `INSERT INTO codename.memberships (org_id,user_id,role) VALUES ($1,$2,'admin')`, restoreOrg, account.String())
+	must(t, err)
+	identityKey := secretvalue.New(make([]byte, 32))
+	defer identityKey.Destroy()
+	backend, err := postgres.NewIdentityStore(api, installation, identityKey)
+	must(t, err)
+	create := func(generation work.Generation) error {
+		started := time.Now().UTC().Truncate(time.Microsecond)
+		return backend.InIdentityTx(ctx, installation, func(ctx context.Context, rows identity.Rows) error {
+			return rows.InsertSession(ctx, identity.Session{HumanSession: ports.HumanSession{
+				ID: work.ID{13}, Subject: ports.SubjectID(account), ExpiresAt: started.Add(time.Hour)},
+				MAC: work.Digest{1}, CredentialGeneration: 1, TrustGeneration: generation,
+				AuthenticatedAt: started, RecentMFAAt: started, LastSeenAt: started})
+		})
+	}
+	requireError(t, create(2), errcode.AUTH001)
+	setRecoveryStage(t, ctx, admin, recovery.AwaitingAdministrator)
+	_, err = service.Continue(ctx, installation)
+	requireError(t, err, recovery.ErrRestore)
+	requireError(t, create(2), errcode.AUTH001)
+	must(t, create(3))
+	status, err := service.Continue(ctx, installation)
+	must(t, err)
+	if status.Stage != recovery.AwaitingNodes {
+		t.Fatalf("after administrator: %+v", status)
 	}
 }
 
@@ -229,7 +270,7 @@ func checkExclusionAudits(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 		(SELECT count(*) FROM codename.installation_audit WHERE action='restore.exclude' AND safe_fields->>'stage' IS NOT NULL),
 		(SELECT count(*) FROM codename.audit_events WHERE action='restore.exclude' AND safe_fields->>'target' IS NOT NULL),
 		(SELECT count(*) FROM codename.installation_audit WHERE action='restore.continue')`).Scan(&installs, &orgs, &advances))
-	if installs != 2 || orgs != 2 || advances != 3 {
+	if installs != 2 || orgs != 2 || advances != 4 {
 		t.Fatalf("restore audit rows: install=%d organization=%d advance=%d", installs, orgs, advances)
 	}
 }

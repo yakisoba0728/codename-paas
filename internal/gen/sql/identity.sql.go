@@ -797,6 +797,51 @@ func (q *Queries) OwnerOrganization(ctx context.Context, installationID pgtype.U
 	return org_id, err
 }
 
+const recoveryLoginAdministrator = `-- name: RecoveryLoginAdministrator :one
+SELECT EXISTS (SELECT FROM memberships m JOIN users u ON u.id=m.user_id
+    WHERE m.org_id=$1::uuid AND m.user_id=$2::uuid AND m.revoked_at IS NULL
+      AND u.installation_id=$3::uuid AND u.disabled_at IS NULL)
+`
+
+type RecoveryLoginAdministratorParams struct {
+	OrgID          pgtype.UUID
+	UserID         pgtype.UUID
+	InstallationID pgtype.UUID
+}
+
+func (q *Queries) RecoveryLoginAdministrator(ctx context.Context, arg RecoveryLoginAdministratorParams) (bool, error) {
+	row := q.db.QueryRow(ctx, recoveryLoginAdministrator, arg.OrgID, arg.UserID, arg.InstallationID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const recoveryLoginWindow = `-- name: RecoveryLoginWindow :one
+SELECT (i.restore_locked OR i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed'
+    OR EXISTS (SELECT FROM recovery_states WHERE stage<>'unlocked'))::boolean AS recovery_locked,
+    (NOT i.upgrade_failed_locked AND i.trust_generation=$1::bigint
+        AND EXISTS (SELECT FROM recovery_states WHERE trust_generation=i.trust_generation
+            AND stage IN ('awaiting-administrator','awaiting-nodes','awaiting-providers','awaiting-unlock')))::boolean AS administrator_window
+FROM installations i WHERE i.id = $2
+`
+
+type RecoveryLoginWindowParams struct {
+	Generation     int64
+	InstallationID pgtype.UUID
+}
+
+type RecoveryLoginWindowRow struct {
+	RecoveryLocked      bool
+	AdministratorWindow bool
+}
+
+func (q *Queries) RecoveryLoginWindow(ctx context.Context, arg RecoveryLoginWindowParams) (RecoveryLoginWindowRow, error) {
+	row := q.db.QueryRow(ctx, recoveryLoginWindow, arg.Generation, arg.InstallationID)
+	var i RecoveryLoginWindowRow
+	err := row.Scan(&i.RecoveryLocked, &i.AdministratorWindow)
+	return i, err
+}
+
 const revokeBootstrapTokens = `-- name: RevokeBootstrapTokens :exec
 UPDATE bootstrap_tokens SET revoked_at = now() WHERE installation_id = $1 AND revoked_at IS NULL
 `

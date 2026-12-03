@@ -165,3 +165,16 @@ SELECT user_id FROM memberships WHERE org_id = $1 AND role = 'admin' AND revoked
 -- name: AdminHasMFA :one
 SELECT EXISTS (SELECT FROM users WHERE installation_id = $1 AND id = $2 AND disabled_at IS NULL
                AND octet_length(mfa_ciphertext) > 0);
+
+-- name: RecoveryLoginWindow :one
+SELECT (i.restore_locked OR i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed'
+    OR EXISTS (SELECT FROM recovery_states WHERE stage<>'unlocked'))::boolean AS recovery_locked,
+    (NOT i.upgrade_failed_locked AND i.trust_generation=sqlc.arg(generation)::bigint
+        AND EXISTS (SELECT FROM recovery_states WHERE trust_generation=i.trust_generation
+            AND stage IN ('awaiting-administrator','awaiting-nodes','awaiting-providers','awaiting-unlock')))::boolean AS administrator_window
+FROM installations i WHERE i.id = sqlc.arg(installation_id);
+
+-- name: RecoveryLoginAdministrator :one
+SELECT EXISTS (SELECT FROM memberships m JOIN users u ON u.id=m.user_id
+    WHERE m.org_id=sqlc.arg(org_id)::uuid AND m.user_id=sqlc.arg(user_id)::uuid AND m.revoked_at IS NULL
+      AND u.installation_id=sqlc.arg(installation_id)::uuid AND u.disabled_at IS NULL);
