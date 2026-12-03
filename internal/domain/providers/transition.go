@@ -162,6 +162,9 @@ func restoreExposure(ctx context.Context, state ExposureTransition, effects Tran
 }
 
 func retireExposure(ctx context.Context, state ExposureTransition, effects TransitionEffects, now time.Time) (ExposureTransition, error) {
+	if state.RetireAt.IsZero() {
+		return state, errcode.REQ006
+	}
 	if now.Before(state.RetireAt) {
 		return state, nil
 	}

@@ -59,18 +59,26 @@ func TestExposureTransition(t *testing.T) {
 				Discard:  func(_ context.Context, path Exposure) error { return record("discard-"+string(path), nil) },
 				Finalize: func(context.Context, Exposure) error { return record("finalize", nil) },
 			}
-			state := base
-			for _, at := range []time.Time{now, now, now, now.Add(time.Minute), now.Add(DNSVerificationLimit), now.Add(DNSVerificationLimit)} {
-				state, _ = AdvanceExposure(t.Context(), state, effects, at)
-				if state.Phase == VerifyExposure && tc.verify != nil && slices.Contains(calls, "verify") {
-					state, _ = AdvanceExposure(t.Context(), state, effects, state.VerifyBy)
-				}
-			}
+			state := advanceTestExposure(t.Context(), base, effects, now, tc.verify != nil)
 			if state.Phase != tc.end || !slices.Equal(calls, tc.want) {
 				t.Fatalf("phase=%s calls=%v want %s/%v", state.Phase, calls, tc.end, tc.want)
 			}
 		})
 	}
+}
+
+func advanceTestExposure(ctx context.Context, state ExposureTransition, effects TransitionEffects, now time.Time, failProbe bool) ExposureTransition {
+	for _, at := range []time.Time{now, now, now} {
+		state, _ = AdvanceExposure(ctx, state, effects, at)
+	}
+	finish := now.Add(DNSVerificationLimit)
+	if !failProbe {
+		state, _ = AdvanceExposure(ctx, state, effects, now.Add(time.Minute))
+	}
+	for range 3 {
+		state, _ = AdvanceExposure(ctx, state, effects, finish)
+	}
+	return state
 }
 
 func TestManualExposureWaitsForOperator(t *testing.T) {

@@ -37,12 +37,15 @@ func ExposureEffect(store ExposureStore, effects providers.TransitionEffects, no
 			return heldExposure{}
 		case providers.ExposureFailed:
 			return rejectedExposure{}
-		default:
-			if effectErr != nil {
-				return effectErr
+		case providers.PrepareExposure, providers.SwitchDNS, providers.VerifyExposure, providers.RestoreDNS, providers.RetireExposure:
+			if effectErr == nil {
+				return pendingExposure{}
 			}
-			return pendingExposure{}
 		}
+		if effectErr == nil {
+			return errcode.WORK001
+		}
+		return effectErr
 	}
 }
 
