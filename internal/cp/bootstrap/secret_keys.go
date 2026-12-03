@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	secretpolicy "github.com/codename-dev/codename/internal/domain/secrets"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -140,29 +142,61 @@ func parsePublicRecipient(value jsontext.Value) (string, error) {
 	return public, nil
 }
 
+// readWorkerSecretKeys opens each purpose of the worker's key files separately.
+// A purpose whose entries are invalid is left out so the others stay usable.
 func readWorkerSecretKeys() (*secrets.StorageKeyring, error) {
 	files := SecretKeyFiles{Master: os.Getenv(secretMasterFile), Manifest: os.Getenv(wrappedKeysFile), WorkerUID: os.Geteuid()}
-	keys, _, _, err := files.readWorker()
-	return keys, err
-}
-
-// ParseSecretKeyManifest decodes the worker's purpose-to-wrapped-key-list JSON.
-func ParseSecretKeyManifest(data []byte) ([]secrets.WrappedStorageKey, error) {
-	var manifest map[ports.SecretPurpose][]secrets.WrappedStorageKey
-	if json.Unmarshal(data, &manifest, json.RejectUnknownMembers(true)) != nil || len(manifest) == 0 {
+	raw, data, err := files.readWorkerFiles()
+	defer clear(raw)
+	defer clear(data)
+	if err != nil {
+		return nil, err
+	}
+	entries, _, err := parseSecretKeyPurposes(data)
+	if err != nil {
+		return nil, err
+	}
+	master := secretvalue.New(bytes.TrimSpace(raw))
+	defer master.Destroy()
+	keys, _, err := secrets.UnlockStoragePurposes(master, entries)
+	if err != nil {
 		return nil, errSecretKeyConfiguration
 	}
+	return keys, nil
+}
+
+// ParseSecretKeyManifest decodes the worker's purpose-to-wrapped-key-list JSON
+// and rejects it unless every purpose's list is valid.
+func ParseSecretKeyManifest(data []byte) ([]secrets.WrappedStorageKey, error) {
+	entries, failed, err := parseSecretKeyPurposes(data)
+	if err != nil || len(entries) == 0 || len(failed) > 0 {
+		return nil, errSecretKeyConfiguration
+	}
+	return entries, nil
+}
+
+// parseSecretKeyPurposes decodes each purpose's list separately and returns the
+// purposes whose names or lists are invalid. Only a document that is not a JSON
+// object fails as a whole.
+func parseSecretKeyPurposes(data []byte) ([]secrets.WrappedStorageKey, []ports.SecretPurpose, error) {
+	var manifest map[ports.SecretPurpose]jsontext.Value
+	if json.Unmarshal(data, &manifest) != nil || manifest == nil {
+		return nil, nil, errSecretKeyConfiguration
+	}
 	var entries []secrets.WrappedStorageKey
-	for purpose, keys := range manifest {
-		if !secretpolicy.ValidPurpose(purpose) || len(keys) == 0 {
-			return nil, errSecretKeyConfiguration
+	var failed []ports.SecretPurpose
+	for purpose, value := range manifest {
+		var keys []secrets.WrappedStorageKey
+		if !secretpolicy.ValidPurpose(purpose) || json.Unmarshal(value, &keys, json.RejectUnknownMembers(true)) != nil || len(keys) == 0 {
+			failed = append(failed, purpose)
+			continue
 		}
 		for _, key := range keys {
 			key.Purpose = purpose
 			entries = append(entries, key)
 		}
 	}
-	return entries, nil
+	return entries, failed, nil
 }
 
 // MarshalSecretKeyManifest encodes the canonical worker manifest.
@@ -177,11 +211,24 @@ func MarshalSecretKeyManifest(entries []secrets.WrappedStorageKey) ([]byte, erro
 type workerSecretKeys struct {
 	mu      sync.Mutex
 	current atomic.Pointer[secrets.StorageKeyring]
-	record  func(context.Context, map[ports.SecretPurpose]ports.SecretKeyIDs) error
-	loaded  map[ports.SecretPurpose]ports.SecretKeyIDs
+	// record stores changed IDs and returns the purposes that lose stored history.
+	record func(context.Context, map[ports.SecretPurpose]ports.SecretKeyIDs) ([]ports.SecretPurpose, error)
+	// loaded keeps each purpose's last adopted IDs, which later manifests must preserve.
+	loaded map[ports.SecretPurpose]ports.SecretKeyIDs
 }
 
-// reload publishes a complete keyring before acknowledging its IDs to the API.
+// ids reports the adopted key IDs without reading the key files again.
+func (state *workerSecretKeys) ids(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+	keys := state.current.Load()
+	if keys == nil {
+		return map[ports.SecretPurpose]ports.SecretKeyIDs{}, nil
+	}
+	return keys.KeyIDs(), nil
+}
+
+// reload adopts each purpose that opens and keeps its stored history, and drops
+// the others. If the files cannot be read or the history cannot be stored, it
+// keeps the current keyring.
 func (state *workerSecretKeys) reload(ctx context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -190,32 +237,42 @@ func (state *workerSecretKeys) reload(ctx context.Context) (map[ports.SecretPurp
 		return nil, err
 	}
 	ids := keys.KeyIDs()
-	if !preservesWorkerKeys(state.loaded, ids) {
-		return nil, errSecretKeyConfiguration
-	}
-	if state.record != nil && !maps.EqualFunc(state.loaded, ids, func(a, b ports.SecretKeyIDs) bool {
-		return a.Active == b.Active && slices.Equal(a.Retired, b.Retired) && slices.Equal(a.Compromised, b.Compromised)
-	}) {
-		if err := state.record(ctx, ids); err != nil {
-			return nil, err
+	var refused []ports.SecretPurpose
+	changed := make(map[ports.SecretPurpose]ports.SecretKeyIDs)
+	for purpose, next := range ids {
+		previous, known := state.loaded[purpose]
+		switch {
+		case known && !preservesWorkerKeys(previous, next):
+			refused = append(refused, purpose)
+		case !known || !sameKeyIDs(previous, next):
+			changed[purpose] = next
 		}
 	}
-	state.current.Store(keys)
-	state.loaded = ids
+	if state.record != nil && len(changed) > 0 {
+		rejected, err := state.record(ctx, changed)
+		if err != nil {
+			return nil, err
+		}
+		refused = append(refused, rejected...)
+	}
+	for _, purpose := range refused {
+		delete(ids, purpose)
+	}
+	if state.loaded == nil {
+		state.loaded = make(map[ports.SecretPurpose]ports.SecretKeyIDs)
+	}
+	maps.Copy(state.loaded, ids)
+	state.current.Store(keys.Without(refused...))
 	return ids, nil
 }
 
-func preservesWorkerKeys(previous, next map[ports.SecretPurpose]ports.SecretKeyIDs) bool {
-	for purpose, ids := range previous {
-		incoming := next[purpose]
-		if incoming.Active != ids.Active && !slices.Contains(incoming.Retired, ids.Active) {
-			return false
-		}
-		if !preservesKeyIDs(ids.Retired, incoming.Retired) || !preservesKeyIDs(ids.Compromised, incoming.Compromised) {
-			return false
-		}
-	}
-	return true
+func sameKeyIDs(a, b ports.SecretKeyIDs) bool {
+	return a.Active == b.Active && slices.Equal(a.Retired, b.Retired) && slices.Equal(a.Compromised, b.Compromised)
+}
+
+func preservesWorkerKeys(previous, next ports.SecretKeyIDs) bool {
+	return (next.Active == previous.Active || slices.Contains(next.Retired, previous.Active)) &&
+		preservesKeyIDs(previous.Retired, next.Retired) && preservesKeyIDs(previous.Compromised, next.Compromised)
 }
 
 func preservesKeyIDs(old, next []string) bool {

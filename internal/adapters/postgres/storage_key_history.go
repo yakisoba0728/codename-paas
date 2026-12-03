@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
@@ -11,12 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var errStorageKeyHistory = errors.New("worker key manifest does not preserve stored key history")
-
-// RecordStorageKeyHistory verifies and appends public key IDs before the worker acknowledges a manifest.
-func (s *Store) RecordStorageKeyHistory(ctx context.Context, installation work.ID, keys map[ports.SecretPurpose]ports.SecretKeyIDs) error {
+// RecordStorageKeyHistory appends the public key IDs of each purpose whose IDs
+// keep its stored history, before the worker acknowledges them. It returns the
+// purposes that would lose or downgrade a stored ID and appends nothing for them.
+func (s *Store) RecordStorageKeyHistory(ctx context.Context, installation work.ID, keys map[ports.SecretPurpose]ports.SecretKeyIDs) ([]ports.SecretPurpose, error) {
 	if s.role != Worker || installation == (work.ID{}) || (s.installation != (work.ID{}) && s.installation != installation) {
-		return ErrRoleConnection
+		return nil, ErrRoleConnection
 	}
 	var purposes, ids []string
 	var retired, compromised []bool
@@ -32,7 +31,8 @@ func (s *Store) RecordStorageKeyHistory(ctx context.Context, installation work.I
 			compromised = append(compromised, slices.Contains(set.Compromised, id))
 		}
 	}
-	return s.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	var rejected []ports.SecretPurpose
+	err := s.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		local := postgresID(installation)
 		if err := sqlgen.New(tx).BindInstallation(ctx, local); err != nil {
 			return databaseError("could not bind key history installation", err)
@@ -40,22 +40,30 @@ func (s *Store) RecordStorageKeyHistory(ctx context.Context, installation work.I
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('codename.storage-keys:' || $1::uuid::text, 0))`, local); err != nil {
 			return databaseError("could not lock storage key history", err)
 		}
-		var preserves bool
-		err := tx.QueryRow(ctx, `SELECT NOT EXISTS (
-			SELECT FROM storage_key_history h WHERE h.installation_id = $1 AND NOT EXISTS (
+		rows, err := tx.Query(ctx, `SELECT DISTINCT h.purpose FROM storage_key_history h
+			WHERE h.installation_id = $1 AND h.purpose = ANY($2::text[]) AND NOT EXISTS (
 				SELECT FROM unnest($2::text[], $3::text[], $4::boolean[], $5::boolean[]) AS incoming(purpose, key_id, retired, compromised)
 				WHERE incoming.purpose = h.purpose AND incoming.key_id = h.key_id
 				  AND (NOT h.retired OR incoming.retired) AND (NOT h.compromised OR incoming.compromised)
-			))`, local, purposes, ids, retired, compromised).Scan(&preserves)
+			) ORDER BY h.purpose`, local, purposes, ids, retired, compromised)
 		if err != nil {
 			return databaseError("could not read storage key history", err)
 		}
-		if !preserves {
-			return errStorageKeyHistory
+		lost, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return databaseError("could not read storage key history", err)
+		}
+		for _, purpose := range lost {
+			rejected = append(rejected, ports.SecretPurpose(purpose))
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO storage_key_history (installation_id, purpose, key_id, retired, compromised)
 			SELECT $1, purpose, key_id, retired, compromised FROM unnest($2::text[], $3::text[], $4::boolean[], $5::boolean[]) AS incoming(purpose, key_id, retired, compromised)
-			ON CONFLICT DO NOTHING`, local, purposes, ids, retired, compromised)
+			WHERE incoming.purpose <> ALL($6::text[])
+			ON CONFLICT DO NOTHING`, local, purposes, ids, retired, compromised, lost)
 		return databaseError("could not append storage key history", err)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return rejected, nil
 }

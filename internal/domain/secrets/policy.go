@@ -4,6 +4,7 @@ package secrets
 import (
 	"errors"
 	"regexp"
+	"slices"
 
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -12,14 +13,14 @@ var ErrPolicy = errors.New("invalid secret policy")
 
 var keyPattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
 
+// Purposes lists every purpose that has its own storage key.
+func Purposes() []ports.SecretPurpose {
+	return []ports.SecretPurpose{"runtime", "build", "registry-pull", "registry-push", "source-key", "webhook",
+		"notification", "backup", "provider-cloudflare", "provider-tailscale", "connector", "tailnet-join"}
+}
+
 func ValidPurpose(purpose ports.SecretPurpose) bool {
-	switch purpose {
-	case "runtime", "build", "registry-pull", "registry-push", "source-key", "webhook",
-		"notification", "backup", "provider-cloudflare", "provider-tailscale", "connector", "tailnet-join":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(Purposes(), purpose)
 }
 
 type Mode string

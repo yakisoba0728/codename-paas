@@ -28,6 +28,9 @@ func TestRegistryAdmissionReservesKeySlotAndIsolatesOrgs(t *testing.T) {
 	endpoint := Endpoint{Path: path, PeerUID: uint32(os.Geteuid())}
 	started := make(chan struct{})
 	server := &Server{done: make(chan struct{})}
+	loaded := func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		return map[ports.SecretPurpose]ports.SecretKeyIDs{"runtime": {Active: "expected"}}, nil
+	}
 	handlers := registryInspectionHandlers(func(ctx context.Context, _ ports.RegistryInspection) ([]string, error) {
 		select {
 		case started <- struct{}{}:
@@ -35,9 +38,7 @@ func TestRegistryAdmissionReservesKeySlotAndIsolatesOrgs(t *testing.T) {
 		}
 		<-ctx.Done()
 		return nil, ctx.Err()
-	}, func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
-		return map[ports.SecretPurpose]ports.SecretKeyIDs{"runtime": {Active: "expected"}}, nil
-	})
+	}, loaded, loaded)
 	go server.run(ctx, listener, endpoint.PeerUID, handlers, true)
 	defer func() {
 		cancel()
@@ -112,12 +113,13 @@ func TestSecretKeyReadsWaitForSlotAndReportAPIAdoption(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		var hold atomic.Bool
-		read := registryInspectionHandlers(nil, func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		loaded := func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
 			if hold.Load() {
 				<-release
 			}
 			return map[ports.SecretPurpose]ports.SecretKeyIDs{"runtime": {Active: "new", Retired: []string{"old"}}}, nil
-		})[readSecretKeys]
+		}
+		read := registryInspectionHandlers(nil, loaded, loaded)[readSecretKeys]
 		confirmed := func(ctx context.Context, body string) (bool, error) {
 			out, err := read(ctx, json.RawMessage(body))
 			if err != nil {
@@ -130,7 +132,7 @@ func TestSecretKeyReadsWaitForSlotAndReportAPIAdoption(t *testing.T) {
 		for _, step := range []struct {
 			body string
 			want bool
-		}{{`{}`, false}, {`{"api_key_ids":{"runtime":"old"}}`, false}, {`{"api_key_ids":{"runtime":"new"}}`, true}, {`{}`, true}} {
+		}{{`{}`, false}, {`{"api_key_ids":{"runtime":"old"}}`, false}, {`{"api_key_ids":{"runtime":"new"}}`, true}, {`{}`, true}, {`{"api_key_ids":{}}`, false}} {
 			if got, err := confirmed(t.Context(), step.body); err != nil || got != step.want {
 				t.Fatalf("%s: API adoption %v, %v", step.body, got, err)
 			}
@@ -155,6 +157,34 @@ func TestSecretKeyReadsWaitForSlotAndReportAPIAdoption(t *testing.T) {
 			t.Fatalf("concurrent key read failed instead of waiting: %v", err)
 		}
 	})
+}
+
+func TestSecretKeyReadsDoNotReload(t *testing.T) {
+	var reads, reloads int
+	ids := func(count *int) SecretKeyReader {
+		return func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+			*count++
+			return map[ports.SecretPurpose]ports.SecretKeyIDs{"runtime": {Active: "new"}}, nil
+		}
+	}
+	handlers := registryInspectionHandlers(nil, ids(&reads), ids(&reloads))
+	for _, method := range []string{readSecretKeys, readSecretKeys, reloadSecretKeys} {
+		if _, err := handlers[method](t.Context(), json.RawMessage(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reads != 2 || reloads != 1 {
+		t.Fatalf("%d reads and %d reloads served three key requests", reads, reloads)
+	}
+	// Reads that carry no API key IDs leave the recorded IDs alone; an empty set clears them.
+	for _, request := range []struct {
+		in   secretKeyRequest
+		body string
+	}{{secretKeyRequest{}, `{}`}, {secretKeyRequest{APIKeyIDs: map[ports.SecretPurpose]string{}}, `{"api_key_ids":{}}`}} {
+		if encoded, err := json.Marshal(request.in); err != nil || string(encoded) != request.body {
+			t.Fatalf("key request encoded as %s, %v", encoded, err)
+		}
+	}
 }
 
 func TestListenRequiresPrivateSocketDirectory(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
+	secretpolicy "github.com/codename-dev/codename/internal/domain/secrets"
 	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
@@ -36,6 +37,21 @@ type recipientSnapshot struct {
 	checked bool
 	keys    *secrets.StorageKeyring
 	states  map[ports.SecretPurpose]recipientState
+}
+
+// sealing returns the key IDs that writes seal with under this snapshot.
+func (s recipientSnapshot) sealing() map[ports.SecretPurpose]string {
+	sealing := make(map[ports.SecretPurpose]string)
+	if s.keys == nil {
+		return sealing
+	}
+	active := s.keys.ActiveKeyIDs()
+	for purpose, state := range s.states {
+		if state == recipientActive || state == recipientRetired {
+			sealing[purpose] = active[purpose]
+		}
+	}
+	return sealing
 }
 
 type recipientAgreement struct {
@@ -67,40 +83,41 @@ func (a *recipientAgreement) current(ctx context.Context, notify bool) recipient
 	if a.clock.Now().Before(a.expires) {
 		return a.snapshot
 	}
-	a.snapshot = a.compare(ctx)
-	if ctx.Err() == nil && a.snapshot.checked {
+	snapshot := a.compare(ctx)
+	if ctx.Err() != nil {
+		return snapshot
+	}
+	a.snapshot = snapshot
+	if snapshot.checked {
 		a.expires = a.clock.Now().Add(recipientCheckInterval)
 	}
-	if ctx.Err() == nil && notify {
+	if notify {
 		select {
 		case a.changed <- struct{}{}:
 		default:
 		}
 	}
-	return a.snapshot
+	return snapshot
 }
 
+// compare classifies every purpose against a fresh worker read. It reports the
+// key IDs of the snapshot in use, so the worker learns that the API adopted a
+// key only after the API has replaced its previous snapshot.
 func (a *recipientAgreement) compare(ctx context.Context) recipientSnapshot {
+	states := make(map[ports.SecretPurpose]recipientState)
+	for _, purpose := range secretpolicy.Purposes() {
+		states[purpose] = recipientInvalid
+	}
 	keys, err := a.read()
 	if err != nil {
-		states := make(map[ports.SecretPurpose]recipientState, len(a.snapshot.states))
-		for purpose := range a.snapshot.states {
-			states[purpose] = recipientInvalid
-		}
 		return recipientSnapshot{states: states}
 	}
 	var remote map[ports.SecretPurpose]ports.SecretKeyIDs
 	if a.worker != nil {
-		remote, err = a.worker(ctx, keys.ActiveKeyIDs())
+		remote, err = a.worker(ctx, a.snapshot.sealing())
 	}
-	states := make(map[ports.SecretPurpose]recipientState)
 	for purpose, id := range keys.ActiveKeyIDs() {
 		states[purpose] = classifyRecipient(id, remote[purpose], err != nil || a.worker == nil)
-	}
-	for purpose := range remote {
-		if _, ok := states[purpose]; !ok {
-			states[purpose] = recipientInvalid
-		}
 	}
 	return recipientSnapshot{checked: err == nil && a.worker != nil, keys: keys, states: states}
 }
@@ -133,10 +150,12 @@ func (a *recipientAgreement) monitor(ctx context.Context, report func(context.Co
 	known := make(map[ports.SecretPurpose]recipientState)
 	for ctx.Err() == nil {
 		for purpose, state := range a.current(ctx, false).states {
-			if known[purpose] == state {
+			previous, seen := known[purpose]
+			if previous == state {
 				continue
 			}
-			if state == recipientActive || report(ctx, purpose, state) == nil {
+			// A purpose that starts active needs no row. Any other first state and every later change are audited once.
+			if (!seen && state == recipientActive) || report(ctx, purpose, state) == nil {
 				known[purpose] = state
 			}
 		}

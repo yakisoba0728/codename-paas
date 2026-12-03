@@ -1,7 +1,6 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -10,9 +9,6 @@ import (
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/secrets"
-	"github.com/codename-dev/codename/internal/model"
-	"github.com/codename-dev/codename/internal/platform/secretvalue"
-	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
@@ -76,14 +72,7 @@ func TestRootRotationResumesAfterWorkerFailure(t *testing.T) {
 		!slices.Equal(keys.KeyIDs()[purpose].Compromised, []string{newID}) {
 		t.Fatal("second rotation lost an earlier retired identity")
 	}
-	requireKeyTest(t, keys.WithRegistryPull(intent.Plan.Scope, intent.Version, ciphertext, func(value secretvalue.Value) error {
-		return value.Reveal(func(raw []byte) error {
-			if !bytes.Equal(raw, []byte("rotation fixture")) {
-				return errors.New("restarted worker opened the wrong value")
-			}
-			return nil
-		})
-	}))
+	openPullTest(t, keys, intent, ciphertext)
 }
 
 func rotateFixture(ctx context.Context, files SecretKeyFiles, purpose ports.SecretPurpose, compromised bool, read cpipc.SecretKeyReader) error {
@@ -101,17 +90,7 @@ func sealRotationFixture(t *testing.T, f SecretKeyFiles) (ports.SecretStageInten
 	requireKeyTest(t, err)
 	keys, err := secrets.NewPublicKeyring(recipients)
 	requireKeyTest(t, err)
-	intent := ports.SecretStageIntent{
-		Plan:    ports.ChangePlan{Scope: model.ScopeRef{InstallationID: work.ID{1}, OrganizationID: work.ID{2}}},
-		Version: ports.SecretVersionRef{Purpose: "registry-pull", SecretID: work.ID{3}, VersionID: work.ID{4}},
-	}
-	value := secretvalue.New([]byte("rotation fixture"))
-	defer value.Destroy()
-	mac := secretvalue.New(make([]byte, 32))
-	defer mac.Destroy()
-	sealed, err := secrets.SealApprovedVersionStage(keys, mac, intent, value)
-	requireKeyTest(t, err)
-	return intent, sealed.Payload
+	return sealPullTest(t, keys)
 }
 
 func newRootRotationFixture(t *testing.T) SecretKeyFiles {

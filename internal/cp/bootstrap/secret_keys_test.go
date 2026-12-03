@@ -150,7 +150,7 @@ func TestWorkerKeyManifestMutations(t *testing.T) {
 		bytes.Replace(valid, []byte(`"state":"active"`), []byte(`"active":true`), 1),
 	} {
 		writeKeyTest(t, listPath, mutated, 0o400)
-		if _, err := readWorkerSecretKeys(); err == nil {
+		if keys, err := readWorkerSecretKeys(); err == nil && len(keys.KeyIDs()) != 0 {
 			t.Fatalf("worker accepted manifest %s", mutated)
 		}
 	}
@@ -162,8 +162,8 @@ func TestWorkerKeyManifestMutations(t *testing.T) {
 		{{Purpose: "registry-pull", KeyID: old.KeyID, Wrapped: active.Wrapped, State: secrets.StorageKeyActive}},
 	} {
 		writeKeyTest(t, listPath, marshalManifestTest(t, invalid...), 0o400)
-		if _, err := readWorkerSecretKeys(); err == nil {
-			t.Fatal("invalid worker key manifest accepted")
+		if keys, err := readWorkerSecretKeys(); err != nil || len(keys.KeyIDs()) != 0 {
+			t.Fatalf("invalid purpose was loaded or failed the whole manifest: %v", err)
 		}
 	}
 	writeKeyTest(t, listPath, valid, 0o600)
