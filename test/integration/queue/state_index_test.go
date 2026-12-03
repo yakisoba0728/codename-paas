@@ -33,9 +33,10 @@ const riverWaitLimit = 100 * time.Millisecond
 // TestRiverStateIndexes checks both paths that ensure the River state indexes.
 // queue.Migrate builds them concurrently while River writers keep committing.
 // The goose migration river_job_state_indexes builds them on an installation
-// upgraded with goose alone. Either path replaces an invalid index left by an
-// interrupted concurrent build and keeps the valid ones; the goose migration's
-// final validity check refuses such an index until it is replaced.
+// upgraded with goose alone and leaves valid ones without a table lock, so an
+// open River write does not hold it up. Either path replaces an invalid index
+// left by an interrupted concurrent build and keeps the valid ones; the goose
+// migration's final validity check refuses such an index until it is replaced.
 func TestRiverStateIndexes(t *testing.T) {
 	f := setup(t, "river")
 	migrator := rawPool(t, f.ctx, f.dsns["migrator"], "migrator")
@@ -47,11 +48,31 @@ func TestRiverStateIndexes(t *testing.T) {
 		SELECT 'fixture.backlog', 1, jsonb_build_object('n', g) FROM generate_series(1, 5000) g;
 		ANALYZE codename_queue.river_job`)
 
+	// A table lock request queued behind an open River write would stop every
+	// later River write until the lock timeout.
+	open, err := riverConn(t, f).Begin(f.ctx)
+	must(t, err)
+	_, err = open.Exec(f.ctx, "INSERT INTO codename_queue.river_job (kind, max_attempts, args) VALUES ('fixture.open', 1, '{}')")
+	must(t, err)
+	kept := riverIndexOIDs(t, f)
+	load := startRiverWrites(t, f)
+	started := time.Now()
+	applyStatements(t, f.ctx, migrator, up)
+	checked := time.Since(started)
+	valid := load.stop()
+	must(t, open.Rollback(f.ctx))
+	if valid.failures != 0 || valid.waited >= riverWaitLimit {
+		t.Fatalf("the goose migration over valid indexes blocked River writers: %+v", valid)
+	}
+	requireRebuilt(t, kept, riverIndexOIDs(t, f), "")
+	t.Logf("goose migration over valid indexes took %s beside an open River write: %d writes, longest lock wait %s",
+		checked.Round(time.Millisecond), valid.writes, valid.waited)
+
 	for name := range riverStateIndexes {
 		exec(t, f.ctx, f.admin, "DROP INDEX codename_queue."+name)
 	}
 	reader, blocker := holdRiverReader(t, f)
-	load := startRiverWrites(t, f)
+	load = startRiverWrites(t, f)
 	migrated := make(chan error, 1)
 	go func() { migrated <- queue.Migrate(f.ctx, migrator) }()
 	awaitRiverBlocked(t, f, blocker)
@@ -71,7 +92,7 @@ func TestRiverStateIndexes(t *testing.T) {
 	if refused := pgError(f, migrator, up[len(up)-1]); refused == nil || refused.Code != "55000" {
 		t.Fatalf("the goose validity check passed over the invalid index left by queue.Migrate: %v", refused)
 	}
-	kept := riverIndexOIDs(t, f)
+	kept = riverIndexOIDs(t, f)
 	load = startRiverWrites(t, f)
 	applyStatements(t, f.ctx, migrator, up)
 	fallback := load.stop()
@@ -356,11 +377,12 @@ type riverResult struct {
 // and samples how long either waits for a table or index lock.
 func startRiverWrites(t *testing.T, f *fixture) *riverLoad {
 	t.Helper()
-	ctx, cancel := context.WithCancel(f.ctx)
-	load := &riverLoad{cancel: cancel}
-	t.Cleanup(func() { load.stop() })
 	writers := []*pgx.Conn{riverConn(t, f), riverConn(t, f)}
 	sampler := riverConn(t, f)
+	ctx, cancel := context.WithCancel(f.ctx)
+	load := &riverLoad{cancel: cancel}
+	// Cleanups run last first, so the load stops before its connections close.
+	t.Cleanup(func() { load.stop() })
 	pids := make([]int32, len(writers))
 	for i, conn := range writers {
 		must(t, conn.QueryRow(f.ctx, "SELECT pg_backend_pid()").Scan(&pids[i]))
