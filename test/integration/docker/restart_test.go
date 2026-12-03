@@ -64,7 +64,7 @@ func testStatefulProductionReadiness(t *testing.T, n node, digest work.Digest) {
 	apply(t, n, prior)
 	oldID := containerID(n.ctx, n, prior)
 	updateVolume(t, n, oldID)
-	waitProductionReady(t, n.ctx, n, prior, onlyReplica(t, n, prior, true))
+	waitProductionReady(t, n.ctx, n, prior)
 	next := prior
 	next.Resource.Generation++
 	next.Resource.Fence++
@@ -73,7 +73,7 @@ func testStatefulProductionReadiness(t *testing.T, n node, digest work.Digest) {
 	if current := containerID(n.ctx, n, next); current == oldID {
 		t.Fatal("stateful restart did not create a new instance")
 	}
-	waitProductionReady(t, n.ctx, n, next, onlyReplica(t, n, next, true))
+	waitProductionReady(t, n.ctx, n, next)
 	assertOnlyWriter(t, n, next, "redeploy-keeps-this\n")
 	t.Log("게이트웨이 업링크의 운영 준비 탐침으로 새 인스턴스와 보존 볼륨의 단일 writer 확인")
 }

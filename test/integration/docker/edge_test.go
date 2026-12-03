@@ -166,13 +166,13 @@ func configureFixtureUplinks(t *testing.T, ctx context.Context, host *client.Cli
 		if !replica.Uplink.IsValid() || replica.Uplink.Addr() != private {
 			t.Fatalf("missing provisioned private uplink: %+v", replica)
 		}
-		waitProductionReady(t, ctx, nodes[i], input, replica)
+		waitProductionReady(t, ctx, nodes[i], input)
 		backends = append(backends, runtime.ApprovedEndpoint{Host: private.String(), Port: replica.Uplink.Port()})
 	}
 	return replicas, backends, allowed
 }
 
-func waitProductionReady(t *testing.T, ctx context.Context, n node, input runtime.ResolvedPlacement, replica runtime.DockerReplica) {
+func waitProductionReady(t *testing.T, ctx context.Context, n node, input runtime.ResolvedPlacement) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -182,7 +182,7 @@ func waitProductionReady(t *testing.T, ctx context.Context, n node, input runtim
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("production readiness did not observe %s through %s", replica.Address, replica.Uplink)
+			t.Fatalf("production readiness was not observed for %v", input.Resource)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
