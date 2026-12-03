@@ -3,6 +3,7 @@
 package execargv
 
 import (
+	"os/exec"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -30,6 +31,10 @@ func IntegrationFixtureEnv(base, overrides []string) []string {
 	}
 	return env
 }
+
+// IntegrationGoPath locates the Go tool for the integration fixture's
+// subsequent native executable and trusted-directory checks.
+func IntegrationGoPath() (string, error) { return exec.LookPath("go") }
 
 func ApproveIntegrationFixture(policy Policy) (ApprovedExecutable, error) {
 	return approve(policy, func(entries []string) bool {

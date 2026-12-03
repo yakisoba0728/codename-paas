@@ -578,18 +578,18 @@ func request(ctx context.Context, client *http.Client, url string, id uint64, du
 	defer func() { sample.Finished = time.Now() }()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		sample.Error = err.Error()
-		return sample
-	}
-	req.Header.Set("X-Fixture-Request", strconv.FormatUint(id, 10))
 	trace := &httptrace.ClientTrace{
 		GotConn:              func(httptrace.GotConnInfo) { connected.Store(time.Since(sample.Started).Microseconds()) },
 		WroteRequest:         func(httptrace.WroteRequestInfo) { wrote.Store(time.Since(sample.Started).Microseconds()) },
 		GotFirstResponseByte: func() { firstByte.Store(time.Since(sample.Started).Microseconds()) },
 	}
-	response, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodGet, url, nil)
+	if err != nil {
+		sample.Error = err.Error()
+		return sample
+	}
+	req.Header.Set("X-Fixture-Request", strconv.FormatUint(id, 10))
+	response, err := client.Do(req)
 	if err != nil {
 		sample.Error = err.Error()
 		return sample
