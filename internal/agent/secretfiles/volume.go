@@ -170,7 +170,7 @@ func (e Entry) WithCompatEnv(mount *os.Root, use func(string, secretvalue.Value)
 }
 
 func readCompat(mount *os.Root, key string) (secretvalue.Value, error) {
-	file, info, err := validate.OpenRegular(mount, key, os.O_RDONLY|syscall.O_NONBLOCK)
+	file, info, err := validate.OpenRegular(mount, key)
 	if err != nil {
 		return secretvalue.Value{}, ErrCompat
 	}

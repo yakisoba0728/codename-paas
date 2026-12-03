@@ -33,6 +33,19 @@ func openTest(t *testing.T, path string) *Spool {
 	return queue
 }
 
+func TestSpoolSnapshotRejectsRelativeLink(t *testing.T) {
+	queue := openTest(t, filepath.Join(t.TempDir(), "spool"))
+	if err := queue.root.Rename(snapshotFile, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.root.Symlink("other", snapshotFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.load(); err == nil {
+		t.Fatal("spool followed a relative link")
+	}
+}
+
 func checkpoint(t *testing.T, queue *Spool) Cursor {
 	t.Helper()
 	pos, err := queue.Checkpoint()

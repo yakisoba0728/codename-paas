@@ -45,9 +45,13 @@ go_sources() {
 }
 
 lint() {
-    local lint_tool staticcheck
+    local lint_tool staticcheck arch
     lint_tool=$("$install_tool" golangci-lint)
     staticcheck=$("$install_tool" staticcheck)
+    arch=$("$install_tool" go-arch-lint)
+
+    PATH="$(dirname "$arch"):$(dirname "$lint_tool"):$PATH" \
+        python3 -I "$quality/testdata/blueprint/go-boundaries.py" .
 
     # golangci-lint run은 v2의 gofmt 포맷터 차이도 검사한다.
     "$lint_tool" config verify --config .golangci.yml

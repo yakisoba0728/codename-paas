@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+
+	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 const CheckpointPath = "/etc/codename/checkpoint-credential"
@@ -121,7 +123,7 @@ func ReadCheckpointCredential(path string, owner int) ([]byte, error) {
 		return nil, ErrCheckpointCredential
 	}
 	defer func() { _ = root.Close() }()
-	file, err := root.OpenFile(filepath.Base(path), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, info, err := validate.OpenRegular(root, filepath.Base(path))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errors.Join(ErrCheckpointCredential, os.ErrNotExist)
 	}
@@ -129,8 +131,7 @@ func ReadCheckpointCredential(path string, owner int) ([]byte, error) {
 		return nil, ErrCheckpointCredential
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || info.Mode() != 0o400 || !fileOwner(info, owner) ||
+	if info.Mode() != 0o400 || !fileOwner(info, owner) ||
 		info.Size() < 1 || info.Size() > MaxCheckpointCredential {
 		return nil, ErrCheckpointCredential
 	}

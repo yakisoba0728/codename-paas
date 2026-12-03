@@ -63,7 +63,7 @@ func TestCheckpointCredentialRotationAndPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(filepath.Dir(path), "other")
-	if err := os.Symlink(path, link); err != nil {
+	if err := os.Symlink(filepath.Base(path), link); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReadCheckpointCredential(link, uid); !errors.Is(err, ErrCheckpointCredential) {

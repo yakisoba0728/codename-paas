@@ -105,7 +105,7 @@ linters:
           msg: 원시 연결은 지정 전송 경계에서만 연다.
         - pattern: '^(os\.StartProcess|(syscall|unix)\.(Exec|ForkExec|StartProcess))$'
           msg: 프로세스 실행은 검증된 execargv 경계를 사용한다.
-        - pattern: '^net\.(ListenPacket|ListenIP|ListenUDP|ListenMulticastUDP|ListenUnixgram|\(?\*?(net\.)?ListenConfig\)?\.ListenPacket)$'
+        - pattern: '^(net\.(ListenIP|ListenUDP|ListenMulticastUDP|ListenUnixgram)|.+\.ListenPacket)$'
           msg: 패킷 리스너는 지정 소켓 경계만 사용한다.
         - pattern: '^(syscall|(golang\.org/x/sys/)?unix)\.(Socket|Socketpair|Connect|Bind|Listen|Accept|Accept4|Sendto|Sendmsg|Recvfrom|Recvmsg|GetsockoptUcred)$'
           msg: 원시 소켓 호출은 지정 소켓 경계만 사용한다.

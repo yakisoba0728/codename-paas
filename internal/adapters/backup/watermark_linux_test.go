@@ -31,6 +31,10 @@ func TestLocalWatermarkAtomicUpdate(t *testing.T) {
 		t.Fatal("failed updates changed the durable watermark")
 	}
 
+	must(t, os.Symlink("api", filepath.Join(dir, "linked")))
+	if _, err := files.Read(ctx, "linked"); err == nil {
+		t.Fatal("watermark followed a relative link")
+	}
 	_, err = files.Read(ctx, "../api")
 	requireError(t, err, ErrWatermark)
 	cancelled, cancel := context.WithCancel(ctx)
