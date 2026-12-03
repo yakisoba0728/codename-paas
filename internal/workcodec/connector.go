@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/ports/runtime"
 	"strings"
 )
 
@@ -36,27 +35,27 @@ func (a TunnelConnectorAction) Kind() work.ActionKind {
 
 func (a TunnelConnectorAction) Resource() work.ResourceRef { return a.resource }
 
-func (a TunnelConnectorAction) Delivery(verified runtime.VerifiedEnvelope) ([]byte, work.Digest, []byte, error) {
+func (a TunnelConnectorAction) Delivery(verified work.VerifiedEnvelope) ([]byte, work.Digest, []byte, error) {
 	header, err := TunnelTokenBinding(verified.Key(), verified.Target().AgentID, a.Secret, a.Version, a.enrollment, a.key)
 	return a.sealed, a.key, header, err
 }
 
-func BindTunnelConnector(envelope *SignedEnvelope) (runtime.VerifiedEnvelope, error) {
+func BindTunnelConnector(envelope *SignedEnvelope) (work.VerifiedEnvelope, error) {
 	if envelope == nil || envelope.Role != EdgeRole || envelope.TargetKind != ServerTarget ||
 		envelope.Scope != agentv1.WorkScope_WORK_SCOPE_ORGANIZATION || CheckEnvelopeDigests(envelope) != nil {
-		return runtime.VerifiedEnvelope{}, ErrWorkDenied
+		return work.VerifiedEnvelope{}, ErrWorkDenied
 	}
 	key, agent, resource, err := edgeRouteIDs(envelope)
 	if err != nil {
-		return runtime.VerifiedEnvelope{}, err
+		return work.VerifiedEnvelope{}, err
 	}
 	action, err := decodeTunnelConnector(envelope.Input, resource)
 	if err != nil {
-		return runtime.VerifiedEnvelope{}, err
+		return work.VerifiedEnvelope{}, err
 	}
 	action.enrollment = work.Generation(envelope.EnrollmentGeneration)
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: key.TargetID, AgentID: agent}
-	return runtime.BindVerifiedEnvelope(key, target, work.TypedAction(action), work.Digest(envelope.WorkDigest))
+	return work.BindVerifiedEnvelope(key, target, work.TypedAction(action), work.Digest(envelope.WorkDigest))
 }
 
 func decodeTunnelConnector(input *agentv1.WorkInput, resource work.ResourceRef) (TunnelConnectorAction, error) {
@@ -66,7 +65,7 @@ func decodeTunnelConnector(input *agentv1.WorkInput, resource work.ResourceRef) 
 	ensure := input.GetEnsureTunnelConnector()
 	image, token := ensure.GetImage(), ensure.GetConnectorToken()
 	repository, digest, _ := strings.Cut(work.TunnelConnectorImage, "@sha256:")
-	if !runtime.ValidResource(resource) || ensure.GetTunnelId() != resource.ID.String() ||
+	if !work.ValidResource(resource) || ensure.GetTunnelId() != resource.ID.String() ||
 		image.GetRepository() != repository || hex.EncodeToString(image.GetDigest()) != digest ||
 		image.GetCredentialVersionId() != "" || token.GetPurpose() != "connector" || token.GetKey() != "token" ||
 		token.GetDelivery() != agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE ||
@@ -95,7 +94,7 @@ func decodeTunnelConnector(input *agentv1.WorkInput, resource work.ResourceRef) 
 
 func decodeRetireConnector(input *agentv1.RetireTunnelConnector, resource work.ResourceRef) (TunnelConnectorAction, error) {
 	group, err := work.ParseID(input.GetGroupId())
-	if err != nil || group == (work.ID{}) || !runtime.ValidResource(resource) || input.GetTunnelId() != resource.ID.String() {
+	if err != nil || group == (work.ID{}) || !work.ValidResource(resource) || input.GetTunnelId() != resource.ID.String() {
 		return TunnelConnectorAction{}, ErrWorkDenied
 	}
 	var keep work.ID
@@ -146,7 +145,7 @@ func (i SignerInput) TunnelConnector(resource work.ResourceRef) (TunnelConnector
 	return action, action.key, err
 }
 
-func AddTunnelConnectorObservations(receipt *Receipt, observations []runtime.TunnelConnectorObservation) {
+func AddTunnelConnectorObservations(receipt *Receipt, observations []work.TunnelConnectorObservation) {
 	for _, observation := range observations {
 		receipt.TunnelConnectors = append(receipt.TunnelConnectors, &agentv1.TunnelConnectorObservation{
 			ConnectorId: observation.ID.String(), Current: observation.Current,

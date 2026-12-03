@@ -15,3 +15,8 @@ func DialContext(ctx context.Context, network, address string) (net.Conn, error)
 	}
 	return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, address)
 }
+
+// DialUnixContext connects to a local management or SSH agent socket.
+func DialUnixContext(ctx context.Context, path string) (net.Conn, error) {
+	return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", path)
+}

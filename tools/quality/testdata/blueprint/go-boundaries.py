@@ -24,9 +24,17 @@ FILE_SCOPE = frozenset({
     "internal/agent/spool/snapshot.go",
     "internal/client/bootstrap/ownership_unix.go",
     "internal/cp/bootstrap/signer.go",
+    # §8.1: CP signing and storage credential files share the owner, link and
+    # nonblocking-open checks. Keep the stat fixture scoped to these checks.
+    "internal/cp/bootstrap/secret_key_files.go",
+    "internal/cp/bootstrap/secret_keys_unix.go",
+    "internal/cp/bootstrap/secret_keys_test.go",
     "internal/cp/local/recovery/checkpoint_credential.go",
     "internal/cp/local/bootstrap/socket_linux.go",
     "internal/platform/config/flags_unix.go",
+    # Architecture §7 and blueprint §10.1 require a persistent, serialized
+    # upgrade lock and protected TUF state. The lint rule pins the flock call.
+    "internal/platform/update/store.go",
     "internal/platform/validate/owner_unix.go",
     "internal/transport/cpipc/socket_linux.go",
 })
@@ -44,6 +52,9 @@ HTTP_SCOPE = (
     "internal/cp/rest/",
     "internal/cp/gateway/",
     "internal/client/rest/",
+    # Blueprint E2E-13 workload witness. This executable only serves the
+    # fixture protocol and has no outbound HTTP allowance under forbidigo.
+    "test/e2e/revisionfixture/main.go",
 )
 EXEC_SCOPE = "internal/platform/execargv/"
 EXEC_CALL = EXEC_SCOPE + "run.go"
@@ -54,6 +65,8 @@ CONSTANT_SCOPE = (
     "cmd/",
     "internal/client/rest/request.go",
     "internal/testkit/live.go",
+    # The workload witness is an executable and handles only the SIGTERM constant.
+    "test/e2e/revisionfixture/main.go",
 )
 FILE_CALLS = ("Open", "Openat", "Close", "Flock", "FcntlFlock", "Mkfifo", "Mkfifoat", "Stat", "Fstat",
               "Lstat", "Statfs", "Chown", "Fchown", "Chmod", "Fchmod")

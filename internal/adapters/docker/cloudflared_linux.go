@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -32,7 +31,6 @@ const (
 	connectorGroupLabel   = "codename.example/connector-group"
 	connectorMountPath    = "/run/codename-tunnel-token"
 	connectorUser         = "65532:65532"
-	linuxTmpfsMagic       = 0x01021994
 )
 
 type Cloudflared struct {
@@ -85,21 +83,6 @@ func ensureConnectorDirectory(path string) error {
 		}
 	}
 	return checkConnectorDirectory(path)
-}
-
-func isConnectorTmpfs(path string) bool {
-	var fs syscall.Statfs_t
-	return syscall.Statfs(path, &fs) == nil && fs.Type == linuxTmpfsMagic
-}
-
-func checkConnectorDirectory(path string) error {
-	var stat syscall.Stat_t
-	if !isConnectorTmpfs(path) ||
-		syscall.Lstat(path, &stat) != nil || stat.Mode&(syscall.S_IFMT|0o777) != syscall.S_IFDIR|0o700 ||
-		int64(stat.Uid) != int64(os.Geteuid()) {
-		return errcode.REQ006
-	}
-	return nil
 }
 
 func (c *Cloudflared) Close() error { return c.engine.Close() }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
+	"github.com/codename-dev/codename/internal/transport/egress/management"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
@@ -106,7 +107,7 @@ func sshAuth(ctx context.Context, settings SSHOptions) (ssh.AuthMethod, func(), 
 	if settings.AgentSocket == "" {
 		return nil, nil, ErrSSHOptions
 	}
-	socket, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", settings.AgentSocket)
+	socket, err := management.DialUnixContext(ctx, settings.AgentSocket)
 	if err != nil {
 		return nil, nil, ErrSSH
 	}
@@ -124,7 +125,7 @@ func connectSSH(ctx context.Context, settings SSHOptions) (*ssh.Client, error) {
 		return nil, err
 	}
 	defer closeAuth()
-	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", address)
+	conn, err := management.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, ErrSSH
 	}

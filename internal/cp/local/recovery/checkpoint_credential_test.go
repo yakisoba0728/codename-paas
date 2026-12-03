@@ -4,9 +4,9 @@ package recovery
 
 import (
 	"errors"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 )
 
@@ -103,7 +103,7 @@ func TestCheckpointCredentialProcess(t *testing.T) {
 		check(ReplaceCheckpointCredential(path, workerUID, []byte("fixture"), func() error { return nil }))
 		info, err := os.Stat(path)
 		check(err)
-		if info.Mode() != 0o400 || info.Sys().(*syscall.Stat_t).Uid != workerUID {
+		if info.Mode() != 0o400 || !validate.OwnerIs(info, workerUID) {
 			t.Fatal("credential was created with unsafe permissions or owner")
 		}
 	case "read":

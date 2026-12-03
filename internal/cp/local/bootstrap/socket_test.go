@@ -4,11 +4,14 @@ package bootstrap
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 func TestListenProtectsSocketPath(t *testing.T) {
@@ -131,19 +134,16 @@ func TestOperatorListenerRejectsDifferentPeerUID(t *testing.T) {
 			_, _ = conn.Write([]byte("accepted"))
 		}
 	}()
-	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	conn, err := cpipc.DialLocalOperator(t.Context(), raw.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = syscall.Close(fd) }()
-	if err := syscall.Connect(fd, &syscall.SockaddrUnix{Name: raw.Addr().String()}); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 5}); err != nil {
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	var buf [8]byte
-	if n, err := syscall.Read(fd, buf[:]); n != 0 || err != nil {
+	if n, err := conn.Read(buf[:]); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("different peer UID got %d bytes, %v", n, err)
 	}
 }

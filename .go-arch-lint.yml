@@ -996,7 +996,6 @@ deps:
   workcodec:
     mayDependOn:
     - gen-agent-types
-    - runtime-ports
     canUse:
     - protobuf
   runtime-planners:
@@ -1029,6 +1028,7 @@ deps:
   testkit:
     mayDependOn:
     - exec
+    - egress
     - ports
     - model
     - runtime-ports

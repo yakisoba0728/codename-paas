@@ -54,15 +54,12 @@ linters:
             - "!${config-path}/cmd/{codename,codename-agent,codename-server}/main.go"
             - "!${config-path}/internal/adapters/backup/{postgres,watermark}_linux.go"
             - "!${config-path}/internal/adapters/docker/state.go"
-            - "!${config-path}/internal/adapters/docker/cloudflared_linux.go"
             - "!${config-path}/internal/{agent/secretfiles/volume.go,agent/spool/snapshot.go}"
             - "!${config-path}/internal/client/{bootstrap/ownership_unix.go,rest/request.go}"
             - "!${config-path}/internal/cp/{bootstrap/signer.go,local/bootstrap/socket_linux.go,local/recovery/checkpoint_credential.go}"
             - "!${config-path}/internal/cp/bootstrap/secret_key_files.go"
             - "!${config-path}/internal/cp/bootstrap/secret_keys_unix.go"
             - "!${config-path}/internal/cp/bootstrap/secret_keys_test.go"
-            - "!${config-path}/internal/cp/local/bootstrap/socket_test.go"
-            - "!${config-path}/internal/cp/local/recovery/checkpoint_credential_test.go"
             - "!${config-path}/internal/platform/{config/flags_unix.go,execargv/process_unix.go,validate/owner_unix.go}"
             - "!${config-path}/internal/platform/update/store.go"
             - "!${config-path}/internal/testkit/live.go"
@@ -139,10 +136,6 @@ linters:
         text: '원시 연결은 지정 전송 경계'
         source: '^\s*return \(&net\.Dialer\{\}\)\.DialContext\(ctx, "unix", socket\)\s*$'
       - linters: [forbidigo]
-        path: '^internal/testkit/loopback\.go$'
-        text: '원시 연결은 지정 전송 경계'
-        source: '^\s*return \(&net\.Dialer\{LocalAddr: local\}\)\.DialContext\(ctx, network, address\)\s*$'
-      - linters: [forbidigo]
         path: '^internal/client/rest/client\.go$'
         text: '원시 연결은 지정 전송 경계'
         source: '^\s*return \(&net\.Dialer\{Timeout: 5 \* time\.Second\}\)\.DialContext\(ctx, "unix", socket\)\s*$'
@@ -167,22 +160,6 @@ linters:
       - linters: [forbidigo]
         path: '^internal/cp/local/(bootstrap/socket_linux|recovery/checkpoint_credential)\.go$'
         text: '원시 파일 호출은 지정 파일 경계'
-      - linters: [forbidigo]
-        path: '^internal/adapters/docker/cloudflared_linux\.go$'
-        text: '원시 파일 호출은 지정 파일 경계'
-        source: 'syscall\.(Statfs|Lstat)\(path,'
-      - linters: [forbidigo]
-        path: '^internal/client/rest/ssh\.go$'
-        text: '원시 연결은 지정 전송 경계'
-        source: '^\s*(socket|conn), err := \(&net\.Dialer\{Timeout: 5 \* time\.Second\}\)\.DialContext\(ctx, "(unix|tcp)", (settings\.AgentSocket|address)\)\s*$'
-      - linters: [forbidigo]
-        path: '^internal/client/rest/ssh_test\.go$'
-        text: '원시 연결은 지정 전송 경계'
-        source: 'DialContext\(ctx, "tcp4", target\)'
-      - linters: [forbidigo]
-        path: '^internal/cp/local/bootstrap/socket_test\.go$'
-        text: '원시 (소켓|파일) 호출은 지정'
-        source: 'syscall\.(Socket\(syscall\.AF_UNIX,|Close\(fd\)|Connect\(fd, &syscall\.SockaddrUnix)'
       - linters: [forbidigo]
         path: '^internal/platform/update/store\.go$'
         text: '원시 파일 호출은 지정 파일 경계'

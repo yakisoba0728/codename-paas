@@ -200,3 +200,20 @@ func (e *Executor) recordApplied(root *os.Root, input runtime.ResolvedPlacement,
 	}
 	return nil
 }
+
+const linuxTmpfsMagic = 0x01021994
+
+func isConnectorTmpfs(path string) bool {
+	var fs syscall.Statfs_t
+	return syscall.Statfs(path, &fs) == nil && fs.Type == linuxTmpfsMagic
+}
+
+func checkConnectorDirectory(path string) error {
+	var stat syscall.Stat_t
+	if !isConnectorTmpfs(path) ||
+		syscall.Lstat(path, &stat) != nil || stat.Mode&(syscall.S_IFMT|0o777) != syscall.S_IFDIR|0o700 ||
+		int64(stat.Uid) != int64(os.Geteuid()) {
+		return errcode.REQ006
+	}
+	return nil
+}

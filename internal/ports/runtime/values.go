@@ -28,9 +28,7 @@ type ResolvedPlacement struct {
 	Kubernetes     *KubernetesPlacement
 }
 
-func ValidResource(ref ResourceRef) bool {
-	return ref.ID != (ID{}) && ref.Generation > 0 && ref.Fence > 0
-}
+func ValidResource(ref ResourceRef) bool { return work.ValidResource(ref) }
 
 func (p ResolvedPlacement) ValidRuntimePlacement() bool {
 	if !ValidResource(p.Resource) || p.Target.TargetID == (ID{}) || p.Target.AgentID == (ID{}) {
@@ -118,27 +116,11 @@ type RouteAddressEvidence struct {
 	PublicIPs          []netip.Addr
 }
 
-type VerifiedEnvelope struct {
-	key    WorkKey
-	target TargetRef
-	action work.TypedAction
-	digest Digest
-}
+type VerifiedEnvelope = work.VerifiedEnvelope
 
-// BindVerifiedEnvelope is for the verifier after checking signature, authority and freshness.
 func BindVerifiedEnvelope(key WorkKey, target TargetRef, action work.TypedAction, digest Digest) (VerifiedEnvelope, error) {
-	if key.InstallationID == (ID{}) || key.OrganizationID == (ID{}) || key.OperationID == (ID{}) ||
-		target.AgentID == (ID{}) || key.TargetID == (ID{}) || key.TargetID != target.TargetID ||
-		action == nil || digest == (Digest{}) {
-		return VerifiedEnvelope{}, errors.New("incomplete verified work binding")
-	}
-	return VerifiedEnvelope{key: key, target: target, action: action, digest: digest}, nil
+	return work.BindVerifiedEnvelope(key, target, action, digest)
 }
-
-func (v VerifiedEnvelope) Key() WorkKey             { return v.key }
-func (v VerifiedEnvelope) Target() TargetRef        { return v.target }
-func (v VerifiedEnvelope) Action() work.TypedAction { return v.action }
-func (v VerifiedEnvelope) Digest() Digest           { return v.digest }
 
 var ErrRouteRestored = errors.New("last known route restored after a rejected effect")
 
@@ -150,10 +132,7 @@ const (
 	OutcomeUnknown
 )
 
-type TunnelConnectorObservation struct {
-	ID      work.ID
-	Current bool
-}
+type TunnelConnectorObservation = work.TunnelConnectorObservation
 
 type Receipt struct {
 	TunnelConnectors []TunnelConnectorObservation
@@ -164,11 +143,7 @@ type Receipt struct {
 	PublicReadyAt    time.Time
 }
 
-type RouteIntent struct {
-	Resource ResourceRef
-	Hostname ApprovedHostname
-	Backends []ApprovedEndpoint
-}
+type RouteIntent = work.RouteIntent
 
 type LastKnownRoute struct {
 	Resource ResourceRef
@@ -198,34 +173,17 @@ type BackendObservation struct {
 	Weak     bool
 }
 
-type ApprovedEndpoint struct {
-	Host   string
-	Port   uint16
-	Health BackendHealth
-}
-
-type ProbeKind uint8
-
-const (
-	ProbeHTTP ProbeKind = iota + 1
-	ProbeTCP
+type (
+	ApprovedEndpoint = work.ApprovedEndpoint
+	ProbeKind        = work.ProbeKind
+	BackendHealth    = work.BackendHealth
+	ApprovedHostname = work.ApprovedHostname
 )
 
-// BackendHealth is bound to the approved endpoint. Its zero value selects weak HTTP readiness.
-type BackendHealth struct {
-	Kind       ProbeKind
-	Path       string
-	Port       uint16
-	SuccessMin uint16
-	SuccessMax uint16
-	Timeout    time.Duration
-	Interval   time.Duration
-	Weak       bool
-}
-
-func (h BackendHealth) IsWeak() bool { return h.Weak || h == (BackendHealth{}) }
-
-type ApprovedHostname string
+const (
+	ProbeHTTP = work.ProbeHTTP
+	ProbeTCP  = work.ProbeTCP
+)
 
 type ExpectedService struct {
 	Resource ResourceRef

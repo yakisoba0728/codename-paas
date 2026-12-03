@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/transport/egress/management"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -182,7 +183,9 @@ func fixtureDirectTCP(ctx context.Context, request ssh.NewChannel, target string
 		_ = request.Reject(ssh.Prohibited, "unexpected target")
 		return
 	}
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp4", target)
+	dialCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	conn, err := management.DialContext(dialCtx, "tcp", target)
 	if err != nil {
 		_ = request.Reject(ssh.ConnectionFailed, "fixture connection failed")
 		return
