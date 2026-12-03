@@ -91,7 +91,7 @@ MUTATIONS = {
     "recipient-purpose": (
         "internal/adapters/secrets/provider.go",
         'map[ports.SecretPurpose]*age.HybridRecipient{"connector": connector, "tailnet-join": join}',
-        'r.active',
+        'map[ports.SecretPurpose]*age.HybridRecipient(r.active)',
         "TestCloudflareRotationLostResponseAndIntakeReplay",
     ),
     "version-binding": (
