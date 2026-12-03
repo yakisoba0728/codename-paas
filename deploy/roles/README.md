@@ -30,9 +30,12 @@ API의 공급자 접수 소켓을 켜려면 `CODENAME_PROVIDER_MATERIAL_SOCKET`�
 비공개 OCI 아티팩트 검증은 API와 worker에 같은 `CODENAME_REGISTRY_INSPECTION_SOCKET`을 설정해 켠다.
 기본 배치 디렉터리는 `/run/codename/registry-inspection/`이다. API에는
 `CODENAME_REGISTRY_INSPECTION_WORKER_UID`, worker에는 `CODENAME_REGISTRY_INSPECTION_API_UID`로
-상대 역할의 UID를 설정한다. worker는 전용 `0400` 파일인 `CODENAME_SECRET_MASTER_KEY_FILE`의
-age 설치 개인키와 `CODENAME_REGISTRY_PULL_KEYS_FILE`의 감싼 `registry-pull` 키 배열
-(`KeyID`, base64 `Data`)을 사용한다. API의 `CODENAME_SECRET_RECIPIENTS_FILE`에 있는
-`registry-pull` 공개 수신 키는 이 배열의 활성 키와 일치해야 한다.
+상대 역할의 UID를 설정한다. worker는 시작 시 소유 UID와 `0400` 모드를 확인한 뒤 `CODENAME_SECRET_MASTER_KEY_FILE`의
+age 설치 개인키와 `CODENAME_SECRET_WRAPPED_KEYS_FILE`의 용도별 감싼 키 목록을 사용한다.
+목록은 `purpose`, 용도 키의 `key_id`, `wrapped`(`KeyID`는 마스터 키 ID, `Data`는 base64 암호문),
+`active`를 가진 JSON 배열이다. 용도마다 활성 키 하나와 은퇴 키를 보관한다.
+API는 `CODENAME_SECRET_RECIPIENTS_FILE`의 용도별 공개 수신 키 지도를 시작 시 읽는다. 이 파일은 API 소유의
+`0400`이다. 검증 소켓을 사용하면 worker를 먼저 시작한다. API는 시작 시 전체 활성 키 ID를 대조하고,
+worker는 같은 목록을 제시한 검증 요청만 처리한다. 키 교체 후 두 역할을 다시 시작해 새 파일을 읽힌다.
 Basic 자격은 `사용자명:비밀번호` 형식의 쓰기 전용 비밀 값으로 등록한다.
 등록한 레지스트리의 HTTPS 출처와 저장소 안에서만 자격을 사용한다.

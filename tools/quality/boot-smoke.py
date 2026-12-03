@@ -126,6 +126,8 @@ def main():
             check(command, 2, "control plane requires a non-root user")
         elif role == "api":
             api_requires_configuration(command)
+        elif role == "worker":
+            check(command, 1, "worker secret key configuration is missing or invalid")
         else:
             wait_for_shutdown(command, role, signal.SIGTERM)
     wait_for_shutdown([agent, "--gateway", "https://gateway.example:7443"], "agent", signal.SIGINT)

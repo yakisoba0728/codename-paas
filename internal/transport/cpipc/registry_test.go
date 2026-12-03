@@ -26,25 +26,27 @@ func TestRegistryPeerProcess(t *testing.T) {
 	}
 	endpoint := Endpoint{Path: "/fixture/socket/registry.sock", PeerUID: uint32(uid)}
 	ref := registryInspectionFixture()
+	keyIDs := map[ports.SecretPurpose]string{"registry-pull": "fixture-id"}
 	if mode == "serve" {
 		server, err := StartRegistryInspection(t.Context(), endpoint, func(_ context.Context, input ports.RegistryInspection) ([]string, error) {
 			if input != ref {
 				return nil, ErrDenied
 			}
 			return []string{"linux/amd64"}, nil
-		})
+		}, keyIDs)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Fatal(server.Wait())
 	}
-	inspect, err := NewRegistryInspector(endpoint)
+	inspect, err := NewRegistryInspector(endpoint, keyIDs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	platforms, err := inspect(t.Context(), ref)
 	switch mode {
 	case "allowed":
+		checkRegistryKeyAgreement(t, endpoint, ref, keyIDs)
 		if err != nil || !slices.Equal(platforms, []string{"linux/amd64"}) {
 			t.Fatalf("authorized inspection failed: %v", err)
 		}
@@ -62,6 +64,24 @@ func TestRegistryPeerProcess(t *testing.T) {
 		}
 	default:
 		t.Fatal("invalid test mode")
+	}
+}
+
+func checkRegistryKeyAgreement(t *testing.T, endpoint Endpoint, ref ports.RegistryInspection, keyIDs map[ports.SecretPurpose]string) {
+	t.Helper()
+	if err := CheckRegistryKeyring(t.Context(), endpoint, keyIDs); err != nil {
+		t.Fatal("matching active key roster was rejected")
+	}
+	retired := map[ports.SecretPurpose]string{"registry-pull": "retired"}
+	if err := CheckRegistryKeyring(t.Context(), endpoint, retired); !errors.Is(err, ErrDenied) {
+		t.Fatal("mismatched active key roster was accepted")
+	}
+	stale, err := NewRegistryInspector(endpoint, retired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stale(t.Context(), ref); !errors.Is(err, ErrDenied) {
+		t.Fatal("registry request with mismatched active keys was accepted")
 	}
 }
 

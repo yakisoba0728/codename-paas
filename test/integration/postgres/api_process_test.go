@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -148,6 +149,16 @@ func provisionSetup(t *testing.T, ctx context.Context, dsn string, installation 
 
 func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func() {
 	t.Helper()
+	master, private, err := secrets.GenerateMasterKey()
+	require(t, err)
+	private.Destroy()
+	recipient, _, err := secrets.GenerateStorageKey(master, "runtime")
+	require(t, err)
+	keyFile := filepath.Join(t.TempDir(), "recipients.json")
+	data, err := json.Marshal(map[string]string{"runtime": recipient})
+	require(t, err)
+	require(t, os.WriteFile(keyFile, data, 0o400))
+	env = append(env, "CODENAME_SECRET_RECIPIENTS_FILE="+keyFile)
 	binary := filepath.Join(directory, "codename-server")
 	goBinary, err := exec.LookPath("go")
 	require(t, err)

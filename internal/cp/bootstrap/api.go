@@ -252,13 +252,25 @@ func runAPI(ctx context.Context, output io.Writer) int {
 		return 2
 	}
 	if err := env.serve(ctx, output); err != nil {
-		_, _ = fmt.Fprintln(output, "api startup or serving failed")
+		if errors.Is(err, errSecretKeyConfiguration) {
+			_, _ = fmt.Fprintln(output, "api secret key configuration is missing or invalid")
+		} else {
+			_, _ = fmt.Fprintln(output, "api startup or serving failed")
+		}
 		return 1
 	}
 	return 0
 }
 
 func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
+	keys, err := readPublicRecipients(os.Getenv(recipientsFile))
+	if err != nil {
+		return err
+	}
+	privateRegistry, err := configuredRegistryInspector(ctx, keys)
+	if err != nil {
+		return err
+	}
 	database, err := readAPISecret(env.databaseFile, 4096)
 	if err != nil {
 		return err
@@ -298,11 +310,8 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	key.Destroy()
-	stageSecret, err := configuredSupplySealer(store, stageMAC)
+	stageSecret := supplySealer(store, stageMAC, keys)
 	clear(stageMAC[:])
-	if err != nil {
-		return err
-	}
 	planSecret := secretvalue.New(planKey[:])
 	clear(planKey[:])
 	defer planSecret.Destroy()
@@ -321,7 +330,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	config := APIConfig{ManagementAddress: env.address, ManagementOrigin: state.Origin,
 		BootstrapSocket: env.socket, AccessProfile: state.Profile, IsolationProfile: state.Isolation,
 		TLSTermination: env.termination, WebhookAddress: env.webhookAddress}
-	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation)
+	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation, keys)
 	if err != nil {
 		return err
 	}
@@ -341,10 +350,6 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
-	}
-	privateRegistry, err := configuredRegistryInspector()
-	if err != nil {
-		return err
 	}
 	server, err := StartReleaseAPI(ctx, config, deps, ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,

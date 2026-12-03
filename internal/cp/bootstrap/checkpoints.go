@@ -98,24 +98,23 @@ func checkpointReplication(ctx context.Context, store *postgres.Store, installat
 }
 
 func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
-	id, file := os.Getenv("CODENAME_INSTALLATION_ID"), os.Getenv("CODENAME_DATABASE_DSN_FILE")
-	if id == "" && file == "" && os.Getenv("CODENAME_REGISTRY_INSPECTION_SOCKET") == "" &&
-		os.Getenv("CODENAME_REGISTRY_INSPECTION_API_UID") == "" {
-		log.WaitForShutdown(ctx, output, "worker")
-		return 0
+	keys, err := readWorkerSecretKeys()
+	if err != nil {
+		_, _ = io.WriteString(output, "worker secret key configuration is missing or invalid\n")
+		return 1
 	}
-	installation, err := work.ParseID(id)
+	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil {
 		return checkpointWorkerError(output)
 	}
-	store, err := openCheckpointDB(ctx, file, postgres.Worker)
+	store, err := openCheckpointDB(ctx, os.Getenv("CODENAME_DATABASE_DSN_FILE"), postgres.Worker)
 	if err != nil {
 		return checkpointWorkerError(output)
 	}
 	defer store.Close()
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
-	inspection, err := configuredRegistryWorker(run, store, installation)
+	inspection, err := configuredRegistryWorker(run, store, installation, keys)
 	if err != nil {
 		_, _ = io.WriteString(output, "registry inspection worker startup failed\n")
 		return 1

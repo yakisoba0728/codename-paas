@@ -1,7 +1,6 @@
 package release
 
 import (
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -37,8 +36,8 @@ func TestCursorTimestampBounds(t *testing.T) {
 			payload := binary.BigEndian.AppendUint64(nil, tt.asOf)
 			payload = binary.BigEndian.AppendUint64(payload, tt.before)
 			payload = append(payload, id[:]...)
-			data := append(payload, service.cursorMAC(action, query, payload)...)
-			err := service.decodeCursor(action, &query, base64.RawURLEncoding.EncodeToString(data))
+			token := service.cursorBinding(action, query).Encode(payload)
+			err := service.decodeCursor(action, &query, *token)
 			if !tt.valid {
 				if !errors.Is(err, errcode.REQ001) {
 					t.Fatalf("decodeCursor error = %v, want %v", err, errcode.REQ001)

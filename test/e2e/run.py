@@ -101,10 +101,14 @@ class Suite:
             api_denied = output([server, "--role", "api"], env=env, expected=2)
             check(api_denied.stderr.strip() == b"api configuration is missing or invalid",
                   "설정 없는 API 역할의 실행 거부 누락")
+            worker_denied = output([server, "--role", "worker"], env=env, expected=1)
+            check(worker_denied.stderr.strip() == b"worker secret key configuration is missing or invalid",
+                  "키 파일이 없는 worker 역할의 실행 거부 누락")
             samples = {role: [lifecycle(server, ["--role", role], role, env) for _ in range(10)]
-                       for role in ("gateway", "worker", "signer")}
+                       for role in ("gateway", "signer")}
             cp = {role: {"samples_s": values, "p90_s": nearest_rank(values, 90)} for role, values in samples.items()}
             cp["api"] = {"missing_config": "rejected", "configured_process_check": "api-process"}
+            cp["worker"] = {"missing_key_files": "rejected"}
         agent_time = lifecycle(agent, ["--gateway", "https://127.0.0.1:1"], "agent", env, signal.SIGINT)
         version = output([self.binaries / "codename", "version", "-o", "json"], env=env)
         return {"scope": "binary-process-startup", "cp": cp, "agent_s": agent_time, "cli": json.loads(version.stdout)}

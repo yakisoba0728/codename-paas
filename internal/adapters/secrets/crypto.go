@@ -32,19 +32,19 @@ type Ciphertext struct {
 	Data  []byte
 }
 
-func keyID(recipient *age.HybridRecipient) string {
+func keyID(recipient storageRecipient) string {
 	digest := sha256.Sum256([]byte(recipient.String()))
 	return hex.EncodeToString(digest[:])
 }
 
-func wrapStorageKey(master *age.HybridRecipient, purpose ports.SecretPurpose, identity secretvalue.Value) (Ciphertext, error) {
+func wrapStorageKey(master storageRecipient, purpose ports.SecretPurpose, identity secretvalue.Value) (Ciphertext, error) {
 	if master == nil || purpose == "" {
 		return Ciphertext{}, ErrBinding
 	}
 	id := keyID(master)
 	var data []byte
 	err := identity.Reveal(func(raw []byte) error {
-		if _, err := age.ParseHybridIdentity(string(raw)); err != nil {
+		if _, err := parseStorageIdentity(string(raw)); err != nil {
 			return ErrSeal
 		}
 		var err error
@@ -57,8 +57,8 @@ func wrapStorageKey(master *age.HybridRecipient, purpose ports.SecretPurpose, id
 	return Ciphertext{KeyID: id, Data: data}, nil
 }
 
-func unlockStorageKey(master *age.HybridIdentity, purpose ports.SecretPurpose, wrapped Ciphertext) (*age.HybridIdentity, error) {
-	if master == nil || purpose == "" || keyID(master.Recipient()) != wrapped.KeyID {
+func unlockStorageKey(master age.Identity, purpose ports.SecretPurpose, wrapped Ciphertext) (age.Identity, error) {
+	if master == nil || purpose == "" || keyID(identityRecipient(master)) != wrapped.KeyID {
 		return nil, ErrBinding
 	}
 	value, err := open(master, keyHeader(purpose, wrapped.KeyID), wrapped.Data)
@@ -66,10 +66,10 @@ func unlockStorageKey(master *age.HybridIdentity, purpose ports.SecretPurpose, w
 		return nil, err
 	}
 	defer value.Destroy()
-	var identity *age.HybridIdentity
+	var identity age.Identity
 	if err := value.Reveal(func(raw []byte) error {
 		var parseErr error
-		identity, parseErr = age.ParseHybridIdentity(string(raw))
+		identity, parseErr = parseStorageIdentity(string(raw))
 		return parseErr
 	}); err != nil {
 		return nil, ErrOpen
@@ -133,7 +133,7 @@ func encryptStorage(keys *StorageKeyring, purpose ports.SecretPurpose, binding, 
 
 func decryptStorage(keys *StorageKeyring, purpose ports.SecretPurpose, binding []byte, payload Ciphertext) (secretvalue.Value, error) {
 	identity, err := keys.identity(purpose, payload.KeyID)
-	if err != nil || identity == nil || keyID(identity.Recipient()) != payload.KeyID {
+	if err != nil || identity == nil || keyID(identityRecipient(identity)) != payload.KeyID {
 		return secretvalue.Value{}, ErrOpen
 	}
 	return open(identity, append(bytes.Clone(binding), payload.KeyID...), payload.Data)

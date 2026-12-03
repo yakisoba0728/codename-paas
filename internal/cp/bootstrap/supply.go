@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/registry"
@@ -73,23 +72,7 @@ func inspectPublicRegistry(ctx context.Context, source postgres.ArtifactRegistry
 	return platforms, nil
 }
 
-func configuredSupplySealer(store *postgres.Store, mac work.Digest) (func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error, error) {
-	path := os.Getenv("CODENAME_SECRET_RECIPIENTS_FILE")
-	if path == "" {
-		return nil, nil
-	}
-	data, err := readAPISecret(path, 32<<10)
-	if err != nil {
-		return nil, err
-	}
-	var recipients map[ports.SecretPurpose]string
-	if json.Unmarshal(data, &recipients) != nil || len(recipients) == 0 {
-		return nil, errAPIConfiguration
-	}
-	keys, err := secrets.NewPublicKeyring(recipients)
-	if err != nil {
-		return nil, errAPIConfiguration
-	}
+func supplySealer(store *postgres.Store, mac work.Digest, keys *secrets.StorageKeyring) func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error {
 	return func(ctx context.Context, tx ports.TenantTx, plan ports.PlanRef, value ports.WriteOnlyValue) error {
 		key := secretvalue.New(mac[:])
 		defer key.Destroy()
@@ -97,7 +80,7 @@ func configuredSupplySealer(store *postgres.Store, mac work.Digest) (func(contex
 			return secrets.SealApprovedVersionStage(keys, key, intent, value)
 		})
 		return err
-	}, nil
+	}
 }
 
 func registryInspectionError(err error) error {

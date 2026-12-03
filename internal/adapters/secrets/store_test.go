@@ -174,22 +174,26 @@ func TestStoreRejectsInvalidStageOrPromotion(t *testing.T) {
 }
 
 func TestStorageKeyRotationPreservesPurposeBoundVersions(t *testing.T) {
-	masterPublic, master, err := GenerateMasterKey()
-	if err != nil {
-		t.Fatal("generate master key")
-	}
+	// Existing ciphertext can use the previous hybrid key format.
+	masterIdentity := checked(age.GenerateHybridIdentity())
+	masterPublic := masterIdentity.Recipient().String()
+	master := secretvalue.New([]byte(masterIdentity.String()))
 	defer master.Destroy()
-	oldRecipient, oldKey, err := GenerateStorageKey(masterPublic, "runtime")
-	if err != nil {
-		t.Fatal("generate old data key")
-	}
+	oldIdentity := checked(age.GenerateHybridIdentity())
+	oldRecipient := oldIdentity.Recipient().String()
+	oldSecret := secretvalue.New([]byte(oldIdentity.String()))
+	defer oldSecret.Destroy()
+	oldKey := checked(wrapStorageKey(masterIdentity.Recipient(), "runtime", oldSecret))
 	nextRecipient, nextKey, err := GenerateStorageKey(masterPublic, "runtime")
 	if err != nil {
 		t.Fatal("generate next data key")
 	}
 	old := checked(NewPublicKeyring(map[ports.SecretPurpose]string{"runtime": oldRecipient}))
 	next := checked(NewPublicKeyring(map[ports.SecretPurpose]string{"runtime": nextRecipient}))
-	worker := checked(next.Unlock(master, map[ports.SecretPurpose][]Ciphertext{"runtime": {oldKey, nextKey}}))
+	worker := checked(UnlockStorageManifest(master, []WrappedStorageKey{
+		{Purpose: "runtime", KeyID: checked(StorageKeyID(oldRecipient)), Wrapped: oldKey},
+		{Purpose: "runtime", KeyID: checked(StorageKeyID(nextRecipient)), Wrapped: nextKey, Active: true},
+	}))
 	payload := checked(encryptStorage(old, "runtime", []byte("context"), []byte("value")))
 	rotated := checked(encryptStorage(next, "runtime", []byte("context"), []byte("value")))
 	if payload.KeyID == rotated.KeyID {
