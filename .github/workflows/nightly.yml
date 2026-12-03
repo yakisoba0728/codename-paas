@@ -1,10 +1,15 @@
 name: Nightly round gates
+run-name: ${{ inputs.cache_only && 'Prepare CI caches' || 'Nightly round gates' }}
 
 on:
   schedule:
     - cron: '42 18 * * *'
   workflow_dispatch:
     inputs:
+      cache_only:
+        description: Populate trusted Go and lint caches for a later CI run.
+        default: false
+        type: boolean
       ir:
         description: Implementation round or auto for the highest complete round.
         default: auto
@@ -20,3 +25,4 @@ jobs:
     with:
       profile: nightly
       ir: ${{ inputs.ir || 'auto' }}
+      cache-only: ${{ inputs.cache_only || false }}

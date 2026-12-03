@@ -12,6 +12,9 @@ on:
         required: false
         type: string
         default: ''
+      cache-only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +27,7 @@ env:
 
 jobs:
   plan:
+    if: ${{ !inputs.cache-only }}
     runs-on: ${{ format('runquill-{0}-{1}-{2}plan', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
     timeout-minutes: 10
     outputs:
@@ -129,7 +133,7 @@ jobs:
           job: sbom
 
   ci-required:
-    if: always()
+    if: always() && !inputs.cache-only
     needs: [plan, plain, lab, build-boot, sbom]
     runs-on: ${{ format('runquill-{0}-{1}-{2}ci-required', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
     timeout-minutes: 10
@@ -176,7 +180,12 @@ jobs:
           key: codename-ci-times-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   prepare-cache:
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.plan.result == 'success' }}
+    if: |
+      !cancelled() && (
+        (github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.plan.result == 'success') ||
+        (inputs.cache-only && github.event_name == 'workflow_dispatch' &&
+         (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/parallel'))
+      )
     needs: [plan, ci-required]
     runs-on: ${{ format('runquill-{0}-{1}-{2}prepare-cache', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
     timeout-minutes: 25
@@ -188,7 +197,7 @@ jobs:
       - id: go
         uses: ./.github/actions/ci-go
         with:
-          cache-slot: seed
+          cache-slot: lint
       - run: scripts/ci/prepare-runner go
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -198,3 +207,10 @@ jobs:
         with:
           path: ${{ steps.go.outputs.build }}
           key: ${{ steps.go.outputs.build-key }}
+      - run: make lint
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ steps.go.outputs.lint }}
+            ${{ steps.go.outputs.static }}
+          key: ${{ steps.go.outputs.lint-key }}

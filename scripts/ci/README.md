@@ -34,7 +34,7 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 
 ### 러너와 캐시
 
-Go 모듈과 빌드 객체는 별개 캐시다. 객체 키는 OS·아키텍처·Go·러너 이미지·컴파일러·도구 핀·잡 구성을 포함한다. Go가 자체 객체 키로 race·빌드 태그를 구분한다. golangci-lint와 Staticcheck 분석 캐시는 도구 핀과 린터 설정을 키에 포함한다. PR은 캐시를 복원한다. 기본 브랜치만 공유 캐시와 시간 이력을 갱신하며, 모듈·컴파일 객체 시드는 기본 브랜치 예약 실행에서 올린다. Linux 린터는 고정 릴리스와 SHA-256을 대조해 설치한다.
+Go 모듈과 빌드 객체는 별개 캐시다. 객체 키는 OS·아키텍처·Go·러너 이미지·컴파일러·도구 핀·잡 구성을 포함한다. Go가 자체 객체 키로 race·빌드 태그를 구분한다. golangci-lint와 Staticcheck 분석 캐시는 도구 핀과 린터 설정을 키에 포함한다. PR은 캐시를 복원한다. 기본 브랜치만 공유 캐시와 시간 이력을 갱신하며, 모듈·컴파일 객체 시드는 기본 브랜치 예약 실행에서 올린다. Nightly round gates의 `cache_only=true` 수동 실행으로 기본 브랜치와 검증용 `ci/parallel`의 캐시를 준비할 수 있다. Linux 린터는 고정 릴리스와 SHA-256을 대조해 설치한다.
 
 Runquill 매니저의 Docker fleet에 `plain` 3슬롯과 별도 실험용 Docker 엔드포인트의 `lab` 1슬롯을 등록한 후 GitHub 저장소 변수 `CODENAME_CI_RUNQUILL_POOLS=true`를 설정한다. 초기 예산은 일반 잡당 3 vCPU·3 GiB, 실환경 잡당 5 vCPU·5 GiB다. 매니저와 저장소 한도, 실제 워커의 남은 CPU·메모리·디스크를 확인한 뒤 설정한다. 일반 풀은 `privileged: false`, 실환경 풀은 `privileged: true`를 사용한다.
 
