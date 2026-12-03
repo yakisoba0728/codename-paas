@@ -95,7 +95,36 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 		t.Fatal("queued release did not preserve the common revision and both placements")
 	}
 	f.call(t, false, "GET", application+"/releases", humanToken, nil, 200, &server.ReleasePage{})
-	t.Log("HTTP process: protected deployment plan, If-Match, human approval, apply replay and release history verified")
+	f.checkReleaseRollback(t, admin, ref, app, revision, application, humanToken)
+	t.Log("HTTP process: deployment plan, If-Match, human approval, apply replay, mixed release history and placement rollback verified")
+}
+
+func (f *apiFixture) checkReleaseRollback(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app, revision work.ID, application, token string) {
+	t.Helper()
+	query := `INSERT INTO codename.release_placement_states (org_id,project_id,environment_id,application_id,placement_id,last_healthy_revision_id)
+SELECT org_id,project_id,environment_id,application_id,id,$3 FROM codename.placements
+WHERE org_id=$1 AND application_id=$2 AND name='default' RETURNING placement_id::text`
+	var placement work.ID
+	require(t, admin.QueryRow(f.ctx, query, ref.OrganizationID.String(), app.String(), revision.String()).Scan((*stringID)(&placement)))
+	path := application + "/releases/rollback/plan"
+	input := map[string]any{"baseGeneration": 2, "placementRef": newFixtureID(t).String()}
+	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 404, nil)
+	input["placementRef"] = placement.String()
+	input["revisionRef"] = newFixtureID(t).String()
+	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 422, nil)
+	delete(input, "revisionRef")
+	var plan server.ChangePlan
+	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
+	var op server.Operation
+	planPath := "/api/v1/change-plans/" + work.ID(plan.Metadata.Uid).String()
+	f.callHeaders(t, false, "POST", planPath+"/apply", token, map[string]string{}, map[string]string{
+		"Idempotency-Key": rand.Text(), "If-Match": `"` + string(plan.Status.Digest) + `"`,
+	}, 202, &op)
+	var release server.Release
+	f.call(t, false, "GET", application+"/releases/"+work.ID(op.Metadata.Uid).String(), token, nil, 200, &release)
+	if work.ID(release.Spec.RevisionRef) != revision || len(release.Spec.PlacementRefs) != 1 || work.ID(release.Spec.PlacementRefs[0]) != placement {
+		t.Fatal("rollback did not select the last healthy revision for the requested placement")
+	}
 }
 
 func seedReleaseProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, ref model.ScopeRef, app work.ID, session ports.HumanSession) work.ID {
