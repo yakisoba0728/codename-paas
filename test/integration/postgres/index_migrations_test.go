@@ -87,8 +87,9 @@ type indexHarness struct {
 // checkOnlineIndexMigrations starts from an empty schema just before the
 // online index migrations. Each step runs Up while writers load its table and
 // an open snapshot or reader holds the concurrent DDL, then Down and Up again
-// with catalog checks; an index step's second Up is overlapped by another
-// goose run. Interrupted builds and drops are retried, and the plans of the
+// with catalog checks; an index step must also refuse to record its version
+// over an invalid index, and its second Up is overlapped by another goose
+// run. Interrupted builds and drops are retried, and the plans of the
 // queries that the indexes serve are checked on a seeded distribution. The
 // schema is left fully migrated and empty.
 func checkOnlineIndexMigrations(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN, root string, dsns map[string]string) {
@@ -112,6 +113,9 @@ func checkOnlineIndexMigrations(t *testing.T, ctx context.Context, admin *pgx.Co
 	}
 	h.checkBlockingControls(t, ctx)
 	for _, step := range steps {
+		if len(step.creates) != 0 {
+			h.checkSkippedInvalid(t, step)
+		}
 		switch step.suffix {
 		case "_release_history_keyset_index.sql":
 			h.interrupt(t, ctx, step)
@@ -301,7 +305,7 @@ func (h *indexHarness) checkOverlappingRuns(t *testing.T, step indexStep) {
 	refused := time.Since(started)
 	// The goose runner keeps no output of a failed run, so the cleanup block shows why it failed.
 	var locked *pgconn.PgError
-	if _, err := h.admin.Exec(h.ctx, cleanupBlock(t, h.root, step.suffix)); !errors.As(err, &locked) || locked.Code != "55P03" {
+	if _, err := h.admin.Exec(h.ctx, upBlock(t, h.root, step.suffix, "RENAME TO")); !errors.As(err, &locked) || locked.Code != "55P03" {
 		t.Fatalf("%s: the invalid index cleanup did not refuse during the build: %v", step.suffix, err)
 	}
 	if during := h.indexOIDs(t, step); !maps.Equal(during, building) {
@@ -322,18 +326,70 @@ func (h *indexHarness) checkOverlappingRuns(t *testing.T, step indexStep) {
 		step.suffix, refused.Round(time.Millisecond))
 }
 
-// cleanupBlock returns the step's first StatementBegin block, the DO block
-// that moves an invalid index aside before the concurrent drop.
-func cleanupBlock(t *testing.T, root, suffix string) string {
+// checkSkippedInvalid leaves the step's index invalid after the cleanup block
+// has passed, as an overlapping run whose build failed would. The index is
+// valid while the cleanup checks it; Up then waits to build behind a table
+// lock, and the index is marked invalid before that lock ends. CREATE INDEX
+// CONCURRENTLY IF NOT EXISTS skips the existing index, so the step must fail
+// at its validity check without recording its version.
+func (h *indexHarness) checkSkippedInvalid(t *testing.T, step indexStep) {
+	t.Helper()
+	for _, definition := range step.creates {
+		execute(t, h.ctx, h.admin, definition)
+	}
+	tx, err := connect(t, h.ctx, h.adminDSN).Begin(h.ctx)
+	require(t, err)
+	var holder int32
+	require(t, tx.QueryRow(h.ctx, "SELECT pg_catalog.pg_backend_pid()").Scan(&holder))
+	_, err = tx.Exec(h.ctx, "LOCK TABLE codename."+pgx.Identifier{step.table}.Sanitize()+" IN SHARE UPDATE EXCLUSIVE MODE")
+	require(t, err)
+	done := h.background(t, "30s", "up-to", strconv.FormatInt(step.version, 10))
+	h.awaitMigrationWait(t, done, holder)
+	for name := range step.creates {
+		_, err = tx.Exec(h.ctx, `UPDATE pg_catalog.pg_index SET indisvalid = false
+			WHERE indexrelid = pg_catalog.to_regclass('codename.' || $1)`, name)
+		require(t, err)
+	}
+	require(t, tx.Commit(h.ctx))
+	if err := <-done; err == nil {
+		t.Fatalf("%s recorded its version over an invalid index", step.suffix)
+	}
+	var rows int
+	require(t, h.admin.QueryRow(h.ctx, "SELECT count(*) FROM codename_migrations.goose_db_version WHERE version_id = $1",
+		step.version).Scan(&rows))
+	if rows != 0 {
+		t.Fatalf("%s: %d version rows after the refused Up, want none", step.suffix, rows)
+	}
+	// The goose runner keeps no output of a failed run, so the validity block shows why it failed.
+	var invalid *pgconn.PgError
+	if _, err := h.admin.Exec(h.ctx, upBlock(t, h.root, step.suffix, "is not valid")); !errors.As(err, &invalid) ||
+		invalid.Code != "55000" {
+		t.Fatalf("%s: the validity check did not refuse the invalid index: %v", step.suffix, err)
+	}
+	for name := range step.creates {
+		execute(t, h.ctx, h.admin, "DROP INDEX codename."+pgx.Identifier{name}.Sanitize())
+	}
+	h.requireCatalog(t, step, false)
+	t.Logf("%s refused to record its version over an index left invalid after its cleanup", step.suffix)
+}
+
+// upBlock returns the StatementBegin block of the step's Up section that contains marker.
+func upBlock(t *testing.T, root, suffix, marker string) string {
 	t.Helper()
 	source, err := os.ReadFile(migrationFile(t, root, suffix))
 	require(t, err)
-	_, block, begun := strings.Cut(string(source), "-- +goose StatementBegin\n")
-	block, _, ended := strings.Cut(block, "-- +goose StatementEnd")
-	if !begun || !ended || !strings.Contains(block, "RENAME TO") {
-		t.Fatalf("%s has no invalid index cleanup block", suffix)
+	rest, _, _ := strings.Cut(string(source), "-- +goose Down")
+	for {
+		_, after, begun := strings.Cut(rest, "-- +goose StatementBegin\n")
+		block, next, ended := strings.Cut(after, "-- +goose StatementEnd")
+		switch {
+		case !begun || !ended:
+			t.Fatalf("%s has no Up block with %q", suffix, marker)
+		case strings.Contains(block, marker):
+			return block
+		}
+		rest = next
 	}
-	return block
 }
 
 // indexOIDs returns the OID of each index the step creates, or 0 when the name is absent.

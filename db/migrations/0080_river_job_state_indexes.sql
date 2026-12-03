@@ -8,6 +8,8 @@
 -- queue.Migrate는 실행 내내 advisory 잠금 codename/queue/migrate를 쥐고 동시 생성 중인 INVALID 인덱스를 만든다.
 -- 그 잠금이 잡혀 있으면 그 인덱스를 지우거나 그 생성 뒤에서 기다리지 않고 바로 실패한다. 기다리는 문장의 스냅숏은
 -- 동시 생성이 끝나기 전에 기다리는 대상이 되어 서로 기다리게 된다. queue.Migrate가 끝난 뒤 goose를 다시 실행한다.
+-- 마지막 블록은 세 인덱스 중 하나라도 유효하지 않으면 버전을 기록하지 않고 실패한다. 블록 사이에 queue.Migrate가 다시 만들기
+-- 시작한 인덱스는 끝날 때까지 INVALID이므로, 그 실행이 끝난 뒤 goose를 다시 실행한다.
 -- +goose StatementBegin
 DO $$
 BEGIN
@@ -65,6 +67,26 @@ BEGIN
     END IF;
     CREATE INDEX IF NOT EXISTS codename_river_job_running ON codename_queue.river_job (id)
             WHERE state = 'running';
+END
+$$;
+-- +goose StatementEnd
+-- +goose StatementBegin
+DO $$
+DECLARE
+    invalid text;
+BEGIN
+    IF pg_catalog.to_regclass('codename_queue.river_job') IS NULL THEN
+        RETURN;
+    END IF;
+    SELECT pg_catalog.string_agg(index_name, ', ') INTO invalid
+    FROM pg_catalog.unnest(ARRAY['codename_queue.codename_river_job_available', 'codename_queue.codename_river_job_scheduled',
+                                 'codename_queue.codename_river_job_running']) AS index_name
+    WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_index
+                      WHERE indexrelid = pg_catalog.to_regclass(index_name) AND indisvalid);
+    IF invalid IS NOT NULL THEN
+        RAISE EXCEPTION 'index % is not valid; run goose again to rebuild it', invalid
+            USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
 END
 $$;
 -- +goose StatementEnd

@@ -33,7 +33,8 @@ const riverWaitLimit = 100 * time.Millisecond
 // queue.Migrate builds them concurrently while River writers keep committing.
 // The goose migration river_job_state_indexes builds them on an installation
 // upgraded with goose alone. Either path replaces an invalid index left by an
-// interrupted concurrent build and keeps the valid ones.
+// interrupted concurrent build and keeps the valid ones; the goose migration's
+// final validity check refuses such an index until it is replaced.
 func TestRiverStateIndexes(t *testing.T) {
 	f := setup(t, "river")
 	migrator := rawPool(t, f.ctx, f.dsns["migrator"], "migrator")
@@ -66,6 +67,9 @@ func TestRiverStateIndexes(t *testing.T) {
 		load.writes.Load()-before, concurrent.waited)
 
 	interruptRiverBuild(t, f, migrator, "codename_river_job_running")
+	if refused := pgError(f, migrator, up[len(up)-1]); refused == nil || refused.Code != "55000" {
+		t.Fatalf("the goose validity check passed over the invalid index left by queue.Migrate: %v", refused)
+	}
 	kept := riverIndexOIDs(t, f)
 	load = startRiverWrites(t, f)
 	applyStatements(t, f.ctx, migrator, up)
@@ -102,7 +106,8 @@ func TestRiverStateIndexes(t *testing.T) {
 // would, while a reader holds the first run's concurrent build. The second run
 // must wait for the first instead of dropping the index it is building, and the
 // goose migration must refuse at once instead of dropping that index or queueing
-// behind the build. Both runs succeed and each state index ends valid once.
+// behind the build; its final validity check refuses the index under
+// construction as well. Both runs succeed and each state index ends valid once.
 func TestRiverMigrateOverlap(t *testing.T) {
 	f := setup(t, "river")
 	const second = "cn-river-migrate-second"
@@ -124,10 +129,13 @@ func TestRiverMigrateOverlap(t *testing.T) {
 		WHERE application_name = $1 AND (pg_catalog.cardinality(pg_catalog.pg_blocking_pids(pid)) > 0
 			OR pg_catalog.strpos(query, 'pg_try_advisory_lock') > 0))`, second)
 
-	var refused *pgconn.PgError
-	if _, err := runs[0].Exec(f.ctx, up[0]); !errors.As(err, &refused) || refused.Code != "55P03" ||
+	if refused := pgError(f, runs[0], up[0]); refused == nil || refused.Code != "55P03" ||
 		!strings.Contains(refused.Message, "queue.Migrate") {
-		t.Errorf("the goose migration did not refuse while queue.Migrate was building: %v", err)
+		t.Errorf("the goose migration did not refuse while queue.Migrate was building: %v", refused)
+	}
+	if refused := pgError(f, runs[0], up[len(up)-1]); refused == nil || refused.Code != "55000" ||
+		!strings.Contains(refused.Message, "codename_river_job_available") {
+		t.Errorf("the goose validity check passed while queue.Migrate was building: %v", refused)
 	}
 	if during := riverIndexOIDs(t, f); !maps.Equal(during, building) {
 		t.Errorf("the index under construction changed while the first run waited: %v → %v", building, during)
@@ -149,6 +157,15 @@ func TestRiverMigrateOverlap(t *testing.T) {
 		}
 	}
 	t.Logf("the second queue.Migrate waited for the first; %d index under construction kept", len(building))
+}
+
+// pgError runs statement and returns the PostgreSQL error it fails with, or nil.
+func pgError(f *fixture, pool *pgxpool.Pool, statement string) *pgconn.PgError {
+	var failed *pgconn.PgError
+	if _, err := pool.Exec(f.ctx, statement); !errors.As(err, &failed) {
+		return nil
+	}
+	return failed
 }
 
 // applicationDSN sets application_name, so the sessions of one pool can be told apart.
