@@ -6,12 +6,14 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/docker"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/docker"
 	"github.com/codename-dev/codename/internal/testkit"
+	runtimeconformance "github.com/codename-dev/codename/test/integration/runtime"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
@@ -26,7 +28,7 @@ type node struct {
 }
 
 func TestDinD(t *testing.T) {
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r3a-", UnixSocket: true})
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r3i-", UnixSocket: true})
 	var nodes [3]node
 	for i, lab := range labs {
 		nodes[i] = newNode(t, ctx, lab, byte(i))
@@ -34,6 +36,9 @@ func TestDinD(t *testing.T) {
 	digest := loadFixture(t, ctx, nodes, labs[0].ImageID)
 	image := fixtureRepo + "@sha256:" + digest.String()
 	repo := fixtureRepo
+	t.Run("IR3-D-01", func(t *testing.T) {
+		checkConformance(t, nodes[0], placement(nodes[0], 50, repo, digest))
+	})
 	t.Run("same OCI digest and isolated networks", func(t *testing.T) {
 		testPlacement(t, nodes, image, repo, digest)
 	})
@@ -57,6 +62,22 @@ func newNode(t *testing.T, ctx context.Context, lab testkit.DinDNode, index byte
 	}
 	t.Logf("node=%s engine=%s api=%s", lab.Name, caps.Version, caps.APIVersion)
 	return node{ctx: ctx, engine: engine, executor: executor, target: target}
+}
+
+func checkConformance(t *testing.T, n node, in runtime.ResolvedPlacement) {
+	t.Helper()
+	runtimeconformance.Run(t, runtimeconformance.Fixture{
+		Planner: planner.Planner{}, Executor: n.executor, Placement: in,
+		WorkKey: work.WorkKey{
+			InstallationID: in.Docker.InstallationID, OrganizationID: in.Docker.OrganizationID,
+			OperationID: work.ID{9}, TargetID: in.Target.TargetID,
+		},
+		WantCapabilities: runtime.CapabilitySet{
+			Runtime: work.RuntimeDocker, Version: "29.10.1", APIVersion: "1.57",
+		},
+		WantActions: []work.ActionKind{work.ActionEnsureRevision},
+		Timeout:     15 * time.Second,
+	})
 }
 
 func placement(n node, resource byte, repo string, digest work.Digest) runtime.ResolvedPlacement {
