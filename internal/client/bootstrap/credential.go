@@ -68,11 +68,20 @@ func credentialBound(entry contextEntry, getenv func(string) string) bool {
 	return err == nil && server == entry.Server && strings.EqualFold(getenv("CODENAME_ORG"), entry.Organization)
 }
 
-func (credentials credentialStore) put(entry contextEntry, value secretvalue.Value) error {
-	if credentials.set == nil {
+func (credentials credentialStore) forgetSession(entry contextEntry) error {
+	if entry.CredentialRef == "" || credentials.get == nil || credentials.delete == nil {
+		return nil
+	}
+	account := entry.account()
+	value, err := credentials.get(credentialService, account)
+	if errors.Is(err, keyring.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
 		return errCredential
 	}
-	return value.Reveal(func(raw []byte) error {
-		return credentials.set(credentialService, entry.account(), string(raw))
-	})
+	if strings.HasPrefix(value, "cdn_session_") && credentials.delete(credentialService, account) != nil {
+		return errCredential
+	}
+	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -35,11 +36,11 @@ type ApplyResult struct {
 }
 
 func ApplyIntent(plan model.ChangePlan, metadata Metadata, approval work.ID) (ports.ActionIntent, error) {
-	digest, err := jsonDigest("apply-intent", struct {
-		PlanID     model.PlanID
-		IfMatch    string
-		ApprovalID work.ID
-	}{plan.ID, ETag(plan.Digest), approval})
+	var approvalRef string
+	if approval != (work.ID{}) {
+		approvalRef = approval.String()
+	}
+	digest, err := requestproof.ApplyDigest("sha256:"+plan.Digest.String(), approvalRef)
 	// If-Match in the digest already binds the reviewed generations and fence.
 	target := ports.ScopedResource{Scope: metadata.Resource.Scope, Resource: work.ResourceRef{ID: metadata.Resource.Resource.ID}}
 	return ports.ActionIntent{Action: applyAction, Resource: target, Digest: digest}, err
@@ -250,12 +251,6 @@ func readPlan(ctx context.Context, tx ports.TenantTx, rows Rows, id model.PlanID
 		return model.ChangePlan{}, Metadata{}, err
 	}
 	digest, err := reviewDigest(plan, metadata)
-	if err == nil && digest != plan.Digest && metadata.SubjectName != "" {
-		// Plans written before subjectName was bound still carry the original digest.
-		legacy := metadata
-		legacy.SubjectName = ""
-		digest, err = reviewDigest(plan, legacy)
-	}
 	if err != nil {
 		return model.ChangePlan{}, Metadata{}, err
 	}

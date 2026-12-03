@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -34,6 +35,7 @@ import (
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 )
 
@@ -100,6 +102,7 @@ func TestSurfaceParity(t *testing.T) {
 	dsns := provision(t, ctx, admin, dsn)
 	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migrationEnv(t, dsns["migrator"], "codename_migrator"),
 		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up"))
+	execute(t, ctx, admin, "ALTER ROLE api_login SET default_transaction_isolation = 'repeatable read'")
 	testAPIProcessWith(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation, otherOrg work.ID, key []byte) {
 		h := newHierarchyFixture(t, f, admin, installation, otherOrg, dsns["api"], key)
 		h.projects(t)
@@ -193,7 +196,7 @@ func newSurfaces(t *testing.T, h *hierarchyFixture, root string) *surfaces {
 	org := h.orgID()
 	s.ids["orgId"], s.ids["projectId"], s.ids["environmentId"], s.ids["appId"] =
 		org.String(), h.ref.ProjectID.String(), h.ref.EnvironmentID.String(), h.app.String()
-	for param, table := range map[string]string{"operationId": "operations", "approvalId": "approvals",
+	for param, table := range map[string]string{"operationId": "operation_index", "approvalId": "approvals",
 		"tokenId": "api_tokens", "releaseId": "releases", "agentId": "agents"} {
 		var value string
 		require(t, h.admin.QueryRow(h.ctx, "SELECT coalesce((SELECT id::text FROM codename."+table+
@@ -452,6 +455,9 @@ func (s *surfaces) cli(t *testing.T, op surfaceOp, token, body, key string, extr
 	if command.Flags().Lookup("from-stdin") != nil {
 		args = append(args, "--from-stdin")
 	}
+	if command.Flags().Lookup("dry-run") != nil {
+		args = append(args, "--dry-run")
+	}
 	if command.Flags().Lookup("idempotency-key") != nil {
 		args = append(args, "--idempotency-key", key)
 	}
@@ -674,8 +680,8 @@ func (s *surfaces) readTools(t *testing.T) {
 		args, extra := s.toolArguments(t, op, body), []string(nil)
 		if id == "listAudit" {
 			// Reads are audited, so a fixed upper bound keeps each surface from seeing the previous surface's read.
-			op.Path += "?until=" + until
-			args["until"], extra = until, []string{"--until", until}
+			op.Path += "?until=" + until + "&pageSize=100"
+			args["until"], args["pageSize"], extra = until, 100, []string{"--until", until, "--page-size", "100"}
 		}
 		if len(observed) == 35 {
 			token = s.newReader(t, allToolsets)
@@ -688,7 +694,7 @@ func (s *surfaces) readTools(t *testing.T) {
 		afterCLI := s.effects(t)
 		mcpResult := session.call(op.MCP.Name, args)
 		afterMCP := s.effects(t)
-		compareRow(t, id, expected[id], false,
+		compareReadSurfaces(t, id, expected[id], slices.Contains(s.exposed, id),
 			answer{"REST", restResult, status, -1, afterREST.minus(before)}, answer{"CLI", cliResult, -1, exit, afterCLI.minus(afterREST)},
 			answer{"MCP", mcpResult, -1, -1, afterMCP.minus(afterCLI)})
 		if id == "listAudit" && !hasItems(restResult.Body) {
@@ -704,6 +710,18 @@ func (s *surfaces) readTools(t *testing.T) {
 	if len(observed) != len(registered) {
 		t.Fatalf("세 표면 대조 %d건, 등록 도구 %d건", len(observed), len(registered))
 	}
+}
+
+func compareReadSurfaces(t *testing.T, id, want string, exposed bool, rest, cli, mcp answer) {
+	t.Helper()
+	if exposed {
+		compareRow(t, id, want, false, rest, cli, mcp)
+		return
+	}
+	if cli.outcome.code() != "E-CLI-001" || !registered(cli.outcome, -1, cli.exit) || cli.effect != (effects{}) {
+		t.Fatalf("%s: 미노출 CLI 동작이 네트워크를 호출했거나 잘못된 응답을 반환함: %s", id, cli.outcome)
+	}
+	compareRow(t, id, want, false, rest, mcp)
 }
 
 func (s *surfaces) readBody(t *testing.T, id string) string {
@@ -881,8 +899,9 @@ func (s *surfaces) publicProfile(t *testing.T) {
 	public.hierarchyFixture = &h
 	public.managementAccess(t, true)
 	spec := identity.TokenSpec{Kind: identity.TokenPAT, Scope: s.refAtOrg(), Permissions: []string{"organizations:read"}}
-	intent, err := identity.TokenIntent(spec)
+	payload, err := json.Marshal(map[string]any{"kind": "pat", "scopes": spec.Permissions})
 	require(t, err)
+	intent := ports.ActionIntent{Action: "createToken", Resource: ports.ScopedResource{Scope: spec.Scope}, Digest: sha256.Sum256(payload)}
 	var issued server.TokenIssued
 	public.callHeaders(t, false, "POST", s.org+"/tokens", s.token, map[string]any{"kind": "pat", "scopes": spec.Permissions},
 		map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": public.prove(t, intent)}, 201, &issued)

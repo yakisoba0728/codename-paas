@@ -53,11 +53,14 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 	if slices.Contains(op.headers, "If-Match") {
 		flags.String("if-match", "", s.t("ui.strong-digest-of-the-reviewed-plan"))
 	}
+	if op.body && (automaticMFA(op.ID) || op.Flow == "plan-apply" || slices.Contains(op.headers, "Codename-Step-Up")) {
+		flags.String("request-file", "", s.t("ui.read-request-input-from-file"))
+	}
+	if automaticMFA(op.ID) {
+		flags.Bool("totp-stdin", false, s.t("ui.read-totp-code-from-stdin"))
+	}
 	if slices.Contains(op.headers, "Codename-Step-Up") && op.Flow != "plan-apply" && op.ID != "applyChangePlan" {
 		flags.Bool("step-up-stdin", false, s.t("ui.read-a-one-time-step-up-proof-from-stdin"))
-		if op.body {
-			flags.String("request-file", "", s.message("Read request JSON from a file", "파일에서 요청 JSON 읽기"))
-		}
 		flags.String("step-up-file", "", s.t("ui.read-a-one-time-step-up-proof-from-a-private-file"))
 	}
 	if network := networkFlag(op); network != "" {
@@ -156,7 +159,7 @@ func (s *session) runOperation(ctx context.Context, cmd *cobra.Command, op opera
 	if err := s.preflightTailnet(ctx, cmd, api, input, guard); err != nil {
 		return err
 	}
-	if err := s.invoke(ctx, cmd, op, api, link, input, guard); err != nil {
+	if err := s.invokeWithProof(ctx, cmd, op, api, link, input, guard); err != nil {
 		return err
 	}
 	if op.ID == "logout" {
@@ -295,7 +298,10 @@ func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params 
 		}
 		params["If-Match"] = match
 	}
-	if slices.Contains(op.headers, "Codename-Step-Up") {
+	if slices.Contains(op.headers, "Codename-Step-Up") && (!automaticMFA(op.ID) || cmd.Flags().Changed("step-up-file") || cmd.Flags().Changed("step-up-stdin")) {
+		if cmd.Flags().Changed("totp-stdin") {
+			return issue(errcode.CLI001, "arguments", "")
+		}
 		proof, err := applyProof(cmd)
 		if err != nil {
 			return err
@@ -307,6 +313,10 @@ func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params 
 }
 
 func readOperationBody(cmd *cobra.Command, op operation, input *request) error {
+	if emptyHumanBody(op.ID) && !cmd.Flags().Changed("request-file") && !cmd.Flags().Changed("from-stdin") {
+		input.body = []byte("{}")
+		return nil
+	}
 	body, err := requestBody(cmd)
 	if err != nil {
 		return err
@@ -500,7 +510,7 @@ func requestBody(cmd *cobra.Command) ([]byte, error) {
 		}
 		return readRequestFile(path, "--request-file")
 	}
-	if proof, _ := cmd.Flags().GetBool("step-up-stdin"); proof {
+	if cmd.Flags().Changed("step-up-stdin") || cmd.Flags().Changed("totp-stdin") {
 		return nil, issue(errcode.CLI001, "required", "--request-file")
 	}
 	data, err := readStdin(cmd, maxRequestInput)

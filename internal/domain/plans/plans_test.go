@@ -35,6 +35,7 @@ type planRepo struct {
 }
 
 type state struct {
+	tools        []string
 	irreversible bool
 	plans        map[model.PlanID]model.ChangePlan
 	metadata     map[model.PlanID]plans.Metadata
@@ -134,6 +135,10 @@ func (r planRows) Boundary(_ context.Context, principal ports.Principal, action 
 	if principal.Kind() == model.SubjectHuman {
 		credential = policy.Human
 	}
+	tools := r.tools
+	if tools == nil {
+		tools = []string{"deploy"}
+	}
 	resource.Resource.Generation = r.generation
 	if r.irreversible && action == "planAppDeploy" {
 		rule.Risk = model.RiskDestructive
@@ -142,7 +147,7 @@ func (r planRows) Boundary(_ context.Context, principal ports.Principal, action 
 		Irreversible: r.irreversible && action == "planAppDeploy",
 		Access: policy.Access{
 			Subject: principal, Scope: ref, Credential: credential,
-			Permissions: []string{"releases:write", "human-fresh-mfa", "secrets:write-value", "backups:write"}, Tools: []string{"deploy"},
+			Permissions: []string{"releases:write", "human-fresh-mfa", "secrets:write-value", "backups:write"}, Tools: tools,
 			MaxRisk: model.RiskDestructive, Generation: 1, MFA: true, AIWriteDisabled: r.killed,
 		},
 		Resource: resource, Policy: ports.PolicySnapshot{Risk: rule.Risk, Generation: 1}, TrustGeneration: 1,
@@ -743,6 +748,13 @@ func TestAIPlanReadWhileWritesDisabled(t *testing.T) {
 	if read.ID != plan.ID {
 		t.Fatal("AI owner could not read its plan during the kill switch")
 	}
+	f.repo.state.tools = []string{"backups"}
+	_, err = f.service.Get(t.Context(), owner, requestID, plan.ID)
+	requireError(t, err, errcode.AI002)
+	f.repo.state.tools = []string{"read"}
+	_, err = f.service.Get(t.Context(), owner, requestID, plan.ID)
+	requireError(t, err, nil)
+	f.repo.state.tools = []string{"deploy"}
 	_, err = f.service.Get(t.Context(), scopeFor(t, 2, model.SubjectAutomation), requestID, plan.ID)
 	requireError(t, err, errcode.RES001)
 	_, err = f.service.Apply(t.Context(), plans.ApplyRequest{

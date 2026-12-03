@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -72,5 +74,53 @@ func TestLogLimitRequiresTerminalRecord(t *testing.T) {
 		} else if !errors.Is(err, stream.code) {
 			t.Fatalf("stream without terminal record: %v", err)
 		}
+	}
+}
+
+type unreadableInput struct{ t *testing.T }
+
+func (r unreadableInput) Read([]byte) (int, error) {
+	r.t.Fatal("stdin read without explicit opt-in")
+	return 0, io.EOF
+}
+
+func TestMFAInputRequiresExplicitStdinFlag(t *testing.T) {
+	options := Options{Stdin: unreadableInput{t: t}}
+	if exit := Run(t.Context(), []string{"auth", "login", "--server", "https://example.test"}, options); exit == 0 {
+		t.Fatal("login accepted missing MFA input")
+	}
+}
+
+func TestActionTOTPWithoutOptInDoesNotReadStdin(t *testing.T) {
+	root := New(t.Context(), Options{Stdin: unreadableInput{t: t}})
+	cmd, _, err := root.Find([]string{"approval", "approve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := session{}
+	if _, err := s.actionTOTP(t.Context(), cmd); !errors.Is(err, errcode.AUTH003) {
+		t.Fatalf("missing action TOTP returned %v", err)
+	}
+}
+
+func TestStepUpFileIsRemovedAfterRead(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "proof")
+	proof := strings.Repeat("a", 43)
+	if err := os.WriteFile(file, []byte(proof), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := New(t.Context(), Options{})
+	cmd, _, err := root.Find([]string{"approval", "approve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Flags().Set("step-up-file", file); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := stepUpFromFile(cmd); got != proof || err != nil {
+		t.Fatalf("proof read failed: %v", err)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("proof file still present: %v", err)
 	}
 }

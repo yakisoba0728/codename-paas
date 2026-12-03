@@ -197,6 +197,13 @@ func (h *IdentityHandlers) stepUpIntent(ctx context.Context, body server.StepUpI
 			return ports.ActionIntent{}, hideDenied(err)
 		}
 	}
+	if body.Operation == "createToken" && body.EnvironmentRef != nil && body.ProjectRef == nil {
+		project, err := h.backend.ResolveEnvironment(ctx, ref.OrganizationID, ref.EnvironmentID, principal)
+		if err != nil {
+			return ports.ActionIntent{}, err
+		}
+		ref.ProjectID = project
+	}
 	if body.ApprovalBatch != nil {
 		scope, err := tenantScope(principal, ref)
 		if err != nil {

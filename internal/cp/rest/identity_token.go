@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -87,7 +88,11 @@ func (h *IdentityHandlers) createToken(ctx context.Context, request server.Creat
 	if err != nil {
 		return server.TokenIssued{}, err
 	}
-	intent, err := identity.TokenIntent(spec)
+	body, err := request.Body.MarshalJSON()
+	if err != nil {
+		return server.TokenIssued{}, errcode.REQ006
+	}
+	digest, err := requestproof.Digest(body)
 	if err != nil {
 		return server.TokenIssued{}, err
 	}
@@ -95,7 +100,7 @@ func (h *IdentityHandlers) createToken(ctx context.Context, request server.Creat
 	defer proof.Destroy()
 	var issued identity.IssuedToken
 	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		result, err := h.backend.FindTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest)
+		result, err := h.backend.FindTokenReplay(ctx, tx, "createToken", request.Params.IdempotencyKey, digest)
 		if err != nil {
 			return err
 		}
@@ -103,11 +108,11 @@ func (h *IdentityHandlers) createToken(ctx context.Context, request server.Creat
 			// The credential was revealed once, so a retry only learns that issuance was accepted.
 			return errcode.AUTH005
 		}
-		issued, err = h.service.IssueTokenInTx(ctx, tx, authSession(ctx).session, spec, proof)
+		issued, err = h.service.IssueTokenRequestInTx(ctx, tx, authSession(ctx).session, spec, digest, proof)
 		if err != nil {
 			return err
 		}
-		return h.backend.RecordTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest, issued.ID)
+		return h.backend.RecordTokenReplay(ctx, tx, "createToken", request.Params.IdempotencyKey, digest, issued.ID)
 	})
 	if err != nil {
 		issued.Value.Destroy()

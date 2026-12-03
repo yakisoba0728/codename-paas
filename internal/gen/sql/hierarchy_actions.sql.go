@@ -341,7 +341,7 @@ func (q *Queries) SetOrganizationAI(ctx context.Context, arg SetOrganizationAIPa
 const staleDisabledAIPlans = `-- name: StaleDisabledAIPlans :exec
 WITH closed AS (
     UPDATE change_plans p
-    SET phase = 'Stale', stale_reason = 'ai-disabled', stale_at = clock_timestamp()
+    SET phase = 'Stale', phase_reason = 'ai-disabled', phase_changed_at = clock_timestamp()
     WHERE p.org_id = $1 AND p.actor_kind = 'ai' AND phase IN ('Planned', 'AwaitingApproval', 'Ready')
     RETURNING p.org_id, p.id
 )

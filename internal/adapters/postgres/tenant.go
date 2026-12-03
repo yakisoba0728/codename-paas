@@ -125,6 +125,12 @@ func (store *Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx
 		}
 	}()
 
+	if store.role == API && ports.IsAIStopRequest(ctx) {
+		if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '7s', true)`); err != nil {
+			return databaseError("could not set AI stop lock budget", err)
+		}
+	}
+
 	if err := fn(tx); err != nil {
 		return err
 	}
@@ -166,7 +172,7 @@ func transactionOptions(mode ports.TxMode) (pgx.TxOptions, error) {
 	case ports.ReadOnly:
 		return pgx.TxOptions{AccessMode: pgx.ReadOnly}, nil
 	case ports.ReadWrite:
-		return pgx.TxOptions{AccessMode: pgx.ReadWrite}, nil
+		return pgx.TxOptions{AccessMode: pgx.ReadWrite, IsoLevel: pgx.ReadCommitted}, nil
 	default:
 		return pgx.TxOptions{}, ErrTxMode
 	}

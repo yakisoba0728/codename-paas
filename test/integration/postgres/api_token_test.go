@@ -9,10 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
-	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/jackc/pgx/v5"
 )
@@ -21,13 +20,14 @@ func (f *apiFixture) issuePAT(t *testing.T, admin *pgx.Conn, installation work.I
 	t.Helper()
 	permissions := []string{"operations:read", "projects:write"}
 	input := map[string]any{"kind": "pat", "scopes": permissions}
-	spec := identity.TokenSpec{Kind: identity.TokenPAT, Scope: model.ScopeRef{InstallationID: installation, OrganizationID: f.org}, Permissions: permissions}
-	intent, err := identity.TokenIntent(spec)
+	body, err := json.Marshal(input)
+	require(t, err)
+	digest, err := requestproof.Digest(body)
 	require(t, err)
 	var challenge server.StepUpChallenge
 	start := "/api/v1/auth/step-up/challenge"
 	f.call(t, false, "POST", start, session, map[string]any{
-		"operation": "createToken", "orgRef": f.org, "requestDigest": "sha256:" + intent.Digest.String(),
+		"operation": "createToken", "orgRef": f.org, "requestDigest": "sha256:" + digest.String(),
 	}, 200, &challenge)
 	f.call(t, false, "POST", "/api/v1/auth/step-up/verify", session,
 		map[string]any{"challengeId": challenge.ChallengeId, "totp": f.code(f.step + 1)}, 403, nil)

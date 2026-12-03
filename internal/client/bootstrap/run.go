@@ -118,11 +118,9 @@ func (options Options) cliWiring(store *contextStore, credentials credentialStor
 			return store.saveSession(ctx, saved, link, credentials, value)
 		},
 		ClearSession: func(_ context.Context, _ cli.SavedContext) error {
-			if credentials.delete == nil {
-				return errCredential
-			}
-			return credentials.delete(credentialService, store.selected.account())
+			return credentials.forgetSession(store.selected)
 		},
+		ReadTOTP: options.actionTOTPPrompt,
 		SaveToken: func(_ context.Context, link cli.Connection, ref string, value secretvalue.Value) error {
 			if !validContextKey(ref) || ref == store.selected.CredentialRef {
 				return errCredential
@@ -371,4 +369,9 @@ func (options Options) attachTerminal(wiring *cli.Options) {
 		value, err := bufio.NewReaderSize(input, 1024).ReadSlice('\n')
 		return strings.TrimSuffix(strings.TrimSuffix(string(value), "\n"), "\r"), err
 	}
+}
+
+func (options Options) actionTOTPPrompt(ctx context.Context) (string, error) {
+	// This fixed message is shared by all management step-up actions.
+	return options.readTOTP(ctx, "auth.mfa-prompt")
 }

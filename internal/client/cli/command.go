@@ -56,6 +56,7 @@ type Options struct {
 	SaveToken        func(context.Context, Connection, string, secretvalue.Value) error
 	ConfirmChange    func(context.Context) (bool, error)
 	ReadJoinTOTP     func(context.Context) (string, error)
+	ReadTOTP         func(context.Context) (string, error)
 }
 
 type Connection struct {

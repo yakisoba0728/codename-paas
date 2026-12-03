@@ -168,7 +168,7 @@ SELECT org_id FROM plan_index WHERE id = $1;
 SELECT project_id, environment_id FROM change_plans WHERE org_id = $1 AND id = $2 AND actor_id = $3;
 
 -- name: PlanPresentation :one
-SELECT p.subject_id, p.subject_kind, coalesce(p.subject_name::text, '')::text AS subject_name, p.stale_reason, p.stale_at, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
+SELECT p.subject_id, p.subject_kind, coalesce(p.subject_name::text, '')::text AS subject_name, p.phase_reason, p.phase_changed_at, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
     o.release_id, a.id AS approval_id
 FROM change_plans p
 LEFT JOIN operations o ON o.org_id = p.org_id AND o.plan_id = p.id
