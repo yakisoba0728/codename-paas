@@ -62,3 +62,13 @@ func (s *strictServer) planPlacementGroupSet(ctx context.Context, req server.Pla
 	value, err := s.planFleet(ctx, model.PlanPlacementGroupSet, req.OrgId, server.UID{}, req.Body.Name, req.Params.IdempotencyKey, req.Body)
 	return server.PlanPlacementGroupSet201JSONResponse{PlanCreatedJSONResponse: value}, err
 }
+
+func (s *strictServer) planAgentRevoke(ctx context.Context, req server.PlanAgentRevokeRequestObject) (server.PlanAgentRevokeResponseObject, error) {
+	value, err := s.planFleet(ctx, model.PlanAgentRevoke, req.OrgId, req.AgentId, "", req.Params.IdempotencyKey, req.Body)
+	return server.PlanAgentRevoke201JSONResponse{PlanCreatedJSONResponse: value}, err
+}
+
+func (s *strictServer) planClusterRemove(ctx context.Context, req server.PlanClusterRemoveRequestObject) (server.PlanClusterRemoveResponseObject, error) {
+	value, err := s.planFleet(ctx, model.PlanClusterRemove, req.OrgId, req.ClusterId, "", req.Params.IdempotencyKey, req.Body)
+	return server.PlanClusterRemove201JSONResponse{PlanCreatedJSONResponse: value}, err
+}

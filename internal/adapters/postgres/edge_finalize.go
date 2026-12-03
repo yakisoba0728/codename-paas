@@ -28,9 +28,12 @@ func (store *Store) ReadyRouteDeletion(ctx context.Context, key ports.StepKey) (
 		err := tx.QueryRow(ctx, `SELECT o.subject_id,o.plan_digest,
 			coalesce((p.typed_input->'routeExecution'->>'generation')::bigint,0),o.finished_at IS NOT NULL OR o.phase='Held'
 			FROM operations o JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
-			JOIN operation_steps s ON (s.org_id,s.operation_id)=(o.org_id,o.id)
+			LEFT JOIN routes r ON (r.org_id,r.id,r.pending_operation_id)=(o.org_id,o.subject_id,o.id)
+			LEFT JOIN operation_steps s ON (s.org_id,s.operation_id,s.step_no)=(o.org_id,o.id,1)
 			WHERE o.org_id=$1 AND o.id=$2 AND o.trust_generation=$3 AND o.action='planRouteDelete'
-			  AND p.phase='Applied' AND s.step_no=1 AND s.completed_at IS NOT NULL AND o.cancel_requested_at IS NULL`,
+			  AND p.phase='Applied' AND p.typed_input ? 'routeExecution' AND o.cancel_requested_at IS NULL
+			  AND (s.completed_at IS NOT NULL OR (r.pending_change='delete' AND (`+revokedRouteTarget+`))
+			       OR r.id IS NULL)`,
 			postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)), signedStepGeneration(uint64(key.TrustGeneration)),
 		).Scan(&route, &digest, &generation, &terminal)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && terminal {
@@ -109,6 +112,11 @@ func finalizeRouteTx(ctx context.Context, tx pgx.Tx, installation work.ID, ref p
 	if err != nil {
 		return err
 	}
+	if field == "routeExecution" {
+		if err := lockNodeRevocation(ctx, tx, ref.Organization, true); err != nil {
+			return err
+		}
+	}
 	actor, err := lockApprovedRouteCompletion(ctx, tx, installation, ref, action, field)
 	if err != nil {
 		return err
@@ -122,9 +130,10 @@ func finalizeRouteTx(ctx context.Context, tx pgx.Tx, installation work.ID, ref p
 			return err
 		}
 	}
+	var manualCleanup bool
 	switch field {
 	case "routeExecution", "routeCleanup":
-		err = deleteApprovedRoute(ctx, tx, ref, field == "routeExecution")
+		manualCleanup, err = deleteApprovedRoute(ctx, tx, ref, field == "routeExecution")
 	case "routeTransition":
 		err = promoteApprovedRoute(ctx, tx, ref)
 	case "routeDNSChange":
@@ -133,7 +142,7 @@ func finalizeRouteTx(ctx context.Context, tx pgx.Tx, installation work.ID, ref p
 	if err != nil {
 		return err
 	}
-	return recordRouteFinalization(ctx, tx, org, op, actor, ref)
+	return recordRouteFinalization(ctx, tx, org, op, actor, ref, manualCleanup)
 }
 
 func lockApprovedRouteCompletion(ctx context.Context, tx pgx.Tx, installation work.ID, ref ports.RouteCompletion,
@@ -167,24 +176,35 @@ func routeFinalizationRecorded(ctx context.Context, tx pgx.Tx, ref ports.RouteCo
 	return recorded, databaseError("could not read route finalization audit", err)
 }
 
-func deleteApprovedRoute(ctx context.Context, tx pgx.Tx, ref ports.RouteCompletion, direct bool) error {
+// The approved route's edge target must have at least one enrolled agent, and
+// every identity on that target must be durably revoked.
+const revokedRouteTarget = `EXISTS (
+	SELECT FROM placement_groups g JOIN targets t ON (t.org_id,t.server_id)=(g.org_id,g.edge_server_id)
+	WHERE (g.org_id,g.id)=(r.org_id,r.selected_group_id)
+	  AND (` + retiredTarget + `)
+)`
+
+func deleteApprovedRoute(ctx context.Context, tx pgx.Tx, ref ports.RouteCompletion, direct bool) (bool, error) {
 	org, op, route := postgresID(ref.Organization), postgresID(work.ID(ref.Operation)), postgresID(ref.Route)
-	var ready bool
-	err := tx.QueryRow(ctx, `SELECT true FROM routes r JOIN operation_steps s
-		ON (s.org_id,s.operation_id)=(r.org_id,r.pending_operation_id)
+	var ready, manualCleanup bool
+	err := tx.QueryRow(ctx, `SELECT
+		    r.tls_termination IS NULL AND r.observed_generation=r.route_generation AND s.completed_at IS NOT NULL,
+		    $5::boolean AND (`+revokedRouteTarget+`)
+		FROM routes r LEFT JOIN operation_steps s
+		ON (s.org_id,s.operation_id,s.step_no)=(r.org_id,r.pending_operation_id,1)
 		WHERE r.org_id=$1 AND r.id=$2 AND r.pending_operation_id=$3 AND r.pending_change='delete'
-		 AND (NOT $5 OR (r.exposure_mode='edge' AND r.dns_mode='manual')) AND r.tls_termination IS NULL
+		 AND (NOT $5 OR (r.exposure_mode='edge' AND r.dns_mode='manual'))
 		 AND NOT EXISTS (SELECT FROM dns_records d WHERE d.org_id=r.org_id AND d.route_id=r.id)
-		 AND r.route_generation=$4 AND r.observed_generation=r.route_generation AND s.step_no=1 AND s.completed_at IS NOT NULL FOR UPDATE OF r`,
-		org, route, op, signedStepGeneration(uint64(ref.Generation)), direct).Scan(&ready)
+		 AND r.route_generation=$4 FOR UPDATE OF r`,
+		org, route, op, signedStepGeneration(uint64(ref.Generation)), direct).Scan(&ready, &manualCleanup)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return errcode.ROUTE002
+		return false, errcode.ROUTE002
 	}
 	if err != nil {
-		return databaseError("could not read route deletion evidence", err)
+		return false, databaseError("could not read route deletion evidence", err)
 	}
-	if !ready {
-		return errcode.ROUTE002
+	if !ready && !manualCleanup {
+		return false, errcode.ROUTE002
 	}
 	for _, query := range []string{
 		"DELETE FROM route_groups WHERE org_id=$1 AND route_id=$2",
@@ -192,16 +212,16 @@ func deleteApprovedRoute(ctx context.Context, tx pgx.Tx, ref ports.RouteCompleti
 		"DELETE FROM routes WHERE org_id=$1 AND id=$2",
 	} {
 		if _, err := tx.Exec(ctx, query, org, route); err != nil {
-			return databaseError("could not finalize approved route deletion", err)
+			return false, databaseError("could not finalize approved route deletion", err)
 		}
 	}
-	return nil
+	return !ready && manualCleanup, nil
 }
 
-func recordRouteFinalization(ctx context.Context, tx pgx.Tx, org, op, actor pgtype.UUID, ref ports.RouteCompletion) error {
+func recordRouteFinalization(ctx context.Context, tx pgx.Tx, org, op, actor pgtype.UUID, ref ports.RouteCompletion, manualCleanup bool) error {
 	_, err := tx.Exec(ctx, `INSERT INTO audit_events (org_id,public_id,operation_id,subject_actor,request_id,action,result,safe_fields)
-		VALUES ($1,gen_random_uuid(),$2,$3,$2,$4,'allowed',jsonb_build_object('routeId',$5::text,'generation',$6::bigint,'planDigest',$7::text))`,
-		org, op, actor, routeFinalized, ref.Route.String(), signedStepGeneration(uint64(ref.Generation)), hex.EncodeToString(ref.PlanDigest[:]))
+		VALUES ($1,gen_random_uuid(),$2,$3,$2,$4,'allowed',jsonb_build_object('routeId',$5::text,'generation',$6::bigint,'planDigest',$7::text,'nodeCleanupRequired',$8::boolean))`,
+		org, op, actor, routeFinalized, ref.Route.String(), signedStepGeneration(uint64(ref.Generation)), hex.EncodeToString(ref.PlanDigest[:]), manualCleanup)
 	return databaseError("could not append route finalization audit", err)
 }
 

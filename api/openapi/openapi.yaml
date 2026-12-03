@@ -777,6 +777,70 @@ paths:
           $ref: '#/components/responses/Internal'
         default:
           $ref: '#/components/responses/Problem'
+  /api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan:
+    parameters:
+    - $ref: '#/components/parameters/OrgId'
+    - $ref: '#/components/parameters/AgentId'
+    post:
+      operationId: planAgentRevoke
+      summary: 노드 신뢰를 폐기하는 계획을 만든다. 앱·볼륨·노드의 컨테이너와 클러스터 객체는 지우지 않는다.
+      description: >-
+        적용은 공통 change-plans 경로에서 사람의 동작별 MFA를 확인하고, 되돌릴 수 없으므로 새 MFA 증거를 요구한다.
+        적용 거래는 에이전트와 현재 봉인 키를 폐기하고, compromised가 참이면 그 노드의 모든 인증서도 폐기한다.
+        폐기 순번·감사·완료 Operation을 같은 거래에 쓰고 signer가 체크포인트에 certificate-revoked를 남긴다.
+        온라인 노드는 60초 안에 스트림을 잃고 새 작업 서명은 0건이다. 이미 폐기된 에이전트는 E-RES-002(409),
+        기준 세대가 바뀌었으면 E-PLAN-003(409)이다. 서버 해체(planServerRemove)와 클러스터 해체(planClusterRemove)는
+        대상의 모든 에이전트가 폐기된 뒤에만 적용된다.
+      x-stability: alpha
+      x-codename-cli:
+        command: agent revoke
+        flow: plan-apply
+      x-codename-mcp:
+        exposure: excluded
+        reason: 사람의 노드 신뢰 폐기 판단과 동작별 MFA
+      x-codename-risk: destructive
+      x-codename-feature-ids:
+      - F-SRV-011
+      - F-SEC-017
+      x-codename-policy: human-mfa
+      security:
+      - HumanBearer: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentRevokePlan'
+      responses:
+        '201':
+          $ref: '#/components/responses/PlanCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+        default:
+          $ref: '#/components/responses/Problem'
   /api/v1/organizations/{orgId}/targets:
     parameters:
     - $ref: '#/components/parameters/OrgId'
@@ -1333,7 +1397,12 @@ paths:
     - $ref: '#/components/parameters/ServerId'
     post:
       operationId: planServerRemove
-      summary: 노드 신뢰 폐기와 소유 영향의 해체 계획을 만든다. 볼륨을 보존한다.
+      summary: 에이전트 폐기가 끝난 서버의 해체 계획을 만든다. 볼륨을 보존한다.
+      description: >-
+        노드 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 에이전트, 열린 등록,
+        남은 배치·에지 라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 폐기된 노드를 향한
+        정리 단계는 노드에 보내지 않고 CP 기록만 닫는다. 적용은 서버를 Decommissioned로 두고 노드의 컨테이너와
+        볼륨 데이터는 지우지 않는다.
       x-stability: alpha
       x-codename-cli:
         command: server remove
@@ -1499,6 +1568,70 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/organizations/{orgId}/clusters/{clusterId}/remove/plan:
+    parameters:
+    - $ref: '#/components/parameters/OrgId'
+    - $ref: '#/components/parameters/ClusterId'
+    post:
+      operationId: planClusterRemove
+      summary: 커넥터 폐기가 끝난 클러스터의 해체 계획을 만든다. 클러스터 객체는 지우지 않는다.
+      description: >-
+        커넥터 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 커넥터, 열린 등록,
+        남은 배치·라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 적용은 클러스터를
+        Decommissioned로 두고 클러스터 대상을 배치·라우팅 후보에서 빼며 네임스페이스 예약을 푼다. 바인딩은 이력으로 남긴다.
+        클러스터 안의 네임스페이스·Deployment·Secret·VAP 정리는 운영자가 한다.
+      x-stability: alpha
+      x-codename-cli:
+        command: cluster remove
+        flow: plan-apply
+      x-codename-mcp:
+        exposure: tool
+        name: cluster_remove
+        toolset:
+        - servers
+      x-codename-risk: destructive
+      x-codename-feature-ids:
+      - F-SRV-011
+      x-codename-policy: servers:write
+      security:
+      - HumanBearer: []
+      - AutomationBearer: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BaseGeneration'
+      responses:
+        '201':
+          $ref: '#/components/responses/PlanCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
         '413':
           $ref: '#/components/responses/TooLarge'
         '415':
@@ -8466,6 +8599,27 @@ components:
         baseGeneration:
           type: integer
           minimum: 0
+    AgentRevokePlan:
+      type: object
+      additionalProperties: false
+      description: >-
+        노드 폐기 계획 입력. baseGeneration은 getAgent의 metadata.generation이다. compromised가 참이면 그 노드의
+        모든 인증서도 폐기해 이전 노드 서명을 증거로 쓰지 않는다. 그 노드의 미결 전환은 운영자 채택 경로(D-015)로 푼다.
+        compromised가 거짓이면 인증서 기록을 남겨 이전 영수증을 계속 검증한다.
+      required:
+      - baseGeneration
+      - compromised
+      - reason
+      properties:
+        baseGeneration:
+          type: integer
+          minimum: 0
+        compromised:
+          type: boolean
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 512
     AIPolicy:
       type: object
       additionalProperties: false

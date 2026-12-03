@@ -108,6 +108,7 @@ JOIN placements AS placement ON (placement.org_id, placement.application_id) = (
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
 JOIN placement_group_targets AS member ON (member.org_id, member.group_id) = (placement.org_id, placement.group_id)
 JOIN targets AS target ON (target.org_id, target.id) = (member.org_id, member.target_id)
+JOIN clusters cluster ON (cluster.org_id,cluster.id)=(target.org_id,target.cluster_id) AND cluster.decommissioned_at IS NULL
 JOIN cluster_bindings AS binding ON (binding.org_id, binding.project_id, binding.environment_id, binding.cluster_id)
     = (o.org_id, o.project_id, o.environment_id, target.cluster_id)
 JOIN agents AS agent ON (agent.org_id, agent.target_id) = (target.org_id, target.id)` + connectorRestartReviewJoin + connectorApprovedRevisionJoin + `

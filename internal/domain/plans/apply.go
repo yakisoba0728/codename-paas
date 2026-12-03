@@ -224,7 +224,8 @@ func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows R
 		return err
 	}
 	typedInput := metadata.Input
-	if plan.Phase == model.PlanApplied && ports.IsSupplyPlan(plan.Action) {
+	if plan.Phase == model.PlanApplied && (ports.IsSupplyPlan(plan.Action) ||
+		plan.Action == model.PlanAgentRevoke || model.FleetRemovalPlan(plan.Action)) {
 		typedInput = nil
 	}
 	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, typedInput)

@@ -78,6 +78,7 @@ JOIN placement_group_grants AS grant_row ON (grant_row.org_id, grant_row.project
 JOIN placement_group_targets AS member ON (member.org_id, member.group_id, member.target_id)
   = (placement.org_id, placement.group_id, step.target_id)
 JOIN targets AS target ON (target.org_id, target.id) = (member.org_id, member.target_id)
+JOIN clusters cluster ON (cluster.org_id,cluster.id)=(target.org_id,target.cluster_id) AND cluster.decommissioned_at IS NULL
 JOIN agents AS agent ON (agent.org_id, agent.id, agent.target_id, agent.enrollment_generation)
   = (intent.org_id, intent.agent_id, target.id, intent.enrollment_generation)` + connectorRestartJoin + connectorApprovedRevisionJoin + `
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)

@@ -93,9 +93,10 @@ FROM enrollments e
 JOIN organizations o ON o.id=e.org_id AND o.installation_id=$3
 JOIN targets t ON (t.org_id,t.id)=(e.org_id,e.target_id)
 LEFT JOIN servers s ON (s.org_id,s.id)=(t.org_id,t.server_id)
+LEFT JOIN clusters c ON (c.org_id,c.id)=(t.org_id,t.cluster_id)
 WHERE e.org_id=$1 AND e.id=$2 AND (
     (t.runtime='docker' AND s.decommissioned_at IS NULL AND e.requested_roles=ARRAY['workload']::agent_role[])
- OR (t.runtime='kubernetes' AND e.requested_roles=ARRAY['cluster-connector']::agent_role[]))
+ OR (t.runtime='kubernetes' AND c.id IS NOT NULL AND c.decommissioned_at IS NULL AND e.requested_roles=ARRAY['cluster-connector']::agent_role[]))
 FOR UPDATE OF e`, postgresID(t.agent.scope.Org), postgresID(t.id), postgresID(t.agent.scope.Installation)).
 		Scan(&target, &agent, &row.Roles, &trust, &row.Phase, &row.Runtime, &issued, &row.ExpiresAt, &row.Used, &row.Revoked, &row.CSR, &digest, &row.SealKey)
 	if err != nil {

@@ -20,6 +20,7 @@ func (s *AgentTx) ClusterGatewayBindings(ctx context.Context, target work.ID) ([
 	rows, err := s.tx.Query(ctx, `
 SELECT b.namespace::text,b.gateway_namespace::text,b.gateway_name::text,b.gateway_listener::text
 FROM cluster_bindings b JOIN targets t ON (t.org_id,t.cluster_id)=(b.org_id,b.cluster_id)
+JOIN clusters cluster ON (cluster.org_id,cluster.id)=(t.org_id,t.cluster_id) AND cluster.decommissioned_at IS NULL
 WHERE (t.org_id,t.id)=($1,$2) AND t.runtime='kubernetes' AND b.gateway_listener IS NOT NULL`,
 		postgresID(s.scope.Org), postgresID(target))
 	if err != nil {
@@ -82,6 +83,7 @@ func (store *Store) ClusterVerification(ctx context.Context, scope ports.TenantS
 SELECT t.id,a.id,b.namespace::text,b.gateway_namespace::text,b.gateway_name::text,b.gateway_listener::text,
        p.cluster_binding_capability,p.cluster_verified_at
 FROM targets t
+JOIN clusters cluster ON (cluster.org_id,cluster.id)=(t.org_id,t.cluster_id) AND cluster.decommissioned_at IS NULL
 JOIN organizations o ON o.id=t.org_id
 JOIN installations i ON i.id=o.installation_id AND i.id=$4
 LEFT JOIN cluster_bindings b ON (b.org_id,b.cluster_id)=(t.org_id,t.cluster_id)

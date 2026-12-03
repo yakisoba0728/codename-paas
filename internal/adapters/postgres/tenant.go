@@ -50,6 +50,7 @@ type tenantTx struct {
 	restartGenerations  map[work.ID]work.Generation
 	hierarchyReview     *hierarchyReview
 	fleetReview         *fleetReview
+	applyingPlan        bool
 	backupConfigBase    *work.Generation
 	backupConfigDiff    *ports.PlanDifferenceRecord
 	supplyDiff          *ports.PlanDifferenceRecord

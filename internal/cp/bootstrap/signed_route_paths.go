@@ -59,8 +59,14 @@ func (p signedRoutePaths) Retire(ctx context.Context, parent ports.ApprovedStepR
 	case discarding:
 		step = 4
 	}
-	if err := p.agentPath(ctx, parent, step); err != nil {
+	retired, err := p.store.RetireRevokedRoutePath(ctx, parent.Fence, approved, step)
+	if err != nil {
 		return err
+	}
+	if !retired {
+		if err := p.agentPath(ctx, parent, step); err != nil {
+			return err
+		}
 	}
 	if path == providers.Tunnel {
 		return p.connector.WithdrawIngress(ctx, parent, approved, discarding)

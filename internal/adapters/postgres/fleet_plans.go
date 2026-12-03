@@ -32,11 +32,12 @@ type fleetReview struct {
 	differences        []ports.PlanDifferenceRecord
 	basis              []any
 	blocked            error
-	apply              func(context.Context) error
+	apply              func(context.Context, model.ChangePlan) error
 }
 
 type fleetPlanInput struct {
-	Name                                                      string
+	Name, Reason                                              string
+	Compromised                                               *bool
 	BaseGeneration                                            int64
 	ProviderAccountRef                                        work.ID
 	ProjectRef, EnvironmentRef                                work.ID
@@ -62,7 +63,9 @@ type fleetPlanInput struct {
 
 func fleetSubjectKind(action model.Action) string {
 	switch action {
-	case model.PlanClusterConnect:
+	case model.PlanAgentRevoke:
+		return "Agent"
+	case model.PlanClusterConnect, model.PlanClusterRemove:
 		return "Cluster"
 	case model.PlanPlacementGroupSet:
 		return "PlacementGroup"
@@ -94,6 +97,8 @@ func (tx *tenantTx) fleetNamedSubject(ctx context.Context, action model.Action, 
 		return tx.queries.ResolveFleetGroup(ctx, sqlgen.ResolveFleetGroupParams{OrgID: tx.org(), Name: name})
 	case model.PlanServerAdd, model.PlanServerEdit, model.PlanServerRemove:
 		return tx.queries.ResolveFleetServer(ctx, sqlgen.ResolveFleetServerParams{OrgID: tx.org(), Name: name})
+	case model.PlanAgentRevoke, model.PlanClusterRemove:
+		return pgtype.UUID{}, errcode.REQ006
 	default:
 		return pgtype.UUID{}, errcode.REQ006
 	}
@@ -116,13 +121,22 @@ func (FleetPlans) Evaluate(ctx context.Context, transaction ports.TenantTx, acti
 	}
 	var body fleetPlanInput
 	if err := json.Unmarshal(input, &body); err != nil || body.BaseGeneration < 0 ||
-		(action != model.PlanServerRemove && !fleetName(body.Name)) {
+		(fleetPlanNeedsName(action) && !fleetName(body.Name)) {
 		return PlanEvaluation{}, errcode.REQ006
+	}
+	if action == model.PlanAgentRevoke || model.FleetRemovalPlan(action) {
+		if err := tx.lockFleetRemoval(ctx, resource.Scope); err != nil {
+			return PlanEvaluation{}, err
+		}
 	}
 	id := postgresID(resource.Resource.ID)
 	review := fleetReview{expected: body.BaseGeneration, name: body.Name, kind: fleetSubjectKind(action), impact: "instant"}
 	var err error
 	switch action {
+	case model.PlanAgentRevoke:
+		err = tx.reviewAgentRevoke(ctx, id, body, &review)
+	case model.PlanClusterRemove:
+		err = tx.reviewClusterRemoval(ctx, id, &review)
 	case model.PlanServerAdd, model.PlanServerEdit, model.PlanServerRemove:
 		err = tx.reviewFleetServer(ctx, action, id, body, &review)
 	case model.PlanClusterConnect:
@@ -132,6 +146,9 @@ func (FleetPlans) Evaluate(ctx context.Context, transaction ports.TenantTx, acti
 	}
 	if err != nil {
 		return PlanEvaluation{}, err
+	}
+	if tx.applyingPlan && model.FleetRemovalPlan(action) && review.blocked != nil {
+		return PlanEvaluation{}, review.check()
 	}
 	encoded, err := json.Marshal(struct {
 		Differences []ports.PlanDifferenceRecord
@@ -144,16 +161,34 @@ func (FleetPlans) Evaluate(ctx context.Context, transaction ports.TenantTx, acti
 	resource.Resource.Generation = work.Generation(unsignedCounter(review.current))
 	changes := []plans.ChangeUnit{{Target: resource.Resource.ID, Transition: action}}
 	for _, difference := range review.differences {
-		if difference.Reference != (work.ID{}) {
+		if action != model.PlanAgentRevoke && difference.Reference != (work.ID{}) {
 			changes = append(changes, plans.ChangeUnit{Target: difference.Reference, Transition: model.Action(difference.Component)})
 		}
 	}
 	rule, _ := policy.Lookup(action)
-	return PlanEvaluation{SubjectName: review.name, Resource: resource, Risk: rule.Risk, Irreversible: action == model.PlanServerRemove,
+	return PlanEvaluation{SubjectName: review.name, Resource: resource, Risk: rule.Risk, Irreversible: action == model.PlanServerRemove || action == model.PlanAgentRevoke,
 		Changes: changes, DiffDigest: sha256.Sum256(encoded)}, nil
 }
 
-func (FleetPlans) Apply(ctx context.Context, transaction ports.TenantTx, _ model.ChangePlan) error {
+func (tx *tenantTx) lockFleetRemoval(ctx context.Context, scope model.ScopeRef) error {
+	if err := tx.queries.ShareTrustLock(ctx, postgresID(scope.InstallationID)); err != nil {
+		return databaseError("could not lock fleet removal trust", err)
+	}
+	return lockNodeRevocation(ctx, tx.raw, scope.OrganizationID, true)
+}
+
+func fleetPlanNeedsName(action model.Action) bool {
+	switch action {
+	case model.PlanServerAdd, model.PlanServerEdit, model.PlanClusterConnect, model.PlanPlacementGroupSet:
+		return true
+	case model.PlanAgentRevoke, model.PlanServerRemove, model.PlanClusterRemove:
+		return false
+	default:
+		return true
+	}
+}
+
+func (FleetPlans) Apply(ctx context.Context, transaction ports.TenantTx, plan model.ChangePlan) error {
 	tx, ok := transaction.(*tenantTx)
 	if !ok || tx.fleetReview == nil || tx.fleetReview.apply == nil {
 		return errcode.PLATFORM001
@@ -162,7 +197,14 @@ func (FleetPlans) Apply(ctx context.Context, transaction ports.TenantTx, _ model
 	if err := review.check(); err != nil {
 		return err
 	}
-	return fleetWriteError(review.apply(ctx))
+	return fleetWriteError(review.apply(ctx, plan))
+}
+
+func (r fleetReview) checkReview(action model.Action) error {
+	if model.FleetRemovalPlan(action) && r.expected == r.current {
+		return nil
+	}
+	return r.check()
 }
 
 func (r fleetReview) check() error {
@@ -214,7 +256,7 @@ func (tx *tenantTx) reviewFleetServer(ctx context.Context, action model.Action, 
 	}
 	review.differences = []ports.PlanDifferenceRecord{{Component: "server", Change: change, Reference: id.Bytes}}
 	review.serverChanges(row, body, data)
-	review.apply = func(ctx context.Context) error {
+	review.apply = func(ctx context.Context, _ model.ChangePlan) error {
 		return tx.applyFleetServer(ctx, action, id, body, data)
 	}
 	return nil
@@ -319,16 +361,16 @@ func (tx *tenantTx) reviewFleetRemoval(id pgtype.UUID, row sqlgen.FleetServerRev
 	for _, entry := range []struct {
 		component string
 		ids       []pgtype.UUID
-	}{{"assignments", row.Assignments}, {"retained-volumes", row.Claims}, {"edge-routes", row.Routes}} {
+	}{{"assignments", row.Assignments}, {"retained-volumes", row.Claims}, {"edge-routes", row.Routes}, {"live-agent", row.LiveAgents}, {"open-enrollment", row.LiveEnrollments}} {
 		for _, value := range entry.ids {
 			review.differences = append(review.differences, ports.PlanDifferenceRecord{Component: entry.component, Reference: value.Bytes, Change: "replace"})
 		}
 	}
-	review.basis = []any{row.LiveAgent, row.LiveEnrollment}
-	review.apply = func(ctx context.Context) error {
-		if row.DecommissionedAt.Valid || len(row.Assignments) != 0 || len(row.Routes) != 0 || row.LiveAgent || row.LiveEnrollment {
-			return errcode.RES002
-		}
+	review.basis = []any{row.DecommissionedAt.Valid}
+	if row.DecommissionedAt.Valid || len(row.Assignments) != 0 || len(row.Routes) != 0 || len(row.LiveAgents) != 0 || len(row.LiveEnrollments) != 0 {
+		review.blocked = errcode.RES002
+	}
+	review.apply = func(ctx context.Context, _ model.ChangePlan) error {
 		count, err := tx.queries.DecommissionFleetServer(ctx, sqlgen.DecommissionFleetServerParams{OrgID: tx.org(), ID: id})
 		if err := affected("could not decommission server", count, err); err != nil {
 			return err
@@ -370,7 +412,7 @@ func (tx *tenantTx) reviewFleetCluster(ctx context.Context, id pgtype.UUID, body
 	if err != nil {
 		return databaseError("could not check cluster namespace", err)
 	}
-	if conflict || named.Valid && named != id || row.Generation != 0 && row.Distribution != body.Spec.Distribution {
+	if conflict || row.DecommissionedAt.Valid || named.Valid && named != id || row.Generation != 0 && row.Distribution != body.Spec.Distribution {
 		review.blocked = errcode.RES002
 	}
 	review.differences = []ports.PlanDifferenceRecord{{Component: "cluster-bindings", Reference: body.EnvironmentRef, Change: "add"}}
@@ -378,7 +420,7 @@ func (tx *tenantTx) reviewFleetCluster(ctx context.Context, id pgtype.UUID, body
 	review.field("gateway/name", "", body.GatewayName)
 	review.field("gateway/namespace", "", body.GatewayNamespace)
 	review.field("gateway/listener", "", body.GatewayListener)
-	review.apply = func(ctx context.Context) error {
+	review.apply = func(ctx context.Context, _ model.ChangePlan) error {
 		if err := tx.applyFleetCluster(ctx, id, body, row.Generation); err != nil {
 			return err
 		}
@@ -455,7 +497,7 @@ func (tx *tenantTx) reviewFleetGroup(ctx context.Context, id pgtype.UUID, body f
 	review.field("runtime", string(previous.Runtime), string(runtime))
 	review.field("region", previous.Region, region)
 	review.field("edgeServerRef", fleetUUID(previous.EdgeServerID.Bytes), fleetUUID(body.Spec.EdgeServerRef))
-	review.apply = func(ctx context.Context) error {
+	review.apply = func(ctx context.Context, _ model.ChangePlan) error {
 		return tx.applyFleetGroup(ctx, id, body, targets, review.current)
 	}
 	return nil

@@ -196,7 +196,7 @@ func fleetList[R interface{ FleetID() work.ID }, T any](ctx context.Context, f *
 
 func fleetPolicy(action, policy string) bool {
 	switch model.Action(action) {
-	case model.PlanServerAdd, model.PlanServerEdit, model.PlanServerRemove, model.PlanClusterConnect:
+	case model.PlanServerAdd, model.PlanServerEdit, model.PlanServerRemove, model.PlanClusterConnect, model.PlanClusterRemove:
 		return policy == "servers:write"
 	case model.PlanPlacementGroupSet:
 		return policy == "placements:write"
@@ -205,7 +205,7 @@ func fleetPolicy(action, policy string) bool {
 		return policy == "inventory:read"
 	case "approveEnrollment", "releaseAgentQuarantine":
 		return policy == "human-fresh-mfa"
-	case "listEnrollment", "getEnrollment":
+	case "listEnrollment", "getEnrollment", model.PlanAgentRevoke:
 		return policy == "human-mfa"
 	default:
 		return false

@@ -94,7 +94,8 @@ func TestHumanFreshMFA(t *testing.T) {
 	}{
 		{"planEnvironmentCreate", false, false}, {"planEnvironmentCreate", true, true},
 		{"planSecretSet", false, true}, {"issueTailnetJoin", false, true}, {"planEnvironmentAIPolicy", false, true},
-		{"planResolveHeldOperation", false, false}, {"planResolveHeldOperation", true, false}, {"unknown", true, false},
+		{"planResolveHeldOperation", false, false}, {"planResolveHeldOperation", true, false},
+		{model.PlanAgentRevoke, true, true}, {"unknown", true, false},
 	} {
 		if got := HumanFreshMFA(tc.action, tc.irreversible); got != tc.want {
 			t.Errorf("HumanFreshMFA(%s, %t) = %t, want %t", tc.action, tc.irreversible, got, tc.want)

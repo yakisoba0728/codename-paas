@@ -803,6 +803,18 @@ var bindings = map[string]invoke{
 		}
 		return readResponse(response.StatusCode, response.Header.Get("Content-Type"), response.Body)
 	}),
+	"planClusterRemove": bind(func(ctx context.Context, api *openapi.ClientWithResponses, input struct {
+		OrgId     openapi.OrgId     `json:"orgId"`
+		ClusterId openapi.ClusterId `json:"clusterId"`
+		openapi.PlanClusterRemoveParams
+		Body json.RawMessage `json:"body"`
+	}) (apiResponse, error) {
+		response, err := api.PlanClusterRemoveWithBody(ctx, input.OrgId, input.ClusterId, &input.PlanClusterRemoveParams, "application/json", requestBody(input.Body))
+		if err != nil {
+			return apiResponse{}, err
+		}
+		return readResponse(response.StatusCode, response.Header.Get("Content-Type"), response.Body)
+	}),
 	"planEnvironmentCreate": bind(func(ctx context.Context, api *openapi.ClientWithResponses, input struct {
 		OrgId     openapi.OrgId     `json:"orgId"`
 		ProjectId openapi.ProjectId `json:"projectId"`

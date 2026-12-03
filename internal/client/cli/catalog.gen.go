@@ -904,6 +904,18 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
+	{Operation: Operation{ID: "planAgentRevoke", Command: "agent revoke", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "agent-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.PlanAgentRevokeParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.PlanAgentRevokeWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
 	{Operation: Operation{ID: "planAppDelete", Command: "app delete", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanAppDeleteParams](input.params)
@@ -1031,6 +1043,18 @@ var operations = []operation{
 				return reply{}, err
 			}
 			response, err := api.PlanClusterConnectWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
+	{Operation: Operation{ID: "planClusterRemove", Command: "cluster remove", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "cluster-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.PlanClusterRemoveParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.PlanClusterRemoveWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}

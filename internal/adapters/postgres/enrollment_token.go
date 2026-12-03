@@ -16,9 +16,10 @@ INSERT INTO enrollments (org_id,id,target_id,requested_roles,token_mac,trust_gen
 SELECT t.org_id,$2,t.id,$5::text[]::agent_role[],$6,$7,$8,$9,'Pending'
 FROM targets AS t
 LEFT JOIN servers AS s ON (s.org_id,s.id)=(t.org_id,t.server_id)
+LEFT JOIN clusters AS c ON (c.org_id,c.id)=(t.org_id,t.cluster_id)
 WHERE t.org_id=$1 AND
     (($4='Server' AND t.server_id=$3 AND s.decommissioned_at IS NULL AND $5::text[]::agent_role[] <@ s.roles)
-     OR ($4='Cluster' AND t.runtime='kubernetes' AND t.cluster_id=$3))`,
+     OR ($4='Cluster' AND t.runtime='kubernetes' AND c.id=$3 AND c.decommissioned_at IS NULL))`,
 		org, postgresID(token.ID), target, token.Enrollment.Kind, token.Enrollment.Roles, token.MAC[:],
 		signedStepGeneration(uint64(token.TrustGeneration)), token.IssuedAt, token.ExpiresAt)
 	if err != nil {
