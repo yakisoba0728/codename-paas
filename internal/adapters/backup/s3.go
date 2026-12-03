@@ -20,9 +20,11 @@ import (
 const ObjectSize = 1 << 20
 
 var (
-	ErrStorage       = errors.New("backup storage request failed")
-	ErrObjectMissing = errors.New("backup object is missing")
-	keyPart          = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	ErrStorage        = errors.New("backup storage request failed")
+	ErrObjectMissing  = errors.New("backup object is missing")
+	ErrObjectConflict = errors.New("another immutable object occupies the key")
+	errDeleteDenied   = errors.New("backup object deletion denied")
+	keyPart           = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
 
 type S3Config struct {
@@ -86,15 +88,20 @@ func (s *S3) GetCheckpoint(ctx context.Context, sequence uint64) ([]byte, error)
 
 // Verify checks the configured role's write and read access inside its approved prefix.
 func (s *S3) Verify(ctx context.Context) error {
+	_, err := s.verifyProbe(ctx)
+	return err
+}
+
+func (s *S3) verifyProbe(ctx context.Context) (string, error) {
 	key, challenge := "probes/"+rand.Text(), []byte(rand.Text())
 	if err := s.Put(ctx, key, challenge); err != nil {
-		return err
+		return "", err
 	}
 	stored, err := s.Get(ctx, key)
 	if err != nil || !bytes.Equal(challenge, stored) {
-		return ErrStorage
+		return "", ErrStorage
 	}
-	return nil
+	return key, nil
 }
 
 func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]byte, error) {
@@ -106,7 +113,7 @@ func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]by
 		object = s.config.Prefix + "/" + key
 	}
 	signed, err := s.presign(ctx, method, object)
-	if err != nil {
+	if err != nil || (method == "PUT" && signed.SignedHeader.Get("If-None-Match") != "*") {
 		return nil, ErrStorage
 	}
 	response, err := s.egress.Do(ctx, s.scope, ports.BoundedRequest{
@@ -120,14 +127,21 @@ func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]by
 		return response.Body, nil
 	case method == "PUT" && response.Status == 200:
 		return nil, nil
-	case method == "PUT" && response.Status == 412:
+	case method == "PUT" && (response.Status == 409 || response.Status == 412):
 		existing, err := s.Get(ctx, key)
-		if err != nil || !bytes.Equal(existing, body) {
+		if err != nil {
 			return nil, ErrStorage
+		}
+		if !bytes.Equal(existing, body) {
+			return nil, errors.Join(ErrStorage, ErrObjectConflict)
 		}
 		return nil, nil
 	case method == "GET" && response.Status == 404:
 		return nil, ErrObjectMissing
+	case method == "DELETE" && response.Status == 204:
+		return nil, nil
+	case method == "DELETE" && response.Status == 403:
+		return nil, errDeleteDenied
 	default:
 		return nil, ErrStorage
 	}
@@ -145,19 +159,28 @@ func (s *S3) presign(ctx context.Context, method, key string) (*v4.PresignedHTTP
 				return err
 			}
 		}
+		credentials := aws.Credentials{AccessKeyID: s.config.AccessKeyID, SecretAccessKey: string(secret), SessionToken: token}
+		if method == "LIST" {
+			var err error
+			result, err = s.presignCheckpointList(ctx, credentials, key)
+			return err
+		}
 		client := s3.New(s3.Options{
 			Region: s.config.Region, BaseEndpoint: aws.String(s.config.Endpoint), UsePathStyle: true,
 			Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-				return aws.Credentials{AccessKeyID: s.config.AccessKeyID, SecretAccessKey: string(secret), SessionToken: token}, nil
+				return credentials, nil
 			}),
 			RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		})
 		presigner := s3.NewPresignClient(client, func(options *s3.PresignOptions) { options.Expires = time.Minute })
 		bucket, object := aws.String(s.config.Bucket), aws.String(key)
 		var err error
-		if method == "PUT" {
+		switch method {
+		case "PUT":
 			result, err = presigner.PresignPutObject(ctx, &s3.PutObjectInput{Bucket: bucket, Key: object, IfNoneMatch: aws.String("*")})
-		} else {
+		case "DELETE":
+			result, err = presigner.PresignDeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: object})
+		default:
 			result, err = presigner.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: bucket, Key: object})
 		}
 		return err
