@@ -147,6 +147,10 @@ func signingValue(t *testing.T, field protoreflect.FieldDescriptor, empty protor
 	}
 	switch field.Kind() {
 	case protoreflect.MessageKind:
+		if field.Message().FullName() == "codename.agent.v1.WorkInput" {
+			setSigningField(t, empty.Message(), field.Message().Fields().Get(n-1), false)
+			return empty
+		}
 		if changed {
 			fields := field.Message().Fields()
 			if fields.Len() == 0 {
