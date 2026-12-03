@@ -248,7 +248,9 @@ func Migrate(ctx context.Context, migratorPool *pgxpool.Pool) error {
 // stateIndexes keep River's state predicates indexable under the queue RLS
 // policy. queue_delivery is a security barrier and River's enum comparisons
 // are not leakproof, so they cannot become conditions of River's own indexes;
-// a partial index on a fixed state is chosen by predicate proof instead.
+// a partial index on a fixed state is chosen by predicate proof instead. The
+// goose migration river_job_state_indexes builds the same definitions for
+// installations upgraded with goose alone.
 var stateIndexes = [...]struct{ name, definition string }{
 	{"codename_river_job_available", "(queue, priority, scheduled_at, id) WHERE state = 'available'"},
 	{"codename_river_job_scheduled", "(priority, scheduled_at, id) WHERE state IN ('retryable', 'scheduled')"},
