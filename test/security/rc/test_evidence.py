@@ -81,8 +81,13 @@ class LedgerTest(unittest.TestCase):
         return subprocess.run(["git", "-C", self.repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
                                "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
 
-    def candidate(self, cases, names=None, behavior=None, commit_tests=True, gate=0, cells=None):
+    def candidate(self, cases, names=None, behavior=None, commit_tests=True, gate=0, cells=None, release="v0.1\n"):
         (self.repo / "test/security/rc/cases.json").write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
+        marker = self.repo / "RELEASE"
+        if release is None:
+            marker.unlink(missing_ok=True)
+        else:
+            marker.write_text(release, encoding="utf-8")
         check = self.repo / "scripts/ci/check"
         check.write_text(GATE.format(gate), encoding="utf-8")
         check.chmod(0o755)
@@ -119,9 +124,10 @@ class LedgerTest(unittest.TestCase):
             self.assertTrue(outcome["candidate_digest"].startswith("sha256:"))
         self.assertEqual(list(report["candidate_digests"]), [PACKAGE])
         self.assertEqual(report["security_gate"]["exit_code"], 0)
+        self.assertEqual((report["release"], report["candidate_release"]), ("v0.1", "v0.1"))
         self.assertEqual(sorted(path.name for path in self.evidence.iterdir()), sorted(evidence.OUTPUTS))
         public = json.loads((self.evidence / "rc-security-public.json").read_text(encoding="utf-8"))
-        self.assertEqual(set(public), {"candidate_sha", "release", "ready", "advisories"})
+        self.assertEqual(set(public), {"candidate_sha", "release", "candidate_release", "ready", "advisories"})
         self.assertEqual({key for row in public["advisories"] for key in row}, {"id", "class", "result", "tests", "out_of_release"})
         self.assertNotIn("observations", json.dumps(public))
         later = sum(len(row["out_of_release"]) for row in report["advisories"])
@@ -196,6 +202,33 @@ class LedgerTest(unittest.TestCase):
         self.assertIn("지원하지 않는 출시 버전 v0.0", result.stderr)
         self.assertIsNone(report)
         self.assertEqual(list(self.evidence.iterdir()), [], "실패한 재실행 뒤 이전 결과가 남았습니다.")
+
+    def test_candidate_release_file_sets_the_required_cells(self):
+        self.candidate(registry(), release="v0.2\n")
+        result, report = self.check()
+        self.assertEqual(result.returncode, 1, "v0.2 후보를 v0.1 필수 셀로 판정했습니다.")
+        self.assertEqual((report["release"], report["candidate_release"], report["ready"]), ("v0.2", "v0.2", False))
+        self.assertTrue(any("미바인딩" in reason and "v0.2" in reason for reason in report["reasons"]))
+        self.assertIn("출시 v0.2, 후보 RELEASE v0.2", result.stdout)
+
+        result, report = self.check("--release", "v0.1")
+        self.assertEqual(result.returncode, 1, "후보 출시 버전보다 낮은 지정 버전을 받았습니다.")
+        self.assertIn("지정한 출시 버전 v0.1이 후보 출시 버전 v0.2보다 낮음", result.stderr)
+        self.assertIsNone(report)
+
+        self.candidate(registry("v0.2"), release="v0.2")
+        result, report = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((report["release"], report["ready"]), ("v0.2", True))
+
+    def test_candidate_without_a_valid_release_file_is_not_judged(self):
+        for content in (None, "", "v0.0\n", " v0.1\n", "v0.1\n\n", "v0.1\nv0.2\n"):
+            with self.subTest(release=content):
+                self.candidate(registry(), release=content)
+                result, report = self.check()
+                self.assertEqual(result.returncode, 1, "출시 버전 파일 없이 기본 출시 버전으로 판정했습니다.")
+                self.assertIn("후보 커밋의 출시 버전 파일 RELEASE 오류", result.stderr)
+                self.assertIsNone(report)
 
     def test_release_without_required_tests_cannot_pass(self):
         with self.assertRaisesRegex(ValueError, "출시 v0.0의 필수 시험 0건"):

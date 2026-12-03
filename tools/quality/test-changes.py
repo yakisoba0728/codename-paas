@@ -13,7 +13,7 @@ BYPASS = re.compile(
     r"\breturn\b|\.\s*(?:Exit|Goexit)\s*\(|\bfunc\s+TestMain\b"
 )
 PROTECTED_FILES = {
-    "Makefile", "tools/versions.lock", ".golangci.yml", ".go-arch-lint.yml",
+    "Makefile", "RELEASE", "tools/versions.lock", ".golangci.yml", ".go-arch-lint.yml",
     "api/generate.sh", "db/migrations/sync-blueprint", "test/integration/postgres/sqlc",
     "test/integration/runtime/conformance.go", "test/security/run",
     "internal/workcodec/signing.go", "internal/workcodec/signing_test.go",

@@ -20,6 +20,8 @@ MODULE = "github.com/codename-dev/codename"
 BUILD_TAGS = {"e2e", "integration"}
 # Public releases of final/06-quality-release.md §1.5; the ledger starts at Alpha v0.1 (06:723).
 RELEASES = ("v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "v0.8", "1.0")
+# The candidate declares its release in this file; the test-change gate protects it.
+RELEASE_FILE = "RELEASE"
 SECURITY_GATE = ("scripts/ci/check", "sec")
 OUTPUTS = ("rc-security.json", "rc-security-public.json", "rc-go-test", "rc-security-gate.log")
 LATER = "후속 버전(미출시) 셀"
@@ -36,6 +38,14 @@ def git(*args):
 
 def candidate():
     return git("rev-parse", "HEAD"), bool(git("status", "--porcelain"))
+
+
+def candidate_release(sha):
+    """Return the release declared by the candidate commit's RELEASE file: one 06 §1.5 version on one line."""
+    shown = subprocess.run(["git", "-C", REPO, "show", f"{sha}:./{RELEASE_FILE}"], capture_output=True, text=True, check=False)
+    declared = shown.stdout.removesuffix("\n")
+    require(shown.returncode == 0 and declared in RELEASES, f"후보 커밋의 출시 버전 파일 {RELEASE_FILE} 오류")
+    return declared
 
 
 def read_json(path):
@@ -210,7 +220,8 @@ def observe(case, run):
 
 def public(report):
     return {
-        "candidate_sha": report["candidate_sha"], "release": report["release"], "ready": report["ready"],
+        "candidate_sha": report["candidate_sha"], "release": report["release"],
+        "candidate_release": report["candidate_release"], "ready": report["ready"],
         "advisories": [{
             "id": row["advisory_id"], "class": row["boundary"], "result": row["status"],
             "tests": [{"suite": case["suite"], "cell": case["cell"], "package": case["package"], "test": case["test"],
@@ -230,11 +241,14 @@ def clear(evidence):
             path.unlink()
 
 
-def main(evidence, strict=False, release="v0.1"):
+def main(evidence, strict=False, release=None):
     evidence.mkdir(parents=True, exist_ok=True)
     clear(evidence)
-    require(release in RELEASES, f"지원하지 않는 출시 버전 {release}")
+    require(release is None or release in RELEASES, f"지원하지 않는 출시 버전 {release}")
     sha, dirty = candidate()
+    declared = candidate_release(sha)
+    release = release or declared
+    require(version(release) >= version(declared), f"지정한 출시 버전 {release}이 후보 출시 버전 {declared}보다 낮음")
     inventory = read_inventory()
     bindings = read_assignment(inventory)
     split = required(bindings, release)
@@ -274,7 +288,8 @@ def main(evidence, strict=False, release="v0.1"):
             row.update(cases=outcomes, unbound_cases=unbound, out_of_release=later,
                        status="unverified" if unbound or failed else "passed")
         report = {
-            "candidate_sha": sha, "dirty": dirty, "release": release, "inventory_sha256": INVENTORY_SHA,
+            "candidate_sha": sha, "dirty": dirty, "release": release, "candidate_release": declared,
+            "inventory_sha256": INVENTORY_SHA,
             "assignment_sha256": fingerprint(DIRECTORY / "cells.tsv"), "registry_sha256": fingerprint(case_file),
             "security_gate": gate,
             "candidate_digests": {" ".join([package, *tags]): run["candidate_digest"]
@@ -287,7 +302,8 @@ def main(evidence, strict=False, release="v0.1"):
         for name in OUTPUTS:
             (staging / name).rename(evidence / name)
     later = sum(len(row["out_of_release"]) for row in inventory)
-    print(f"Critical 권고 {len(inventory)}건(출시 {release}), 개별 시험 미등록 {len(missing)}건, 증거 미완료 {len(incomplete)}건, "
+    print(f"Critical 권고 {len(inventory)}건(출시 {release}, 후보 {RELEASE_FILE} {declared}), "
+          f"개별 시험 미등록 {len(missing)}건, 증거 미완료 {len(incomplete)}건, "
           f"부분 관측 시험 {partial}건, 해당 출시 범위 밖 {LATER} {later}건(둘 다 통과로 세지 않음)")
     if reasons:
         print("RC 원장 미준비 사유", *reasons, sep="\n")
@@ -298,7 +314,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     parser.add_argument("--strict", action="store_true")
-    parser.add_argument("--release", default="v0.1")
+    parser.add_argument("--release", help="judge at a release not lower than the candidate's RELEASE file")
     args = parser.parse_args()
     try:
         sys.exit(main(args.directory.resolve(), args.strict, args.release))

@@ -91,6 +91,7 @@ class TestChangeGate(unittest.TestCase):
 
     def test_protected_files_and_signing_exclusion(self):
         fixtures = {
+            "RELEASE": ("v0.2\n", "v0.1\n"),
             "test/integration/runtime/conformance.go": ('t.Fatalf("required")\n', 't.Logf("required")\n'),
             "api/generate.sh": ('check --check\n', 'check --unchecked\n'),
             "test/integration/postgres/sqlc": ('check\n', 'check\nextra\n'),

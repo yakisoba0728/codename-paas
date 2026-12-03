@@ -80,6 +80,7 @@ regression() {
     python3 -I "$quality/test_test_changes.py"
     python3 -I "$quality/test_gate_checks.py"
     python3 -I scripts/ci/test_host_k3s_lock.py
+    python3 -I scripts/ci/test_round_suites.py
     python3 -I test/security/rc/test_evidence.py
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
 }
