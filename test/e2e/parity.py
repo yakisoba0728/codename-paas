@@ -53,6 +53,12 @@ def outside(action, code):
 # describe the request; subjectRef, the revoked credential and the summary count describe the requester.
 REQUEST_FIELDS = {"code", "operationId", "pathIds", "subjectRef", "credentialRef", "count"}
 
+# The rows the API writes about its own 401 summary run in installation_audit (D-061 정정, AUDR-003; 12 §5.1): one when a
+# process starts, one when a clean stop has written every open window, and, at a start after a run that never stopped
+# cleanly, a loss marker holding that run's start time and the new one.
+RUN_STARTED, RUN_STOPPED, RUN_LOST = "authenticationSummaryStarted", "authenticationSummaryStopped", "authenticationSummaryLossPossible"
+RUN_ACTIONS = (RUN_STARTED, RUN_STOPPED, RUN_LOST)
+
 
 def ordered(rows):
     """Audit row tuples in a stable order; the code is None on allowed rows."""
@@ -325,7 +331,11 @@ class Journey:
         self.audit_mark = self.setup_mark = self.elsewhere_mark = 0
         # Audit expectations and B.13.3 attribution are checked after the last stage, so one run shows every surface.
         self.audit_mismatches, self.attribution = [], []
-        self.report = {"audit": {}, "mcpWriteRefused": Counter()}
+        self.report = {"audit": {}, "runs": {}, "mcpWriteRefused": Counter()}
+        # 401 summaries and run rows set aside by audit_rows for drained() and restarted(); first_events keeps a revoked
+        # credential's first-event rows with the revoked-token stage.
+        self.windowed, self.runs, self.first_events, self.flood = [], [], False, ()
+        self.revoked_token = self.revoked_secret = self.started = None
 
     # 공통 표면 호출
 
@@ -360,13 +370,29 @@ class Journey:
 
         The tables are the seeded organization's audit_events ("events"), installation_audit ("installation") and the
         audit_events of every other organization ("elsewhere"), which no request of this journey may write.
+
+        401 summary rows go to self.windowed instead. A summary window's row is written when the window closes or when
+        the API writes its open windows at a clean stop (D-061 해석, AUDR-003 정정), so the stage it lands in depends
+        on time; drained() judges these rows after the stop. A revoked credential's first 401 in a window is written
+        before the answer, so while first_events is set its organization row stays with the stage. The API's run rows,
+        which no request writes, go to self.runs for lifecycle().
         """
         reply = self.fixture.ask("audit", after=self.audit_mark, afterInstallation=self.setup_mark,
                                  afterElsewhere=self.elsewhere_mark)
         for table, mark in (("events", "audit_mark"), ("installation", "setup_mark"), ("elsewhere", "elsewhere_mark")):
             if reply[table]:
                 setattr(self, mark, reply[table][-1]["id"])
-        return [(table, row) for table in ("events", "installation", "elsewhere") for row in reply[table]]
+        added = []
+        for table in ("events", "installation", "elsewhere"):
+            for row in reply[table]:
+                if table == "installation" and row["action"] in RUN_ACTIONS:
+                    self.runs.append(row)
+                elif (table != "elsewhere" and row["action"] == "authenticationFailure"
+                      and not (self.first_events and table == "events")):
+                    self.windowed.append((table, row))
+                else:
+                    added.append((table, row))
+        return added
 
     @staticmethod
     def shape(table, row):
@@ -533,22 +559,18 @@ class Journey:
 
     def audit_access(self):
         """A 401 without an identity leaves no row per request: one installation summary row per listener and reason
-        counts them. A token with a project boundary cannot hold audit:read; an organization-wide one can."""
+        counts them, written when its one-minute window closes or the API stops, so drained() checks it. A token with a
+        project boundary cannot hold audit:read; an organization-wide one can."""
         path = f"/api/v1/organizations/{self.org}"
         unknown = "cdn_pat_" + secrets.token_urlsafe(32)
         self.scanner.add(unknown)
         flood = {"missing": {}, "malformed": {"Authorization": "Basic " + base64.b64encode(b"probe:probe").decode()},
                  "unknown": {"Authorization": "Bearer " + unknown}}
+        self.flood = tuple(flood)
         attempts = self.audited("unauthenticated-flood", {
             reason: (lambda headers=headers: [self.rest.call("GET", path, "", None, headers) for _ in range(3)])
             for reason, headers in flood.items()
-        }, [("installation", "authenticationFailure", "denied", "E-AUTH-001")])
-        for reason, rows in self.last_rows.items():
-            for _, row in rows:
-                fields = json.loads(row["fields"])
-                summary = (fields.get("reason"), fields.get("listener"), fields.get("count"), row["actor"])
-                if summary != (reason, "management", 3, ""):
-                    self.audit_mismatches.append(f"unauthenticated-flood/{reason}: 요약 {summary}, 예상 {(reason, 'management', 3, '')}")
+        }, [])
         for reason, replies in attempts.items():
             check(all(reply.status == 401 and reply.body.get("code") == "E-AUTH-001" for reply in replies),
                   f"신원 없는 요청({reason}) 응답 {[reply.status for reply in replies]}")
@@ -947,17 +969,22 @@ class Journey:
         revoked = self.human_call("POST", f"/api/v1/organizations/{self.org}/tokens/{token_id}/revoke", {},
                                   {"Idempotency-Key": key(), "Codename-Step-Up": proof})
         check(revoked["uid"] == token_id and revoked.get("revokedAt"), "토큰 폐기 응답 불일치")
-        # The revoked organization token's 401s are summarized in one organization row per ten minutes; later ones count
-        # in it instead of adding rows, and the row names that token (B.13.3).
-        denied = self.audited("revoked-token", {
-            "rest": lambda: self.rest.call("GET", self.app_path("rollback-mcp") + "/revisions", token),
-            "cli": lambda: self.cli.run(token, ["revision", "list", *self.cli_scope("rollback-mcp")], expected=3),
-            "mcp": lambda: mcp.tool("revision_list", self.mcp_scope("rollback-mcp"), error=True),
-        }, {"rest": [("events", "authenticationFailure", "denied", "E-AUTH-001")], "cli": [], "mcp": []}, actor=token_id)
+        # A revoked organization token's first 401 in a ten-minute window is written to that organization's audit before
+        # the answer. The later ones in the window are counted and written as one more row when the window closes or the
+        # API stops (AUDR-003 정정), which drained() checks. Both rows name the token (B.13.3).
+        self.first_events, self.revoked_token, self.revoked_secret = True, token_id, token
+        try:
+            denied = self.audited("revoked-token", {
+                "rest": lambda: self.rest.call("GET", self.app_path("rollback-mcp") + "/revisions", token),
+                "cli": lambda: self.cli.run(token, ["revision", "list", *self.cli_scope("rollback-mcp")], expected=3),
+                "mcp": lambda: mcp.tool("revision_list", self.mcp_scope("rollback-mcp"), error=True),
+            }, {"rest": [("events", "authenticationFailure", "denied", "E-AUTH-001")], "cli": [], "mcp": []}, actor=token_id)
+        finally:
+            self.first_events = False
         summary = self.human_call("GET", f"/api/v1/organizations/{self.org}/audit?action=authenticationFailure")["items"]
         counted = [(item["result"], item.get("code"), item.get("count")) for item in summary]
-        if counted != [("denied", "E-AUTH-001", 3)]:
-            self.audit_mismatches.append(f"폐기 토큰 요약 행 {counted}, 예상 [('denied', 'E-AUTH-001', 3)]")
+        if counted != [("denied", "E-AUTH-001", 1)]:
+            self.audit_mismatches.append(f"폐기 토큰 첫 사건 행 {counted}, 예상 [('denied', 'E-AUTH-001', 1)]")
         for item in summary:
             if item.get("actorRef") != token_id:
                 self.attribution.append(f"listAudit authenticationFailure: actorRef {item.get('actorRef') or '없음'}, 예상 {token_id}")
@@ -1010,7 +1037,8 @@ class Journey:
         for row in audit["elsewhere"]:
             self.audit_mismatches.append(f"다른 조직 감사에 행 {self.shape('elsewhere', row)}")
         missing = Counter(self.shape(table, row) for table in ("events", "installation") for row in audit[table]
-                          if row["id"] > self.journey_start[table] and not row["actor"] and not self.anonymous(table, row))
+                          if row["id"] > self.journey_start[table] and not row["actor"] and not self.anonymous(table, row)
+                          and row["action"] not in RUN_ACTIONS)
         for shape, count in sorted(missing.items(), key=lambda item: [value or "" for value in item[0]]):
             self.attribution.append(f"주체 없는 감사 행 {list(shape)} {count}건")
 
@@ -1020,13 +1048,100 @@ class Journey:
         fields = json.loads(row["fields"])
         return table == "installation" and row["action"] == "authenticationFailure" and "credentialRef" not in fields
 
+    def lifecycle(self, label, expected):
+        """Read the rows written since the last read and require the API's run rows among them to be expected, in order.
+
+        The other rows go to the evidence under label, and none may be in another organization's audit. Returns the run
+        rows with their fields.
+        """
+        late = self.audit_rows()
+        runs, self.runs = [(row, json.loads(row["fields"])) for row in self.runs], []
+        actions = [row["action"] for row, _ in runs]
+        self.report["runs"][label] = actions
+        if actions != expected:
+            self.audit_mismatches.append(f"{label}: API 집계 행 {actions}, 예상 {expected}")
+        self.report["audit"][label] = ordered(self.shape(table, row) for table, row in late)
+        for table, row in late:
+            if table == "elsewhere":
+                self.audit_mismatches.append(f"{label}: 다른 조직 감사에 행 {self.shape(table, row)}")
+        started = [fields.get("startedAt") for row, fields in runs if row["action"] == RUN_STARTED]
+        if started:
+            self.started = started[-1]
+        return runs
+
+    def drained(self):
+        """Judge the 401 summaries once the API has stopped cleanly and written its open windows (AUDR-003 정정).
+
+        The first process wrote its start row and, after the windows, its stop row. Each flood without an identity
+        leaves one installation row for its listener and reason, counting its three attempts and naming no requester.
+        The revoked token's window holds one more organization row after the first event, for its two later 401s, so
+        the window has two rows, and that row names the token (B.13.3).
+        """
+        self.lifecycle("clean-stop", [RUN_STARTED, RUN_STOPPED])
+        summaries = [(table, row, json.loads(row["fields"])) for table, row in self.windowed]
+        flood = Counter(str((fields.get("reason"), fields.get("listener"), fields.get("count"), row["actor"]))
+                        for table, row, fields in summaries if self.anonymous(table, row) and fields.get("reason") in self.flood)
+        wanted = Counter(str((reason, "management", 3, "")) for reason in self.flood)
+        if flood != wanted:
+            self.audit_mismatches.append(f"신원 없는 401 요약 {sorted(flood.elements())}, 예상 {sorted(wanted.elements())}")
+        revoked = [(table, row, fields) for table, row, fields in summaries if fields.get("credentialRef") == self.revoked_token]
+        counts = [(table, fields.get("count")) for table, _, fields in revoked]
+        if counts != [("events", 2)]:
+            self.audit_mismatches.append(f"폐기 토큰 창의 나머지 행 {counts}, 예상 [('events', 2)]")
+        for table, row, _ in revoked:
+            if row["actor"] != self.revoked_token:
+                self.attribution.append(f"폐기 토큰 창의 나머지 행: 주체 {row['actor'] or '없음'}, 예상 {self.revoked_token}")
+        return {"flood": sorted(flood.elements()), "revoked": counts}
+
+    def serving(self):
+        """Wait until a new API process answers. Its summary run starts before its listeners are served, so an answer
+        orders its start row before the next read."""
+        self.expect(self.rest.call("GET", "/api/v1/bootstrap/status", socket_path=self.ready["socket"]), 200, "재기동한 API 응답")
+
+    def interrupted(self):
+        """Send the 401s the next SIGKILL interrupts (AUDR-003 정정) and return the revoked token's request ID: first one
+        without an identity, whose one-minute window stays open, then the revoked token's, the first 401 of a new window
+        in this process, which is written before the answer."""
+        anonymous = self.rest.call("GET", f"/api/v1/organizations/{self.org}")
+        revoked = self.rest.call("GET", self.app_path("rollback-mcp") + "/revisions", self.revoked_secret)
+        for what, reply in (("신원 없는 요청", anonymous), ("폐기 토큰", revoked)):
+            check(reply.status == 401 and reply.body.get("code") == "E-AUTH-001", f"SIGKILL 전 {what} 응답 HTTP {reply.status}")
+        return revoked.request_id
+
+    def restarted(self, label, killed=None):
+        """Judge the run rows a new API process wrote at its start (D-061 정정, AUDR-003).
+
+        After a clean stop the process writes its start row only. After a SIGKILL it first writes a loss marker that
+        holds the killed run's start time and its own; killed is then the request ID interrupted() returned, whose first
+        event row is in the organization's audit after the restart and names the token (B.13.3).
+        """
+        seen, previous = len(self.windowed), self.started
+        runs = self.lifecycle(label, [RUN_LOST, RUN_STARTED] if killed else [RUN_STARTED])
+        if not killed:
+            return {"runs": [row["action"] for row, _ in runs]}
+        wanted = {"previousStartedAt": previous, "startedAt": self.started}
+        markers = [{name: fields.get(name) for name in wanted} for row, fields in runs if row["action"] == RUN_LOST]
+        if markers != [wanted]:
+            self.audit_mismatches.append(f"{label}: 유실 표지의 기동 시각 {markers}, 예상 {[wanted]}")
+        first = [(table, row) for table, row in self.windowed[seen:] if row["requestId"] == killed]
+        counts = [(table, json.loads(row["fields"]).get("count")) for table, row in first]
+        if counts != [("events", 1)]:
+            self.audit_mismatches.append(f"{label}: SIGKILL 직전 폐기 토큰 401의 첫 사건 행 {counts}, 예상 [('events', 1)]")
+        for table, row in first:
+            if row["actor"] != self.revoked_token:
+                self.attribution.append(f"{label}: 첫 사건 행 주체 {row['actor'] or '없음'}, 예상 {self.revoked_token}")
+        return {"runs": [row["action"] for row, _ in runs], "firstEvent": counts}
+
     def verdict(self):
         """Fail on the audit findings collected over the journey, after the processes stopped cleanly."""
         check(not self.audit_mismatches, f"감사 기록 불일치 {len(self.audit_mismatches)}건: " + "; ".join(self.audit_mismatches))
         check(not self.attribution, f"감사 행 주체 불일치 {len(self.attribution)}건(B.13.3): " + "; ".join(self.attribution))
 
     def audit_evidence(self):
-        return {"stages": self.report["audit"], "mismatches": self.audit_mismatches, "attribution": self.attribution}
+        windowed = [{"table": table, "action": row["action"], "actor": row["actor"], "fields": json.loads(row["fields"])}
+                    for table, row in self.windowed]
+        return {"stages": self.report["audit"], "runs": self.report["runs"], "windowed": windowed,
+                "mismatches": self.audit_mismatches, "attribution": self.attribution}
 
 
 class Fixture:
@@ -1067,24 +1182,54 @@ def journey(bin_dir, scratch, env, evidence):
             [bin_dir / "e2e.test", "-test.run=^TestServeControlPlane$"], env=fixture_env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log) as child:
         api = None
+
+        def launch():
+            process = subprocess.Popen([bin_dir / "codename-server", "--role", "api"], env=dict(api_env, **ready["env"]),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            logs = Drain(process.stderr, api_started)
+            if not (logs.event.wait(60) and process.poll() is None):
+                stop(process, 95)
+                (evidence / "e2e-25-api-start.log").write_bytes(logs.text())
+                check(False, "API 프로세스가 시작 단계에 도달하지 못함")
+            return process, logs
+
+        def ended(code, logs, name, clean):
+            text = logs.text()
+            (evidence / name).write_bytes(text)
+            if clean:
+                check(code == 0 and b'"phase":"stopped"' in text, f"API 정상 종료 실패 (종료 코드 {code})")
+            else:
+                check(code == -signal.SIGKILL, f"API SIGKILL 종료 코드 {code}")
+            run.scanner.clean(text, f"API 로그 {name}")
+
         try:
             fixture = Fixture(child)
             ready = fixture.ready()
-            api = subprocess.Popen([bin_dir / "codename-server", "--role", "api"], env=dict(api_env, **ready["env"]),
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            logs = Drain(api.stderr, api_started)
-            check(logs.event.wait(60) and api.poll() is None, "API 프로세스가 시작 단계에 도달하지 못함")
+            api, logs = launch()
             run = Journey(bin_dir, home, ready, fixture)
             try:
                 report = run.run()
             finally:
                 (evidence / "e2e-25-audit.json").write_text(json.dumps(run.audit_evidence(), ensure_ascii=False, indent=1))
-            code = stop(api, 95)
-            text = logs.text()
-            (evidence / "e2e-25-api.log").write_bytes(text)
-            check(code == 0 and b'"phase":"stopped"' in text, f"API 정상 종료 실패 (종료 코드 {code})")
-            run.scanner.clean(text, "API 로그")
+            ended(stop(api, 95), logs, "e2e-25-api.log", True)
             api = None
+            report["drained"] = run.drained()
+            # AUDR-003 정정 (06 E2E-25): after a clean stop the next start leaves no loss marker. A SIGKILL right after a
+            # 401 without an identity and the revoked token's 401 loses the open window but not the token's first event,
+            # and the next start leaves a loss marker.
+            api, logs = launch()
+            run.serving()
+            report["restarted"] = run.restarted("after-clean-stop")
+            killed = run.interrupted()
+            api.kill()
+            ended(api.wait(timeout=60), logs, "e2e-25-api-killed.log", False)
+            api, logs = launch()
+            run.serving()
+            report["killed"] = run.restarted("after-sigkill", killed)
+            ended(stop(api, 95), logs, "e2e-25-api-restarted.log", True)
+            api = None
+            run.lifecycle("final-stop", [RUN_STOPPED])
+            (evidence / "e2e-25-audit.json").write_text(json.dumps(run.audit_evidence(), ensure_ascii=False, indent=1))
             run.verdict()
         finally:
             if api is not None:
