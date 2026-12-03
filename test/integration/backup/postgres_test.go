@@ -73,14 +73,24 @@ func TestPostgresBackupRestore(t *testing.T) {
 	must(t, err)
 	must(t, postgres.CheckExternalRestore(ctx, ownerURL.String()))
 	ownerDSN, ownerPass := postgresToolConnection(t, dir, ownerURL.String())
-	must(t, postgres.OnEmptyBackupTarget(ctx, ownerDSN, ownerPass, func(ctx context.Context) error {
+	logins := fixtureReplacementLogins(map[string]string{"backup": "backup_login"})
+	must(t, postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, func(ctx context.Context) error {
+		if err := postgres.CheckRestoreLoginIsolation(ctx, targetURL.String(), logins); err != nil {
+			return err
+		}
 		return archive.Restore(ctx, m, installation, key, identity, checkpointCredentialFreeRestore{target, credentialCanary})
-	}))
-	if got := tableCounts(t, ctx, recovered); !maps.Equal(counts, got) {
-		t.Fatalf("restored table counts differ: %v != %v", got, counts)
-	}
-	checkBackupACL(t, ctx, recovered)
+	}, func(ctx context.Context) error {
+		if got := tableCounts(t, ctx, recovered); !maps.Equal(counts, got) {
+			t.Fatalf("restored table counts differ: %v != %v", got, counts)
+		}
+		checkBackupACL(t, ctx, recovered)
+		return postgres.RotateRestoredLogins(ctx, targetURL.String(), installation, 4, logins)
+	}, false))
 	t.Logf("restored %d tables with identical row counts and backup ACL", len(counts))
+	old, err := url.Parse(dumpDSN)
+	must(t, err)
+	password, _ := old.User.Password()
+	assertRetiredLogin(t, ctx, recovered, targetURL.String(), old.User.Username(), password)
 	var generation, accepted int
 	must(t, recovered.QueryRow(ctx, "SELECT generation, accepted FROM codename_queue.fixture_history").Scan(&generation, &accepted))
 	if generation != 2 || accepted != 10 {
@@ -95,7 +105,15 @@ func TestPostgresBackupRestore(t *testing.T) {
 	if !errors.Is(err, trust.ErrHistoryRegressed) {
 		t.Fatalf("older restored database was not held: %v", err)
 	}
-	state := lockRestoredDatabase(t, ctx, recovered, targetURL, restored)
+	service := openReplacementRecovery(t, ctx, targetURL.String(), logins)
+	var state recovery.State
+	must(t, service.InRecovery(ctx, installation, func(_ context.Context, _ recovery.Tx, persisted recovery.State) error {
+		state = persisted
+		return nil
+	}))
+	if state.Cause != recovery.Restored || state.Stage != recovery.AwaitingCheckpoint {
+		t.Fatalf("restored archive did not publish its initial recovery state: %+v", state)
+	}
 	if regression.Source != recovery.LocalWatermark || state.Floor != 4 {
 		t.Fatalf("restored database did not preserve independent history floor: %v", state)
 	}
@@ -192,35 +210,6 @@ func installBackupSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 }
 
 type restoreFixtureEffects struct{ recovery.Effects }
-
-func lockRestoredDatabase(t *testing.T, ctx context.Context, admin *pgx.Conn, target *url.URL, restored recovery.History) recovery.State {
-	t.Helper()
-	password := rand.Text()
-	_, err := admin.Exec(ctx, "CREATE ROLE restore_tool_login LOGIN NOINHERIT PASSWORD '"+password+"'; "+
-		"GRANT codename_recovery TO restore_tool_login WITH INHERIT FALSE, SET TRUE; GRANT CONNECT ON DATABASE "+
-		pgx.Identifier{admin.Config().Database}.Sanitize()+" TO restore_tool_login")
-	must(t, err)
-	dsn := *target
-	dsn.User = url.UserPassword("restore_tool_login", password)
-	conn, err := postgres.Open(ctx, dsn.String(), postgres.Recovery, 1)
-	must(t, err)
-	t.Cleanup(conn.Close)
-	store, err := postgres.NewRecoveryStore(conn, func(pgx.Tx) recovery.Effects { return restoreFixtureEffects{} })
-	must(t, err)
-	must(t, store.LockRestored(ctx, restored, 4))
-	var persisted recovery.State
-	must(t, store.InRecovery(ctx, restored.Installation, func(_ context.Context, _ recovery.Tx, state recovery.State) error {
-		persisted = state
-		return nil
-	}))
-	var locked bool
-	must(t, admin.QueryRow(ctx, "SELECT restore_locked AND issuance_locked FROM codename.installations").Scan(&locked))
-	if persisted.Cause != recovery.Restored || persisted.Stage != recovery.AwaitingCheckpoint || !locked {
-		t.Fatal("restore lock and initial stage were not saved together")
-	}
-	t.Log("isolated restored database persisted its initial locked recovery stage")
-	return persisted
-}
 
 func assertBackupAccess(t *testing.T, ctx context.Context, dsn string) {
 	t.Helper()

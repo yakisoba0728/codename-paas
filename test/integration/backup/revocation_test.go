@@ -31,6 +31,7 @@ func TestCheckpointRecoveryRevocationPermissions(t *testing.T) {
 	installRecoveryTargetsSchema(t, ctx, admin)
 	applyRecoveryMigration(t, ctx, admin, "recovery_revocations_write_once")
 	checkWriteOnceRevocationPolicies(t, ctx, admin)
+	seedRecoveryTargets(t, ctx, admin)
 
 	const user = "00000000-0000-4000-8000-000000000031"
 	const org = "00000000-0000-4000-8000-00000000000a"
@@ -64,11 +65,36 @@ func TestCheckpointRecoveryRevocationPermissions(t *testing.T) {
 	must(t, err)
 	_, err = admin.Exec(ctx, "UPDATE codename.users SET disabled_at='2000-01-01 UTC' WHERE id=$1", user)
 	must(t, err)
-	entries := signedRevocations(t, private, "user/"+user, "org/"+org+"/member/"+user,
-		"org/"+org+"/project/"+project+"/grant/"+user, "user/00000000-0000-4000-8000-000000000032")
+	fixture := seedReplayCredentials(t, ctx, admin, org, user)
+	entries := signedRevocations(t, private,
+		revocation{recovery.AccountDisabled, "user/" + user},
+		revocation{recovery.RoleRemoved, "org/" + org + "/member/" + user},
+		revocation{recovery.RoleRemoved, "org/" + org + "/project/" + project + "/grant/" + user},
+		revocation{recovery.SessionRevoked, "user/" + user + "/session/" + fixture.session},
+		revocation{recovery.TokenRevoked, "org/" + org + "/token/" + fixture.token},
+		revocation{recovery.CertificateRevoked, "org/" + org + "/node/" + fixture.node + "/cert/25"},
+		revocation{recovery.CertificateRevoked, "org/" + org + "/node/" + fixture.node},
+		revocation{recovery.ProviderRevoked, "org/" + org + "/provider/" + fixture.provider},
+		revocation{recovery.AccountDisabled, "user/00000000-0000-4000-8000-000000000032"})
 	expect := entries[len(entries)-1].Head
 	requireError(t, service.Replay(ctx, installation, expect, entries, make(ed25519.PublicKey, ed25519.PublicKeySize)), recovery.ErrCheckpoint)
+
+	_, err = admin.Exec(ctx, `CREATE POLICY fixture_block_token_revocation ON codename.api_tokens
+		AS RESTRICTIVE FOR UPDATE TO codename_recovery USING (false)`)
+	must(t, err)
+	requireError(t, service.Replay(ctx, installation, expect, entries, key), recovery.ErrRestore)
+	var rolledBack bool
+	must(t, admin.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM codename.recovery_checkpoint_entries)
+		AND EXISTS (SELECT FROM codename.human_sessions WHERE id=$1 AND revoked_at IS NULL)
+		AND EXISTS (SELECT FROM codename.memberships WHERE org_id=$2 AND user_id=$3 AND revoked_at IS NULL)`,
+		fixture.session, org, user).Scan(&rolledBack))
+	if !rolledBack {
+		t.Fatal("blocked token revocation committed earlier denials or checkpoint entries")
+	}
+	_, err = admin.Exec(ctx, "DROP POLICY fixture_block_token_revocation ON codename.api_tokens")
+	must(t, err)
 	must(t, service.Replay(ctx, installation, expect, entries, key))
+	checkReplayedCredentials(t, ctx, admin, org, fixture)
 
 	var disabled, revoked, grantRevoked, otherKept, missingAudited bool
 	must(t, admin.QueryRow(ctx, `SELECT
@@ -134,22 +160,62 @@ func recoveryLogin(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn strin
 	return login.String()
 }
 
-func signedRevocations(t *testing.T, private ed25519.PrivateKey, paths ...string) []recovery.Checkpoint {
+type revocation struct {
+	kind recovery.EventKind
+	path string
+}
+
+func signedRevocations(t *testing.T, private ed25519.PrivateKey, events ...revocation) []recovery.Checkpoint {
 	t.Helper()
 	var previous recovery.Head
-	entries := make([]recovery.Checkpoint, 0, len(paths))
-	for _, path := range paths {
-		kind := recovery.RoleRemoved
-		if strings.HasPrefix(path, "user/") {
-			kind = recovery.AccountDisabled
-		}
-		next, err := recovery.SignCheckpoint(previous, installation, work.Generation(2), kind,
-			recovery.SubjectRef(path), now, func(b []byte) ([]byte, error) { return ed25519.Sign(private, b), nil })
+	entries := make([]recovery.Checkpoint, 0, len(events))
+	for _, event := range events {
+		next, err := recovery.SignCheckpoint(previous, installation, work.Generation(2), event.kind,
+			recovery.SubjectRef(event.path), now, func(b []byte) ([]byte, error) { return ed25519.Sign(private, b), nil })
 		must(t, err)
 		entries = append(entries, next)
 		previous = next.Head
 	}
 	return entries
+}
+
+type replayCredentials struct{ session, token, node, provider string }
+
+func seedReplayCredentials(t *testing.T, ctx context.Context, admin *pgx.Conn, org, user string) replayCredentials {
+	t.Helper()
+	f := replayCredentials{
+		session: "00000000-0000-4000-8000-000000000033", token: "00000000-0000-4000-8000-000000000034",
+		node: "00000000-0000-4000-8000-000000000041", provider: "00000000-0000-4000-8000-000000000043",
+	}
+	_, err := admin.Exec(ctx, `INSERT INTO codename.human_sessions
+		(id,user_id,session_mac,credential_generation,trust_generation,authenticated_at,recent_mfa_at,last_seen_at,expires_at)
+		VALUES ($1,$2,sha256('replayed-session'),1,2,now(),now(),now(),now()+interval '1 hour')`, f.session, user)
+	must(t, err)
+	_, err = admin.Exec(ctx, `INSERT INTO codename.api_tokens
+		(org_id,id,issued_by,kind,scope_names,credential_generation,trust_generation,expires_at)
+		VALUES ($1,$2,$3,'pat',ARRAY['inventory:read'],1,2,now()+interval '1 hour')`, org, f.token, user)
+	must(t, err)
+	_, err = admin.Exec(ctx, `INSERT INTO codename.agent_certificates
+		(org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at)
+		VALUES ($1,$2,decode('25','hex'),2,1,decode('42','hex'),now(),now()+interval '1 day')`, org, f.node)
+	must(t, err)
+	return f
+}
+
+func checkReplayedCredentials(t *testing.T, ctx context.Context, admin *pgx.Conn, org string, f replayCredentials) {
+	t.Helper()
+	var session, token, node, certificate, provider bool
+	must(t, admin.QueryRow(ctx, `SELECT
+		EXISTS (SELECT FROM codename.human_sessions WHERE id=$1 AND revoked_at=$6),
+		EXISTS (SELECT FROM codename.api_tokens WHERE org_id=$2 AND id=$3 AND revoked_at=$6),
+		EXISTS (SELECT FROM codename.agents WHERE org_id=$2 AND id=$4 AND revoked_at=$6),
+		EXISTS (SELECT FROM codename.agent_certificates WHERE org_id=$2 AND agent_id=$4 AND serial=decode('25','hex') AND revoked_at=$6),
+		EXISTS (SELECT FROM codename.provider_accounts WHERE org_id=$2 AND id=$5 AND NOT active)`,
+		f.session, org, f.token, f.node, f.provider, now).Scan(&session, &token, &node, &certificate, &provider))
+	if !session || !token || !node || !certificate || !provider {
+		t.Fatalf("replay did not persist denials: session=%t token=%t node=%t certificate=%t provider=%t",
+			session, token, node, certificate, provider)
+	}
 }
 
 func checkRecoveryDenials(t *testing.T, ctx context.Context, login, org, otherOrg string) {

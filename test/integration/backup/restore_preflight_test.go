@@ -42,8 +42,21 @@ func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
 	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, doNotRun, doNotRun, false),
 		postgres.ErrRestorePreparation)
 
+	_, err = admin.Exec(ctx, "GRANT codename_migrator TO delegated WITH SET FALSE")
+	must(t, err)
+	requireError(t, postgres.CheckPreparedExternalRestore(ctx, login.String()), postgres.ErrRestoreRole)
+	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, doNotRun, doNotRun, true), postgres.ErrRestoreRole)
+	_, err = admin.Exec(ctx, "GRANT codename_migrator TO delegated WITH SET TRUE")
+	must(t, err)
+	must(t, postgres.CheckPreparedExternalRestore(ctx, login.String()))
+
 	// The DBA-prepared path uses the restore connection's effective grants.
 	target, passfile := restoreToolConnection(t, dsn)
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+db+" SET default_transaction_read_only=on")
+	must(t, err)
+	requireError(t, postgres.OnEmptyBackupTarget(ctx, target, passfile, doNotRun), postgres.ErrExternalPrimary)
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+db+" RESET default_transaction_read_only")
+	must(t, err)
 	for _, acl := range []struct{ apply, undo string }{
 		{"GRANT TEMP ON DATABASE " + db + " TO PUBLIC", "REVOKE TEMP ON DATABASE " + db + " FROM PUBLIC"},
 		{"GRANT CONNECT ON DATABASE " + db + " TO PUBLIC", "REVOKE CONNECT ON DATABASE " + db + " FROM PUBLIC"},

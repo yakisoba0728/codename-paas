@@ -84,7 +84,7 @@ regression() {
 }
 
 test_migrations() (
-    local goose work adapter profile integration process coverdir
+    local goose work adapter profile integration recovery process coverdir
     goose=$("$install_tool" goose)
     work=$(mktemp -d /tmp/cn-db-test.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
@@ -92,6 +92,7 @@ test_migrations() (
     adapter="$work/postgres.test"
     profile="$PWD/$evidence/postgres-coverage.out"
     integration="$PWD/$evidence/postgres-integration-coverage.out"
+    recovery="$PWD/$evidence/postgres-recovery-coverage.out"
     process="$PWD/$evidence/postgres-api-coverage.out"
     coverdir="$PWD/$evidence/postgres-api-covdata"
     mkdir -p "$coverdir"
@@ -102,12 +103,17 @@ test_migrations() (
         CN_TEST_PG_COVERPROFILE="$PWD/$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
         go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
             -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 \
+        go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
+            -coverprofile="$recovery" -v \
+            -run '^(TestExternalBackupRolePreflight|TestRecoveryDatabaseLogins|TestRecoveryLoginRejectionPreservesDatabase|TestRecoveryEmergencyDatabase|TestRestorePreflightStopsBeforeArchiveTool|TestCheckpointRecoveryRevocationPermissions)$' \
+            ./test/integration/backup
     go tool covdata textfmt -i="$coverdir" -o="$process"
     test -s "$process"
     awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
          END { print "mode: atomic"; for (block in statements) print block, statements[block], hits[block] }' \
-        "$evidence/postgres-adapter-coverage.out" "$integration" "$process" >"$profile"
-    for component in adapter integration api; do
+        "$evidence/postgres-adapter-coverage.out" "$integration" "$recovery" "$process" >"$profile"
+    for component in adapter integration recovery api; do
         python3 -I "$quality/check-coverage.py" "$evidence/postgres-$component-coverage.out" \
             >"$evidence/postgres-$component-coverage.txt" || true
     done
