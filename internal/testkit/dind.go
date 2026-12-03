@@ -132,7 +132,8 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lab.saveBusybox(archive); err != nil {
+	tag := "codename-fixture/busybox:" + lab.name
+	if err := lab.saveBusybox(archive, tag); err != nil {
 		t.Fatal(err)
 	}
 	nodes := make([]DinDNode, 0, 3)
@@ -144,7 +145,7 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 				t.Fatal(err)
 			}
 		}
-		node, err := lab.dindNode(i, archive, socketDir)
+		node, err := lab.dindNode(i, archive, tag, socketDir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -153,7 +154,7 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 	return run.ctx, nodes
 }
 
-func (lab dockerRun) dindNode(index int, archive, socketDir string) (DinDNode, error) {
+func (lab dockerRun) dindNode(index int, archive, tag, socketDir string) (DinDNode, error) {
 	name := fmt.Sprintf("%s-node-%d", lab.name, index)
 	networkName := name + "-net"
 	if _, err := lab.client.NetworkCreate(lab.ctx, networkName, client.NetworkCreateOptions{
@@ -200,20 +201,19 @@ func (lab dockerRun) dindNode(index int, archive, socketDir string) (DinDNode, e
 	if _, err := dind.Docker(lab.ctx, "load", "--input", archivePath); err != nil {
 		return DinDNode{}, err
 	}
-	// Classic and containerd image stores can assign different IDs to the same archive.
-	// This daemon has no other images and cannot pull from a registry.
-	imageID, err := dind.Docker(lab.ctx, "image", "ls", "--quiet", "--no-trunc")
+	// The archive tag identifies the same pinned payload across Docker image stores.
+	imageID, err := dind.Docker(lab.ctx, "image", "inspect", "--format={{.Id}}", tag)
 	if err != nil {
 		return DinDNode{}, err
 	}
 	if !dindImageID.MatchString(imageID) {
-		return DinDNode{}, errors.New("expected one full image ID in the fresh DinD daemon")
+		return DinDNode{}, errors.New("invalid image ID for the imported OCI fixture")
 	}
 	dind.ImageID = imageID
 	return dind, nil
 }
 
-func (lab dockerRun) saveBusybox(path string) error {
+func (lab dockerRun) saveBusybox(path, tag string) error {
 	image, err := lab.client.ImageInspect(lab.ctx, OCIImage)
 	if err != nil {
 		if err := lab.provider.PullImage(lab.ctx, OCIImage); err != nil {
@@ -224,7 +224,14 @@ func (lab dockerRun) saveBusybox(path string) error {
 			return err
 		}
 	}
-	stream, err := lab.client.ImageSave(lab.ctx, []string{image.ID})
+	if _, err := lab.client.ImageTag(lab.ctx, client.ImageTagOptions{Source: image.ID, Target: tag}); err != nil {
+		return err
+	}
+	lab.cleanup(func(ctx context.Context) error {
+		_, err := lab.client.ImageRemove(ctx, tag, client.ImageRemoveOptions{})
+		return err
+	})
+	stream, err := lab.client.ImageSave(lab.ctx, []string{tag})
 	if err != nil {
 		return err
 	}
