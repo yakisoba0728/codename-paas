@@ -201,6 +201,49 @@ func jsonEqual(left, right string) bool {
 	return json.Unmarshal([]byte(left), &a) == nil && json.Unmarshal([]byte(right), &b) == nil && reflect.DeepEqual(a, b)
 }
 
+func TestPublicExposureWarning(t *testing.T) {
+	for language, risks := range map[string][]string{
+		"en": {
+			"throughput of one reserved Argon2id slot", "Administrator TOTP is required",
+			"the owner may be unable to sign in through the public endpoint",
+			"sharing a /64 share the same limit", "with a /53 or larger block",
+			"Response timing differences remain", "behind a proxy may appear as one source and share the same limit",
+		},
+		"ko": {
+			"예약한 Argon2id 1칸의 처리량", "관리자 TOTP 필수",
+			"소유자가 공개 경로로 들어오지 못할 수 있다",
+			"/64를 함께 쓰는 망의 사용자는 같은 한도를 나눈다", "/53 이상을 가진 공격자",
+			"기존 응답 시간 차는 남는다", "프록시 뒤에서는 여러 사용자가 한 출처로 보여 한도를 나눈다",
+		},
+	} {
+		t.Run(language, func(t *testing.T) {
+			options := optionsFor(t, func(w http.ResponseWriter, _ *http.Request) {
+				respond(w, http.StatusOK, `{"publicExposure":true}`)
+			}, map[string]string{"CODENAME_TOKEN": canary})
+			got := invoke(t, options, "status", "--lang", language, "-o", "json")
+			requireStatus(t, got, 0)
+			if !jsonEqual(got.out, `{"publicExposure":true}`) {
+				t.Errorf("unexpected status output: %q", got.out)
+			}
+			for _, risk := range risks {
+				if !strings.Contains(got.errout, risk) {
+					t.Errorf("warning does not include %q: %q", risk, got.errout)
+				}
+			}
+		})
+	}
+	t.Run("private", func(t *testing.T) {
+		options := optionsFor(t, func(w http.ResponseWriter, _ *http.Request) {
+			respond(w, http.StatusOK, `{"publicExposure":false}`)
+		}, map[string]string{"CODENAME_TOKEN": canary})
+		got := invoke(t, options, "status", "-o", "json")
+		requireStatus(t, got, 0)
+		if got.errout != "" {
+			t.Errorf("private status emitted a warning: %q", got.errout)
+		}
+	})
+}
+
 func TestContextPrecedenceAndConflict(t *testing.T) {
 	env := map[string]string{"CODENAME_TOKEN": canary}
 	var requests atomic.Int32

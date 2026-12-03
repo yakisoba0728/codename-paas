@@ -7772,11 +7772,16 @@ components:
           schema:
             allOf:
             - $ref: '#/components/schemas/Problem'
+            # oapi-codegen 2.9.0 omits inline const enum types from strict response wrappers.
             - properties:
                 code:
+                  type: string
                   const: E-STREAM-001
+                  x-go-type: string
                 status:
+                  type: integer
                   const: 410
+                  x-go-type: int
               required:
               - code
               - status
