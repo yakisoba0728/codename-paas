@@ -71,14 +71,24 @@ func configuredRegistryWorker(ctx context.Context, store *postgres.Store, instal
 	if err != nil || endpoint.Path == "" {
 		return nil, err
 	}
-	keys, err := readRegistryKeys()
-	if err != nil {
+	if _, err := readRegistryKeys(); err != nil {
 		return nil, err
 	}
-	return cpipc.StartRegistryInspection(ctx, endpoint, WorkerRegistryInspector(store, installation, keys, egress.New()))
+	outbound := egress.New()
+	return cpipc.StartRegistryInspection(ctx, endpoint, func(ctx context.Context, input ports.RegistryInspection) ([]string, error) {
+		keys, err := readRegistryKeys()
+		if err != nil {
+			return nil, cpipc.ErrDenied
+		}
+		return WorkerRegistryInspector(store, installation, keys, outbound)(ctx, input)
+	})
 }
 
 func readRegistryKeys() (*secrets.StorageKeyring, error) {
+	if os.Getenv(wrappedKeysEnv) != "" {
+		keys, _, err := keyFiles("/etc/codename", os.Geteuid(), 0).workerKeys()
+		return keys, err
+	}
 	masterBytes, err := readAPISecret(os.Getenv("CODENAME_SECRET_MASTER_KEY_FILE"), 16<<10)
 	if err != nil {
 		return nil, err

@@ -31,7 +31,7 @@ func settleRouteNetworkPhase(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, 
 		return errcode.ROUTE002
 	}
 	if err := finishStep(ctx, q, fence, ports.StepReceipt{WorkDigest: fence.WorkDigest,
-		Result: runtime.Receipt{Outcome: outcome}}); err != nil {
+		Result: runtime.Receipt{Outcome: outcome}}, false); err != nil {
 		return err
 	}
 	ref := approved.Completion

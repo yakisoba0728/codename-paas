@@ -20,7 +20,7 @@ func (*StorageKeyring) Format(state fmt.State, _ rune) { _, _ = state.Write([]by
 // GenerateMasterKey returns a public recipient and a write-only private key for
 // installation bootstrap to persist in its protected key store.
 func GenerateMasterKey() (string, secretvalue.Value, error) {
-	master, err := age.GenerateX25519Identity()
+	master, err := age.GenerateX25519Identity() //nolint:staticcheck // D-021 고정 X25519 설치 마스터 키를 생성한다.
 	if err != nil {
 		return "", secretvalue.Value{}, ErrSeal
 	}
@@ -33,7 +33,7 @@ func GenerateMasterKey() (string, secretvalue.Value, error) {
 // to the installation master and purpose. It never exports an unwrapped key.
 func GenerateStorageKey(masterRecipient string, purpose ports.SecretPurpose) (string, Ciphertext, error) {
 	var recipient age.Recipient
-	if x25519, err := age.ParseX25519Recipient(masterRecipient); err == nil {
+	if x25519, err := age.ParseX25519Recipient(masterRecipient); err == nil { //nolint:staticcheck // D-021 설치 마스터 키의 공개 수신 키다.
 		recipient = x25519
 	} else if hybrid, err := age.ParseHybridRecipient(masterRecipient); err == nil {
 		recipient = hybrid

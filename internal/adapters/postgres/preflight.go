@@ -23,18 +23,20 @@ func CheckExternalInstallation(ctx context.Context, dsn string) error {
 }
 
 func CheckExternalRestore(ctx context.Context, dsn string) error {
-	return checkExternalDatabase(ctx, dsn, func(ctx context.Context, conn *pgx.Conn) error {
-		var allowed bool
-		err := conn.QueryRow(ctx, `SELECT COALESCE(pg_has_role(current_user, to_regrole('codename_migrator'), 'SET'), false)
-			AND has_database_privilege(current_user,current_database(),'CREATE')`).Scan(&allowed)
-		if err != nil {
-			return databaseError("restore database role check failed", err)
-		}
-		if !allowed {
-			return ErrRestoreRole
-		}
-		return nil
-	})
+	return checkExternalDatabase(ctx, dsn, checkRestoreMembership)
+}
+
+func checkRestoreMembership(ctx context.Context, conn *pgx.Conn) error {
+	var allowed bool
+	err := conn.QueryRow(ctx, `SELECT COALESCE(pg_has_role(current_user, to_regrole('codename_migrator'), 'SET'), false)
+		AND has_database_privilege(current_user,current_database(),'CREATE')`).Scan(&allowed)
+	if err != nil {
+		return databaseError("restore database role check failed", err)
+	}
+	if !allowed {
+		return ErrRestoreRole
+	}
+	return nil
 }
 
 func checkExternalDatabase(ctx context.Context, dsn string, check func(context.Context, *pgx.Conn) error) error {

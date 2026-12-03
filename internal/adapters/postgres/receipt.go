@@ -157,6 +157,10 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 	if phase == "Accepted" || !leaseLive {
 		return nil
 	}
+	return tx.finishNodeReceipt(ctx, key, fence, receipt, cancelling)
+}
+
+func (tx *tenantTx) finishNodeReceipt(ctx context.Context, key ports.StepKey, fence ports.LeaseFence, receipt ports.StepReceipt, cancelling bool) error {
 	if !cancelling && key.Step > 1 {
 		pathWork, err := tx.finishRoutePathReceipt(ctx, fence, receipt)
 		if err != nil || pathWork {
