@@ -1,13 +1,17 @@
 package plans
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 type pendingFixtureClock struct{ time.Time }
@@ -61,5 +65,57 @@ func TestSingleItemBatchRetainsBatchAuthorization(t *testing.T) {
 	}
 	if _, err := approvalIntent(scope, []ApprovalItem{item}, true, true); !errors.Is(err, errcode.REQ006) {
 		t.Fatalf("batch denial intent = %v, want %v", err, errcode.REQ006)
+	}
+}
+
+type fixtureApproverRows struct {
+	Rows
+	boundary Boundary
+	err      error
+}
+
+func (r fixtureApproverRows) Boundary(context.Context, ports.Principal, model.Action, ports.ScopedResource, json.RawMessage) (Boundary, error) {
+	return r.boundary, r.err
+}
+
+func TestApproverRequiresPolicyAndExactResolvedResource(t *testing.T) {
+	person, err := model.NewSubject(model.SubjectID{1}, model.SubjectHuman)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := model.ScopeRef{InstallationID: work.ID{2}, OrganizationID: work.ID{3}}
+	item := ApprovalItem{ID: work.ID{4}, PlanID: model.PlanID{5}, Digest: work.Digest{6}}
+	intent, err := ApprovalIntent(scope, []ApprovalItem{item}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*fixtureApproverRows)
+		want   error
+	}{
+		{"exact resource with MFA", nil, nil},
+		{"lookup failure", func(r *fixtureApproverRows) { r.err = errcode.PLATFORM001 }, errcode.PLATFORM001},
+		{"policy requires MFA", func(r *fixtureApproverRows) { r.boundary.Access.MFA = false }, errcode.AUTH003},
+		{"resolved approval differs", func(r *fixtureApproverRows) { r.boundary.Resource.Resource.ID[0]++ }, errcode.AUTH002},
+		{"resolved organization differs", func(r *fixtureApproverRows) {
+			r.boundary.Resource.Scope.OrganizationID[0]++
+			r.boundary.Access.Scope = r.boundary.Resource.Scope
+		}, errcode.AUTH002},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := fixtureApproverRows{boundary: Boundary{
+				Resource: intent.Resource,
+				Access: policy.Access{Subject: person, Scope: scope, Credential: policy.Human,
+					Permissions: []string{"human-fresh-mfa"}, Generation: 1, MFA: true},
+				Policy: ports.PolicySnapshot{Generation: 1, Risk: model.RiskSensitive},
+			}}
+			if tc.change != nil {
+				tc.change(&rows)
+			}
+			if err := (&Service{}).checkApprover(t.Context(), rows, person, intent); !errors.Is(err, tc.want) {
+				t.Fatalf("approval authorization error = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
