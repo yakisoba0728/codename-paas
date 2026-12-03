@@ -49,7 +49,7 @@ SELECT o.project_id, o.environment_id, o.plan_id, o.subject_id, o.subject_kind, 
     o.release_id, o.phase::text, o.reason, o.created_at, o.finished_at, o.failure_class
 FROM operations o JOIN organizations tenant ON tenant.id = o.org_id
 WHERE o.org_id = $1 AND o.id = $2 AND tenant.installation_id = $3
-    AND o.release_id IS NOT NULL
+    AND (o.release_id IS NOT NULL OR o.action = 'planResolveHeldOperation')
 `
 
 type ReadReleaseOperationParams struct {
