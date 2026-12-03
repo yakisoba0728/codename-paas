@@ -32,6 +32,22 @@ AI 쓰기 중지(`disableAI`·`enableAI`)는 REST가 열리기 전이라 픽스�
 
 `python3 -E -B test/e2e/run.py <증거 디렉터리> e2e-25`처럼 두 번째 인수에 쉼표로 구분한 점검 이름을 주면 그 점검과 정리 점검만 실행한다. k3s 점검을 고르지 않으면 정리 점검은 k3s 네임스페이스를 조회하지 않는다.
 
+## RC 권고 바인딩
+
+`TestCriticalAdvisories`(`advisory_*_test.go`)는 RC 보안 원장(`test/security/rc`)이 E2E·CH 시나리오에 건 Critical 권고의 v0.1 CP 셀을 하위 시험 하나씩으로 재현한다. 하위 시험 경로 `TestCriticalAdvisories/<시나리오>/<권고>/v0.1_CP`가 `cases.json`의 `test` 값이다.
+
+- 한 설치에 두 조직을 시드한다. 공격 조직의 관리자 MFA 세션, 프로젝트 범위 AI 토큰, 조회 PAT로 피해 조직의 자원과 범위 밖 자원을 겨냥한다.
+- 하위 시험은 같은 요청 형태의 정상 대조를 먼저 통과시킨 뒤, 공격 형태마다 정확한 상태와 문제 코드를 단언한다. 다른 조직의 자원을 가리킨 요청은 없는 자원을 가리킨 쌍 요청과 같은 응답이어야 한다.
+- 공격 전후로 다음이 그대로인지 확인한다.
+  - 피해 조직의 조직 표 행
+  - 공격 조직의 행 수
+  - 설치 소유자·사용자·멤버십
+- 심은 비밀과 자격이 응답과 API 로그에 없는지도 확인한다.
+- API 역할은 `codename-server`와 같은 진입점으로 시험 프로세스 안에서 돈다. PostgreSQL은 기존 통합 게이트를 쓴다(`CODENAME_TEST_POSTGRES=1`, `TESTCONTAINERS_RYUK_DISABLED=true`).
+- 런타임 셀(워커·게이트웨이·서명기·에이전트 실행)은 이 시험에 바인딩하지 않는다.
+
+`CN_RC_OBSERVATIONS=<파일>`을 주면 하위 시험별 요청·응답 관측을 JSON Lines로 남긴다.
+
 ## 시나리오 원장
 
 `scenarios.py`는 06 §6.1의 E2E-01~29와 §6.3의 CH-01~26을 담는다. 각 항목에는 다음이 있다.

@@ -13,6 +13,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-vx6x-6559-x35r"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-vx6x-6559-x35r/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-3frc-cfh9-ch2c": [
@@ -29,6 +40,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-3frc-cfh9-ch2c"
+    },
+    {
+      "suite": "E2E-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-03/GHSA-3frc-cfh9-ch2c/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-66v7-g3fh-47h3": [
@@ -54,6 +76,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-7wmr-57mg-h5q6"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-7wmr-57mg-h5q6/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-9m66-74x3-5mwr": [
@@ -86,6 +119,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-fcgq-jjfg-hrhj"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-fcgq-jjfg-hrhj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-r73h-qr3p-hf7f": [
@@ -102,6 +146,30 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-r73h-qr3p-hf7f"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-r73h-qr3p-hf7f/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
+  "GHSA-w3gm-rc4p-9rhj": [
+    {
+      "suite": "E2E-01",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-01/GHSA-w3gm-rc4p-9rhj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-wmqj-wr9q-327p": [
@@ -118,6 +186,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-wmqj-wr9q-327p"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-wmqj-wr9q-327p/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-2xjq-p4xx-5x2p": [
@@ -148,6 +227,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
       "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-2xjq-p4xx-5x2p"
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-2xjq-p4xx-5x2p/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-478p-cx3j-hghc": [
@@ -196,6 +286,28 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
       "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-56qv-89fq-3h2q"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-56qv-89fq-3h2q/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-56qv-89fq-3h2q/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-5vjv-73wr-rf79": [
@@ -212,6 +324,28 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-5vjv-73wr-rf79"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-5vjv-73wr-rf79/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-5vjv-73wr-rf79/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-6693-xv3f-69px": [
@@ -228,6 +362,65 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-6693-xv3f-69px"
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-17/GHSA-6693-xv3f-69px/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-11/GHSA-6693-xv3f-69px/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
+  "GHSA-7r6p-v9gw-pwc8": [
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-7r6p-v9gw-pwc8/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
+  "GHSA-899j-cjwp-v4gw": [
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-899j-cjwp-v4gw/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-899j-cjwp-v4gw/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-8r5w-vqjr-8c44": [
@@ -260,6 +453,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-cg8g-x23v-5fw8"
+    },
+    {
+      "suite": "E2E-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-03/GHSA-cg8g-x23v-5fw8/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-f6x8-vfwh-8hjr": [
@@ -276,6 +480,28 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-f6x8-vfwh-8hjr"
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-17/GHSA-f6x8-vfwh-8hjr/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-f6x8-vfwh-8hjr/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-f7mp-9jfp-mjrr": [
@@ -292,6 +518,28 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-f7mp-9jfp-mjrr"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-f7mp-9jfp-mjrr/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-f7mp-9jfp-mjrr/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-grrj-6xrh-j6vp": [
@@ -308,6 +556,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-grrj-6xrh-j6vp"
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-11/GHSA-grrj-6xrh-j6vp/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-jj6h-388v-9rwm": [
@@ -338,6 +597,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.6 S",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-jj6h-388v-9rwm"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.6 S",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-jj6h-388v-9rwm/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-jxxj-gmpx-h5rj": [
@@ -411,6 +681,28 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-qxcw-cx35-2hrw"
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-17/GHSA-qxcw-cx35-2hrw/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-03/GHSA-qxcw-cx35-2hrw/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-r89g-h7x9-phr2": [
@@ -427,6 +719,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-r89g-h7x9-phr2"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-r89g-h7x9-phr2/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-w223-vw9m-4f9c": [
@@ -443,6 +746,28 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-w223-vw9m-4f9c"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-w223-vw9m-4f9c/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-w223-vw9m-4f9c/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-w6r4-f26v-8g36": [
@@ -459,6 +784,28 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-w6r4-f26v-8g36"
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-17/GHSA-w6r4-f26v-8g36/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-11/GHSA-w6r4-f26v-8g36/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-wx75-vxph-2m2f": [
@@ -475,6 +822,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
       "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-wx75-vxph-2m2f"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-wx75-vxph-2m2f/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-x2p2-qq8g-2mqq": [
@@ -491,6 +849,28 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-x2p2-qq8g-2mqq"
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-17/GHSA-x2p2-qq8g-2mqq/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-11/GHSA-x2p2-qq8g-2mqq/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-22pq-hhxw-773w": [
@@ -507,6 +887,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-22pq-hhxw-773w"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-22pq-hhxw-773w/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-2gq3-9q77-8hgv": [
@@ -523,6 +914,28 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-2gq3-9q77-8hgv"
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-11/GHSA-2gq3-9q77-8hgv/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-2gq3-9q77-8hgv/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-2w53-7ppr-3xpp": [
@@ -539,6 +952,28 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-2w53-7ppr-3xpp"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-2w53-7ppr-3xpp/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-2w53-7ppr-3xpp/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-5cvm-v3wv-2gw3": [
@@ -596,6 +1031,30 @@
       "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-5qmc-4xhw-j6vp"
     }
   ],
+  "GHSA-86jc-q5q3-78vv": [
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-86jc-q5q3-78vv/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-86jc-q5q3-78vv/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
   "GHSA-87rx-r765-9c93": [
     {
       "suite": "CT-GEN-01",
@@ -624,6 +1083,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
       "test": "TestCriticalAdvisorySpoolDirectory/CT-VOL-01/GHSA-87rx-r765-9c93"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-87rx-r765-9c93/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-8m32-h7qx-8r79": [
@@ -640,6 +1110,41 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-8m32-h7qx-8r79"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-8m32-h7qx-8r79/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
+  "GHSA-8rch-pggc-942j": [
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-8rch-pggc-942j/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-8rch-pggc-942j/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-945r-hp2m-928m": [
@@ -686,6 +1191,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryUnsupportedWork/CT-UNSUP-01/GHSA-9889-w3j8-rm22"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-9889-w3j8-rm22/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-98j8-6vjr-c3xw": [
@@ -764,6 +1280,43 @@
       "test": "TestCriticalAdvisoryUnsupportedWork/CT-UNSUP-01/GHSA-9f4v-6m79-92m8"
     }
   ],
+  "GHSA-fx4f-j8fj-2q69": [
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-fx4f-j8fj-2q69/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
+  "GHSA-h52x-gwf8-4h58": [
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP · v0.6 초대·v0.7 OIDC",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-h52x-gwf8-4h58/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-01",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP · v0.6 초대·v0.7 OIDC",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-01/GHSA-h52x-gwf8-4h58/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
   "GHSA-h542-rh5v-qgj2": [
     {
       "suite": "CT-POL-01",
@@ -810,6 +1363,28 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-j329-jw7j-rxjm"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-j329-jw7j-rxjm/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-j329-jw7j-rxjm/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-jrg5-2gj5-h827": [
@@ -851,6 +1426,28 @@
       "required_scope": "v0.1 CP",
       "package": "github.com/codename-dev/codename/internal/domain/policy",
       "test": "TestCriticalAdvisoryUnsupportedActions/CT-UNSUP-01/GHSA-pwg8-2x8c-wc2m"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-pwg8-2x8c-wc2m/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-pwg8-2x8c-wc2m/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-qh9m-682j-9fqr": [
@@ -867,6 +1464,28 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-qh9m-682j-9fqr"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-qh9m-682j-9fqr/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-qh9m-682j-9fqr/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-v2pj-9x4j-7hcj": [
@@ -883,6 +1502,28 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-v2pj-9x4j-7hcj"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-v2pj-9x4j-7hcj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-02/GHSA-v2pj-9x4j-7hcj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-w9cp-jqfw-4xj9": [
@@ -899,6 +1540,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
       "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-w9cp-jqfw-4xj9"
+    },
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-02/GHSA-w9cp-jqfw-4xj9/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-wcp5-g62q-jfr9": [
@@ -929,6 +1581,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
       "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-wcp5-g62q-jfr9"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-wcp5-g62q-jfr9/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-x2r4-3gv4-jv6x": [
@@ -984,6 +1647,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/internal/adapters/traefik",
       "test": "TestCriticalAdvisoryRoutes/CT-POL-01/GHSA-xmmr-fhf3-cwwj"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-xmmr-fhf3-cwwj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-3w2c-jfr2-9pg9": [
@@ -1000,6 +1674,52 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-3w2c-jfr2-9pg9"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-3w2c-jfr2-9pg9/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-02/GHSA-3w2c-jfr2-9pg9/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
+  "GHSA-9w72-9qww-qj6g": [
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP · v0.6 초대·v0.7 OIDC",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-9w72-9qww-qj6g/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-01",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP · v0.6 초대·v0.7 OIDC",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-01/GHSA-9w72-9qww-qj6g/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-9wqm-fg79-4748": [
@@ -1016,6 +1736,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-9wqm-fg79-4748"
+    },
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-02/GHSA-9wqm-fg79-4748/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-ccp8-v65g-m526": [
@@ -1048,6 +1779,28 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
       "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-wg8x-cgq4-vjxj"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-wg8x-cgq4-vjxj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-02/GHSA-wg8x-cgq4-vjxj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-234r-xrrg-m8f3": [
@@ -1089,6 +1842,28 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-5cg9-38qj-8mc3"
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-17/GHSA-5cg9-38qj-8mc3/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-06",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-06/GHSA-5cg9-38qj-8mc3/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-cj2c-9jx8-j427": [
@@ -1144,6 +1919,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
       "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-q33h-22xm-4cgh"
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-q33h-22xm-4cgh/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-q7rg-2j7p-83gp": [
@@ -1183,6 +1969,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
       "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-qwxj-qch7-whpc"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-qwxj-qch7-whpc/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-qx24-jhwj-8w6x": [
@@ -1199,6 +1996,28 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-qx24-jhwj-8w6x"
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-17/GHSA-qx24-jhwj-8w6x/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-11/GHSA-qx24-jhwj-8w6x/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-vm5p-43qh-7pmq": [
@@ -1215,6 +2034,65 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-vm5p-43qh-7pmq"
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-11/GHSA-vm5p-43qh-7pmq/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-13/GHSA-vm5p-43qh-7pmq/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
+  "GHSA-725v-f5gh-22q9": [
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-725v-f5gh-22q9/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-725v-f5gh-22q9/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
+  "GHSA-652w-qv22-2r7c": [
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP · v0.2 웹",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-652w-qv22-2r7c/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-ggrr-wrvr-x83v": [
@@ -1231,6 +2109,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
       "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-ggrr-wrvr-x83v"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-ggrr-wrvr-x83v/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-mw6q-2hmg-mhxv": [
@@ -1247,6 +2136,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 웹",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-mw6q-2hmg-mhxv"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 웹",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-mw6q-2hmg-mhxv/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-qqrq-r9h4-x6wp": [
@@ -1288,6 +2188,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
       "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
       "test": "TestCriticalAdvisoryDockerPlacement/CT-POL-01/GHSA-j395-3pqh-9r5g"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-j395-3pqh-9r5g/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-gjqq-6r35-w3r8": [
@@ -1320,6 +2231,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/executor",
       "test": "TestCriticalAdvisoryStaleWork/CT-GEN-01/GHSA-2jv8-39rp-cqqr"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-2jv8-39rp-cqqr/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-7h26-hg47-p9hx": [
@@ -1336,6 +2258,28 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
       "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-7h26-hg47-p9hx"
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-25/GHSA-7h26-hg47-p9hx/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-03/GHSA-7h26-hg47-p9hx/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-9x85-7gxq-fcr3": [
@@ -1352,6 +2296,17 @@
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-9x85-7gxq-fcr3"
+    },
+    {
+      "suite": "E2E-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-03/GHSA-9x85-7gxq-fcr3/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-ggqh-98fj-8mg9": [
@@ -1407,6 +2362,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-72vm-7pc2-x95w"
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/CH-03/GHSA-72vm-7pc2-x95w/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-fccf-j7qf-2xp9": [
@@ -1416,6 +2382,30 @@
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-fccf-j7qf-2xp9"
+    }
+  ],
+  "CVE-2026-110631": [
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-02/CVE-2026-110631/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-01",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/E2E-01/CVE-2026-110631/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ]
 }

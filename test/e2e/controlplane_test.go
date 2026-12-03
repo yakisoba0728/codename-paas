@@ -95,6 +95,14 @@ type seededApp struct {
 	Environment string `json:"environment"`
 	Revision    string `json:"revision"`
 	Placement   string `json:"placement"`
+	Service     string `json:"service"`
+	Server      string `json:"server"`
+	Target      string `json:"target"`
+	Agent       string `json:"agent"`
+	Group       string `json:"group"`
+	Plan        string `json:"plan"`
+	Operation   string `json:"operation"`
+	Registry    string `json:"registry"`
 }
 
 type auditRow struct {
@@ -112,6 +120,15 @@ type auditRow struct {
 func TestServeControlPlane(t *testing.T) {
 	dir := fixtureDir(t)
 	ctx := fixtureContext(t)
+	plane, ready := startControlPlane(t, ctx, dir)
+	require(t, json.NewEncoder(os.Stdout).Encode(ready))
+	readCommands(t, plane.handle)
+}
+
+// startControlPlane provisions PostgreSQL with the shipped roles and migrations, one installation, its setup token
+// and the files the API role reads, and returns what the API role needs in its environment.
+func startControlPlane(t *testing.T, ctx context.Context, dir string) (*controlPlane, controlPlaneReady) {
+	t.Helper()
 	_, adminDSN := testkit.Postgres(t)
 	admin := openDB(t, ctx, adminDSN)
 	root := repositoryRoot(t)
@@ -147,8 +164,7 @@ VALUES ($1,'local','standard',$2)`, ready.Installation, ready.Origin)
 	parsed, err := url.Parse(adminDSN)
 	require(t, err)
 	ready.Postgres = parsed.Host
-	require(t, json.NewEncoder(os.Stdout).Encode(ready))
-	readCommands(t, plane.handle)
+	return plane, ready
 }
 
 func repositoryRoot(t *testing.T) *os.Root {
@@ -186,10 +202,9 @@ func provisionRoles(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN
 	}
 	base, err := url.Parse(adminDSN)
 	require(t, err)
-	roles, err := root.ReadFile("db/roles.sql")
-	require(t, err)
 	database := pgx.Identifier{admin.Config().Database}.Sanitize()
-	execSQL(t, ctx, admin, strings.ReplaceAll(string(roles), `:"DBNAME"`, database))
+	// The installation blueprint: base roles, the migrator's database grant and the new-install schemas.
+	execSQL(t, ctx, admin, testkit.PostgresInstallSQL(t, filepath.Join(root.Name(), "db"), admin.Config().Database))
 	execSQL(t, ctx, admin, "REVOKE CONNECT, TEMP ON DATABASE "+database+" FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC;")
 	dsns := make(map[string]string, len(databaseRoles))
 	for _, role := range databaseRoles {
