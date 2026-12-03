@@ -1,7 +1,6 @@
 package agentwire
 
 import (
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -16,8 +15,6 @@ type (
 	Receipt            = workcodec.Receipt
 	ReceiptAck         = workcodec.ReceiptAck
 	Observation        = workcodec.Observation
-	AgentRole          = agentv1.AgentRole
-	ReportProof        = workcodec.ReportProof
 	SignedEnvelope     = workcodec.SignedEnvelope
 	CertificateRenewal = workcodec.CertificateRenewal
 	CertificateResult  = workcodec.CertificateResult
