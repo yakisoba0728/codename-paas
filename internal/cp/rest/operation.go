@@ -129,10 +129,10 @@ func operationResponse(view OperationView, requestID model.RequestID) (server.Op
 		status.FailureClass = &view.FailureClass
 	}
 	switch view.FailureClass {
-	case "executor-unavailable":
+	case model.FailureExecutorUnavailable:
 		status.Conditions = append(status.Conditions, server.Condition{Type: "ExecutorAvailable", Status: server.ConditionStatusFalse,
 			Reason: "ExecutorUnavailable", LastTransitionTime: view.UpdatedAt})
-	case "provider-unavailable":
+	case model.FailureProviderUnavailable:
 		status.Conditions = append(status.Conditions, server.Condition{Type: "ProviderAvailable", Status: server.ConditionStatusFalse,
 			Reason: "ProviderUnavailable", LastTransitionTime: view.UpdatedAt})
 	}
