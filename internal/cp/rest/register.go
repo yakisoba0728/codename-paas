@@ -224,12 +224,6 @@ func register(service server.StrictServerInterface, authorize server.StrictMiddl
 	all := chi.NewRouter()
 	server.HandlerWithOptions(strict, server.ChiServerOptions{BaseRouter: all, ErrorHandlerFunc: badRequest})
 	registered := 0
-	claimAvailable := false
-	for _, op := range operations {
-		if op.surface == listener && op.id == "issueTailnetJoin" {
-			claimAvailable = true
-		}
-	}
 	err := chi.Walk(all, func(method, path string, handler http.Handler, wrapped ...func(http.Handler) http.Handler) error {
 		op, ok := operations[routeKey{method, path}]
 		if !ok || op.surface != listener {
@@ -237,13 +231,6 @@ func register(service server.StrictServerInterface, authorize server.StrictMiddl
 		}
 		if len(wrapped) != 0 {
 			return fmt.Errorf("generated route %s has unexpected middleware", op.route.Operation.OperationID)
-		}
-		if op.id == "getAccess" && claimAvailable {
-			delegate := handler
-			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Codename-Tailnet-Join", "1")
-				delegate.ServeHTTP(w, r)
-			})
 		}
 		mux.Method(method, path, boundary(origin, op, handler))
 		registered++

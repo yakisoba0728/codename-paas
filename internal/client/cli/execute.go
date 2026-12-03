@@ -120,6 +120,9 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	}
 	defer link.Credential.Destroy()
 	guard := guardFor(link)
+	if err := preflightTailnet(cmd, input, guard); err != nil {
+		return err
+	}
 	if s.NewClient == nil {
 		return issue(errcode.PLATFORM001, "connection", "")
 	}
@@ -132,9 +135,6 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	}
 	if sessionCommand(op.ID) {
 		return s.authenticate(ctx, api, op, saved, input.body, guard)
-	}
-	if err := s.preflightTailnet(ctx, cmd, api, input, guard); err != nil {
-		return err
 	}
 	return s.invoke(ctx, cmd, op, api, link, input, guard)
 }
