@@ -128,3 +128,10 @@ func (id *ID) UnmarshalText(data []byte) error {
 }
 
 func (digest Digest) String() string { return hex.EncodeToString(digest[:]) }
+
+type VerifiedBuild struct {
+	Source                  ID
+	Repository, Ref, Commit string
+	Image                   Digest
+	VerifiedAt              time.Time
+}

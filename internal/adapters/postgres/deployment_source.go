@@ -68,7 +68,7 @@ func (db *tenantTx) deploymentSource(ctx context.Context, app work.ID, row sqlge
 			return ports.DeploymentSource{}, errcode.REQ006
 		}
 	} else {
-		if input.Git == nil || !row.SourceID.Valid || row.SourceGeneration <= 0 || !row.SourceUsable {
+		if input.Git == nil || !row.SourceID.Valid || row.SourceGeneration <= 0 || !row.SourceUsable || !row.PushVersionID.Valid {
 			return ports.DeploymentSource{}, errcode.RUN002
 		}
 		git, err := db.deploymentGitSource(ctx, row, *input.Git)
@@ -131,13 +131,14 @@ func (db *tenantTx) deploymentGitSource(ctx context.Context, row sqlgen.ReadDepl
 func loadDockerfileInput(spec []byte, git *ports.DeploymentGitSource) error {
 	var app struct {
 		Source struct {
-			Git struct{ Context string }
+			Git struct{ Context, URL string }
 		}
 		Build ports.DockerfileInput
 	}
 	if json.Unmarshal(spec, &app) != nil {
 		return errcode.PLATFORM001
 	}
+	git.ClaimedURL = app.Source.Git.URL
 	git.Build = app.Build
 	git.Build.Context = app.Source.Git.Context
 	return nil

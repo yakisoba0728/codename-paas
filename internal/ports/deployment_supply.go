@@ -24,6 +24,7 @@ type SupplySecret struct {
 }
 
 type DeploymentGitSource struct {
+	ClaimedURL     string
 	Revision       SourceRevision
 	Generation     work.Generation
 	Installation   int64

@@ -15,7 +15,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/validate"
-	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 var (
@@ -49,7 +49,7 @@ type response struct {
 
 type PinnedImage struct {
 	Repository string
-	Digest     ports.Digest
+	Digest     work.Digest
 }
 
 func (image PinnedImage) String() string {
@@ -68,6 +68,9 @@ func New(origin, name string, send scopedCall) (*Client, error) {
 
 // Resolve verifies the manifest bytes and returns an immutable image reference.
 func (client *Client) Resolve(ctx context.Context, reference string, credential secretvalue.Value) (PinnedImage, error) {
+	if client == nil || client.send == nil {
+		return PinnedImage{}, ErrReference
+	}
 	var expected string
 	if strings.HasPrefix(reference, "sha256:") {
 		if !validDigest(reference) {
@@ -84,34 +87,34 @@ func (client *Client) Resolve(ctx context.Context, reference string, credential 
 	return PinnedImage{Repository: client.image, Digest: digest}, nil
 }
 
-func (client *Client) readManifest(ctx context.Context, reference, expected string, credential secretvalue.Value) (ports.Digest, []byte, error) {
+func (client *Client) readManifest(ctx context.Context, reference, expected string, credential secretvalue.Value) (work.Digest, []byte, error) {
 	response, err := client.request(ctx, "GET", reference, credential)
 	if err != nil {
-		return ports.Digest{}, nil, err
+		return work.Digest{}, nil, err
 	}
 	if response.status == 404 {
-		return ports.Digest{}, nil, ErrNotFound
+		return work.Digest{}, nil, ErrNotFound
 	}
 	if response.status != 200 {
-		return ports.Digest{}, nil, statusError(response.status)
+		return work.Digest{}, nil, statusError(response.status)
 	}
 	data := response.body
 	mediaTypes := response.header["Content-Type"]
 	if len(data) > 1<<20 || len(mediaTypes) != 1 || !validManifest(mediaTypes[0], data) {
-		return ports.Digest{}, nil, ErrManifest
+		return work.Digest{}, nil, ErrManifest
 	}
 	digest := sha256.Sum256(data)
 	actual := digestText(digest)
 	digests := response.header[digestHeader]
 	if (expected != "" && actual != expected) || (len(digests) != 0 && !matchesDigest(digests, actual)) {
-		return ports.Digest{}, nil, ErrManifest
+		return work.Digest{}, nil, ErrManifest
 	}
 	return digest, data, nil
 }
 
 // Exists checks only the digest in the approved repository.
 func (client *Client) Exists(ctx context.Context, image PinnedImage, credential secretvalue.Value) (bool, error) {
-	if image.Repository != client.image || image.Digest == (ports.Digest{}) {
+	if image.Repository != client.image || image.Digest == (work.Digest{}) {
 		return false, ErrReference
 	}
 	digest := digestText(image.Digest)
@@ -219,7 +222,7 @@ func matchesDigest(headerValues []string, digest string) bool {
 	return len(headerValues) == 1 && headerValues[0] == digest
 }
 
-func digestText(digest ports.Digest) string {
+func digestText(digest work.Digest) string {
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
@@ -241,8 +244,8 @@ type Deleter struct {
 	Credential secretvalue.Value
 }
 
-func (d Deleter) Delete(ctx context.Context, digest ports.Digest) error {
-	if d.Client == nil || d.Client.send == nil || digest == (ports.Digest{}) {
+func (d Deleter) Delete(ctx context.Context, digest work.Digest) error {
+	if d.Client == nil || d.Client.send == nil || digest == (work.Digest{}) {
 		return ErrReference
 	}
 	response, err := d.Client.request(ctx, "DELETE", digestText(digest), d.Credential)

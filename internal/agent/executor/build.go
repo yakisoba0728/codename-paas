@@ -20,7 +20,10 @@ func (b BuilderBinder) Bind(ctx context.Context, envelope *workcodec.SignedEnvel
 	if _, err := verifyRuntimeWork(ctx, envelope, b.Target, b.Installation, workcodec.ServerTarget, workcodec.BuilderRole, b.Verify); err != nil {
 		return runtime.VerifiedEnvelope{}, err
 	}
-	return workcodec.BindRunBuild(envelope)
+	if workcodec.IsRunBuild(envelope) {
+		return workcodec.BindRunBuild(envelope)
+	}
+	return workcodec.BindBuildDelivery(envelope)
 }
 
 func (e Executor) applyBuild(ctx context.Context, lease time.Time, current func(context.Context) (time.Time, error),
@@ -48,20 +51,20 @@ func (e Executor) applyBuild(ctx context.Context, lease time.Time, current func(
 	for {
 		select {
 		case report := <-done:
-			recordResult(result, report, nil)
+			recordBuildResult(result, report)
 			return
 		case <-stage.Done():
-			recordResult(result, <-done, nil)
+			recordBuildResult(result, <-done)
 			return
 		case <-expires.C:
 			cancel()
-			recordResult(result, <-done, nil)
+			recordBuildResult(result, <-done)
 			return
 		case <-tick.C:
 			next, err := renewBuildLease(stage, lease, current)
 			if err != nil || !time.Now().Before(next) {
 				cancel()
-				recordResult(result, <-done, nil)
+				recordBuildResult(result, <-done)
 				return
 			}
 			lease = next
@@ -74,4 +77,9 @@ func renewBuildLease(ctx context.Context, lease time.Time, current func(context.
 	bounded, cancel := context.WithDeadline(ctx, lease)
 	defer cancel()
 	return current(bounded)
+}
+
+func recordBuildResult(result *workcodec.Receipt, report runtime.Receipt) {
+	recordResult(result, report, nil)
+	workcodec.RecordVerifiedBuild(result, report.VerifiedBuild)
 }
