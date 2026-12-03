@@ -13,9 +13,10 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/jackc/pgx/v5"
 )
 
-func (f *apiFixture) issuePAT(t *testing.T, installation work.ID, session, path string) server.TokenIssued {
+func (f *apiFixture) issuePAT(t *testing.T, admin *pgx.Conn, installation work.ID, session, path string) server.TokenIssued {
 	t.Helper()
 	permissions := []string{"operations:read", "projects:write"}
 	input := map[string]any{"kind": "pat", "scopes": permissions}
@@ -35,6 +36,12 @@ func (f *apiFixture) issuePAT(t *testing.T, installation work.ID, session, path 
 	var proof server.StepUpProofIssued
 	f.call(t, false, "POST", "/api/v1/auth/step-up/verify", session,
 		map[string]any{"challengeId": challenge.ChallengeId, "totp": f.code(f.step + 2)}, 200, &proof)
+
+	execute(t, f.ctx, admin, "ALTER TABLE codename.audit_events ADD CONSTRAINT test_token_audit_failure CHECK (action <> 'createToken')")
+	f.callHeaders(t, false, "POST", path, session, input, map[string]string{
+		"Idempotency-Key": rand.Text(), "Codename-Step-Up": proof.Proof,
+	}, 500, nil)
+	execute(t, f.ctx, admin, "ALTER TABLE codename.audit_events DROP CONSTRAINT test_token_audit_failure")
 
 	type submission struct {
 		key    string

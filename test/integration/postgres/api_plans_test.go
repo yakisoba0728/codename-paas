@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/netip"
@@ -98,8 +99,12 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsn string
 	items := f.checkApprovalSlots(t, ctx, backend, service, aiScope)
 	t.Log("approve plan batch using a bound proof")
 	f.checkApprovalStepUp(t, ctx, backend, auth, service, human, session, clock, items, sessionToken)
+	f.checkApprovedApply(t, ctx, service, aiScope, items[0])
+	f.checkHumanApply(t, ctx, service, planStore, human)
 	t.Log("revoke issued credential")
 	f.checkCredentialRevocation(t, ctx, backend, auth, human, session, clock, ai)
+	f.checkConfirmation(t, admin, ctx, backend, auth, human, session, clock)
+
 }
 
 func evaluateProjectPlan(_ context.Context, _ ports.TenantTx, action model.Action, resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
@@ -176,7 +181,7 @@ func (f *apiFixture) checkOperationLookup(t *testing.T, admin *pgx.Conn, operati
 		t.Fatal("operation did not bind to the scoped token")
 	}
 	f.call(t, false, "GET", path+work.ID(operation.ID).String(), session, nil, 200, &server.Operation{})
-	f.call(t, false, "GET", path+work.ID(operation.ID).String(), "cdn_pat_"+rand.Text(), nil, 401, nil)
+	f.call(t, false, "GET", path+work.ID(operation.ID).String(), forgedPAT(), nil, 401, nil)
 
 	otherPlan, otherOperation := newFixtureID(t), newFixtureID(t)
 	_, err := admin.Exec(f.ctx, `INSERT INTO codename.change_plans
@@ -196,6 +201,12 @@ VALUES ($1,$2,$3,decode(repeat('33',32),'hex'),$4,'Organization',$1,'planProject
 	f.call(t, false, "GET", path+otherOperation.String(), session, nil, 404, nil)
 	f.call(t, false, "GET", path+otherOperation.String(), token, nil, 404, nil)
 	f.call(t, false, "GET", path+newFixtureID(t).String(), token, nil, 404, nil)
+}
+
+func forgedPAT() string {
+	var raw [32]byte
+	rand.Read(raw[:])
+	return "cdn_pat_" + base64.RawURLEncoding.EncodeToString(raw[:])
 }
 
 func (f *apiFixture) issueScopedToken(t *testing.T, ctx context.Context, backend *postgres.IdentityStore, auth *identity.Service,
@@ -317,6 +328,91 @@ func (f *apiFixture) checkCredentialRevocation(t *testing.T, ctx context.Context
 	}))
 	_, err = auth.AuthenticateToken(ctx, identity.TokenAI, token.Value, netip.MustParseAddr("127.0.0.1"))
 	expectCode(t, err, errcode.AUTH001)
+}
+
+func (f *apiFixture) checkApprovedApply(t *testing.T, ctx context.Context, service *plans.Service, scope model.TenantScope, item plans.ApprovalItem) {
+	t.Helper()
+	request := plans.ApplyRequest{Scope: scope, RequestID: model.RequestID(newFixtureID(t)), PlanID: item.PlanID,
+		IfMatch: plans.ETag(item.Digest), ApprovalID: item.ID, IdempotencyKey: rand.Text()}
+	result, err := service.Apply(ctx, request)
+	require(t, err)
+	if result.Operation.PlanID != item.PlanID {
+		t.Fatal("approved apply did not bind its plan")
+	}
+}
+
+func (f *apiFixture) checkHumanApply(t *testing.T, ctx context.Context, service *plans.Service, store *postgres.PlanStore, human model.TenantScope) {
+	t.Helper()
+	resource := ports.ScopedResource{Scope: human.Ref(), Resource: work.ResourceRef{ID: newFixtureID(t)}}
+	decision, err := policy.New(store).Decide(ctx, human.Subject(), "planProjectCreate", resource,
+		ports.PolicySnapshot{Generation: 1, Risk: model.RiskChange})
+	require(t, err)
+	if !decision.Allowed {
+		t.Fatal("active administrator was denied by persisted policy")
+	}
+	plan, err := service.Create(ctx, plans.CreateRequest{Scope: human, RequestID: model.RequestID(newFixtureID(t)), Target: resource.Resource.ID,
+		Action: "planProjectCreate", Input: map[string]string{"name": "human"}, IdempotencyKey: rand.Text()})
+	require(t, err)
+	result, err := service.Apply(ctx, plans.ApplyRequest{Scope: human, RequestID: model.RequestID(newFixtureID(t)), PlanID: plan.ID,
+		IfMatch: plans.ETag(plan.Digest), IdempotencyKey: rand.Text()})
+	require(t, err)
+	if result.Operation.PlanID != plan.ID {
+		t.Fatal("managed human operation did not retain the accepted plan")
+	}
+}
+
+func (f *apiFixture) checkConfirmation(t *testing.T, admin *pgx.Conn, ctx context.Context, backend *postgres.IdentityStore,
+	auth *identity.Service, human model.TenantScope, session ports.HumanSession, clock *testClock) {
+	t.Helper()
+	ref := human.Ref()
+	ref.ProjectID, ref.EnvironmentID = newFixtureID(t), newFixtureID(t)
+	_, err := admin.Exec(ctx, "INSERT INTO codename.projects (org_id,id,name) VALUES ($1,$2,'confirm-project')",
+		ref.OrganizationID.String(), ref.ProjectID.String())
+	require(t, err)
+	_, err = admin.Exec(ctx, "INSERT INTO codename.environments (org_id,project_id,id,name) VALUES ($1,$2,$3,'confirm-env')",
+		ref.OrganizationID.String(), ref.ProjectID.String(), ref.EnvironmentID.String())
+	require(t, err)
+	project, err := backend.ResolveEnvironment(ctx, ref.OrganizationID, ref.EnvironmentID, human.Subject())
+	require(t, err)
+	if project != ref.ProjectID {
+		t.Fatal("environment parent did not resolve in its scoped organization")
+	}
+	scope, err := model.NewTenantScope(human.Subject(), work.ScopeEnvironment, ref)
+	require(t, err)
+	clock.now = time.Unix((f.step+6)*30, 0)
+	token := f.issueScopedToken(t, ctx, backend, auth, scope, session, identity.TokenSpec{
+		Kind: identity.TokenConfirmation, Scope: ref, Risk: model.RiskSensitive, MaxChanges: 2,
+	}, f.step+6)
+	defer token.Value.Destroy()
+	plan := model.ChangePlan{ID: model.PlanID(newFixtureID(t)), Scope: ref, Risk: model.RiskSensitive}
+	_, err = admin.Exec(ctx, `INSERT INTO codename.change_plans
+(org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,
+ base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
+VALUES ($1,$2,$3,$4,$5,'human','planEnvironmentAIPolicy','Environment',$4,decode(repeat('11',32),'hex'),
+decode(repeat('22',32),'hex'),decode(repeat('44',32),'hex'),'{}','[]',1,1,1,'sensitive','instant',1,'Ready',now()+interval '2 hours')`,
+		ref.OrganizationID.String(), work.ID(plan.ID).String(), ref.ProjectID.String(), ref.EnvironmentID.String(), f.subject.String())
+	require(t, err)
+	consume := func() error {
+		return backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+			return auth.ConsumeConfirmationInTx(ctx, tx, plan, 1, 1, token.Value)
+		})
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- consume() }()
+	}
+	wins := 0
+	for range 2 {
+		err := <-results
+		if err == nil {
+			wins++
+		} else {
+			expectCode(t, err, errcode.APPROVAL003)
+		}
+	}
+	if wins != 1 {
+		t.Fatal("one-time confirmation did not have exactly one consumer")
+	}
 }
 
 func expectCode(t *testing.T, err error, code errcode.Code) {

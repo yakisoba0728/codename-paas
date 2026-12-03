@@ -285,7 +285,7 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 	f.callHeaders(t, false, "POST", tokenURL(f.org), rotated.SessionToken, input, headers, 403, nil)
 	f.callHeaders(t, false, "POST", tokenURL(otherOrg), rotated.SessionToken, input, headers, 404, nil)
 
-	apiToken := f.issuePAT(t, installation, rotated.SessionToken, tokenURL(f.org))
+	apiToken := f.issuePAT(t, admin, installation, rotated.SessionToken, tokenURL(f.org))
 	f.verifyPlanStorage(t, admin, dsn, installation, key, rotated.SessionToken, apiToken, otherOrg)
 
 	logout := "/api/v1/auth/logout"
