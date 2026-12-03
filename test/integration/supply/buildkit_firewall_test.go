@@ -44,9 +44,13 @@ func testAnchorRuleLoss(t *testing.T, ctx context.Context, docker dockerLab, bui
 	command := fmt.Sprintf("while true; do /busybox timeout 1 /busybox nc -w 1 %s %s </dev/null; /busybox sleep 1; done", host, port)
 	writeDockerfile(t, request.ContextDir, dockerBase+"RUN [\"/busybox\", \"sh\", \"-c\", "+strconv.Quote(command)+"]\n")
 	buildCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	finished := make(chan error, 1)
+	defer func() {
+		cancel()
+		<-finished
+	}()
 	go func() {
+		defer close(finished)
 		artifact, err := builder.Build(buildCtx, request)
 		if artifact.Path != "" {
 			err = fmt.Errorf("unexpected artifact: %s", filepath.Base(artifact.Path))
