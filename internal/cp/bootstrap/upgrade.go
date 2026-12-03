@@ -17,7 +17,7 @@ import (
 	local "github.com/codename-dev/codename/internal/cp/local/upgrade"
 	"github.com/codename-dev/codename/internal/platform/update"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/transport/release"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const upgradeUsage = "usage: codename-server upgrade [--auto | --revert | --check [--sha256 DIGEST]]"
@@ -80,11 +80,11 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
 		}()
 	}
 	cfg.Repository.StateDir, cfg.Repository.Component = local.StatePath, update.Server
-	fetch, err := release.New(cfg.Repository.Repository)
+	fetch, err := egress.Downloads(egress.New(), cfg.Repository.Repository)
 	if err != nil {
 		return err
 	}
-	repo, err := update.NewRepository(cfg.Repository, fetch.GetRelease)
+	repo, err := update.NewRepository(cfg.Repository, fetch)
 	if err != nil {
 		return err
 	}

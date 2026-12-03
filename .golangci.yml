@@ -33,7 +33,7 @@ linters:
             - pkg: os/exec$
               desc: 고정 실행 경계만 사용한다.
         network:
-          files: ["$all", "!**/internal/transport/{egress,agentwire,release}/**", "!**/internal/cp/{rest,gateway}/**", "!**/internal/client/rest/**", "!$test"]
+          files: ["$all", "!**/internal/transport/{egress,agentwire}/**", "!**/internal/cp/{rest,gateway}/**", "!**/internal/client/rest/**", "!$test"]
           deny:
             - pkg: net/http$
               desc: 허가된 전송 경계를 사용한다.

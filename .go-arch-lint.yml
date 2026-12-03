@@ -74,6 +74,8 @@ components:
     in: internal/model
   ports:
     in: internal/ports
+  outbound-ports:
+    in: internal/ports/outbound
   runtime-ports:
     in: internal/ports/runtime
   platform:
@@ -88,8 +90,6 @@ components:
     - internal/platform/secretvalue
     - internal/platform/validate
     - internal/platform/work
-  release-transport:
-    in: internal/transport/release
   release-update:
     in: internal/platform/update
   exec:
@@ -357,7 +357,6 @@ deps:
     - cli-wiring
   cp-wiring:
     mayDependOn:
-    - release-transport
     - release-update
     - cp-rest
     - cp-gateway
@@ -487,7 +486,6 @@ deps:
     - tuf
   agent-wiring:
     mayDependOn:
-    - release-transport
     - release-update
     - exec
     - network
@@ -583,6 +581,7 @@ deps:
     - runtime-ports
   ports:
     mayDependOn:
+    - outbound-ports
     - model
     - runtime-ports
   platform:
@@ -693,6 +692,7 @@ deps:
   egress:
     mayDependOn:
     - data-probe
+    - outbound-ports
     - ports
     - model
     - runtime-ports

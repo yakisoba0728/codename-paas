@@ -14,14 +14,16 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/outbound"
 )
 
 const (
-	callTimeout  = 10 * time.Second
-	maxBody      = 1 << 20
-	maxHeaders   = 32 << 10
-	maxRedirects = 3
+	callTimeout     = 10 * time.Second
+	maxBody         = 1 << 20
+	maxHeaders      = 32 << 10
+	maxRedirects    = 3
+	maxDownload     = 256 << 20
+	downloadTimeout = 5 * time.Minute
 )
 
 var (
@@ -29,9 +31,9 @@ var (
 	ErrResponseSize = errors.New("egress response body exceeded limit")
 )
 
-type BoundedRequest = ports.BoundedRequest
-type BoundedResponse = ports.BoundedResponse
-type Egress = ports.Egress
+type BoundedRequest = outbound.BoundedRequest
+type BoundedResponse = outbound.BoundedResponse
+type Egress = outbound.Egress
 
 type Client struct {
 	lookup lookupIP
@@ -48,7 +50,13 @@ func New() *Client {
 
 // Do revalidates every redirect and opens each connection to a validated address.
 func (client *Client) Do(ctx context.Context, destination ApprovedDestination, input BoundedRequest) (BoundedResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	limit, timeout := int64(maxBody), callTimeout
+	if input.Limit > maxBody {
+		limit, timeout = input.Limit, downloadTimeout
+	} else if input.Limit > 0 {
+		limit = input.Limit
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	request, err := newRequest(ctx, destination, input)
 	if err != nil {
@@ -75,7 +83,7 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 		return BoundedResponse{}, transportError(err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	return readResponse(response)
+	return readResponse(response, limit)
 }
 
 // RequestForSigning validates the request authority before building a signature.
@@ -88,7 +96,8 @@ func newRequest(ctx context.Context, destination ApprovedDestination, input Boun
 	if err != nil {
 		return nil, err
 	}
-	if !validMethod(input.Method) || len(input.Body) > maxBody || !validHeaders(input.Header) {
+	if !validMethod(input.Method) || len(input.Body) > maxBody || !validHeaders(input.Header) ||
+		input.Limit < 0 || input.Limit > maxDownload {
 		return nil, ErrRequest
 	}
 	request, err := http.NewRequestWithContext(ctx, input.Method, candidate.String(), bytes.NewReader(input.Body))
@@ -152,18 +161,18 @@ func transportError(err error) error {
 	return errcode.New(errcode.PROVIDER002, err)
 }
 
-func readResponse(response *http.Response) (BoundedResponse, error) {
-	if response.ContentLength > maxBody {
+func readResponse(response *http.Response, limit int64) (BoundedResponse, error) {
+	if response.ContentLength > limit {
 		return BoundedResponse{}, errcode.New(errcode.PROVIDER002, ErrResponseSize)
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxBody+1))
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
 		return BoundedResponse{}, transportError(err)
 	}
-	if len(data) > maxBody {
+	if int64(len(data)) > limit {
 		return BoundedResponse{}, errcode.New(errcode.PROVIDER002, ErrResponseSize)
 	}
 	return BoundedResponse{Status: response.StatusCode, Header: response.Header, Body: data}, nil
 }
 
-var _ ports.Egress = (*Client)(nil)
+var _ outbound.Egress = (*Client)(nil)

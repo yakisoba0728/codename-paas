@@ -19,7 +19,7 @@ import (
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/update"
-	"github.com/codename-dev/codename/internal/transport/release"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const agentUpgradeUsage = "usage: codename-agent upgrade [--version VERSION --binary-sha256 SHA256 --targets-sha256 SHA256]"
@@ -132,11 +132,11 @@ func readAgentVersion(initial string) (string, error) {
 }
 
 func agentUpdater(cfg agentUpgradeConfig) (executor.AgentUpgrade, error) {
-	fetch, err := release.New(cfg.Repository.Repository)
+	fetch, err := egress.Downloads(egress.New(), cfg.Repository.Repository)
 	if err != nil {
 		return executor.AgentUpgrade{}, err
 	}
-	repo, err := update.NewRepository(cfg.Repository, fetch.GetRelease)
+	repo, err := update.NewRepository(cfg.Repository, fetch)
 	if err != nil {
 		return executor.AgentUpgrade{}, err
 	}
