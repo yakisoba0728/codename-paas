@@ -32,7 +32,7 @@ FILE_SCOPE = frozenset({
     "internal/cp/local/recovery/checkpoint_credential.go",
     "internal/cp/local/bootstrap/socket_linux.go",
     "internal/platform/config/flags_unix.go",
-    # Architecture §7 and blueprint §10.1 require a persistent, serialized
+    # Architecture §10.2 and blueprint §8.3 require a persistent, serialized
     # upgrade lock and protected TUF state. The lint rule pins the flock call.
     "internal/platform/update/store.go",
     "internal/platform/validate/owner_unix.go",
