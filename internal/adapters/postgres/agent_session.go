@@ -108,7 +108,7 @@ func (tx *AgentTx) Identity(ctx context.Context) (AgentIdentityRow, error) {
 		return result, errcode.AGENT003
 	}
 	result.SealID = work.Digest(seal)
-	result.Target, result.Trust, result.Enrollment, result.Policy = target.Bytes, uint64(trust), uint64(enrollment), uint64(policy)
+	result.Target, result.Trust, result.Enrollment, result.Policy = target.Bytes, unsignedCounter(trust), unsignedCounter(enrollment), unsignedCounter(policy)
 	result.PublicKey, result.KeyFingerprint, err = certifiedIdentityKey(result.Certificate, fingerprint)
 	return result, err
 }
@@ -120,7 +120,7 @@ func (tx *AgentTx) SigningKey(ctx context.Context, id string, generation uint64)
 SELECT public_key, expires_at FROM trust_keys
 WHERE installation_id = $1 AND key_id = $2 AND trust_generation = $3 AND purpose = 'work-signing'
   AND revoked_at IS NULL AND not_before <= statement_timestamp() AND expires_at > statement_timestamp()`,
-		postgresID(tx.scope.Installation), id, int64(generation)).Scan(&public, &result.Expires)
+		postgresID(tx.scope.Installation), id, signedStepGeneration(generation)).Scan(&public, &result.Expires)
 	if err != nil {
 		return result, rowError("could not read active signing key", err)
 	}
@@ -139,7 +139,7 @@ func (tx *AgentTx) Checkpoint(ctx context.Context, identity AgentIdentityRow) (A
 	err := tx.tx.QueryRow(ctx, `
 SELECT journal_instance, active_session_id, counter::bigint, journal_digest::bytea
 FROM agent_progress_checkpoints WHERE org_id = $1 AND agent_id = $2 AND trust_generation = $3 AND enrollment_generation = $4`,
-		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), int64(identity.Trust), int64(identity.Enrollment)).
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment)).
 		Scan(&instance, &session, &counter, &digest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, nil
@@ -150,7 +150,7 @@ FROM agent_progress_checkpoints WHERE org_id = $1 AND agent_id = $2 AND trust_ge
 	if len(digest) != len(result.Digest) {
 		return result, errcode.AGENT003
 	}
-	result.Instance, result.Session, result.Counter, result.Digest = instance.Bytes, session.Bytes, uint64(counter), work.Digest(digest)
+	result.Instance, result.Session, result.Counter, result.Digest = instance.Bytes, session.Bytes, unsignedCounter(counter), work.Digest(digest)
 	return result, nil
 }
 
@@ -163,8 +163,8 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
   enrollment_generation = excluded.enrollment_generation, trust_generation = excluded.trust_generation,
   journal_instance = excluded.journal_instance, counter = excluded.counter, journal_digest = excluded.journal_digest,
   active_session_id = excluded.active_session_id, observed_at = excluded.observed_at`,
-		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), int64(identity.Enrollment), int64(identity.Trust),
-		postgresID(checkpoint.Instance), int64(checkpoint.Counter), checkpoint.Digest[:], postgresID(checkpoint.Session))
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Enrollment), signedStepGeneration(identity.Trust),
+		postgresID(checkpoint.Instance), signedStepGeneration(checkpoint.Counter), checkpoint.Digest[:], postgresID(checkpoint.Session))
 	return databaseError("could not save agent checkpoint", err)
 }
 
@@ -200,7 +200,7 @@ SELECT r.report_signing_bytes, r.report_signature, r.report_content_digest::byte
 FROM work_receipts AS r JOIN step_signing_intents AS i USING (org_id, operation_id, step_no, sequence_no)
 WHERE r.org_id = $1 AND i.agent_id = $2 AND i.trust_generation = $3 AND i.enrollment_generation = $4 AND r.report_counter = $5
 LIMIT 2`,
-		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), int64(identity.Trust), int64(identity.Enrollment), int64(sequence))
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment), signedStepGeneration(sequence))
 	if err != nil {
 		return result, databaseError("could not read committed report", err)
 	}
@@ -223,8 +223,8 @@ LIMIT 2`,
 	}
 	result.ContentDigest, result.WorkDigest = work.Digest(digest), work.Digest(workDigest)
 	result.Resource, result.Operation = resource.Bytes, operation.Bytes
-	result.Generation, result.Sequence, result.LeaseFence, result.ResourceFence = uint64(generation), uint64(sequenceNo), uint64(leaseFence), uint64(resourceFence)
-	result.Step, result.Attempt = uint32(step), uint32(attempt)
+	result.Generation, result.Sequence, result.LeaseFence, result.ResourceFence = unsignedCounter(generation), unsignedCounter(sequenceNo), unsignedCounter(leaseFence), unsignedCounter(resourceFence)
+	result.Step, result.Attempt = unsignedStepNumber(step), unsignedStepNumber(attempt)
 	return result, nil
 }
 
@@ -243,7 +243,7 @@ WHERE org_id = $1 AND agent_id = $2 ORDER BY resource_id`, postgresID(tx.scope.O
 		if err := rows.Scan(&resource, &generation); err != nil {
 			return nil, databaseError("could not read receipt watermark", err)
 		}
-		result = append(result, ReceiptWatermarkRow{Resource: resource.Bytes, Generation: uint64(generation)})
+		result = append(result, ReceiptWatermarkRow{Resource: resource.Bytes, Generation: unsignedCounter(generation)})
 	}
 	return result, databaseError("could not read receipt watermarks", rows.Err())
 }
@@ -255,7 +255,7 @@ VALUES ($1,$2,$3,$4,$5)
 ON CONFLICT (org_id, agent_id, resource_id) DO UPDATE
 SET max_generation = greatest(agent_receipt_watermarks.max_generation, excluded.max_generation),
     receipt_sequence = greatest(agent_receipt_watermarks.receipt_sequence, excluded.receipt_sequence)`,
-		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(resource), int64(generation), int64(sequence))
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(resource), signedStepGeneration(generation), signedStepGeneration(sequence))
 	return databaseError("could not save receipt watermark", err)
 }
 
@@ -277,20 +277,20 @@ WHERE intent.org_id = $1 AND intent.agent_id = $2 AND intent.target_id = $3
       (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no)
   )
 ORDER BY signed.signed_at, intent.operation_id, intent.step_no LIMIT 1`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent),
-		postgresID(identity.Target), int64(identity.Trust), int64(identity.Enrollment)).Scan(&operation, &step)
+		postgresID(identity.Target), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment)).Scan(&operation, &step)
 	if err != nil {
 		return nil, rowError("could not read pending work", err)
 	}
 	return &SigningStepTx{tx: tx.tx, installation: tx.scope.Installation, key: ports.StepKey{
-		OrganizationID: tx.scope.Org, OperationID: operation.Bytes, Step: work.StepNumber(step), TrustGeneration: work.Generation(identity.Trust),
+		OrganizationID: tx.scope.Org, OperationID: operation.Bytes, Step: work.StepNumber(unsignedStepNumber(step)), TrustGeneration: work.Generation(identity.Trust),
 	}}, nil
 }
 
 func (tx *AgentTx) InsertCertificate(ctx context.Context, identity AgentIdentityRow, der, serial []byte, issued, expires time.Time) error {
 	_, err := tx.tx.Exec(ctx, `
 INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), serial, int64(identity.Trust),
-		int64(identity.Enrollment), der, issued, expires)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), serial, signedStepGeneration(identity.Trust),
+		signedStepGeneration(identity.Enrollment), der, issued, expires)
 	return databaseError("could not persist renewed agent certificate", err)
 }
 

@@ -98,7 +98,7 @@ func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 
 func insertDockerStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, source DockerStep, digest work.Digest) error {
 	return databaseError("could not materialize worker step", q.InsertWorkStep(ctx, sqlgen.InsertWorkStepParams{
-		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: int32(key.Step),
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: signedStepNumber(uint32(key.Step)),
 		Digest: digest[:], TargetID: postgresID(source.Target), AgentID: postgresID(source.Agent),
 	}))
 }
@@ -109,7 +109,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	var digest []byte
 	var slot, port int32
 	var policy, generation, enrollment int64
-	rows, err := tx.Query(ctx, dockerStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), int64(key.TrustGeneration))
+	rows, err := tx.Query(ctx, dockerStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepGeneration(uint64(key.TrustGeneration)))
 	if err != nil {
 		return input, databaseError("could not load planned worker step", err)
 	}
@@ -129,8 +129,8 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	}
 	input.Project, input.Environment, input.Application, input.Service = project.Bytes, env.Bytes, app.Bytes, service.Bytes
 	input.Revision, input.Placement, input.Target, input.Agent = revision.Bytes, placement.Bytes, target.Bytes, agent.Bytes
-	input.Slot, input.Port, input.ImageDigest = uint32(slot), uint32(port), work.Digest(digest)
-	input.Policy, input.Generation, input.Enrollment = uint64(policy), uint64(generation), uint64(enrollment)
+	input.Slot, input.Port, input.ImageDigest = unsignedStepNumber(slot), unsignedStepNumber(port), work.Digest(digest)
+	input.Policy, input.Generation, input.Enrollment = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(enrollment)
 	return input, databaseError("could not finish planned worker step", rows.Err())
 }
 
@@ -144,7 +144,7 @@ ON CONFLICT (org_id, target_id, resource_id) DO UPDATE
 SET resource_generation = excluded.resource_generation, fence_token = resource_fences.fence_token + 1, work_digest = excluded.work_digest
 WHERE resource_fences.resource_generation < excluded.resource_generation
 RETURNING fence_token::bigint`, postgresID(key.OrganizationID), postgresID(source.Target), postgresID(source.Application),
-		int64(source.Generation), fence.WorkDigest[:]).Scan(&resourceFence)
+		signedStepGeneration(source.Generation), fence.WorkDigest[:]).Scan(&resourceFence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errcode.WORK001
 	}
@@ -160,10 +160,10 @@ INSERT INTO step_signing_intents (org_id, operation_id, step_no, sequence_no, at
  resource_id, resource_generation, resource_fence, work_digest, nonce, authorized_action, canonical_input,
  issued_at, expires_at, policy_generation, enrollment_generation, trust_generation, lease_fence)
 VALUES ($1,$2,$3,$4,$5,$6,$7,'workload',$8,$9,$10,$11,$12,'EnsureRevision',$13,$14,$15,$16,$17,$18,$19)`,
-		postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), int32(key.Step), int64(fence.Attempt), int32(fence.Attempt),
-		postgresID(source.Target), postgresID(source.Agent), postgresID(source.Application), int64(source.Generation),
-		resourceFence, fence.WorkDigest[:], nonce[:], raw, issued, issued.Add(expires), int64(source.Policy), int64(source.Enrollment),
-		int64(key.TrustGeneration), int64(fence.Token))
+		postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepNumber(uint32(key.Step)), signedStepGeneration(uint64(fence.Attempt)), signedStepNumber(fence.Attempt),
+		postgresID(source.Target), postgresID(source.Agent), postgresID(source.Application), signedStepGeneration(source.Generation),
+		resourceFence, fence.WorkDigest[:], nonce[:], raw, issued, issued.Add(expires), signedStepGeneration(source.Policy), signedStepGeneration(source.Enrollment),
+		signedStepGeneration(uint64(key.TrustGeneration)), signedStepGeneration(uint64(fence.Token)))
 	return databaseError("could not record proposed work intent", err)
 }
 
@@ -177,7 +177,7 @@ func (store *Store) LiveDockerStep(ctx context.Context, key ports.StepKey) (port
 		if !step.LeaseLive || !step.IntentExists || !step.LeaseHolder.Valid || step.LeaseHolder.Bytes != key.HolderID {
 			return ErrLeaseBusy
 		}
-		result = ports.LeaseFence{Key: key, Token: work.ResourceFence(step.LeaseFence), Attempt: uint32(step.Attempt),
+		result = ports.LeaseFence{Key: key, Token: work.ResourceFence(unsignedCounter(step.LeaseFence)), Attempt: unsignedStepNumber(step.Attempt),
 			ExpiresAt: step.LeaseExpiresAt.Time, WorkDigest: work.Digest(step.WorkDigest)}
 		return nil
 	})

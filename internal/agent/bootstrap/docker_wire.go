@@ -13,6 +13,10 @@ func bindDockerRevision(envelope *workcodec.SignedEnvelope) (runtime.VerifiedEnv
 	if !supportedDockerRevision(revision) || envelope.TargetKind != workcodec.ServerTarget || envelope.Role != workcodec.WorkloadRole {
 		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
 	}
+	port := revision.Ports[0].Port
+	if port == 0 || port > math.MaxUint16 {
+		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
+	}
 	target := work.TargetRef{Kind: work.RuntimeDocker, AgentID: wireID(envelope.AgentId), TargetID: wireID(envelope.TargetId)}
 	resource := work.ResourceRef{ID: wireID(envelope.ResourceId), Generation: work.Generation(envelope.ResourceGeneration), Fence: work.ResourceFence(envelope.ResourceFence)}
 	key := work.WorkKey{InstallationID: wireID(envelope.InstallationId), OrganizationID: wireID(envelope.OrgId),
@@ -22,7 +26,7 @@ func bindDockerRevision(envelope *workcodec.SignedEnvelope) (runtime.VerifiedEnv
 		RevisionID: wireID(revision.RevisionId), ImageDigest: work.Digest(revision.Image.Digest),
 		Docker: &runtime.DockerPlacement{
 			InstallationID: key.InstallationID, OrganizationID: key.OrganizationID, EnvironmentID: wireID(envelope.EnvironmentId),
-			Operation: runtime.DockerEnsure, Repository: revision.Image.Repository, Replicas: 1, Port: uint16(revision.Ports[0].Port),
+			Operation: runtime.DockerEnsure, Repository: revision.Image.Repository, Replicas: 1, Port: uint16(port),
 		},
 	})
 	if err != nil {
@@ -39,7 +43,7 @@ func supportedDockerRevision(revision *workcodec.DockerRevision) bool {
 	image := revision.GetImage()
 	return revision != nil && revision.Slot != 0 && image != nil && len(image.Digest) == len(work.Digest{}) &&
 		image.CredentialVersionId == "" && len(revision.Secrets) == 0 && len(revision.Volumes) == 0 &&
-		len(revision.Ports) == 1 && revision.Ports[0] != nil && revision.Ports[0].Port <= math.MaxUint16 &&
+		len(revision.Ports) == 1 && revision.Ports[0] != nil &&
 		revision.Ports[0].Protocol == "tcp" && (settings == nil || workcodec.Equal(settings, &workcodec.WorkloadSettings{}))
 }
 

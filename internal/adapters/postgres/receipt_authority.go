@@ -77,10 +77,10 @@ func (tx *tenantTx) ReceiptAuthority(ctx context.Context, org ports.ID, attempt 
 	var generation, fence int64
 	var der, fingerprint []byte
 	err := tx.raw.QueryRow(ctx, liveReceiptAuthority, postgresID(org), postgresID(ports.ID(attempt.OperationID)),
-		int32(attempt.Step), int64(attempt.EnvelopeSequence), postgresID(attempt.AgentID), postgresID(attempt.TargetID),
-		attempt.WorkDigest[:], int64(attempt.TrustGeneration), int64(attempt.EnrollmentGeneration), int32(attempt.Attempt),
-		int64(attempt.LeaseFence), int64(attempt.ResourceGeneration), int64(attempt.ResourceFence), postgresID(session),
-		postgresID(tx.store.installation), attempt.Phase, int64(attempt.ReportSequence)).Scan(&resource, &generation, &fence, &der, &fingerprint)
+		signedStepNumber(uint32(attempt.Step)), signedStepGeneration(attempt.EnvelopeSequence), postgresID(attempt.AgentID), postgresID(attempt.TargetID),
+		attempt.WorkDigest[:], signedStepGeneration(uint64(attempt.TrustGeneration)), signedStepGeneration(uint64(attempt.EnrollmentGeneration)), signedStepNumber(attempt.Attempt),
+		signedStepGeneration(uint64(attempt.LeaseFence)), signedStepGeneration(uint64(attempt.ResourceGeneration)), signedStepGeneration(uint64(attempt.ResourceFence)), postgresID(session),
+		postgresID(tx.store.installation), attempt.Phase, signedStepGeneration(attempt.ReportSequence)).Scan(&resource, &generation, &fence, &der, &fingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ports.ReceiptAuthority{}, errcode.AGENT003
 	}
@@ -95,7 +95,7 @@ func (tx *tenantTx) ReceiptAuthority(ctx context.Context, org ports.ID, attempt 
 		Session: ports.AgentSessionRef{SessionID: session, AgentID: attempt.AgentID,
 			TrustGeneration: attempt.TrustGeneration, EnrollmentGeneration: attempt.EnrollmentGeneration},
 		PublicKey: public, KeyID: hex.EncodeToString(digest[:]), Challenge: work.SessionChallenge(session),
-		TargetID: attempt.TargetID, Resource: work.ResourceRef{ID: resource.Bytes, Generation: work.Generation(generation), Fence: work.ResourceFence(fence)},
+		TargetID: attempt.TargetID, Resource: work.ResourceRef{ID: resource.Bytes, Generation: work.Generation(unsignedCounter(generation)), Fence: work.ResourceFence(unsignedCounter(fence))},
 	}, nil
 }
 

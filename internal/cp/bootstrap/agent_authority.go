@@ -211,7 +211,14 @@ func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) (
 			return nil, err
 		}
 	}
-	return []byte{byte(cp.ObservationMode)}, nil
+	switch cp.ObservationMode {
+	case agentwire.Normal:
+		return []byte{byte(agentwire.Normal)}, nil
+	case agentwire.ObserveOnly:
+		return []byte{byte(agentwire.ObserveOnly)}, nil
+	default:
+		return nil, cpipc.ErrDenied
+	}
 }
 
 func (a agentAuthorityTx) validCheckpoint(cp *agentwire.HelloResult, session work.ID) bool {

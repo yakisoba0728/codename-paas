@@ -176,8 +176,8 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 	e.Group, e.Resource, e.Placement, e.Service, e.Revision = group.Bytes, resource.Bytes, placement.Bytes, service.Bytes, revision.Bytes
 	e.Target, e.Agent = target.Bytes, agent.Bytes
 	e.PlanDigest, e.ImageDigest, e.Nonce = work.Digest(planDigest), work.Digest(imageDigest), [32]byte(nonce)
-	e.Policy, e.Generation, e.Fence, e.Enrollment, e.Slot = uint64(policy), uint64(generation), uint64(fence), uint64(enrollment), uint32(slot)
-	e.Lease = ports.LeaseFence{Key: tx.key, Token: work.ResourceFence(lease), Attempt: uint32(attempt), ExpiresAt: expires, WorkDigest: work.Digest(digest)}
+	e.Policy, e.Generation, e.Fence, e.Enrollment, e.Slot = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(fence), unsignedCounter(enrollment), unsignedStepNumber(slot)
+	e.Lease = ports.LeaseFence{Key: tx.key, Token: work.ResourceFence(unsignedCounter(lease)), Attempt: unsignedStepNumber(attempt), ExpiresAt: expires, WorkDigest: work.Digest(digest)}
 	e.Lease.Key.HolderID = holder.Bytes
 	e.SigningKeyID = signedKey.String
 	return e, rows.Err()
