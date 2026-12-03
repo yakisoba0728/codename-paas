@@ -20,13 +20,10 @@ type SecretPromotionBinding struct {
 
 // ConsumeSecretApproval promotes the staged value inside the caller's apply transaction.
 // The caller must propagate any later apply error so this change rolls back with it.
-func (store *Store) ConsumeSecretApproval(ctx context.Context, transaction ports.TenantTx, plan ports.PlanRef, approval ports.ApprovedValueRef, stage ports.StagedValueRef, rewrap func(ports.ApprovedSecretStage) (ports.StorageCiphertext, error)) error {
+func (store *Store) ConsumeSecretApproval(ctx context.Context, transaction ports.TenantTx, plan ports.PlanRef, approval ports.ApprovedValueRef, stage ports.StagedValueRef) error {
 	tx, ok := transaction.(*tenantTx)
 	if !ok || tx.store != store || store.role != API || tx.session.scope.Subject().Kind() != model.SubjectHuman {
 		return errcode.AUTH002
-	}
-	if rewrap == nil {
-		return errcode.SECRET001
 	}
 	scope := tx.session.scope.Ref()
 	binding, err := tx.lockSecretPlan(ctx, plan)
@@ -49,7 +46,7 @@ func (store *Store) ConsumeSecretApproval(ctx context.Context, transaction ports
 	if result.RowsAffected() != 1 {
 		return errcode.APPROVAL001
 	}
-	return tx.promoteApprovedStage(ctx, plan, binding, rewrap)
+	return tx.promoteApprovedStage(ctx, planID, binding)
 }
 
 func (tx *tenantTx) lockSecretPlan(ctx context.Context, plan ports.PlanRef) (SecretPromotionBinding, error) {
@@ -79,22 +76,23 @@ FROM change_plans WHERE org_id = $1 AND id = $2 FOR UPDATE`, orgID, planID).Scan
 	return binding, databaseError("could not bind stage plan", err)
 }
 
-func (tx *tenantTx) promoteApprovedStage(ctx context.Context, plan ports.PlanRef, binding SecretPromotionBinding,
-	rewrap func(ports.ApprovedSecretStage) (ports.StorageCiphertext, error),
-) error {
-	stage := ports.ApprovedSecretStage{
-		Scope: tx.session.scope.Ref(), Owner: tx.session.PrincipalID(), Plan: plan, Stage: binding.Stage, Version: binding.Version,
-	}
-	org, planID, stageID := postgresID(stage.Scope.OrganizationID), postgresID(ports.ID(plan)), postgresID(ports.ID(binding.Stage))
-	err := tx.raw.QueryRow(ctx, readStageSQL, org, planID, stageID).Scan(&stage.ExpiresAt, &stage.Payload.KeyID, &stage.Payload.Data)
+func (tx *tenantTx) promoteApprovedStage(ctx context.Context, planID pgtype.UUID, binding SecretPromotionBinding) error {
+	scope := tx.session.scope.Ref()
+	org, stageID := postgresID(scope.OrganizationID), postgresID(ports.ID(binding.Stage))
+	var payload ports.StorageCiphertext
+	err := tx.raw.QueryRow(ctx, readStageSQL, org, planID, stageID).Scan(&payload.KeyID, &payload.Data)
 	if err != nil {
 		return materialRowError(err)
 	}
-	payload, err := rewrap(stage)
-	if err != nil {
-		return errcode.SECRET001
+	defer clear(payload.Data)
+
+	secret := postgresID(binding.Version.SecretID)
+	ref, err := tx.raw.Exec(ctx, lockScopedSecretSQL, org, secret, postgresID(scope.ProjectID), postgresID(scope.EnvironmentID))
+	if err != nil || ref.RowsAffected() != 1 {
+		return materialWriteResult(err)
 	}
-	if err := tx.writePromotedVersion(ctx, stage, org, payload); err != nil {
+	version := postgresID(binding.Version.VersionID)
+	if err := tx.insertMaterial(ctx, org, secret, version, binding.Version.Purpose, payload); err != nil {
 		return err
 	}
 	result, err := tx.raw.Exec(ctx, clearStageSQL, org, planID, stageID)
@@ -104,22 +102,13 @@ func (tx *tenantTx) promoteApprovedStage(ctx context.Context, plan ports.PlanRef
 	return nil
 }
 
-func (tx *tenantTx) writePromotedVersion(ctx context.Context, stage ports.ApprovedSecretStage, org pgtype.UUID, payload ports.StorageCiphertext) error {
-	secret := postgresID(stage.Version.SecretID)
-	result, err := tx.raw.Exec(ctx, lockScopedSecretSQL, org, secret, postgresID(stage.Scope.ProjectID), postgresID(stage.Scope.EnvironmentID))
-	if err != nil || result.RowsAffected() != 1 {
-		return materialWriteResult(err)
-	}
-	return tx.insertMaterial(ctx, org, secret, postgresID(stage.Version.VersionID), stage.Version.Purpose, payload)
-}
-
 const lockScopedSecretSQL = `
 UPDATE secret_refs SET generation = generation
 WHERE org_id = $1 AND id = $2 AND NOT platform_generated AND archived_at IS NULL AND NOT needs_review
   AND project_id IS NOT DISTINCT FROM $3::uuid AND environment_id IS NOT DISTINCT FROM $4::uuid`
 
 const readStageSQL = `
-SELECT expires_at, key_id, ciphertext FROM staged_secret_values
+SELECT key_id, ciphertext FROM staged_secret_values
 WHERE org_id = $1 AND plan_id = $2 AND id = $3 AND consumed_at IS NULL AND expires_at > clock_timestamp()
 FOR UPDATE`
 

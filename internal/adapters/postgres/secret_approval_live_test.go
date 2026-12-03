@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,16 +22,16 @@ func TestSecretApprovalCompetesAndRollsBack(t *testing.T) {
 	stage := ports.StagedValueRef{6: 0x40, 8: 0x80, 15: 0x93}
 	version := ports.SecretVersionRef{SecretID: materialTestID(91), VersionID: materialTestID(92), Purpose: "runtime"}
 	seedSecretApproval(t, ctx, fixture, plan, approval, SecretPromotionBinding{Stage: stage, Version: version})
+	testStageReplay(t, ctx, api, plan, stage, version)
+	requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		_, err := tx.(*tenantTx).raw.Exec(ctx, "UPDATE change_plans SET phase='Ready' WHERE id=$1", postgresID(ports.ID(plan)))
+		return err
+	}))
 
 	abort := errors.New("abort apply")
 	consume := func(store *Store, id ports.StagedValueRef, after error) error {
 		return store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-			if err := store.ConsumeSecretApproval(ctx, tx, plan, approval, id, func(input ports.ApprovedSecretStage) (ports.StorageCiphertext, error) {
-				if input.Stage != stage || input.Version != version || input.Payload.KeyID != "test" {
-					return ports.StorageCiphertext{}, errcode.SECRET001
-				}
-				return ports.StorageCiphertext{KeyID: "rewrapped", Data: input.Payload.Data}, nil
-			}); err != nil {
+			if err := store.ConsumeSecretApproval(ctx, tx, plan, approval, id); err != nil {
 				return err
 			}
 			return after
@@ -95,10 +96,8 @@ func seedSecretApproval(t *testing.T, ctx context.Context, store *Store, plan po
 			{"INSERT INTO mfa_consumptions (challenge_id,session_id) VALUES ($1,$2)", []any{challenge, session}},
 			{`INSERT INTO change_plans (org_id,id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,plan_digest,
 				typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
-				SELECT $1,$2,$3,'human','planSecretSet','organization',$1,d,d,d,$4,'[]',1,1,1,'change','instant',1,'Ready',now()+interval '10 minutes'
+				SELECT $1,$2,$3,'human','planSecretSet','organization',$1,d,d,d,$4,'[]',1,1,1,'change','instant',1,'AwaitingApproval',now()+interval '10 minutes'
 				FROM (SELECT sha256('r5-secret-approval'::bytea) AS d) digest`, []any{org, planID, actor, input}},
-			{`INSERT INTO staged_secret_values (org_id,plan_id,id,key_id,ciphertext,request_mac,expires_at)
-				VALUES ($1,$2,$3,'test',decode(repeat('aa',32),'hex'),sha256('r5-secret-approval'::bytea),now()+interval '10 minutes')`, []any{org, planID, postgresID(ports.ID(binding.Stage))}},
 			{`INSERT INTO approvals (org_id,id,plan_id,plan_digest,phase,decided_by,mfa_at,mfa_challenge_id,decided_at,expires_at)
 				VALUES ($1,$2,$3,sha256('r5-secret-approval'::bytea),'Approved',$4,now(),$5,now(),now()+interval '10 minutes')`,
 				[]any{org, postgresID(ports.ID(approval)), planID, actor, challenge}},
@@ -110,6 +109,27 @@ func seedSecretApproval(t *testing.T, ctx context.Context, store *Store, plan po
 		return nil
 	})
 	requireOK(t, err)
+}
+
+func testStageReplay(t *testing.T, ctx context.Context, store *Store, plan ports.PlanRef, stage ports.StagedValueRef, version ports.SecretVersionRef) {
+	t.Helper()
+	save := func(mac ports.Digest) error {
+		return store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+			got, err := store.StageSecretValue(ctx, tx, plan, func(intent ports.SecretStageIntent) (ports.SealedSecretStage, error) {
+				if intent.Stage != stage || intent.Version != version {
+					return ports.SealedSecretStage{}, errcode.SECRET001
+				}
+				return ports.SealedSecretStage{MAC: mac, Payload: ports.StorageCiphertext{KeyID: "test", Data: bytes.Repeat([]byte{1}, 64)}}, nil
+			})
+			if err == nil && got != stage {
+				t.Fatalf("stage ref = %v", got)
+			}
+			return err
+		})
+	}
+	requireOK(t, save(ports.Digest{1}))
+	requireOK(t, save(ports.Digest{1}))
+	wantError(t, save(ports.Digest{2}), errcode.SECRET001)
 }
 
 func checkClearedStage(ctx context.Context, tx *tenantTx, plan ports.PlanRef) error {
