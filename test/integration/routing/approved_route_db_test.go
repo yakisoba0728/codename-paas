@@ -85,10 +85,10 @@ func openRouteDatabase(t *testing.T, keys routePKI, backend string) *routeDataba
 		t.Fatal("초기 이관에서 goose Down 경계를 찾지 못했습니다.")
 	}
 	db.exec(migrate, up)
-	executionUp := testkit.PostgresMigrationUp(t, "../../../db/migrations", "recovery_execution_read")
-	db.exec(migrate, "BEGIN; "+executionUp+"\nCOMMIT;")
-	attemptUp := testkit.PostgresMigrationUp(t, "../../../db/migrations", "provider_attempts")
-	db.exec(migrate, "BEGIN; "+attemptUp+"\nCOMMIT;")
+	for _, name := range []string{"recovery_execution_read", "tailnet_claim", "provider_attempts"} {
+		up := testkit.PostgresMigrationUp(t, "../../../db/migrations", name)
+		db.exec(migrate, "BEGIN; "+up+"\nCOMMIT;")
+	}
 	check(t, queue.Migrate(ctx, migrate))
 	acl := strings.Replace(routeRead(t, "../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+edgeInstall+"'", 1)
 	db.exec(migrate, acl)
