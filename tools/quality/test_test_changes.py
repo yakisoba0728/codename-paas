@@ -151,6 +151,16 @@ class TestChangeGate(unittest.TestCase):
                 self.write(name, content)
                 self.assert_candidate(self.gate(base), f"{name}: 보호된 게이트 정의 변경")
 
+    def test_removing_one_of_two_partial_marks_is_flagged(self):
+        cases, advisory = "test/security/rc/cases.json", "GHSA-2xjq-p4xx-5x2p"
+        marks = [{"suite": suite, "cell": "v0.1 CP", "partial": "CP 단위 계약 시험은 성공 응답을 관측하지 않음"}
+                 for suite in ("CT-POL-01", "CT-VOL-01")]
+        self.write(cases, json.dumps({advisory: marks}, ensure_ascii=False))
+        base = self.commit("baseline")
+        unmarked = {"suite": "CT-VOL-01", "cell": "v0.1 CP"}
+        self.write(cases, json.dumps({advisory: [marks[0], unmarked]}, ensure_ascii=False))
+        self.assert_candidate(self.gate(base), f"{cases}: 부분 관측 표시 삭제")
+
     def test_rc_ledger_symlink_bypass_is_rejected(self):
         cases, moved = "test/security/rc/cases.json", "test/security/cases-data.json"
         entry = {"suite": "CT-POL-01", "cell": "v0.1 CP", "required_scope": "v0.1 CP·런타임",

@@ -251,6 +251,14 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((report["release"], report["ready"]), ("v0.2", True))
 
+    def test_release_is_read_from_the_candidate_commit(self):
+        self.candidate(registry(), release="v0.2\n")
+        (self.repo / "RELEASE").write_text("v0.1\n", encoding="utf-8")
+        result, report = self.check()
+        self.assertEqual(result.returncode, 1, "작업 트리의 출시 버전 파일로 판정했습니다.")
+        self.assertEqual((report["release"], report["candidate_release"], report["dirty"], report["ready"]),
+                         ("v0.2", "v0.2", True, False))
+
     def test_candidate_without_a_valid_release_file_is_not_judged(self):
         for content in (None, "", "v0.0\n", " v0.1\n", "v0.1\n\n", "v0.1\nv0.2\n"):
             with self.subTest(release=content):
