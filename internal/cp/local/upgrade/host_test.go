@@ -652,10 +652,11 @@ func TestUPF11CandidateExpand(t *testing.T) {
 
 // R6DV-008: goose receives the embedded SQL and the migrator URL through a
 // private env file, never through its argv, and none of them stays behind.
+// FV-R6D-002: the URL bounds goose's lock waits whatever the DSN names.
 func TestUPF11ApplyMigrations(t *testing.T) {
-	const raw = "postgres://migrator_login:p%24ss@db.internal:5432/codename?sslmode=verify-full&options=-csearch_path%3Dx"
+	const raw = "postgres://migrator_login:p%24ss@db.internal:5432/codename?sslmode=verify-full&options=-csearch_path%3Dx&lock_timeout=0"
 	dsn, err := GooseDSN(raw, "codename_migrator")
-	if err != nil || dsn != "postgres://migrator_login:p%24ss@db.internal:5432/codename?options=-crole%3Dcodename_migrator&sslmode=verify-full" {
+	if err != nil || dsn != "postgres://migrator_login:p%24ss@db.internal:5432/codename?lock_timeout=1min&options=-crole%3Dcodename_migrator&sslmode=verify-full" {
 		t.Fatalf("goose DSN: %q %v", dsn, err)
 	}
 	for _, bad := range []string{"host=db user=migrator_login", "mysql://migrator_login@db/codename", "postgres://migrator_login:p$ss@db/codename",

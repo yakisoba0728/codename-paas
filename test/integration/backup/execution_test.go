@@ -53,7 +53,10 @@ func TestRecoveryStagedExecution(t *testing.T) {
 	keys := prepareRecoveryFence(t, ctx, admin, service, cli)
 	session := administrator.login(t, ctx)
 	cli.stage(t, ctx, recovery.AwaitingNodes, "continue")
+	early := targetRef(t, "provider/00000000-0000-4000-8000-000000000044")
+	requireError(t, service.HandOver(ctx, installation, early, "providers are not open yet"), recovery.ErrRestore)
 	node := targetRef(t, "node/00000000-0000-4000-8000-000000000041")
+	requireError(t, service.HandOver(ctx, installation, node, "nodes are excluded, not handed over"), recovery.ErrRestore)
 	other := targetRef(t, "node/00000000-0000-4000-8000-000000000042")
 	request := seedRecoveredNodeRequest(t, ctx, admin, node)
 	administrator.approveNode(t, ctx, session, request)
@@ -75,6 +78,9 @@ func TestRecoveryStagedExecution(t *testing.T) {
 	cli.run(t, ctx, 1, "continue")
 	runRecoveredProvider(t, ctx, admin, dsn, workerDSN, api, provider, func(ctx context.Context) error {
 		return service.Exclude(ctx, installation, account, "attempt is waiting for ciphertext intake")
+	})
+	t.Run("ManualHandoverClosesResultUnknownReissue", func(t *testing.T) {
+		checkManualHandover(t, ctx, admin, cli, recoveryDSN, session, account, unreachable)
 	})
 	cli.run(t, ctx, 0, "exclude", string(unreachable.Reference()), "--reason", "account grant withdrawn")
 	cli.stage(t, ctx, recovery.AwaitingUnlock, "continue")

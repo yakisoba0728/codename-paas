@@ -23,7 +23,7 @@ import (
 
 const restoreTrustUsage = "usage: codename-server restore continue --previous-cp-stopped --recovery-key <file> --node-ca <file> --work-key <file>"
 
-const restoreUsage = "usage: codename-server restore status|continue [--recovery-kit <file> --checkpoint-head <sequence:generation:digest>]|exclude <target> --reason <reason>|unlock --recovery-key <file> | restore --from <archive digest> --recovery-kit <file>"
+const restoreUsage = "usage: codename-server restore status|continue [--recovery-kit <file> --checkpoint-head <sequence:generation:digest>]|exclude <target> --reason <reason>|handover <provider target> --reason <reason>|unlock --recovery-key <file> | restore --from <archive digest> --recovery-kit <file>"
 
 type restoreCommand struct {
 	verb, reason string
@@ -39,14 +39,18 @@ func parseRestoreCommand(args []string) (restoreCommand, error) {
 		replay, err := parseRestoreReplay(args[1:])
 		return restoreCommand{verb: args[0], replay: replay}, err
 	}
-	if len(args) != 4 || args[0] != "exclude" || args[2] != "--reason" {
+	if len(args) != 4 || (args[0] != "exclude" && args[0] != "handover") || args[2] != "--reason" {
 		return restoreCommand{}, errUsage
 	}
 	ref, err := recovery.ParseTargetRef(args[1])
 	if err != nil {
 		return restoreCommand{}, err
 	}
-	return restoreCommand{verb: "exclude", ref: ref, reason: args[3]}, nil
+	// Only a provider reissue can be closed by manual handover (D-057 correction).
+	if args[0] == "handover" && ref.Kind != recovery.ProviderTarget {
+		return restoreCommand{}, errUsage
+	}
+	return restoreCommand{verb: args[0], ref: ref, reason: args[3]}, nil
 }
 
 func localRoot() bool { return os.Getuid() == 0 && os.Geteuid() == 0 }
@@ -75,6 +79,8 @@ func runRestoreCommand(ctx context.Context, args []string, output io.Writer) int
 		switch cmd.verb {
 		case "exclude":
 			return service.Exclude(ctx, id, cmd.ref, cmd.reason)
+		case "handover":
+			return service.HandOver(ctx, id, cmd.ref, cmd.reason)
 		case "status":
 			return writeRestoreStatus(output, service, ctx, id)
 		case "continue":

@@ -4,6 +4,7 @@ package update
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"os"
@@ -432,6 +433,55 @@ func TestUPF09KeyRecoveryReleasesFloor(t *testing.T) {
 	}
 	if view, err := repo.Open(t.Context()); err != nil || view.floor == nil || view.floor.Release.Version != "v1.2.0" {
 		t.Fatalf("the recovered release did not become the floor: %v", err)
+	}
+}
+
+// R6DRO-009 (A37): while the signed latest regresses, a revert target still
+// meets the minimum safe version of the last fully verified release, within
+// the compatibility window and the prior digest that the caller pins. A D-058
+// key recovery that removes the floor's targets key lowers it again.
+func TestUPF09RegressionKeepsMinimumSafeVersion(t *testing.T) {
+	f, repo := accepted(t, Server)
+	prior, oldest := f.release, f.release
+	oldest.Version = "v1.0.0"
+	verified := f
+	verified.release.Version, verified.release.MinSafeVersion = "v1.2.0", "v1.1.0"
+	payload := map[string]string{"latest": "candidate", "v1.2.0": "candidate", "v1.2.0.sigstore.json": "bundle", "v1.1.0": "prior", "v1.0.0": "oldest"}
+	verified.publish(t, 2, verified.describedTargets(t, 2, map[string]Release{"v1.1.0": prior, "v1.0.0": oldest}, payload, f.target[0]))
+	if _, err := verifyLatest(t, repo); err != nil {
+		t.Fatal(err)
+	}
+	// The targets signer lowers both the latest release and its minimum safe version.
+	regressed := map[string]string{"latest": "prior", "v1.1.0": "prior", "v1.1.0.sigstore.json": "bundle", "v1.0.0": "oldest"}
+	f.publish(t, 3, f.describedTargets(t, 3, map[string]Release{"v1.0.0": oldest}, regressed, f.target[0]))
+	view, err := repo.Open(t.Context())
+	if err != nil || !errors.Is(view.Regression(), ErrRegressed) || !view.CanRevert() {
+		t.Fatalf("regressed latest: %v, %v", err, view.Regression())
+	}
+	if _, err := view.Digest("v1.0.0"); !errors.Is(err, ErrRegressed) || !strings.Contains(err.Error(), "v1.1.0 of verified v1.2.0") {
+		t.Fatalf("revert target below the verified minimum safe version: %v", err)
+	}
+	calls := 0
+	repo.signature = func(context.Context, string, string) error { calls++; return nil }
+	if _, err := view.Download(t.Context(), "v1.0.0", nil); !errors.Is(err, ErrRegressed) || calls != 0 {
+		t.Fatalf("download below the verified minimum safe version: %v (keyless calls %d)", err, calls)
+	}
+	if digest, err := view.Digest("v1.1.0"); err != nil || digest != sha256.Sum256([]byte("prior")) {
+		t.Fatalf("revert target at the verified minimum safe version: %v", err)
+	}
+
+	replacement, newTarget := generate(t), generate(t)
+	f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], f.root[2], replacement},
+		[]signingKey{f.target[1], f.target[2], newTarget}), map[string]int{metadata.ROOT: 2}}, f.root[1], f.root[2], replacement)
+	f.publish(t, 4, f.describedTargets(t, 4, map[string]Release{"v1.0.0": oldest}, regressed, f.target[1]))
+	var notice strings.Builder
+	repo.notice = &notice
+	view, err = repo.Open(t.Context())
+	if err != nil || view.Regression() != nil || !strings.HasPrefix(notice.String(), "release floor v1.2.0 dropped") {
+		t.Fatalf("key recovery: %v %q", err, notice.String())
+	}
+	if _, err := view.Digest("v1.0.0"); err != nil {
+		t.Fatalf("revert after the key recovery dropped the floor: %v", err)
 	}
 }
 

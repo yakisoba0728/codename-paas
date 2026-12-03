@@ -255,6 +255,12 @@ func (v *View) versionTarget(version string) (*metadata.TargetFiles, error) {
 		CompareVersion(version, v.latest.Version) > 0 {
 		return nil, ErrPolicy
 	}
+	// A regressed repository cannot lower the minimum safe version below the
+	// last fully verified release's, for reverts included (R6DRO-009, A37).
+	if v.floor != nil && CompareVersion(version, v.floor.Release.MinSafeVersion) < 0 {
+		return nil, fmt.Errorf("%w: %s is below the minimum safe version %s of verified %s",
+			ErrRegressed, version, v.floor.Release.MinSafeVersion, v.floor.Release.Version)
+	}
 	release, target, err := v.target(path.Join(v.prefix, version))
 	if err != nil || release.Version != version {
 		return nil, ErrPolicy

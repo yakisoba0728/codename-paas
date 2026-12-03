@@ -204,6 +204,29 @@ func (s *RecoveryStore) Exclude(ctx context.Context, installation work.ID, ref r
 	})
 }
 
+// HandOver closes the provider target's result-unknown recovery-provider-reissue by manual handover
+// (D-057 correction): the operator takes over the provider-side value with an audited reason, the
+// account stays inactive, and the target can then be excluded.
+func (s *RecoveryStore) HandOver(ctx context.Context, installation work.ID, ref recovery.TargetRef, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if !ref.Valid() || ref.Kind != recovery.ProviderTarget || !validExclusionReason(reason) {
+		return recovery.ErrRestore
+	}
+	return s.lock(ctx, installation, func(tx pgx.Tx) error {
+		state, err := loadRecoveryState(ctx, tx, installation)
+		if err != nil {
+			return err
+		}
+		if state.Stage != ref.Kind.Stage() {
+			return recovery.ErrRestore
+		}
+		if err := lockRecoveryTarget(ctx, tx, installation, ref); err != nil {
+			return err
+		}
+		return handOverProviderReissue(ctx, tx, state, ref, reason)
+	})
+}
+
 func validExclusionReason(reason string) bool {
 	return utf8.ValidString(reason) && utf8.RuneCountInString(reason) >= 1 &&
 		utf8.RuneCountInString(reason) <= 200 && !strings.ContainsFunc(reason, unicode.IsControl)
@@ -270,6 +293,56 @@ func checkProviderReissueBeforeExclusion(ctx context.Context, tx pgx.Tx, state r
 	return nil
 }
 
+// manualHandover is the failure class of a reissue closed by manual handover.
+const manualHandover = "external_manual_handover"
+
+// recoveryReissueOfAccount joins operations o to plans p for the account's reissues of the generation.
+const recoveryReissueOfAccount = `(p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+	AND o.org_id=$1 AND o.trust_generation=$2 AND o.action='recovery-provider-reissue'
+	AND p.typed_input#>>'{providerMaterial,account}'=$3`
+
+func handOverProviderReissue(ctx context.Context, tx pgx.Tx, state recovery.State, ref recovery.TargetRef, reason string) error {
+	install, org, target := postgresID(state.Installation), postgresID(ref.Organization), postgresID(ref.ID)
+	var excluded *time.Time
+	err := tx.QueryRow(ctx, `SELECT excluded_at FROM recovery_targets
+		WHERE installation_id=$1 AND target_kind=$2 AND org_id=$3 AND target_id=$4`, install, ref.Kind, org, target).Scan(&excluded)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && excluded != nil {
+		return recovery.ErrRestore
+	}
+	if err != nil {
+		return databaseError("could not read handover target", err)
+	}
+	completed, err := recoveryTargetCompleted(ctx, tx, state, ref)
+	if err != nil || completed {
+		return errors.Join(recovery.ErrRestore, err)
+	}
+	rows, err := tx.Query(ctx, `UPDATE operations o SET phase='Failed', reason=NULL, retry_at=NULL, failure_class=$4,
+		finished_at=clock_timestamp() FROM change_plans p WHERE `+recoveryReissueOfAccount+`
+		AND o.phase='Held' AND o.reason='result-unknown' RETURNING o.id`, org, state.Generation, ref.ID.String(), manualHandover)
+	if err != nil {
+		return databaseError("could not close result-unknown provider reissue", err)
+	}
+	closed, err := pgx.CollectRows(rows, pgx.RowTo[work.ID])
+	if err != nil {
+		return databaseError("could not read closed provider reissue", err)
+	}
+	// Another reissue still in flight keeps the account; a resumed attempt wins over the handover.
+	var pending, handedOver bool
+	err = tx.QueryRow(ctx, `SELECT coalesce(bool_or(o.phase NOT IN ('Succeeded','Failed','Cancelled','PartiallyApplied')),false),
+		coalesce(bool_or(o.failure_class=$4),false) FROM operations o JOIN change_plans p ON `+recoveryReissueOfAccount,
+		org, state.Generation, ref.ID.String(), manualHandover).Scan(&pending, &handedOver)
+	switch {
+	case err != nil:
+		return databaseError("could not recheck provider reissue", err)
+	case pending || len(closed) == 0 && !handedOver:
+		return recovery.ErrRestore
+	case len(closed) == 0:
+		return nil
+	}
+	return auditRecoveryTarget(ctx, tx, state, ref, "restore.handover",
+		map[string]any{"reason": reason, "operations": closed})
+}
+
 func deactivateExcludedTarget(ctx context.Context, tx pgx.Tx, state recovery.State, ref recovery.TargetRef) error {
 	org, target := postgresID(ref.Organization), postgresID(ref.ID)
 	switch ref.Kind {
@@ -289,23 +362,31 @@ func deactivateExcludedTarget(ctx context.Context, tx pgx.Tx, state recovery.Sta
 }
 
 func auditRecoveryExclusion(ctx context.Context, tx pgx.Tx, state recovery.State, ref recovery.TargetRef, reason string) error {
+	return auditRecoveryTarget(ctx, tx, state, ref, "restore.exclude", map[string]any{"reason": reason})
+}
+
+// auditRecoveryTarget records a local operator decision on a target in the installation audit and the
+// target organization's audit.
+func auditRecoveryTarget(ctx context.Context, tx pgx.Tx, state recovery.State, ref recovery.TargetRef, action string,
+	fields map[string]any,
+) error {
 	request, err := (id.Random{}).New()
 	if err != nil {
 		return err
 	}
-	fields, err := json.Marshal(map[string]any{"target": ref.Reference(), "reason": reason, "stage": state.Stage, "trustGeneration": state.Generation})
+	fields["target"], fields["stage"], fields["trustGeneration"] = ref.Reference(), state.Stage, state.Generation
+	safe, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}
-	action := "restore.exclude"
 	if err := sqlgen.New(tx).WriteInstallationAudit(ctx, sqlgen.WriteInstallationAuditParams{
-		InstallationID: postgresID(state.Installation), RequestID: postgresID(request), Action: action, Decision: "allowed", SafeFields: fields,
+		InstallationID: postgresID(state.Installation), RequestID: postgresID(request), Action: action, Decision: "allowed", SafeFields: safe,
 	}); err != nil {
-		return databaseError("could not audit recovery exclusion", err)
+		return databaseError("could not audit recovery target decision", err)
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO audit_events (org_id,public_id,request_id,action,result,safe_fields)
-		VALUES ($1,$2,$2,$3,'completed',$4)`, postgresID(ref.Organization), postgresID(request), action, fields)
-	return databaseError("could not audit organization recovery exclusion", err)
+		VALUES ($1,$2,$2,$3,'completed',$4)`, postgresID(ref.Organization), postgresID(request), action, safe)
+	return databaseError("could not audit organization recovery target decision", err)
 }
 
 func (s *RecoveryStore) Continue(ctx context.Context, installation work.ID) (recovery.Status, error) {

@@ -47,6 +47,11 @@ var (
 	// ErrForgotten reports a fence transaction whose commit status PostgreSQL
 	// no longer keeps. The attempt is closed without committing it again.
 	ErrForgotten = errors.New("PostgreSQL no longer knows whether the interrupted attempt's fence transaction committed")
+	// ErrFenceMismatch reports an open attempt whose terminal event the
+	// database refuses because the write hold is no longer the one that the
+	// attempt's start committed: it was changed outside the upgrade tool. The
+	// run changes nothing and keeps the attempt open (D-058, FV-R6D-001).
+	ErrFenceMismatch = errors.New("the installation write hold no longer matches the open upgrade attempt")
 )
 
 // TransactionStatus is pg_xact_status of a fence transaction (D-058, R6DRO-001).
@@ -422,10 +427,34 @@ func (c Coordinator) commit(ctx context.Context, j Journal, recorded Transaction
 			j.Attempt.FinishXact = xact
 			return c.Host.Save(j)
 		}); err != nil {
+			if errors.Is(err, ports.ErrUpgradeFence) {
+				return c.mismatch(ctx, a, err)
+			}
 			return err
 		}
 	}
 	return errors.Join(err, c.Host.Save(j.settle()))
+}
+
+// mismatch explains a terminal event that the fence refused. Finish expects
+// the hold that the attempt's start committed, so a refusal means that the
+// hold was changed outside the tool. The evidence disagrees, so the run
+// neither audits the terminal event nor settles the journal, and it does not
+// touch the hold; it names the supported ways out instead.
+func (c Coordinator) mismatch(ctx context.Context, a Attempt, refused error) error {
+	state := "writes are no longer held"
+	held, err := c.Fence.Locked(ctx)
+	switch {
+	case err != nil:
+		state = "the hold could not be read"
+	case held:
+		state = "the hold changed while the event was committed"
+	}
+	return errors.Join(fmt.Errorf("%w: attempt %s could not commit its %s event at %s (failed lock %t) because %s. "+
+		"The attempt stays open and this run changed nothing. Set installations.upgrade_failed_locked back to true "+
+		"as the attempt's start left it and run the command again; --revert then releases a remaining failed lock. "+
+		"Otherwise recover the installation with its DR procedure",
+		ErrFenceMismatch, a.ID, a.Outcome.Action, a.Outcome.Stage, a.Outcome.Lock, state), refused, err)
 }
 
 // transaction asks PostgreSQL about a fence transaction recorded before its

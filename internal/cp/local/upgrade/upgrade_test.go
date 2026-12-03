@@ -1044,3 +1044,43 @@ func TestUPF11RefusedResumeLeavesNoAttempt(t *testing.T) {
 	}
 	requireTerminalOnce(t, record.Events)
 }
+
+// FV-R6D-001: an operator releases the hold outside the tool while a partial
+// expand's terminal event is pending. Every run reports the mismatch with the
+// supported ways out and changes nothing: no audit, no hold, the same journal.
+// With the hold back, the next run closes the attempt once and --revert
+// releases the failed lock.
+func TestUPF11FenceChangedOutsideTheTool(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	state.failure = "expand"
+	state.crash = func(p string, j Journal) bool { return p == "save" && j.Attempt.FinishXact != 0 }
+	if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+		t.Fatal("the crash point was not reached")
+	}
+	pending := state.saved
+	state.locked = false
+	for _, call := range []struct {
+		name string
+		run  func() error
+	}{
+		{"manual", func() error { return run.Apply(t.Context(), release, false) }},
+		{"timer", func() error { return run.Apply(t.Context(), release, true) }},
+		{"revert", func() error { return run.Revert(t.Context(), release) }},
+		{"rejection", func() error { return run.Reject(t.Context(), nextVersion, "verification", errInjected) }},
+	} {
+		err := call.run()
+		if !errors.Is(err, ErrFenceMismatch) || !errors.Is(err, ports.ErrUpgradeFence) || state.locked ||
+			string(state.saved) != string(pending) || !reflect.DeepEqual(state.trail(), []string{"#1:started@backup"}) {
+			t.Fatalf("%s run while the hold differs: %v %v", call.name, err, state.trail())
+		}
+	}
+	state.locked = true
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrLocked) || !state.locked ||
+		!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@expand"}) {
+		t.Fatalf("run after the hold is back: %v %v", err, state.trail())
+	}
+	if err := run.Revert(t.Context(), release); err != nil || state.locked {
+		t.Fatalf("revert: %v", err)
+	}
+	requireTerminalOnce(t, state.events)
+}
