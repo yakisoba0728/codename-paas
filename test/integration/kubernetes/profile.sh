@@ -95,19 +95,23 @@ case "$profile" in
     ;;
   *) exit 2 ;;
 esac
-if kubectl get crd -o name | rg '\.cert-manager\.io$'; then
+if [[ ${CODENAME_TEST_MIXED:-} != 1 ]] && kubectl get crd -o name | rg '\.cert-manager\.io$'; then
   printf '시험 cert-manager 설치와 충돌하는 CRD가 있습니다.\n' >&2
   exit 1
 fi
 
 helm pull oci://ghcr.io/traefik/helm/traefik --version 43.0.0 -d "$tmp"
-helm pull oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -d "$tmp"
 (
   cd "$tmp"
   sha256sum --check <<'PINS'
 fe6468c289d9128b5d68c587d337630f04c28a8c0e4ad466add1134f91d21ba5  traefik-43.0.0.tgz
+PINS
+  if [[ ${CODENAME_TEST_MIXED:-} != 1 ]]; then
+    helm pull oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -d "$tmp"
+    sha256sum --check <<'PINS'
 9ec67938b2981d8b333af61b3fcf53e26b4f6f5deb7ccda3de4ea116bb373a17  cert-manager-v1.21.3.tgz
 PINS
+  fi
 )
 create_namespace() {
   kubectl create -f - -o jsonpath='{.metadata.uid}' <<MANIFEST
@@ -148,20 +152,29 @@ done
 (( attempt < 20 ))
 printf 'CNI NetworkPolicy 적용 전후 차단 및 연결 복구 확인\n'
 
-cert="$ns-cert"
-helm install "$cert" "$tmp/cert-manager-v1.21.3.tgz" -n "$edge_ns" \
-  --set crds.enabled=true --set crds.keep=false --set-string "global.leaderElection.namespace=$edge_ns" \
-  --set-string image.digest=sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc \
-  --set-string webhook.image.digest=sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458 \
-  --set-string cainjector.image.digest=sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f \
-  --set-string startupapicheck.image.digest=sha256:1c519d4afca1413d1e4ccd78bdc756184418ab55a34569a3b3de39d32f9974e1 \
-  --wait --wait-for-jobs --timeout 180s
 openssl req -x509 -newkey rsa:2048 -noenc -sha256 -days 1 -subj /CN=R3B-Fixture-CA \
   -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
   -keyout "$tmp/ca.key" -out "$tmp/ca.pem" 2>/dev/null
-operator create secret tls r3b-ca --cert="$tmp/ca.pem" --key="$tmp/ca.key"
-operator create -f "$fixtures/tls.yaml"
-operator wait certificate/r3b-tls --for=condition=Ready --timeout=90s
+if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then
+  openssl req -new -newkey rsa:2048 -noenc -subj /CN=route.r3b.test \
+    -keyout "$tmp/route.key" -out "$tmp/route.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:route.r3b.test\nextendedKeyUsage=serverAuth\n' > "$tmp/route.ext"
+  openssl x509 -req -sha256 -days 1 -in "$tmp/route.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key" \
+    -CAcreateserial -extfile "$tmp/route.ext" -out "$tmp/route.pem" 2>/dev/null
+  operator create secret tls r3b-tls --cert="$tmp/route.pem" --key="$tmp/route.key"
+else
+  cert="$ns-cert"
+  helm install "$cert" "$tmp/cert-manager-v1.21.3.tgz" -n "$edge_ns" \
+    --set crds.enabled=true --set crds.keep=false --set-string "global.leaderElection.namespace=$edge_ns" \
+    --set-string image.digest=sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc \
+    --set-string webhook.image.digest=sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458 \
+    --set-string cainjector.image.digest=sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f \
+    --set-string startupapicheck.image.digest=sha256:1c519d4afca1413d1e4ccd78bdc756184418ab55a34569a3b3de39d32f9974e1 \
+    --wait --wait-for-jobs --timeout 180s
+  operator create secret tls r3b-ca --cert="$tmp/ca.pem" --key="$tmp/ca.key"
+  operator create -f "$fixtures/tls.yaml"
+  operator wait certificate/r3b-tls --for=condition=Ready --timeout=90s
+fi
 
 edge="$ns-edge"
 flags=(--set-string image.digest=sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17)

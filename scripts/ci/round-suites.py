@@ -248,6 +248,9 @@ def run_suite(evidence, name, suite):
         return e2e_suite(evidence, name, suite)
     flags = os.environ.get("GOFLAGS", "") + " -json"
     env = {"GOFLAGS": flags.strip()}
+    if runner == "mixed":
+        return execute(evidence, name, ["./test/integration/kubernetes/run.sh", "host"], go_package(path), labs,
+                       required, extra_env=env | {"CODENAME_TEST_MIXED": "1"})
     if runner == "k3s":
         results = [
             execute(evidence, f"{name}-{profile}", [f"./{path}/run.sh", profile], go_package(path),

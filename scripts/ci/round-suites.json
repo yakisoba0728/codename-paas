@@ -13,7 +13,7 @@
   {"ir": 4, "ids": ["E2E-03", "E2E-24", "IR4-A-01"], "path": "test/integration/supply", "labs": ["buildkit"], "required": ["TestRootlessOCI"]},
   {"ir": 4, "ids": ["E2E-09", "CT-LC-03", "CT-LC-04"], "path": "test/integration/rollout", "labs": ["dind"], "required": ["TestDinDRollout"]},
   {"ir": 4, "ids": ["E2E-25", "IR4-C-01"], "path": "test/integration/plans", "labs": []},
-  {"ir": 4, "ids": ["E2E-11", "QR-02", "QR-04"], "path": "test/integration/mixed", "labs": ["dind", "k3s"]},
+  {"ir": 4, "ids": ["E2E-11", "QR-02", "QR-04"], "path": "test/integration/mixed", "labs": ["dind", "k3s"], "runner": "mixed", "required": ["TestRealMixedRelease"]},
   {"ir": 5, "ids": ["E2E-25", "IR5-A-01"], "path": "test/integration/secrets", "labs": []},
   {"ir": 5, "ids": ["E2E-04", "E2E-24"], "path": "test/integration/routing", "labs": ["docker"], "runner": "routing", "required": ["TestTraefikAccessBoundaries"]},
   {"ir": 5, "ids": ["E2E-24", "IR5-C-01"], "path": "test/integration/providers", "labs": []},

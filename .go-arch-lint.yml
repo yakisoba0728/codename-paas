@@ -709,7 +709,6 @@ deps:
     - runtime-ports
   integration:
     mayDependOn:
-    - cli
     - cp-ipc
     - cp-worker
     - runtime-conformance
