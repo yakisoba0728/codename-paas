@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"strconv"
 	"time"
 
@@ -119,14 +120,28 @@ func (s *Service) decodeCursor(action model.Action, query *ports.ReleaseQuery, t
 	if !ok {
 		return errcode.REQ001
 	}
-	asOf := time.UnixMicro(int64(binary.BigEndian.Uint64(data[:8]))).UTC()
-	before := time.UnixMicro(int64(binary.BigEndian.Uint64(data[8:16]))).UTC()
+	asOf, ok := cursorTime(data[:8])
+	if !ok {
+		return errcode.REQ001
+	}
+	before, ok := cursorTime(data[8:16])
+	if !ok {
+		return errcode.REQ001
+	}
 	id := work.ID(data[16 : 16+len(work.ID{})])
 	if asOf.After(query.AsOf) || query.AsOf.Sub(asOf) >= 15*time.Minute || before.After(asOf) || id == (work.ID{}) {
 		return errcode.REQ001
 	}
 	query.AsOf, query.BeforeTime, query.Before = asOf, before, id
 	return nil
+}
+
+func cursorTime(data []byte) (time.Time, bool) {
+	micros := binary.BigEndian.Uint64(data)
+	if micros > math.MaxInt64 {
+		return time.Time{}, false
+	}
+	return time.UnixMicro(int64(micros)).UTC(), true
 }
 
 func (s *Service) plan(ctx context.Context, actor ports.Principal, app Application, action model.Action,
