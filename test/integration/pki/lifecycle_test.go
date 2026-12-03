@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
@@ -47,18 +49,50 @@ func TestCertificateRenewalOverlapAndRevocation(t *testing.T) {
 	checkRenewalDenials(t, f, old, renewal)
 	cert, err := f.registry.Renew(t.Context(), old, credential)
 	requireNoError(t, err)
-	current := f.peer()
+	current := old
+	current.Peer.CertificateDigest = f.store.state.node.Pending.Fingerprint
 	verifyLeaf(t, f, cert, current)
 	if current.Peer.CertificateDigest == old.Peer.CertificateDigest ||
-		f.store.state.node.SealingKeyID != sha256.Sum256(f.seal.PublicKey().Bytes()) {
-		t.Fatal("renewal did not rotate certificate alone")
+		f.store.state.node.SealingKeyID != sha256.Sum256(f.seal.PublicKey().Bytes()) ||
+		f.store.state.node.Current.Fingerprint != old.Peer.CertificateDigest {
+		t.Fatal("renewal did not issue a pending certificate while retaining the current identity")
 	}
-	requireNoError(t, f.registry.AuthorizePeer(t.Context(), current))
+
+	f.clock.Advance(time.Minute)
 	requireNoError(t, f.registry.AuthorizePeer(t.Context(), old))
+	f.store.state.session.Ref.SessionID = identifier(23)
+	f.store.state.session.Challenge[0]++
 	_, err = f.registry.Renew(t.Context(), old, credential)
 	requireDenied(t, err)
-	f.clock.Advance(trust.RenewalOverlap)
+	renewal.ReportProof.SessionId = f.store.state.session.Ref.SessionID.String()
+	renewal.ReportProof.SessionChallenge = f.store.state.session.Challenge[:]
+	replay, err := f.registry.Renew(t.Context(), old, signedRenewal(t, renewal, f.identity))
+	requireNoError(t, err)
+	if !bytes.Equal(replay.ChainDER, cert.ChainDER) || !replay.ExpiresAt.Equal(cert.ExpiresAt) || f.ca.issues.Load() != 2 {
+		t.Fatal("renewal retry must recover the same certificate")
+	}
+
+	pending := f.store.state.node.Pending
+	f.store.state.node.Pending.Revoked = true
+	_, err = f.registry.Renew(t.Context(), old, signedRenewal(t, renewal, f.identity))
+	requireDenied(t, err)
+	requireDenied(t, f.registry.ConfirmRenewalHello(t.Context(), current))
+	f.store.state.node.Pending = pending
+	f.store.state.node.Pending.TrustGeneration++
+	_, err = f.registry.Renew(t.Context(), old, signedRenewal(t, renewal, f.identity))
+	requireDenied(t, err)
+	f.store.state.node.Pending = pending
+
+	requireNoError(t, f.registry.AuthorizePeer(t.Context(), current))
+	requireNoError(t, f.registry.ConfirmRenewalHello(t.Context(), current))
+	f.clock.Advance(trust.RenewalOverlap - time.Second)
+	requireNoError(t, f.registry.ConfirmRenewalHello(t.Context(), current))
+	requireNoError(t, f.registry.AuthorizePeer(t.Context(), old))
+	f.clock.Advance(time.Second)
 	requireDenied(t, f.registry.AuthorizePeer(t.Context(), old))
+	if !slices.Equal(f.store.state.renewalEvents, []signer.RenewalEvent{signer.RenewalIssued, signer.RenewalReclaimed, signer.RenewalActivated}) {
+		t.Fatalf("unexpected renewal audit events: %v", f.store.state.renewalEvents)
+	}
 
 	f.store.state.state.Generation++
 	requireDenied(t, f.registry.AuthorizePeer(t.Context(), current))

@@ -50,6 +50,7 @@ type registrationTx struct {
 	approval         trust.Approval
 	returnApproval   trust.Approval
 	rotationApproval trust.RotationApproval
+	renewalEvents    []signer.RenewalEvent
 	node             trust.Identity
 	session          signer.ReportSession
 	challenges       map[work.ID]signer.Challenge
@@ -169,6 +170,12 @@ func (t *registrationTx) SaveIdentity(ctx context.Context, node trust.Identity, 
 		t.seals[seal.ID] = true
 	}
 	t.node = node
+	return nil
+}
+
+func (t *registrationTx) RecordRenewal(_ context.Context, node trust.Identity, event signer.RenewalEvent) error {
+	t.node = node
+	t.renewalEvents = append(slices.Clone(t.renewalEvents), event)
 	return nil
 }
 

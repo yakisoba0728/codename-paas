@@ -48,11 +48,6 @@ func (g *Gateway) connect(parent context.Context, wire agentwire.AgentReceiver) 
 		return err
 	}
 	defer g.release(conn)
-	if conn.previous != nil {
-		old := conn.previous
-		timer := time.AfterFunc(30*time.Second, old.cancel)
-		defer timer.Stop()
-	}
 	go g.watch(ctx, conn)
 	checkpoint, mode, err := g.handshake(ctx, s, peer, hello)
 	if err != nil {

@@ -55,7 +55,7 @@ type Identity struct {
 	EnrollmentGeneration, TrustGeneration work.Generation
 	PublicKey                             [32]byte
 	SealingKeyID                          work.Digest
-	Current, Previous                     Certificate
+	Current, Previous, Pending            Certificate
 	Revoked, Quarantined                  bool
 }
 
@@ -87,6 +87,11 @@ func (i Identity) Authorizes(peer ports.AuthenticatedAgent, generation work.Gene
 	}
 	return overlap && i.Previous.validAt(now, i.EnrollmentGeneration, i.TrustGeneration) && now.Before(i.Previous.OverlapUntil) &&
 		p.CertificateDigest == i.Previous.Fingerprint
+}
+
+func (i Identity) PendingAuthorizes(peer ports.AuthenticatedAgent, now time.Time) bool {
+	i.Current = i.Pending
+	return i.Authorizes(peer, i.TrustGeneration, now, false)
 }
 
 func (i Identity) CurrentValidAt(now time.Time) bool {

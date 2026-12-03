@@ -63,6 +63,8 @@ type RegistrationTx interface {
 	// the old seal, consumes the challenge and bound approval, and records the
 	// replacement result with the consumed challenge for authenticated retries.
 	SaveIdentity(context.Context, trust.Identity, *trust.Seal, *ReplacementResult) error
+	// RecordRenewal saves the pending/active certificates and their audit event in one commit.
+	RecordRenewal(context.Context, trust.Identity, RenewalEvent) error
 }
 
 type EnrollmentLocator interface {
