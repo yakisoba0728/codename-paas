@@ -223,3 +223,11 @@ func (d Deleter) Delete(ctx context.Context, digest ports.Digest) error {
 		return statusError(response.status)
 	}
 }
+
+// CollectionRepository identifies the exact HTTPS repository a deleter can reach.
+func (d Deleter) CollectionRepository() string {
+	if d.Client == nil || d.Client.send == nil {
+		return ""
+	}
+	return "https://" + d.Client.image
+}

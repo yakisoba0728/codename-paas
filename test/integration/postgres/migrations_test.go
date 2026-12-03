@@ -178,6 +178,10 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 		expected = strings.Replace(expected, "trigger_observations|", head+"trigger_observations|", 1)
 		expected = strings.Replace(expected, "id,observed_sha,org_id,source_id,source_ref;", "id,observed_sha,org_id,source_id,source_ref,transition_no;", 1)
 	}
+	const collection = "registry_collection_claims|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:digest,org_id,registry_id;codename_worker:SELECT:*;codename_worker:UPDATE:deleted_at\n"
+	if !strings.Contains(expected, collection) {
+		expected = strings.Replace(expected, "release_command_runs|", collection+"release_command_runs|", 1)
+	}
 	if actual.String() != expected {
 		t.Fatal("rights registry differs from the live catalog")
 	}

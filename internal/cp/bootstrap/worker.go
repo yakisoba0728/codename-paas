@@ -33,16 +33,17 @@ type WorkerConfig struct {
 }
 
 type WorkerDependencies struct {
-	Verifier         operations.ReceiptVerifier
-	LogGrants        LogGrantResolver
-	Dispatch         func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
-	ResolveProvider  func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
-	GitHub           *supply.Webhooks
-	GitHubPolling    *GitHubPolling
-	RegistryGC       *rollout.ImageGC
-	RegistryDeleter  *registry.Deleter
-	Deployments      DeploymentResolver
-	DeploymentIssuer DeploymentIssuer
+	Verifier          operations.ReceiptVerifier
+	LogGrants         LogGrantResolver
+	Dispatch          func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
+	ResolveProvider   func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
+	GitHub            *supply.Webhooks
+	GitHubPolling     *GitHubPolling
+	RegistryGC        *rollout.ImageGC
+	RegistryGCAccount *RegistryGCAccount
+	RegistryDeleter   *registry.Deleter
+	Deployments       DeploymentResolver
+	DeploymentIssuer  DeploymentIssuer
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
@@ -69,7 +70,10 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
 		return err
 	}
-	riverConfig.CollectRegistryImages = registryCollection(deps.RegistryGC, deps.RegistryDeleter)
+	riverConfig.CollectRegistryImages, err = configureRegistryCollection(store, deps.RegistryGCAccount, deps.RegistryGC, deps.RegistryDeleter)
+	if err != nil {
+		return err
+	}
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
 	if err != nil {
 		return err
