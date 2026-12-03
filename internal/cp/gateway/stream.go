@@ -366,5 +366,8 @@ func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentw
 	if err != nil || ack == nil {
 		return agentwire.Unavailable()
 	}
+	if err := g.check(bounded, l.peer); err != nil {
+		return err
+	}
 	return s.Send(ack)
 }
