@@ -24,7 +24,7 @@ type handlerEgress struct{ handler http.Handler }
 
 func (mock handlerEgress) Do(ctx context.Context, _ egress.ApprovedDestination, input egress.BoundedRequest) (egress.BoundedResponse, error) {
 	request := httptest.NewRequestWithContext(ctx, input.Method, input.URL, bytes.NewReader(input.Body))
-	request.Header = input.Header.Clone()
+	request.Header = http.Header(input.Header).Clone()
 	record := httptest.NewRecorder()
 	mock.handler.ServeHTTP(record, request)
 	return egress.BoundedResponse{Status: record.Code, Body: record.Body.Bytes(), Header: record.Header()}, nil

@@ -5,6 +5,7 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 | 직접 모듈 | 버전 | 유지보수 | 용도와 대안 | 라이선스 |
 |---|---|---|---|---|
 | `connectrpc.com/connect` | `v1.21.1` | ConnectRPC | 에이전트 RPC와 표준 HTTP 통합. 별도 gRPC 런타임을 두지 않는다. | Apache-2.0 |
+| `filippo.io/age` | `v1.4.0` | Filippo Valsorda | 비밀값 봉투 암호화와 노드 봉인 키 재봉인. 자체 암호 구성을 만들지 않는다. | BSD-3-Clause |
 | `github.com/getkin/kin-openapi` | `v0.153.0` | kin-openapi | OpenAPI 계약·예제 검증. 제품 생성 코드와 별도로 스키마를 읽는다. | MIT |
 | `github.com/go-chi/chi/v5` | `v5.5.0` | go-chi | strict API 생성기의 라우터. 수동 `net/http` 경로 등록을 피한다. | MIT |
 | `github.com/google/jsonschema-go` | `v0.4.3` | Google | MCP 도구 입출력과 OpenAPI 레코드의 JSON Schema 2020-12 검증. 자체 스키마 검증기를 두지 않는다. | MIT |
