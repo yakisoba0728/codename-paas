@@ -21,8 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -45,10 +43,8 @@ type authenticatedRegistry struct {
 
 func startAuthenticatedRegistry(t *testing.T) *authenticatedRegistry {
 	t.Helper()
-	password := rand.Text()
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
-	require(t, err)
-	target, err := url.Parse(testkit.AuthenticatedRegistry(t, append(append([]byte("fixture:"), hash...), '\n')))
+	baseURL, password := testkit.AuthenticatedRegistry(t)
+	target, err := url.Parse(baseURL)
 	require(t, err)
 	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(target))
 	t.Cleanup(proxy.Close)

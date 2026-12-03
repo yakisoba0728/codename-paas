@@ -141,7 +141,7 @@ func (FleetPlans) Evaluate(ctx context.Context, transaction ports.TenantTx, acti
 		return PlanEvaluation{}, err
 	}
 	tx.fleetReview = &review
-	resource.Resource.Generation = work.Generation(review.current)
+	resource.Resource.Generation = work.Generation(unsignedCounter(review.current))
 	changes := []plans.ChangeUnit{{Target: resource.Resource.ID, Transition: action}}
 	for _, difference := range review.differences {
 		if difference.Reference != (work.ID{}) {
