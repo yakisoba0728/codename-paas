@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import time
 
-KUBECONFIG = "/etc/rancher/k3s/k3s.yaml"
+KUBECONFIG = os.environ.get("CODENAME_HOST_KUBECONFIG") or "/etc/rancher/k3s/k3s.yaml"
 DOCKER = ["docker", "--host=unix:///var/run/docker.sock"]
 KUBE = ["kubectl", "--kubeconfig", KUBECONFIG, "--request-timeout=10s"]
 
