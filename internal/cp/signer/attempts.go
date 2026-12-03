@@ -45,11 +45,15 @@ func checkAttempts(next *workcodec.SignerEnvelope, a Attempts, node trust.Identi
 }
 
 func verifyReportProof(node trust.Identity, session ReportSession, proof workcodec.NodeReportProof) bool {
+	return proof.Sequence != 0 && verifySessionProof(node, session, proof)
+}
+
+func verifySessionProof(node trust.Identity, session ReportSession, proof workcodec.NodeReportProof) bool {
 	return session.Writer == trust.Signer && session.Ref.SessionID != (work.ID{}) &&
 		session.Ref.AgentID == node.AgentID && session.TargetID == node.TargetID &&
 		session.Ref.TrustGeneration == node.TrustGeneration && session.Ref.EnrollmentGeneration == node.EnrollmentGeneration &&
 		proof.AgentID == node.AgentID && proof.SessionID == session.Ref.SessionID &&
-		session.KeyID != "" && proof.KeyID == session.KeyID && proof.Sequence != 0 &&
+		session.KeyID != "" && proof.KeyID == session.KeyID &&
 		session.Challenge != ([32]byte{}) && proof.Challenge == work.Digest(session.Challenge) &&
 		verifySignature(node.PublicKey, proof.Evidence)
 }

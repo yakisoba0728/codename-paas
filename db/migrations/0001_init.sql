@@ -2226,8 +2226,10 @@ GRANT SELECT (org_id, agent_id, enrollment_generation, key_id, revoked_at), UPDA
     ON agent_sealing_keys TO codename_recovery;
 GRANT UPDATE (restore_locked, upgrade_failed_locked) ON installations TO codename_recovery;
 GRANT SELECT, INSERT ON recovery_checkpoint_entries TO codename_signer, codename_recovery;
+GRANT SELECT ON recovery_checkpoint_entries TO codename_worker;
 GRANT SELECT, INSERT, UPDATE ON recovery_checkpoint_destinations TO codename_recovery;
-GRANT SELECT ON recovery_checkpoint_destinations TO codename_worker, codename_signer;
+GRANT SELECT ON recovery_checkpoint_destinations TO codename_worker;
+GRANT SELECT (installation_id, verified_at) ON recovery_checkpoint_destinations TO codename_api;
 GRANT SELECT (cause, stage, emergency) ON recovery_states TO codename_api;
 GRANT SELECT, INSERT, UPDATE (cause, stage, trust_generation, floor_generation, checkpoint_sequence, checkpoint_generation,
     checkpoint_digest, emergency, updated_at) ON recovery_states TO codename_recovery;

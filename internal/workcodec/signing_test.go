@@ -147,8 +147,7 @@ func signingValue(t *testing.T, field protoreflect.FieldDescriptor, empty protor
 	}
 	switch field.Kind() {
 	case protoreflect.MessageKind:
-		setSigningMessage(t, field, empty.Message(), changed)
-		return empty
+		return signingMessageValue(t, field, empty, changed, n-1)
 	case protoreflect.StringKind:
 		if field.FullName() == "codename.agent.v1.RouteAddressEvidence.public_ips" {
 			return protoreflect.ValueOfString("192.0.2." + string(rune('0'+n)))
@@ -183,21 +182,17 @@ func signingValue(t *testing.T, field protoreflect.FieldDescriptor, empty protor
 	return empty
 }
 
-func setSigningMessage(t *testing.T, field protoreflect.FieldDescriptor, message protoreflect.Message, changed bool) {
+func signingMessageValue(t *testing.T, field protoreflect.FieldDescriptor, value protoreflect.Value, changed bool, variant int) protoreflect.Value {
 	t.Helper()
-	if field.Message().FullName() == "codename.agent.v1.WorkInput" {
-		index := 0
-		if changed {
-			index = 1
-		}
-		setSigningField(t, message, field.Message().Fields().Get(index), false)
-		return
-	}
-	if changed {
-		fields := field.Message().Fields()
+	message := field.Message()
+	fields := message.Fields()
+	if message.FullName() == "codename.agent.v1.WorkInput" {
+		setSigningField(t, value.Message(), fields.Get(variant), false)
+	} else if changed {
 		if fields.Len() == 0 {
 			t.Fatalf("%s: no field available to change", field.FullName())
 		}
-		setSigningField(t, message, fields.Get(0), false)
+		setSigningField(t, value.Message(), fields.Get(0), false)
 	}
+	return value
 }

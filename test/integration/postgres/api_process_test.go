@@ -178,11 +178,14 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 	stop := func() {
 		once.Do(func() {
 			_ = proc.Process.Signal(syscall.SIGTERM)
-			if err := proc.Wait(); err != nil {
-				t.Errorf("API process failed: %v\n%s", err, logs.String())
+			err := proc.Wait()
+			stderr := logs.String()
+			tail := stderr[max(0, len(stderr)-4096):]
+			if err != nil {
+				t.Errorf("API process failed: %v\nstderr tail:\n%s", err, tail)
 			}
-			if !strings.Contains(logs.String(), `"phase":"started"`) || !strings.Contains(logs.String(), `"phase":"stopped"`) {
-				t.Error("API process did not record its lifecycle")
+			if !strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`) {
+				t.Errorf("API process did not record its lifecycle\nstderr tail:\n%s", tail)
 			}
 		})
 	}

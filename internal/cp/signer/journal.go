@@ -68,7 +68,7 @@ func (j *Journal) VerifyAndAdvanceJournal(ctx context.Context, ref ports.AgentCh
 			return err
 		}
 		if proof.Regression != nil {
-			digest, err := a.verifyRegression(proof.Regression, j.clock.Now())
+			digest, err := a.VerifyRegression(proof.Regression, j.clock.Now())
 			if err != nil {
 				return err
 			}
@@ -97,7 +97,7 @@ func (a JournalAuthority) verify(ref ports.AgentCheckpointRef, proof workcodec.J
 	if !a.IdentityWriter.Trusted() || a.HeadWriter != trust.Signer || a.Identity.AgentID != ref.AgentID ||
 		!a.Identity.Active(ref.TrustGeneration) || !a.Identity.CurrentValidAt(now) ||
 		proof.SessionChallenge != work.Digest(a.Session.Challenge) ||
-		!verifyReportProof(a.Identity, a.Session, proof.Report) {
+		!verifySessionProof(a.Identity, a.Session, proof.Report) {
 		return trust.ErrDenied
 	}
 	return nil
@@ -120,8 +120,9 @@ func (a JournalAuthority) nextHead(proof workcodec.JournalReport) (ports.Journal
 	return next, nil
 }
 
-func (a JournalAuthority) verifyRegression(proof *workcodec.HistoryRegressionProof, now time.Time) (work.Digest, error) {
-	if !a.Key.validAt(a.Identity.InstallationID, a.Installation.Generation, now) {
+// VerifyRegression binds the previous signed evidence to the current signer-owned hello.
+func (a JournalAuthority) VerifyRegression(proof *workcodec.HistoryRegressionProof, now time.Time) (work.Digest, error) {
+	if proof == nil || !a.Key.validAt(a.Identity.InstallationID, a.Installation.Generation, now) {
 		return work.Digest{}, trust.ErrDenied
 	}
 	hello, err := workcodec.DecodeHelloCheckpoint(ports.WirePayload(a.Hello).Bytes())
@@ -131,9 +132,14 @@ func (a JournalAuthority) verifyRegression(proof *workcodec.HistoryRegressionPro
 	}
 	digest := sha256.Sum256(hello.Evidence.Input)
 	floor := proof.Previous
+	if prior := floor.Envelope; prior != nil &&
+		(prior.InstallationID != a.Identity.InstallationID || prior.OrganizationID != a.Identity.OrganizationID ||
+			prior.TargetID != a.Identity.TargetID || int32(prior.TargetKind) != int32(a.Identity.Kind)) {
+		return work.Digest{}, trust.ErrDenied
+	}
 	if digest != proof.HelloSigningDigest || !a.validFloor(floor) ||
 		floor.LastReceiptSequence != proof.LastReceiptSequence || !slices.Equal(floor.Watermarks, proof.Watermarks) ||
-		!regressed(hello.CommittedFloor, floor) {
+		!belowFloor(hello.CommittedFloor, floor) {
 		return work.Digest{}, trust.ErrDenied
 	}
 	return digest, nil
@@ -144,6 +150,19 @@ func (a JournalAuthority) validFloor(floor workcodec.CommittedFloor) bool {
 		floor.TrustGeneration == a.Identity.TrustGeneration &&
 		floor.EnrollmentGeneration == a.Identity.EnrollmentGeneration &&
 		verifySignature(a.Key.Public, floor.Evidence)
+}
+
+func belowFloor(current, previous workcodec.CommittedFloor) bool {
+	if previous.Envelope == nil {
+		return regressed(current, previous)
+	}
+	want := previous.Watermarks[0]
+	for _, actual := range current.Watermarks {
+		if actual.ResourceID == want.ResourceID {
+			return actual.Generation < want.Generation
+		}
+	}
+	return false
 }
 
 func regressed(current, previous workcodec.CommittedFloor) bool {

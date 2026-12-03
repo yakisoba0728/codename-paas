@@ -9,6 +9,8 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
+const http01Path = `^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$`
+
 type ingressRule struct {
 	Host          ports.Hostname             `json:"hostname,omitempty"`
 	Service       string                     `json:"service"`
@@ -40,7 +42,7 @@ func (c configResult) matches(ref ports.ProviderTunnelRef, config tunnelConfig) 
 func (t *Tunnel) ApplyIngress(ctx context.Context, ref ports.ProviderTunnelRef, intent ports.IngressIntent) (ports.ConfigurationReceipt, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !slices.Contains(t.binding.Routes, IngressRoute{Host: intent.Host, Target: intent.Target}) {
+	if !slices.Contains(t.binding.Routes, IngressRoute{Host: intent.Host, Target: intent.Target, HTTP01Target: intent.HTTP01Target}) {
 		return ports.ConfigurationReceipt{}, errcode.PROVIDER001
 	}
 	if err := t.requireLive(ctx, ref); err != nil {
@@ -49,6 +51,11 @@ func (t *Tunnel) ApplyIngress(ctx context.Context, ref ports.ProviderTunnelRef, 
 
 	var desired tunnelConfig
 	for _, route := range t.binding.Routes {
+		if route.HTTP01Target.IsValid() {
+			desired.Ingress = append(desired.Ingress, ingressRule{
+				Host: route.Host, Service: "http://" + route.HTTP01Target.String(), Path: http01Path,
+			})
+		}
 		desired.Ingress = append(desired.Ingress, ingressRule{Host: route.Host, Service: "http://" + route.Target.String()})
 	}
 	desired.Ingress = append(desired.Ingress, ingressRule{Service: "http_status:404"})

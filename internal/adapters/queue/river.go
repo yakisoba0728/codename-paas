@@ -113,6 +113,27 @@ func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) erro
 	if handler == nil {
 		return errcode.REQ006
 	}
+	client, err := river.NewClient(r.driver, r.consumerConfig(handler))
+	if err != nil {
+		return err
+	}
+	if err := client.Start(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	select {
+	case <-client.Stopped():
+		return nil
+	case <-ctx.Done():
+	}
+	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return client.StopAndCancel(stop)
+}
+
+func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, stepWorker{handle: handler})
 	var periodic []*river.PeriodicJob
@@ -132,29 +153,12 @@ func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) erro
 		river.AddWorker(workers, periodicWorker[registryCollection]{run: r.config.CollectRegistryImages})
 		periodic = append(periodic, periodicInterval(24*time.Hour, registryCollection{}))
 	}
-	client, err := river.NewClient(r.driver, &river.Config{
+	return &river.Config{
 		Schema: schema, Logger: r.config.Logger, Workers: workers, PeriodicJobs: periodic,
 		Queues:     map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: r.config.Concurrency}},
 		JobTimeout: r.config.JobTimeout, RescueStuckJobsAfter: r.config.RescueStuckJobsAfter,
 		FetchPollInterval: r.config.PollInterval,
-	})
-	if err != nil {
-		return err
 	}
-	if err := client.Start(ctx); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return err
-	}
-	select {
-	case <-client.Stopped():
-		return nil
-	case <-ctx.Done():
-	}
-	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return client.StopAndCancel(stop)
 }
 
 type stepWorker struct {

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -102,6 +103,19 @@ WHERE o.org_id=$1 AND g.source_id=$2`, f.org.String(), source.String()).Scan(&bu
 	}
 	f.checkConditionalPollIntake(t, admin, source, fakeHead, worker.Admit)
 	t.Log("public webhook API process: signed delivery, head lookup, worker IPC, one build admission and zero replay admissions verified")
+
+	pending, err := (&net.Dialer{Timeout: time.Second}).DialContext(f.ctx, "tcp", address)
+	require(t, err)
+	defer func() { _ = pending.Close() }()
+	_, err = io.WriteString(pending, "GET / HTTP/1.1\r\n")
+	require(t, err)
+	// A response on a subsequent connection confirms the listener accepted pending.
+	probe, err := http.NewRequestWithContext(f.ctx, http.MethodGet, path, nil)
+	require(t, err)
+	response, err := f.management.Do(probe)
+	require(t, err)
+	require(t, response.Body.Close())
+	stop()
 }
 
 func (f *apiFixture) checkConditionalPollIntake(t *testing.T, admin *pgx.Conn, source work.ID, sha string,

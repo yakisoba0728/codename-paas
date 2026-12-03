@@ -102,7 +102,13 @@ type ResourceWatermark struct {
 	Generation work.Generation
 }
 
+type EnvelopeFloor struct {
+	InstallationID, OrganizationID, TargetID work.ID
+	TargetKind                               agentv1.TargetKind
+}
+
 type CommittedFloor struct {
+	Envelope                              *EnvelopeFloor
 	AgentID                               work.ID
 	TrustGeneration, EnrollmentGeneration work.Generation
 	KeyID                                 string
@@ -179,6 +185,9 @@ func signerPreviousFloor(message *agentv1.HistoryRegression) (CommittedFloor, er
 	if prior := message.GetPreviousCheckpoint(); prior != nil {
 		return signerHelloFloor(prior)
 	}
+	if prior := message.GetPreviousEnvelope(); prior != nil {
+		return signerEnvelopeFloor(prior)
+	}
 	ack := message.GetPreviousAck()
 	if ack == nil {
 		return CommittedFloor{}, ErrNonCanonical
@@ -192,6 +201,27 @@ func signerPreviousFloor(message *agentv1.HistoryRegression) (CommittedFloor, er
 		EnrollmentGeneration: work.Generation(ack.EnrollmentGeneration), KeyID: ack.KeyId,
 		LastReceiptSequence: ack.CommittedReportSequence, Watermarks: signerWatermarks(ack.ResourceWatermarks),
 		Evidence: evidence,
+	}, nil
+}
+
+func signerEnvelopeFloor(message *agentv1.SignedEnvelope) (CommittedFloor, error) {
+	mark := ResourceWatermark{ResourceID: signerID(message.ResourceId), Generation: work.Generation(message.ResourceGeneration)}
+	if mark.ResourceID == (work.ID{}) || mark.Generation == 0 || message.SigningFormat != 1 ||
+		message.ProtocolVersion == 0 || len(message.InputDigest) != len(work.Digest{}) || len(message.WorkDigest) != len(work.Digest{}) {
+		return CommittedFloor{}, ErrNonCanonical
+	}
+	evidence, err := newSignatureEvidence(message, message.Signature)
+	if err != nil {
+		return CommittedFloor{}, err
+	}
+	return CommittedFloor{
+		Envelope: &EnvelopeFloor{
+			InstallationID: signerID(message.InstallationId), OrganizationID: signerID(message.OrgId),
+			TargetID: signerID(message.TargetId), TargetKind: message.TargetKind,
+		},
+		AgentID: signerID(message.AgentId), KeyID: message.KeyId,
+		TrustGeneration: work.Generation(message.TrustGeneration), EnrollmentGeneration: work.Generation(message.EnrollmentGeneration),
+		Watermarks: []ResourceWatermark{mark}, Evidence: evidence,
 	}, nil
 }
 

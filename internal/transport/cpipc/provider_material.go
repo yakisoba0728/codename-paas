@@ -11,8 +11,8 @@ import (
 const acceptMaterial = "/v1/provider-material/accept"
 
 type materialRequest struct {
-	Step   ports.ApprovedStepRef
-	Sealed ports.SealedValue
+	Step     ports.ApprovedStepRef
+	Material ports.SealedProviderMaterial
 }
 
 type UnconfirmedAcceptance struct{}
@@ -36,7 +36,7 @@ func StartMaterial(ctx context.Context, endpoint Endpoint, intake ports.Provider
 		return nil, ErrConfig
 	}
 	accept := func(ctx context.Context, req materialRequest) (ports.SecretVersionRef, error) {
-		version, err := intake.AcceptIssued(ctx, req.Step, ports.SealedProviderMaterial{Sealed: req.Sealed})
+		version, err := intake.AcceptIssued(ctx, req.Step, req.Material)
 		if errors.Is(err, errcode.SECRET001) {
 			return ports.SecretVersionRef{}, ErrDenied
 		}
@@ -46,7 +46,7 @@ func StartMaterial(ctx context.Context, endpoint Endpoint, intake ports.Provider
 }
 
 func (c *MaterialClient) AcceptIssued(ctx context.Context, step ports.ApprovedStepRef, material ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
-	version, err := call[materialRequest, ports.SecretVersionRef](ctx, c.endpoint, acceptMaterial, materialRequest{Step: step, Sealed: material.Sealed})
+	version, err := call[materialRequest, ports.SecretVersionRef](ctx, c.endpoint, acceptMaterial, materialRequest{Step: step, Material: material})
 	if errors.Is(err, ErrDenied) {
 		return ports.SecretVersionRef{}, errcode.SECRET001
 	}
