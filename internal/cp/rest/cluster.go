@@ -13,7 +13,8 @@ import (
 )
 
 // ClusterResolver resolves an authorized organization and cluster to its enrolled
-// connector. Credentials and the connector identity come from that registration.
+// connector. The verifier reports checks the connector ran under its own
+// identity; cluster credentials never reach the control plane.
 type ClusterResolver func(context.Context, ports.Principal, work.ID, work.ID) (ClusterBinding, error)
 
 type ClusterBinding struct {
@@ -25,7 +26,8 @@ type ClusterBinding struct {
 
 func (s *strictServer) verifyCluster(ctx context.Context, request server.VerifyClusterRequestObject) (server.VerifyClusterResponseObject, error) {
 	if s.deps.ResolveCluster == nil {
-		return nil, errcode.RUN002
+		// Unconfigured verification is unavailable, not a failed check.
+		return nil, errcode.PLATFORM002
 	}
 	organization, orgErr := work.ParseID(request.OrgId.String())
 	cluster, clusterErr := work.ParseID(request.ClusterId.String())

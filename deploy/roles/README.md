@@ -78,4 +78,4 @@ River의 `backup` 큐에서 대기합니다. 로컬 root는 다음 명령을 한
 
 에지 구성의 `peers`는 고정 IP와 포트 쌍을 허용합니다. Docker가 포트를 할당하는 업링크에는 `peerRanges`에 피어의 사설 IP와 허용 포트 범위(`address`, `first`, `last`)를 지정합니다. 에지는 서명에 포함된 백엔드만 이 범위 안에서 사용합니다. 에지 에이전트와 같은 네트워크 네임스페이스의 Traefik에는 `--api.insecure=true --entrypoints.traefik.address=127.0.0.1:8080`을 적용하고 관리 포트는 게시하지 않습니다.
 
-API의 `CODENAME_API_CLUSTER_REGISTRY_FILE`은 권한 0600인 JSON 배열입니다. 등록마다 `Organization`, `Cluster`, `Target`, `Connector`, 제한된 서비스 계정의 `Account`, 승인된 `Routing`과 만료 시각을 담은 `Evidence`를 설정합니다. `Account`는 CA와 토큰의 파일 경로를 사용합니다. API는 요청 조직의 등록과 현재 커넥터 자격을 대조한 뒤, 서버 바이너리와 같은 디렉터리에 설치한 `codename-agent verify-cluster`로 능력을 검사합니다. 이 명령은 제한 서비스 계정으로 접속합니다. 등록한 클러스터의 검증 구성이 없거나 검사에 실패하면 `E-RUN-002`를 반환합니다.
+클러스터 검증은 커넥터가 자기 서비스 계정으로 수행합니다. 커넥터는 쓰기마다 같은 검사를 먼저 실행하고, 검사에 실패한 대상의 쓰기를 `E-RUN-002`로 거부합니다. Kubernetes 토큰과 kubeconfig는 커넥터에만 두고 CP 호스트에는 두지 않습니다. API는 `CODENAME_API_CLUSTER_REGISTRY_FILE`이 설정돼 있으면 그 파일을 열지 않고 시작을 거부합니다. 커넥터의 검증 결과를 CP로 보내는 경로가 연결되기 전까지 `cluster verify`는 `E-PLATFORM-002`를 반환합니다. 검사 실패를 뜻하는 `E-RUN-002`와는 구분됩니다.

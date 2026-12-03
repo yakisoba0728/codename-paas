@@ -39,6 +39,7 @@ func TestVerifyClusterHTTPContract(t *testing.T) {
 	}
 	for _, tc := range []clusterCase{
 		{name: "verified", status: 200},
+		{name: "verification unconfigured", status: 503, unconfigured: true},
 		{name: "verification failed", status: 422, verifyErr: errcode.RUN002},
 		{name: "unverified capabilities", status: 422, diagnostic: true},
 		{name: "incorrect resolution", status: 404, wrongTarget: true},
@@ -50,10 +51,10 @@ func TestVerifyClusterHTTPContract(t *testing.T) {
 }
 
 type clusterCase struct {
-	name                    string
-	status                  int
-	verifyErr               error
-	diagnostic, wrongTarget bool
+	name                                  string
+	status                                int
+	verifyErr                             error
+	diagnostic, wrongTarget, unconfigured bool
 }
 
 func checkClusterContract(t *testing.T, operations map[routeKey]operation, subject ports.Principal, org, cluster work.ID, tc clusterCase) {
@@ -90,6 +91,9 @@ func checkClusterContract(t *testing.T, operations map[routeKey]operation, subje
 			}, nil
 		},
 	}}
+	if tc.unconfigured {
+		service.deps.ResolveCluster = nil
+	}
 	router, err := register(service, service.authorize(management), management, middleware.UnixOrigin(), operations)
 	if err != nil {
 		t.Fatal(err)
@@ -101,10 +105,11 @@ func checkClusterContract(t *testing.T, operations map[routeKey]operation, subje
 	request.Header.Set("Authorization", "Bearer fixture-session")
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
-	if response.Code != tc.status || (tc.status == 422 && !strings.Contains(response.Body.String(), "E-RUN-002")) {
-		t.Fatalf("got %d %s, want HTTP %d", response.Code, response.Body, tc.status)
+	code := map[int]string{422: "E-RUN-002", 503: "E-PLATFORM-002"}[tc.status]
+	if response.Code != tc.status || !strings.Contains(response.Body.String(), code) {
+		t.Fatalf("got %d %s, want HTTP %d %s", response.Code, response.Body, tc.status, code)
 	}
-	if (calls == 0) != tc.wrongTarget {
+	if (calls == 0) != (tc.wrongTarget || tc.unconfigured) {
 		t.Fatalf("VerifyCluster calls = %d", calls)
 	}
 }

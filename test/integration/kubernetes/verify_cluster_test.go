@@ -4,13 +4,9 @@ package kubernetes_test
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"io"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,8 +20,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	"github.com/codename-dev/codename/internal/transport/clusterverify"
-	"k8s.io/client-go/rest"
 )
 
 func TestVerifyClusterRESTOnK3s(t *testing.T) {
@@ -51,55 +45,9 @@ func TestVerifyClusterRESTOnK3s(t *testing.T) {
 	})
 	doVerify(t, mux, org, verified, http.StatusOK, "ChecksPassed")
 	doVerify(t, mux, org, rejected, http.StatusUnprocessableEntity, "E-RUN-002")
-	if binary := os.Getenv("R3B_CLUSTER_VERIFIER_BINARY"); binary != "" {
-		t.Run("AgentProcess", func(t *testing.T) {
-			mux := verifyClusterFixture(t, org, map[work.ID]cprest.ClusterBinding{
-				verified: {OrganizationID: org, ClusterID: verified, Target: config.Target, Verifier: processVerifier(t, binary, limited, config)},
-				rejected: {OrganizationID: org, ClusterID: rejected, Target: config.Target, Verifier: processVerifier(t, binary, limited, unverified)},
-			})
-			doVerify(t, mux, org, verified, http.StatusOK, "ChecksPassed")
-			doVerify(t, mux, org, rejected, http.StatusUnprocessableEntity, "E-RUN-002")
-		})
-	}
 	placement := fixturePlacement(config.Target)
 	placement.Resource.ID, placement.ApplicationID = work.ID{25}, work.ID{25}
 	assertUnverifiedTargetWritesRejected(t, limited, unverified, placement)
-}
-
-func processVerifier(t *testing.T, binary string, limited *rest.Config, config adapter.Config) runtime.ClusterVerifier {
-	t.Helper()
-	root := t.TempDir()
-	caPath, tokenPath := filepath.Join(root, "ca.pem"), filepath.Join(root, "token")
-	ca := limited.CAData
-	if len(ca) == 0 {
-		var err error
-		ca, err = os.ReadFile(limited.CAFile)
-		check(t, err)
-	}
-	check(t, os.WriteFile(caPath, ca, 0o600))
-	check(t, os.WriteFile(tokenPath, []byte(limited.BearerToken), 0o600))
-
-	encode := func(value any) jsontext.Value {
-		out, err := json.Marshal(value)
-		check(t, err)
-		return out
-	}
-	routing := map[string]any{
-		"Namespace": config.Namespace, "WorkloadServiceAccount": config.WorkloadServiceAccount,
-		"Profile": config.Profile, "EnableExperimentalIngress": config.EnableExperimentalIngress,
-		"Class": config.Class, "Controller": config.Controller, "TLSSecret": config.TLSSecret,
-		"gatewayName": config.GatewayName, "gatewayNamespace": config.GatewayNamespace,
-		"gatewayListener": config.GatewayListener, "listener": config.Listener,
-	}
-	evidence := adapter.Evidence{}
-	if config.Evidence != nil {
-		evidence = config.Evidence(t.Context(), config.Target)
-	}
-	return clusterverify.New(binary, clusterverify.Request{
-		Installation: config.Installation, Target: config.Target,
-		Account: encode(adapter.ServiceAccount{Server: limited.Host, CAFile: caPath, TokenFile: tokenPath}),
-		Routing: encode(routing), Evidence: encode(evidence),
-	})
 }
 
 func verifyClusterFixture(t *testing.T, org work.ID, bindings map[work.ID]cprest.ClusterBinding) string {
