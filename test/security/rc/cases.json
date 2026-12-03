@@ -1548,6 +1548,16 @@
       ]
     },
     {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-25/GHSA-v2pj-9x4j-7hcj/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
       "suite": "E2E-02",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
@@ -1555,6 +1565,16 @@
       "test": "TestCriticalAdvisories/E2E-02/GHSA-v2pj-9x4j-7hcj/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-02/GHSA-v2pj-9x4j-7hcj/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }
@@ -1583,6 +1603,16 @@
       "test": "TestCriticalAdvisories/E2E-02/GHSA-w9cp-jqfw-4xj9/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-02/GHSA-w9cp-jqfw-4xj9/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }
@@ -1726,6 +1756,16 @@
       ]
     },
     {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-25/GHSA-3w2c-jfr2-9pg9/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
       "suite": "E2E-02",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
@@ -1733,6 +1773,16 @@
       "test": "TestCriticalAdvisories/E2E-02/GHSA-3w2c-jfr2-9pg9/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-02/GHSA-3w2c-jfr2-9pg9/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }
@@ -1787,6 +1837,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-02/GHSA-9wqm-fg79-4748/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-ccp8-v65g-m526": [
@@ -1833,6 +1893,16 @@
       ]
     },
     {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-25/GHSA-wg8x-cgq4-vjxj/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
       "suite": "E2E-02",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
@@ -1840,6 +1910,16 @@
       "test": "TestCriticalAdvisories/E2E-02/GHSA-wg8x-cgq4-vjxj/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-02",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-02/GHSA-wg8x-cgq4-vjxj/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }

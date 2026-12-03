@@ -1,6 +1,6 @@
 # 종단 간 하네스
 
-`make test-e2e`는 Linux 비루트 러너에서 CP 네 역할, CLI, 에이전트, stdio MCP를 빌드하고 실행한다. PostgreSQL, DinD, 호스트 k3s는 기존 통합 하네스를 사용한다. `e2e,integration` 태그가 붙은 Go 조립기는 제품의 REST와 Traefik 구현을 독립 프로세스에서 구동한다. Docker는 로컬 소켓, 관리 리스너는 loopback, k3s 관측은 단기 ServiceAccount를 사용한다.
+`make test-e2e`는 Linux 비루트 러너에서 CP 네 역할, CLI, 에이전트, stdio MCP를 빌드하고 실행한다. PostgreSQL, DinD, 호스트 k3s는 기존 통합 하네스를 사용한다. 이 패키지의 Go 조립기는 `integration` 태그로 빌드되고(`run.py`는 `integration,e2e`를 준다), 제품의 REST와 Traefik 구현을 독립 프로세스에서 구동한다. Docker는 로컬 소켓, 관리 리스너는 loopback, k3s 관측은 단기 ServiceAccount를 사용한다.
 
 API 프로세스 시험은 기존 PostgreSQL 게이트를 재사용해 로컬 일회 승인, MFA, 작업 조회 권한과 감사 트랜잭션을 관측한다. 조립형 REST 경계는 인증 입력에 시험용 판단을 주입해 CLI 상태 응답과 미개방 조직 목록의 REST·CLI·MCP 오류 및 요청 ID를 비교한다. 실환경 부속 시험의 통과와 전체 여정의 통과는 별도 필드로 기록한다.
 
@@ -104,6 +104,22 @@ AI 쓰기 중지(`disableAI`·`enableAI`)는 사람 세션의 REST 요청이고,
 - 런타임 셀(워커·게이트웨이·서명기·에이전트 실행)은 이 시험에 바인딩하지 않는다.
 
 `CN_RC_OBSERVATIONS=<파일>`을 주면 하위 시험별 요청·응답 관측을 JSON Lines로 남긴다.
+
+### 런타임 셀
+
+`TestRuntimeAdvisories`(`runtime_advisory_test.go`)는 v0.1 런타임 셀을 전체 스택 픽스처 위에서 재현한다. 하위 시험 경로 `TestRuntimeAdvisories/<시나리오>/<권고>/v0.1_런타임`이 `cases.json`의 `test` 값이다.
+
+- 실행 태그: 런타임 셀은 `cases.json`에 `integration` 태그만으로 등록한다. RC 증거 수집은 (패키지, 태그) 묶음마다 시험 바이너리 하나를 10분 제한으로 돌리므로, 이렇게 하면 런타임 셀이 `TestCriticalAdvisories`(`e2e`, `integration`)와 다른 실행에 들어간다. 그래서 이 패키지의 파일은 `integration` 태그만으로 빌드된다.
+- 설치 구성:
+  - 자기 조직 노드 하나: 제품 경로로 등록하고 세션을 유지한다.
+  - 피해 조직: v0.1에 조직을 만드는 REST가 없어, CP 하네스처럼 조직·서버·대상과 등록 토큰 행을 SQL로 쓴다. 그 노드는 출시 에이전트로 등록해 승인을 기다린다.
+  - 공격 노드: 예비 DinD 데몬에서 등록을 시도한다.
+- 사례마다 D-066 분류와 근거 한 줄을 로그에 남긴다. 지금 셀은 모두 (나) 공통 경계다.
+- 하위 시험의 순서: 정상 대조 → 공격 → 거부 뒤 상태 비교.
+  - 정상 대조 뒤와 공격 뒤에 자기 노드 세션이 살아 있어야 한다.
+  - 거부 뒤 비교 대상: 세 노드의 엔진 상태, 노드 발급 수(에이전트·인증서·서명 의도·서명 봉투·영수증), 피해 조직 행, 설치 신원, 피해 노드의 등록 상태.
+  - 역할 로그, 에이전트 출력, 저장 행에 카나리가 없어야 한다.
+- E2E-25가 E2E-02와 같이 거는 권고(v2pj, 3w2c, wg8x)는 E2E-02 사례를 E2E-25 묶음에서 다시 실행한다. CP 하네스가 두 묶음에 같은 공격을 쓰는 것과 같다.
 
 ## 시나리오 원장
 
