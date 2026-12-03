@@ -61,6 +61,14 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 	if !placement.ValidRuntimePlacement() {
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "placement"}}
 	}
+	switch {
+	case capability.Unsupported || capability.Runtime != work.RuntimeKubernetes || placement.Target.Kind != work.RuntimeKubernetes:
+		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "runtime"}}
+	case capability.RoutingProfile != runtime.ProfileGateway && capability.RoutingProfile != runtime.ProfileIngress:
+		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "routing_profile"}}
+	case len(capability.Diagnostics) > 0:
+		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN002), Field: capability.Diagnostics[0].Field}}
+	}
 	nodeLabels, diagnostics := planNodeLabels(settings.NodeRequirements, capability.KubernetesNodeLabels)
 	if len(diagnostics) != 0 {
 		return runtime.RuntimePlan{}, diagnostics
@@ -92,12 +100,6 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 		Profile: capability.RoutingProfile, Port: port, PortName: portName,
 	})
 	switch {
-	case capability.Unsupported || capability.Runtime != work.RuntimeKubernetes || placement.Target.Kind != work.RuntimeKubernetes:
-		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "runtime"}}
-	case capability.RoutingProfile != runtime.ProfileGateway && capability.RoutingProfile != runtime.ProfileIngress:
-		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "routing_profile"}}
-	case len(capability.Diagnostics) > 0:
-		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN002), Field: capability.Diagnostics[0].Field}}
 	case revisionErr != nil || placement.Target.TargetID == (work.ID{}) || placement.Target.AgentID == (work.ID{}):
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "placement"}}
 	case settings.Hostname != "" && !hasRoutePort:

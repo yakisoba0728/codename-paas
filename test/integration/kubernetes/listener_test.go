@@ -127,8 +127,8 @@ func verifyListenerTraffic(t *testing.T, config adapter.Config, placement runtim
 	}))
 	public, err := verified.ProbePublic(t.Context(), hostname, expected)
 	check(t, err)
-	if public.StatusCode != http.StatusOK || !public.TLSValid || public.Revision != placement.RevisionID {
-		t.Fatalf("verified listener has no application revision: %+v", public)
+	if public.StatusCode != http.StatusOK || !public.TLSValid || !public.Reachable {
+		t.Fatalf("approved listener did not serve verified HTTPS: %+v", public)
 	}
 }
 

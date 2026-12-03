@@ -31,7 +31,8 @@ func TestPlacementProfiles(t *testing.T) {
 			*o = runtime.Observation{}
 		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
 		{name: "unknown profile", profile: "unknown", wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
-		{name: "unverified", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
+		{name: "unverified", configure: func(p *runtime.ResolvedPlacement, o *runtime.Observation) {
+			p.Kubernetes.NodeRequirements = []runtime.KubernetesNodeRequirement{{Key: "zone", Value: "test", Operator: runtime.KubernetesNodeEquals}}
 			o.Kubernetes.Capabilities.Diagnostics = runtime.Diagnostics{{Code: "unverified", Field: "psa"}}
 		}, wantErr: runtime.ErrObservationOnly, code: string(errcode.RUN002)},
 		{name: "newer generation", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {

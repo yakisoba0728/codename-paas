@@ -63,9 +63,9 @@ func TestRuntimeOnK3s(t *testing.T) {
 	executor, err := adapter.New(restricted, config)
 	check(t, err)
 	placement := fixturePlacement(config.Target)
-	configureNodeRequirements(&placement)
 	configureReferenceFixture(t, &placement)
 	assertObservationOnly(t, restricted, config, placement)
+	configureNodeRequirements(&placement)
 	assertUnsupported(t, executor, connector, namespace, placement)
 	assertForeignService(t, executor, admin, namespace, placement)
 	if wanted := os.Getenv("R3B_MATCH_NODE"); wanted != "" {

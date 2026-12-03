@@ -58,7 +58,9 @@ func TestVerifyClusterRESTOnK3s(t *testing.T) {
 	})
 	doVerify(t, mux, org, verified, http.StatusOK, "ChecksPassed")
 	doVerify(t, mux, org, rejected, http.StatusUnprocessableEntity, "E-RUN-002")
-	assertUnverifiedTargetWritesRejected(t, limited, unverified, fixturePlacement(config.Target))
+	placement := fixturePlacement(config.Target)
+	placement.Resource.ID, placement.ApplicationID = work.ID{25}, work.ID{25}
+	assertUnverifiedTargetWritesRejected(t, limited, unverified, placement)
 }
 
 func verifyClusterFixture(t *testing.T, org work.ID, bindings map[work.ID]cprest.ClusterBinding) string {

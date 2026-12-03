@@ -120,11 +120,11 @@ func testEndpointOwnershipFailures(t *testing.T, limited *rest.Config, admin, co
 		check(t, err)
 		shift := signedRevision(t, config, plan.Actions[1].(runtime.KubernetesRevision).Spec())
 		receipt, err := executor.Apply(t.Context(), shift)
+		check(t, collection.Delete(t.Context(), foreign.Name, meta.DeleteOptions{Preconditions: &meta.Preconditions{UID: &foreign.UID}}))
 		if !errors.Is(err, errcode.WORK002) || receipt.Outcome != runtime.OutcomeUnknown {
 			t.Fatalf("non-controller EndpointSlice allowed a confirmed switch or rollback: %+v %v", receipt, err)
 		}
 		assertRestoredSelection(t, connector, config.Namespace, current)
-		check(t, collection.Delete(t.Context(), foreign.Name, meta.DeleteOptions{Preconditions: &meta.Preconditions{UID: &foreign.UID}}))
 		receipt, err = executor.Apply(t.Context(), shift)
 		if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected {
 			t.Fatalf("removing foreign EndpointSlice did not recover the restored revision: %+v %v", receipt, err)

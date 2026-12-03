@@ -203,7 +203,8 @@ func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, h
 		return apply(ctx)
 	})
 	if err != nil {
-		if !retried && errcode.Of(err) != errcode.PLATFORM001 {
+		code := errcode.Of(err)
+		if !retried && code != errcode.PLATFORM001 && code != errcode.WORK002 {
 			return reject(ref, err)
 		}
 		return runtime.Receipt{Outcome: runtime.OutcomeUnknown, Resource: ref, Code: string(errcode.WORK002)}, errcode.New(errcode.WORK002, err)
