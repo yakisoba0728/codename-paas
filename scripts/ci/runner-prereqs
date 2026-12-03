@@ -3,6 +3,7 @@
 set -euo pipefail
 
 umask 022
+profile=${1:-}
 
 runner_home=$(realpath -e -- "${HOME:?}")
 workspace=$(realpath -e -- "${GITHUB_WORKSPACE:?}")
@@ -30,12 +31,31 @@ done
 if ! python3 -I -c 'import yaml' 2>/dev/null; then
     missing+=(python3-yaml)
 fi
+run=()
+if (( runner_uid != 0 )); then
+    run=(sudo -n)
+fi
 if ((${#missing[@]} != 0)); then
-    run=()
-    if (( runner_uid != 0 )); then
-        run=(sudo -n)
-    fi
     "${run[@]}" apt-get update -qq
     "${run[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libc6-dev "${missing[@]}"
 fi
 python3 -I -c 'import yaml'
+
+if [[ $profile == postgres ]]; then
+    bin=/usr/lib/postgresql/18/bin
+    if [[ ! -x $bin/pg_dump || ! -x $bin/pg_restore ]]; then
+        . /etc/os-release
+        temp=$(mktemp -d /tmp/cn-pgdg.XXXXXXXX)
+        trap 'rm -rf -- "$temp"' EXIT
+        curl --fail --silent --show-error --retry 3 https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$temp/pgdg.asc"
+        printf '%s  %s\n' 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76 "$temp/pgdg.asc" | sha256sum --check
+        key=/usr/share/keyrings/codename-pgdg.asc
+        "${run[@]}" install -m 0644 "$temp/pgdg.asc" "$key"
+        printf 'deb [signed-by=%s] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' \
+            "$key" "${VERSION_CODENAME:?}" | "${run[@]}" tee /etc/apt/sources.list.d/codename-pgdg.list >/dev/null
+        "${run[@]}" apt-get update -qq
+        "${run[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends postgresql-client-18
+    fi
+    "$bin/pg_dump" --version
+    "$bin/pg_restore" --version
+fi

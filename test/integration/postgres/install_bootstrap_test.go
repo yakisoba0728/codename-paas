@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
@@ -107,14 +108,18 @@ func (f setupCommandFixture) path(name string) string { return filepath.Join(f.d
 
 func (f setupCommandFixture) run(t *testing.T, success bool, args ...string) string {
 	t.Helper()
-	status, stream, err := f.node.Exec(f.ctx, args, tcexec.WithUser("0:0"), tcexec.Multiplexed())
+	status, stream, err := f.node.Exec(f.ctx, args, tcexec.WithUser("0:0"))
 	require(t, err)
-	body, err := io.ReadAll(stream)
+	var stdout, stderr bytes.Buffer
+	_, err = stdcopy.StdCopy(&stdout, &stderr, stream)
 	require(t, err)
 	if (status == 0) != success {
 		t.Fatalf("unexpected %s %s exit status %d", filepath.Base(args[0]), args[1], status)
 	}
-	return strings.TrimSpace(string(body))
+	if success {
+		return strings.TrimSpace(stdout.String())
+	}
+	return strings.TrimSpace(stdout.String() + stderr.String())
 }
 
 func (f setupCommandFixture) issue(t *testing.T, args []string) string {
