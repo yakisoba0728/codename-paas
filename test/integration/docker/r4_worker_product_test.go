@@ -12,7 +12,6 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -105,6 +104,8 @@ ORDER BY occurred_at)::text FROM domain_events WHERE event_type='example.codenam
 		t.Fatalf("검증된 준비 영수증의 결과 불일치: checkpoints=%d prepared=%d targets=%d completed=%d state=%s",
 			checkpoints, prepared, phaseRows, completed, state)
 	}
+	// The contrast to TestR4ProductWorkerRegistersPeriodicJobs: this worker has no GitHub or RegistryGC configuration.
+	f.assertNoR4PeriodicJobs()
 }
 
 func (f *r2Fixture) sendR4PrepareReceipts() {
@@ -207,27 +208,40 @@ VALUES ($1,$2,gen_random_uuid(),'ping',$3,$4,now()-interval '9 days',now()-inter
 VALUES ($1,$2,now()) ON CONFLICT DO NOTHING`, r2Org, r2Installation)
 }
 
+// r4PeriodicKinds are the jobs that the worker schedules for itself when GitHub supply and registry collection are
+// configured.
+var r4PeriodicKinds = []string{"webhook.process", "github.poll", "registry.collect", "webhook.retention"}
+
+// assertR4PeriodicJobs waits until the worker has scheduled each R4 periodic job itself, which River marks periodic,
+// and completed it. No job of these kinds may fail.
 func (f *r2Fixture) assertR4PeriodicJobs() {
 	f.t.Helper()
-	ids := make(map[string]int64)
-	for _, kind := range []string{"webhook.process", "github.poll", "registry.collect", "webhook.retention"} {
-		var id int64
-		f.query(`INSERT INTO codename_queue.river_job (kind, args, queue, max_attempts, state, scheduled_at)
-VALUES ($1,'{}'::jsonb,'default',1,'available',now()) RETURNING id`, &id, kind)
-		ids[kind] = id
-	}
-	f.wait("four R4 periodic jobs completed", func() bool {
-		completed := 0
-		for kind, id := range ids {
-			var result string
-			f.query(`SELECT state::text || ':' || coalesce(errors::text, '{}') FROM codename_queue.river_job WHERE id=$1`, &result, id)
-			if strings.HasPrefix(result, "discarded:") || strings.Contains(result, "job kind is not registered") {
-				f.t.Fatalf("R4 job %s failed: %s", kind, result)
-			}
-			if result == "completed:{}" {
-				completed++
-			}
+	f.wait("four R4 periodic jobs scheduled by the worker and completed", func() bool {
+		var failed string
+		f.query(`SELECT coalesce(string_agg(kind || ' ' || state::text || ' ' || coalesce(errors::text, ''), '; '), '')
+FROM codename_queue.river_job WHERE kind = ANY($1) AND (state = 'discarded' OR cardinality(errors) > 0)`, &failed, r4PeriodicKinds)
+		if failed != "" {
+			f.t.Fatalf("R4 periodic jobs failed: %s", failed)
 		}
-		return completed == len(ids)
+		var completed int
+		f.query(`SELECT count(DISTINCT kind) FROM codename_queue.river_job
+WHERE kind = ANY($1) AND metadata->>'periodic' = 'true' AND state = 'completed'`, &completed, r4PeriodicKinds)
+		return completed == len(r4PeriodicKinds)
 	})
+}
+
+// assertNoR4PeriodicJobs checks that a worker configured for neither GitHub supply nor registry collection schedules
+// none of the R4 periodic jobs, once it has led the queue long enough to schedule those that run on start.
+func (f *r2Fixture) assertNoR4PeriodicJobs() {
+	f.t.Helper()
+	f.wait("worker leading the queue for five seconds", func() bool {
+		var leading bool
+		f.query(`SELECT EXISTS (SELECT FROM codename_queue.river_leader WHERE elected_at < now() - interval '5 seconds')`, &leading)
+		return leading
+	})
+	var scheduled int
+	f.query("SELECT count(*) FROM codename_queue.river_job WHERE kind = ANY($1)", &scheduled, r4PeriodicKinds)
+	if scheduled != 0 {
+		f.t.Fatalf("a worker without GitHub supply or registry collection scheduled %d R4 periodic jobs", scheduled)
+	}
 }
