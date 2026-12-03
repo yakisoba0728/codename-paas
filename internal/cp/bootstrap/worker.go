@@ -35,6 +35,7 @@ type WorkerConfig struct {
 }
 
 type WorkerDependencies struct {
+	SpecRoutes             ports.SpecRouteExecutor
 	Tunnels                *TunnelWorkerDependencies
 	Tailnet                *TailnetWorkerDependencies
 	Verifier               operations.ReceiptVerifier
@@ -133,6 +134,7 @@ func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgre
 		}
 		tailnet, handle = &value, value.Handle
 	}
+	handle = specRouteDispatch(specRouteSource(store), deps.SpecRoutes, handle)
 	return handle, tailnet, nil
 }
 

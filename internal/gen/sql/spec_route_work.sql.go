@@ -47,3 +47,88 @@ func (q *Queries) BindSpecRouteWork(ctx context.Context, arg BindSpecRouteWorkPa
 	}
 	return result.RowsAffected(), nil
 }
+
+const markNewSpecRoutePending = `-- name: MarkNewSpecRoutePending :execrows
+UPDATE routes r SET pending_operation_id=w.operation_id,pending_change='dns-change'
+FROM spec_route_work w
+WHERE (r.org_id,r.id,r.route_generation)=(w.org_id,w.route_id,w.route_generation)
+    AND w.org_id=$1 AND w.route_id=$2
+    AND w.operation_id=(SELECT o.id FROM operations o WHERE o.org_id=w.org_id AND o.plan_id=$3)
+    AND r.pending_operation_id IS NULL
+`
+
+type MarkNewSpecRoutePendingParams struct {
+	OrgID   pgtype.UUID
+	RouteID pgtype.UUID
+	PlanID  pgtype.UUID
+}
+
+func (q *Queries) MarkNewSpecRoutePending(ctx context.Context, arg MarkNewSpecRoutePendingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markNewSpecRoutePending, arg.OrgID, arg.RouteID, arg.PlanID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const readSpecRouteDelivery = `-- name: ReadSpecRouteDelivery :one
+SELECT w.desired,w.route_id,w.route_generation::bigint,o.project_id,o.environment_id,o.plan_digest::bytea,
+    (o.finished_at IS NOT NULL OR o.phase='Held')::boolean AS terminal,
+    coalesce(o.trust_generation=$1::bigint AND o.trust_generation=i.trust_generation
+      AND o.policy_generation=e.policy_generation AND o.cancel_requested_at IS NULL
+      AND NOT (i.restore_locked OR i.upgrade_failed_locked OR i.issuance_locked)
+      AND r.pending_operation_id=o.id AND r.route_generation=w.route_generation,false)::boolean AS current,
+    p.id AS plan_id
+FROM spec_route_work w
+JOIN operations o ON (o.org_id,o.id)=(w.org_id,w.operation_id)
+JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+JOIN organizations z ON z.id=o.org_id
+JOIN environments e ON (e.org_id,e.project_id,e.id)=(o.org_id,o.project_id,o.environment_id)
+JOIN installations i ON i.id=z.installation_id
+LEFT JOIN routes r ON (r.org_id,r.project_id,r.environment_id,r.id)=(o.org_id,o.project_id,o.environment_id,w.route_id)
+WHERE w.org_id=$2 AND w.operation_id=$3 AND w.step_no=$4
+    AND p.phase='Applied' AND (p.project_id,p.environment_id,p.action)=(o.project_id,o.environment_id,o.action)
+    AND o.scope_kind='environment' AND o.authority='managed'
+    AND o.action IN ('planSpecApply','planImportBundle')
+`
+
+type ReadSpecRouteDeliveryParams struct {
+	TrustGeneration int64
+	OrgID           pgtype.UUID
+	OperationID     pgtype.UUID
+	StepNo          int32
+}
+
+type ReadSpecRouteDeliveryRow struct {
+	Desired          []byte
+	RouteID          pgtype.UUID
+	WRouteGeneration int64
+	ProjectID        pgtype.UUID
+	EnvironmentID    pgtype.UUID
+	OPlanDigest      []byte
+	Terminal         bool
+	Current          bool
+	PlanID           pgtype.UUID
+}
+
+func (q *Queries) ReadSpecRouteDelivery(ctx context.Context, arg ReadSpecRouteDeliveryParams) (ReadSpecRouteDeliveryRow, error) {
+	row := q.db.QueryRow(ctx, readSpecRouteDelivery,
+		arg.TrustGeneration,
+		arg.OrgID,
+		arg.OperationID,
+		arg.StepNo,
+	)
+	var i ReadSpecRouteDeliveryRow
+	err := row.Scan(
+		&i.Desired,
+		&i.RouteID,
+		&i.WRouteGeneration,
+		&i.ProjectID,
+		&i.EnvironmentID,
+		&i.OPlanDigest,
+		&i.Terminal,
+		&i.Current,
+		&i.PlanID,
+	)
+	return i, err
+}

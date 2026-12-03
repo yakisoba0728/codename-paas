@@ -3,6 +3,10 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"math"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
@@ -53,7 +57,43 @@ func (s EdgeConfiguration) writeSpecRoute(ctx context.Context, db *tenantTx, pla
 		return err
 	}
 	if base == 0 {
-		return nil
+		return configurationWrite(db.queries.MarkNewSpecRoutePending(ctx, sqlgen.MarkNewSpecRoutePendingParams{
+			OrgID: db.org(), PlanID: postgresID(work.ID(plan)), RouteID: postgresID(target),
+		}))
 	}
 	return stageRouteSet(ctx, db, plan, target, base, input, state)
+}
+
+// ReadSpecRouteWork resolves only the numbered route document bound to this approved operation.
+func (store *Store) ReadSpecRouteWork(ctx context.Context, notice ports.DispatchNotice) (ports.SpecRouteWork, bool, error) {
+	var result ports.SpecRouteWork
+	var found bool
+	if notice.Step > math.MaxInt32 || notice.TrustGeneration > math.MaxInt64 {
+		return result, false, errcode.WORK003
+	}
+	err := store.inWorkerTx(ctx, notice.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		row, err := q.ReadSpecRouteDelivery(ctx, sqlgen.ReadSpecRouteDeliveryParams{
+			OrgID: postgresID(notice.OrganizationID), OperationID: postgresID(ports.ID(notice.OperationID)),
+			StepNo: int32(notice.Step), TrustGeneration: int64(notice.TrustGeneration),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return databaseError("could not load approved specification route", err)
+		}
+		found = true
+		if row.Terminal {
+			return nil
+		}
+		if !row.Current || len(row.OPlanDigest) != len(result.PlanDigest) {
+			return errcode.WORK003
+		}
+		result = ports.SpecRouteWork{Notice: notice, PlanID: row.PlanID.Bytes, RouteID: row.RouteID.Bytes,
+			ProjectID: row.ProjectID.Bytes, EnvironmentID: row.EnvironmentID.Bytes,
+			Generation: work.Generation(row.WRouteGeneration), Desired: row.Desired}
+		copy(result.PlanDigest[:], row.OPlanDigest)
+		return nil
+	})
+	return result, found, err
 }
