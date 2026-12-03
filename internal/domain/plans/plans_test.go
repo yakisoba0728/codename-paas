@@ -338,6 +338,16 @@ func TestIR1B01ApplyValidationApprovalAndReplay(t *testing.T) {
 	_, err = f.service.Apply(t.Context(), apply)
 	requireError(t, err, errcode.PLAN001)
 	apply.IfMatch = plans.ETag(plan.Digest)
+	invalid := apply
+	invalid.IdempotencyKey = "short"
+	_, err = f.service.Apply(t.Context(), invalid)
+	requireError(t, err, errcode.REQ001)
+	invalid = apply
+	confirmation := secretvalue.New([]byte("fixture-confirmation"))
+	defer confirmation.Destroy()
+	invalid.ApprovalID, invalid.Confirmation = work.ID{1}, &confirmation
+	_, err = f.service.Apply(t.Context(), invalid)
+	requireError(t, err, errcode.REQ006)
 	_, err = f.service.Apply(t.Context(), apply)
 	requireError(t, err, errcode.APPROVAL001)
 	f.approveAndApply(t, plan, apply)

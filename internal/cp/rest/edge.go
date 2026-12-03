@@ -114,8 +114,7 @@ func (s *EdgeServices) cursorMAC(action model.Action, query ports.EdgeQuery, dat
 
 func (s *EdgeServices) encodeCursor(action model.Action, query ports.EdgeQuery, id work.ID, created time.Time) *string {
 	data := make([]byte, 0, edgeCursorPayloadSize+sha256.Size)
-	data = binary.BigEndian.AppendUint64(data, uint64(query.AsOf.UnixMicro()))
-	data = binary.BigEndian.AppendUint64(data, uint64(created.UnixMicro()))
+	data, _ = binary.Append(data, binary.BigEndian, [2]int64{query.AsOf.UnixMicro(), created.UnixMicro()})
 	data = append(data, id[:]...)
 	data = append(data, s.cursorMAC(action, query, data)...)
 	return new(base64.RawURLEncoding.EncodeToString(data))
@@ -127,8 +126,12 @@ func (s *EdgeServices) decodeCursor(action model.Action, query *ports.EdgeQuery,
 		!hmac.Equal(data[edgeCursorPayloadSize:], s.cursorMAC(action, *query, data[:edgeCursorPayloadSize])) {
 		return errcode.REQ001
 	}
-	asOf := time.UnixMicro(int64(binary.BigEndian.Uint64(data[:8]))).UTC()
-	before := time.UnixMicro(int64(binary.BigEndian.Uint64(data[8:16]))).UTC()
+	var micros [2]int64
+	if _, err := binary.Decode(data[:16], binary.BigEndian, &micros); err != nil {
+		return errcode.REQ001
+	}
+	asOf := time.UnixMicro(micros[0]).UTC()
+	before := time.UnixMicro(micros[1]).UTC()
 	id := work.ID(data[16:edgeCursorPayloadSize])
 	if asOf.After(query.AsOf) || query.AsOf.Sub(asOf) >= 15*time.Minute || before.After(asOf) || id == (work.ID{}) {
 		return errcode.REQ001

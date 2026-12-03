@@ -94,7 +94,7 @@ func setup(t *testing.T, kind string) *fixture {
 	ctx, adminDSN := testkit.Postgres(t)
 	admin := rawPool(t, ctx, adminDSN, "")
 	database := pgx.Identifier{"codename_test"}.Sanitize()
-	exec(t, ctx, admin, strings.ReplaceAll(file(t, "../../../db/roles.sql"), `:"DBNAME"`, database))
+	exec(t, ctx, admin, testkit.PostgresInstallSQL(t, "../../../db", "codename_test"))
 	exec(t, ctx, admin, "REVOKE CONNECT, TEMP ON DATABASE "+database+" FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC;")
 	dsns := make(map[string]string)
 	for _, role := range []string{"migrator", "api", "worker", "gateway", "signer", "recovery"} {
