@@ -112,7 +112,7 @@ func (r checkpointLocal) registerRestoredCredential(ctx context.Context, locatio
 	if err != nil {
 		return err
 	}
-	if err := recovery.CheckRestoredDestination(ctx, remote, destination, r.Installation, base, key, moved); err != nil {
+	if err := recovery.CheckRestoredDestination(ctx, recovery.HandoverReplica(remote), destination, r.Installation, base, key, moved); err != nil {
 		return err
 	}
 	return r.installCheckpointCredential(ctx, location, previous, credential, raw)

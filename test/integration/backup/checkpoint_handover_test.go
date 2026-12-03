@@ -112,6 +112,7 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 	if location.Bucket != newLocation.Bucket || location.CredentialGeneration != 2 {
 		t.Fatal("destination generation did not commit")
 	}
+	requireError(t, store.SaveCheckpointLocation(ctx, installation, newLocation, 1, "0000000000000003"), recovery.ErrCheckpoint)
 	checkBackupAfterCheckpointTransfer(t, ctx, admin, dsn, store, location)
 }
 

@@ -42,9 +42,15 @@ func PrepareCheckpointDirectory(path string) error {
 	}
 	// Opening the directory requires read access. The worker's 0400 file protects the credential.
 	if os.Geteuid() == 0 && info.Mode().Perm()&0o055 != 0o055 {
-		return parent.Chmod(name, 0o755)
+		if err := parent.Chmod(name, 0o755); err != nil {
+			return err
+		}
 	}
-	return nil
+	directory, err := parent.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(directory.Sync(), directory.Close())
 }
 
 func PruneCheckpointCredentials(path string, current uint64) error {
