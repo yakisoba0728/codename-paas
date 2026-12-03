@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"os"
@@ -45,17 +46,18 @@ func (e *Executor) Observe(ctx context.Context, target work.TargetRef, resource 
 			return runtime.Observation{}, err
 		}
 		replica.Resource = work.ResourceRef{ID: resource.ID}
-		if replica.RevisionID == applied.RevisionID {
+		if replica.RevisionID == applied.RevisionID && replica.RestartOrdinal == applied.RestartOrdinal {
 			replica.Resource.Generation = applied.Generation
 			result.RevisionID = replica.RevisionID
-			if replica.Running && e.ready(ctx, replica) {
+			if replica.Running && (e.ready(ctx, replica) ||
+				(replica.RestartOrdinal != 0 && e.readiness == nil && e.probeRevision(ctx, replica, runtime.BackendHealth{}))) {
 				result.Ready = true
 				result.Conditions = []work.ResourceCondition{work.ResourceReady, work.ResourceServing}
 			}
 		}
 		result.Docker = append(result.Docker, replica)
 	}
-	sortReplicas(result.Docker, applied.RevisionID)
+	sortReplicas(result.Docker, applied)
 	if result.RevisionID == (work.ID{}) && (applied.RevisionID != (work.ID{}) || applied.Generation == 0) {
 		result.Conditions = []work.ResourceCondition{work.ResourceMissing}
 	}
@@ -63,14 +65,19 @@ func (e *Executor) Observe(ctx context.Context, target work.TargetRef, resource 
 	return result, nil
 }
 
-func sortReplicas(replicas []runtime.DockerReplica, current work.ID) {
+func sortReplicas(replicas []runtime.DockerReplica, current runtime.AppliedResource) {
 	slices.SortFunc(replicas, func(a, b runtime.DockerReplica) int {
+		aCurrent := a.RevisionID == current.RevisionID && a.RestartOrdinal == current.RestartOrdinal
+		bCurrent := b.RevisionID == current.RevisionID && b.RestartOrdinal == current.RestartOrdinal
 		switch {
-		case a.RevisionID == current && b.RevisionID != current:
+		case aCurrent && !bCurrent:
 			return -1
-		case a.RevisionID != current && b.RevisionID == current:
+		case !aCurrent && bCurrent:
 			return 1
 		default:
+			if a.RevisionID == b.RevisionID {
+				return cmp.Compare(a.RestartOrdinal, b.RestartOrdinal)
+			}
 			return slices.Compare(a.RevisionID[:], b.RevisionID[:])
 		}
 	})
@@ -132,14 +139,15 @@ func observedReplica(resource work.ID, item container.InspectResponse) (runtime.
 	revision, idErr := work.ParseID(labels[revisionLabel])
 	digest, digestErr := hex.DecodeString(labels[digestLabel])
 	spec, specErr := hex.DecodeString(labels[specLabel])
+	ordinal, validOrdinal := instanceOrdinal(labels)
 	if genErr != nil || fenceErr != nil || portErr != nil || idErr != nil || digestErr != nil ||
-		specErr != nil || generation == 0 || fence == 0 || port == 0 ||
+		!validOrdinal || specErr != nil || generation == 0 || fence == 0 || port == 0 ||
 		len(digest) != len(work.Digest{}) || len(spec) != len(work.Digest{}) {
 		return runtime.DockerReplica{}, policy()
 	}
 	replica := runtime.DockerReplica{
 		Resource:   work.ResourceRef{ID: resource, Generation: work.Generation(generation), Fence: work.ResourceFence(fence)},
-		RevisionID: revision, ImageDigest: work.Digest(digest), SpecDigest: work.Digest(spec), Port: uint16(port),
+		RevisionID: revision, RestartOrdinal: ordinal, ImageDigest: work.Digest(digest), SpecDigest: work.Digest(spec), Port: uint16(port),
 		Running: item.State.Status == container.StateRunning,
 	}
 	if replica.Running && item.NetworkSettings != nil && len(item.NetworkSettings.Networks) == 1 {

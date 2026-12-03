@@ -201,3 +201,25 @@ func validDigest(value string) bool {
 func statusError(status int) error {
 	return fmt.Errorf("%w: status %d", ErrManifest, status)
 }
+
+// Deleter binds GC to the configured registry repository and its write credential.
+type Deleter struct {
+	Client     *Client
+	Credential secretvalue.Value
+}
+
+func (d Deleter) Delete(ctx context.Context, digest ports.Digest) error {
+	if d.Client == nil || d.Client.send == nil || digest == (ports.Digest{}) {
+		return ErrReference
+	}
+	response, err := d.Client.request(ctx, "DELETE", digestText(digest), d.Credential)
+	if err != nil {
+		return err
+	}
+	switch response.status {
+	case 202, 404:
+		return nil
+	default:
+		return statusError(response.status)
+	}
+}

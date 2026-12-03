@@ -16,6 +16,7 @@ import (
 )
 
 type PlanReader interface {
+	ApprovalOrganizations(context.Context, work.ID, ports.Principal) ([]work.ID, error)
 	ReleaseOperation(context.Context, ports.ID, ports.Principal, ports.OperationID) (ports.ReleaseOperation, error)
 	ReleaseApprovals(context.Context, ports.ReleaseQuery) ([]ports.ReleaseApprovalRecord, error)
 	PlanScope(context.Context, work.ID, ports.Principal, model.PlanID) (ports.TenantScope, error)

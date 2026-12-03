@@ -54,6 +54,7 @@ type Store struct {
 	Plans       plans.Store
 	Deployments DeploymentRows
 	Held        HeldRows
+	Restarts    RestartRows
 }
 
 func (s Store) InTenant(tx ports.TenantTx) (plans.Rows, error) {
@@ -84,7 +85,7 @@ func (r *rows) Boundary(ctx context.Context, subject ports.Principal, action mod
 	if err != nil {
 		return plans.Boundary{}, err
 	}
-	if action != Action && action != ResolveHeldAction {
+	if action != Action && action != ResolveHeldAction && action != RestartAction {
 		return base, nil
 	}
 	if base.Resource.Scope != resource.Scope || base.Resource.Resource.ID != resource.Resource.ID ||
@@ -100,6 +101,8 @@ func (r *rows) Boundary(ctx context.Context, subject ports.Principal, action mod
 	switch action {
 	case Action:
 		return r.deploymentBoundary(ctx, base, input)
+	case RestartAction:
+		return r.restartBoundary(ctx, base, input)
 	default:
 		return r.heldBoundary(ctx, base, input)
 	}
@@ -169,6 +172,8 @@ func (r registry) Lookup(action model.Action) (ports.PlanHandler, bool) {
 	switch {
 	case action == Action && r.Deployments != nil:
 		return r.applyDeployment, true
+	case action == RestartAction && r.Restarts != nil:
+		return r.applyRestart, true
 	case action == ResolveHeldAction && r.Held != nil:
 		return r.applyResolution, true
 	case r.base != nil:

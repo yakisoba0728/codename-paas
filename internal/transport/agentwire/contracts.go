@@ -36,3 +36,7 @@ func Decode(data []byte, m Message) error { return workcodec.Decode(data, m) }
 func EnvelopeAction(w *SignedEnvelope) (work.ActionKind, error) {
 	return workcodec.InputAction(w.Input)
 }
+
+func AllowsRestartInput(w *SignedEnvelope, capabilities []string) bool {
+	return workcodec.AllowsRestartInput(w, capabilities)
+}

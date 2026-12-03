@@ -32,6 +32,7 @@ type RiverConfig struct {
 	Logger                *slog.Logger
 	RetainWebhooks        func(context.Context) error
 	ProcessWebhooks       func(context.Context) error
+	PollGitHub            func(context.Context) error
 	CollectRegistryImages func(context.Context) error
 }
 
@@ -144,6 +145,10 @@ func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
 		river.AddWorker(workers, periodicWorker[webhookProcess]{run: r.config.ProcessWebhooks})
 		periodic = append(periodic, periodicInterval(5*time.Second, webhookProcess{}))
 	}
+	if r.config.PollGitHub != nil {
+		river.AddWorker(workers, periodicWorker[gitHubPoll]{run: r.config.PollGitHub})
+		periodic = append(periodic, periodicInterval(time.Minute, gitHubPoll{}))
+	}
 	if r.config.CollectRegistryImages != nil {
 		river.AddWorker(workers, periodicWorker[registryCollection]{run: r.config.CollectRegistryImages})
 		periodic = append(periodic, periodicInterval(24*time.Hour, registryCollection{}))
@@ -185,6 +190,10 @@ func (webhookRetention) Kind() string { return "webhook.retention" }
 type webhookProcess struct{}
 
 func (webhookProcess) Kind() string { return "webhook.process" }
+
+type gitHubPoll struct{}
+
+func (gitHubPoll) Kind() string { return "github.poll" }
 
 type registryCollection struct{}
 

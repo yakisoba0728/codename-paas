@@ -49,7 +49,7 @@ SELECT o.project_id, o.environment_id, o.plan_id, o.subject_id, o.subject_kind, 
     o.release_id, o.phase::text, o.reason, o.created_at, o.finished_at, o.failure_class
 FROM operations o JOIN organizations tenant ON tenant.id = o.org_id
 WHERE o.org_id = $1 AND o.id = $2 AND tenant.installation_id = $3
-    AND (o.release_id IS NOT NULL OR o.action = 'planResolveHeldOperation')
+    AND (o.release_id IS NOT NULL OR o.action IN ('planResolveHeldOperation', 'planAppRestart'))
 `
 
 type ReadReleaseOperationParams struct {
@@ -449,28 +449,31 @@ func (q *Queries) SaveReleasePlacement(ctx context.Context, arg SaveReleasePlace
 const saveReleaseTarget = `-- name: SaveReleaseTarget :exec
 INSERT INTO release_target_states (
     org_id, project_id, environment_id, application_id, release_id, placement_id, target_id,
-    serving_revision_id, phase, observed_generation, observed_at
+    serving_revision_id, phase, observed_generation, observed_at, applied_restart_ordinal
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $9,
-    $10::text, $11::bigint, $8)
+    $10::text, $11::bigint, $8, $12::bigint)
 ON CONFLICT (org_id, release_id, placement_id, target_id) DO UPDATE
 SET serving_revision_id = excluded.serving_revision_id, phase = excluded.phase,
-    observed_generation = excluded.observed_generation, observed_at = excluded.observed_at
+    observed_generation = excluded.observed_generation, observed_at = excluded.observed_at,
+    applied_restart_ordinal = excluded.applied_restart_ordinal
 WHERE release_target_states.observed_generation <= excluded.observed_generation
     AND release_target_states.observed_at <= excluded.observed_at
+    AND release_target_states.applied_restart_ordinal <= excluded.applied_restart_ordinal
 `
 
 type SaveReleaseTargetParams struct {
-	OrgID              pgtype.UUID
-	ProjectID          pgtype.UUID
-	EnvironmentID      pgtype.UUID
-	ApplicationID      pgtype.UUID
-	ReleaseID          pgtype.UUID
-	PlacementID        pgtype.UUID
-	TargetID           pgtype.UUID
-	ObservedAt         pgtype.Timestamptz
-	ServingRevisionID  pgtype.UUID
-	Phase              string
-	ObservedGeneration int64
+	OrgID                 pgtype.UUID
+	ProjectID             pgtype.UUID
+	EnvironmentID         pgtype.UUID
+	ApplicationID         pgtype.UUID
+	ReleaseID             pgtype.UUID
+	PlacementID           pgtype.UUID
+	TargetID              pgtype.UUID
+	ObservedAt            pgtype.Timestamptz
+	ServingRevisionID     pgtype.UUID
+	Phase                 string
+	ObservedGeneration    int64
+	AppliedRestartOrdinal int64
 }
 
 func (q *Queries) SaveReleaseTarget(ctx context.Context, arg SaveReleaseTargetParams) error {
@@ -486,6 +489,7 @@ func (q *Queries) SaveReleaseTarget(ctx context.Context, arg SaveReleaseTargetPa
 		arg.ServingRevisionID,
 		arg.Phase,
 		arg.ObservedGeneration,
+		arg.AppliedRestartOrdinal,
 	)
 	return err
 }

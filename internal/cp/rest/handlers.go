@@ -32,6 +32,7 @@ type Dependencies struct {
 	Releases              *release.Service
 	PlanOperations        *release.PlanOperations
 	ReadOperation         OperationReader
+	PlanAppRestart        RestartPlanner
 	Identity              *IdentityHandlers
 	ReadAccess            func(context.Context) (AccessState, error)
 	Authorize             func(context.Context, Authorization) (ports.Principal, error)

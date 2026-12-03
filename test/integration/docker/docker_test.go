@@ -5,6 +5,7 @@ package docker_test
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,9 @@ func TestDinD(t *testing.T) {
 	t.Run("E2E-05 CH-07 edge to two Docker nodes", func(t *testing.T) {
 		testEdgeBackends(t, nodes, labs, digest)
 	})
+	t.Run("CT-LC-06 stateful restart recovery", func(t *testing.T) {
+		testStatefulRestart(t, nodes[0], digest)
+	})
 	t.Run("foreign collisions", func(t *testing.T) {
 		testForeign(t, nodes[2], image, repo, digest)
 	})
@@ -67,6 +71,15 @@ func newNode(t *testing.T, ctx context.Context, lab testkit.DinDNode, index byte
 	components, err := bootstrap.OpenRuntime(ctx, bootstrap.RuntimeConfig{
 		Role: work.RoleWorkload, Target: target, Installation: work.ID{1},
 		DockerSocket: strings.TrimPrefix(engine.DaemonHost(), "unix://"), Kubernetes: &bootstrap.KubernetesRuntimeConfig{},
+		DockerReadiness: func(ctx context.Context, replica runtime.DockerReplica) (runtime.PublicProbe, error) {
+			input := runtime.ResolvedPlacement{Resource: replica.Resource, RevisionID: replica.RevisionID, RestartOrdinal: replica.RestartOrdinal}
+			body, exit, err := wget(ctx, node{engine: engine}, name(input), replica)
+			result := runtime.PublicProbe{Revision: replica.RevisionID, TLSValid: true}
+			if err == nil && exit == 0 && body == fixtureBody {
+				result.Reachable, result.StatusCode = true, 200
+			}
+			return result, err
+		},
 	})
 	check(t, err)
 	t.Cleanup(func() { check(t, components.Close()) })
@@ -87,7 +100,7 @@ func checkConformance(t *testing.T, n node, in runtime.ResolvedPlacement) {
 			OperationID: work.ID{9}, TargetID: in.Target.TargetID,
 		},
 		WantCapabilities: runtime.CapabilitySet{
-			Runtime: work.RuntimeDocker, Version: "29.10.1", APIVersion: "1.57",
+			Runtime: work.RuntimeDocker, Version: "29.10.1", APIVersion: "1.57", Restart: true,
 		},
 		WantActions: []work.ActionKind{work.ActionEnsureRevision},
 		Timeout:     15 * time.Second,
@@ -147,7 +160,11 @@ func containerID(ctx context.Context, n node, in runtime.ResolvedPlacement) stri
 }
 
 func name(in runtime.ResolvedPlacement) string {
-	return "cn-app-" + in.Resource.ID.String() + "-" + in.RevisionID.String()
+	name := "cn-app-" + in.Resource.ID.String() + "-" + in.RevisionID.String()
+	if in.RestartOrdinal > 0 {
+		name += "-" + strconv.FormatUint(in.RestartOrdinal, 10)
+	}
+	return name
 }
 
 func testPlacement(t *testing.T, nodes [3]node, image, repo string, digest work.Digest) {

@@ -235,8 +235,9 @@ func readAPIEnvironment() (apiEnvironment, error) {
 	if err != nil || env.databaseFile == "" || env.identityFile == "" || env.address == "" || env.socket == "" {
 		return env, errAPIConfiguration
 	}
-	if env.webhookAddress != "" {
-		uid, err := strconv.ParseUint(os.Getenv("CODENAME_GITHUB_WORKER_UID"), 10, 32)
+	workerUID := os.Getenv("CODENAME_GITHUB_WORKER_UID")
+	if env.webhookAddress != "" || env.webhookSocket != "" || workerUID != "" {
+		uid, err := strconv.ParseUint(workerUID, 10, 32)
 		if err != nil || uid == 0 || env.webhookSocket == "" {
 			return env, errAPIConfiguration
 		}

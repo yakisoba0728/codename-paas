@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/cp/rest/middleware"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 func TestIR1C01ExposureMatchesSourceAndRegisteredRoutes(t *testing.T) {
@@ -32,7 +34,7 @@ func TestIR1C01ExposureMatchesSourceAndRegisteredRoutes(t *testing.T) {
 			t.Errorf("exposure differs from source for %s %s", key.method, key.path)
 		}
 	}
-	for _, listener := range []surface{management, unix, webhook} {
+	for _, listener := range []surface{management, unix} {
 		service := &strictServer{}
 		router, err := register(service, service.authorize(listener), listener, middleware.UnixOrigin(), operations)
 		if err != nil {
@@ -40,6 +42,9 @@ func TestIR1C01ExposureMatchesSourceAndRegisteredRoutes(t *testing.T) {
 		}
 		assertRoutes(t, router.(chi.Routes), operations, listener)
 	}
+	assertRoutes(t, webhookRouter(func(context.Context, ports.GitHubDelivery) (bool, error) {
+		return true, nil
+	}).(chi.Routes), operations, webhook)
 }
 
 func assertRoutes(t *testing.T, router chi.Routes, operations map[routeKey]operation, listener surface) {
@@ -64,16 +69,14 @@ func assertRoutes(t *testing.T, router chi.Routes, operations map[routeKey]opera
 }
 
 func TestIR1C01WebhookDoesNotServeBootstrap(t *testing.T) {
-	service := &strictServer{}
-	router, err := register(service, service.authorize(webhook), webhook, middleware.Origin{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	router := webhookRouter(func(context.Context, ports.GitHubDelivery) (bool, error) {
+		t.Fatal("bootstrap route reached webhook receiver")
+		return false, nil
+	})
 	for _, tt := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/bootstrap/status"},
 		{http.MethodPost, "/api/v1/bootstrap/begin"},
 		{http.MethodPost, "/api/v1/bootstrap/complete"},
-		{http.MethodPost, "/api/v1/hooks/github/preview"},
 	} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, nil))

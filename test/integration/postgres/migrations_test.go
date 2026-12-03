@@ -44,6 +44,7 @@ func TestPostgresMigrations(t *testing.T) {
 	runLifecycle(t, ctx, admin, dsns)
 	runSQLFixture(t, ctx, admin, dsns, "db-round4.sql")
 	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
+	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {
@@ -170,7 +171,14 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 		fmt.Fprintf(&actual, "%s|%s|%s\n", relation, path, acl)
 	}
 	require(t, rows.Err())
-	if actual.String() != read(t, "testdata/db-registry.tsv") {
+	expected := read(t, "testdata/db-registry.tsv")
+	// The transition migration extends the frozen blueprint's rights registry.
+	const head = "trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:head_sha,lookup_started_at,transition_no;codename_backup:SELECT:*\n"
+	if !strings.Contains(expected, head) {
+		expected = strings.Replace(expected, "trigger_observations|", head+"trigger_observations|", 1)
+		expected = strings.Replace(expected, "id,observed_sha,org_id,source_id,source_ref;", "id,observed_sha,org_id,source_id,source_ref,transition_no;", 1)
+	}
+	if actual.String() != expected {
 		t.Fatal("rights registry differs from the live catalog")
 	}
 	t.Log("catalog rights registry matches")

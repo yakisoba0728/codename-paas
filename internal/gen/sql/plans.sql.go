@@ -503,6 +503,30 @@ func (q *Queries) LockPlanToken(ctx context.Context, arg LockPlanTokenParams) (L
 	return i, err
 }
 
+const ownApprovalOrganizations = `-- name: OwnApprovalOrganizations :many
+SELECT org_id FROM memberships WHERE user_id = $1 AND role = 'admin' AND revoked_at IS NULL ORDER BY org_id
+`
+
+func (q *Queries) OwnApprovalOrganizations(ctx context.Context, userID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, ownApprovalOrganizations, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var org_id pgtype.UUID
+		if err := rows.Scan(&org_id); err != nil {
+			return nil, err
+		}
+		items = append(items, org_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const planOrganization = `-- name: PlanOrganization :one
 SELECT org_id FROM plan_index WHERE id = $1
 `
