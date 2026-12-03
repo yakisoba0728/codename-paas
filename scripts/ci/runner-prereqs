@@ -27,6 +27,9 @@ missing=()
 for command in "${!packages[@]}"; do
     command -v "$command" >/dev/null || missing+=("${packages[$command]}")
 done
+if ! python3 -I -c 'import yaml' 2>/dev/null; then
+    missing+=(python3-yaml)
+fi
 if ((${#missing[@]} != 0)); then
     run=()
     if (( runner_uid != 0 )); then
@@ -35,3 +38,4 @@ if ((${#missing[@]} != 0)); then
     "${run[@]}" apt-get update -qq
     "${run[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libc6-dev "${missing[@]}"
 fi
+python3 -I -c 'import yaml'
