@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"time"
 
@@ -405,10 +406,10 @@ func (e *Executor) finishRollback(ctx context.Context, restored *core.Service, s
 	restore := action
 	restore.RevisionID = prior
 	if err := e.waitServing(ctx, restored, restore, deploymentTarget(deployment, *deployment.Spec.Replicas)); err != nil {
-		return errcode.New(errcode.WORK002, err)
+		return errcode.New(errcode.WORK002, fmt.Errorf("verify restored Service: %w", err))
 	}
 	if err := e.deleteRevision(ctx, stamp, action.RevisionID); err != nil {
-		return errcode.New(errcode.WORK002, err)
+		return errcode.New(errcode.WORK002, fmt.Errorf("retire failed candidate: %w", err))
 	}
 	delete(restored.Annotations, switchKey)
 	if _, err := e.updateService(ctx, restored); err != nil {

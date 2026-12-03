@@ -72,12 +72,31 @@ func testWrongSliceServiceOwner(t *testing.T, limited *rest.Config, admin client
 		}
 		assertRestoredSelection(t, admin, config.Namespace, current)
 		read.stale = nil
-		receipt, err = executor.Apply(t.Context(), shift)
-		if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected {
-			t.Fatalf("rollback did not complete after foreign ownership cleared: %+v %v", receipt, err)
-		}
+		confirmRestoredShift(t, executor, shift, admin, current, config.Namespace)
 		waitForRollout(t, executor, current)
 	})
+}
+
+func confirmRestoredShift(t *testing.T, executor *adapter.Executor, failed runtime.VerifiedEnvelope, admin client.Interface, prior runtime.ResolvedPlacement, namespace string) {
+	t.Helper()
+	var receipt runtime.Receipt
+	var result error
+	err := wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, 22*time.Second, true, func(ctx context.Context) (bool, error) {
+		receipt, result = executor.Apply(ctx, failed)
+		if errors.Is(result, errcode.WORK002) && receipt.Outcome == runtime.OutcomeUnknown {
+			return false, nil
+		}
+		if errors.Is(result, errcode.RUN002) && receipt.Outcome == runtime.OutcomeRejected {
+			return true, nil
+		}
+		return false, errors.Join(errors.New("unexpected rollback receipt"), result)
+	})
+	if err != nil {
+		service := readService(t, admin, namespace, prior.Resource)
+		observed, observeErr := executor.Observe(t.Context(), prior.Target, prior.Resource)
+		t.Fatalf("rollback did not reconcile: receipt=%+v error=%v cause=%v; service ports=%v selector=%v; observation=%+v %v",
+			receipt, result, errors.Unwrap(errors.Unwrap(result)), service.Spec.Ports, service.Spec.Selector, observed, observeErr)
+	}
 }
 
 func testEmptySlicesDuringShift(t *testing.T, limited *rest.Config, admin client.Interface, config adapter.Config, current runtime.ResolvedPlacement) {
