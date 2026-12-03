@@ -9,7 +9,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type Journal interface {
@@ -105,7 +104,7 @@ func recordResult(result *workcodec.Receipt, report runtime.Receipt, err error) 
 	result.ReceiptPhase, result.Code = workcodec.Completed, report.Code
 	result.ObservedGeneration = uint64(report.Resource.Generation)
 	if !report.PublicReadyAt.IsZero() {
-		result.PublicReadyAt = timestamppb.New(report.PublicReadyAt)
+		result.PublicReadyAt = workcodec.Timestamp(report.PublicReadyAt)
 	}
 	if report.Resource.ID != (runtime.ID{}) {
 		result.ResourceIds = []string{report.Resource.ID.String()}
