@@ -160,7 +160,7 @@ func reviewHierarchy(ctx context.Context, tx *tenantTx, action model.Action, inp
 	switch string(action) {
 	case "planProjectCreate":
 		generation, err := tx.queries.HierarchyProjectNameGeneration(ctx, sqlgen.HierarchyProjectNameGenerationParams{OrgID: tx.org(), Name: input.Name})
-		fingerprint.Generation = work.Generation(generation)
+		fingerprint.Generation = work.Generation(unsignedCounter(generation))
 		if ref.OrganizationID != target || ref.ProjectID != (work.ID{}) {
 			return errcode.RES001
 		}
@@ -169,7 +169,7 @@ func reviewHierarchy(ctx context.Context, tx *tenantTx, action model.Action, inp
 		generation, err := tx.queries.HierarchyEnvironmentNameGeneration(ctx, sqlgen.HierarchyEnvironmentNameGenerationParams{
 			OrgID: tx.org(), ProjectID: postgresID(ref.ProjectID), Name: input.Name,
 		})
-		fingerprint.Generation = work.Generation(generation)
+		fingerprint.Generation = work.Generation(unsignedCounter(generation))
 		evaluation.RequireFreshMFA = input.Protected != nil && !*input.Protected
 		if ref.ProjectID != target || ref.EnvironmentID != (work.ID{}) {
 			return errcode.RES001
@@ -183,7 +183,7 @@ func reviewHierarchy(ctx context.Context, tx *tenantTx, action model.Action, inp
 		if ref.EnvironmentID != target || len(rows) != 1 {
 			return errcode.RES001
 		}
-		fingerprint.Generation = work.Generation(rows[0].Generation)
+		fingerprint.Generation = work.Generation(unsignedCounter(rows[0].Generation))
 		return nil
 	case "planAppDelete", "planAppScale":
 		return reviewApplicationChange(ctx, tx, action, input, evaluation, fingerprint)
@@ -221,7 +221,7 @@ func reviewApplicationChange(ctx context.Context, tx *tenantTx, action model.Act
 		return err
 	}
 	evaluation.SubjectName = row.Name
-	fingerprint.Generation = work.Generation(row.Generation)
+	fingerprint.Generation = work.Generation(unsignedCounter(row.Generation))
 	fingerprint.Blocked = row.Deployed.Bool || row.ArchivedAt.Valid
 	if action == "planAppDelete" {
 		evaluation.Irreversible = true
@@ -233,7 +233,7 @@ func reviewApplicationChange(ctx context.Context, tx *tenantTx, action model.Act
 	if err != nil {
 		return unknownOperation(err)
 	}
-	fingerprint.PlacementGeneration = work.Generation(placement.Generation)
+	fingerprint.PlacementGeneration = work.Generation(unsignedCounter(placement.Generation))
 	fingerprint.Replicas = placement.DesiredReplicas
 	if input.Replicas == 0 && placement.DesiredReplicas > 0 {
 		evaluation.Risk = model.RiskDestructive
@@ -295,13 +295,13 @@ func applyHierarchy(ctx context.Context, transaction ports.TenantTx, plan model.
 			ProjectID: postgresID(plan.Scope.ProjectID), ID: created, Name: input.Name, Protected: input.Protected == nil || *input.Protected})
 	case "planEnvironmentAIPolicy":
 		return hierarchyWrite(tx.queries.UpdateHierarchyEnvironmentPolicy(ctx, sqlgen.UpdateHierarchyEnvironmentPolicyParams{
-			OrgID: tx.org(), ProjectID: postgresID(plan.Scope.ProjectID), ID: target, Generation: int64(plan.BaseGeneration),
+			OrgID: tx.org(), ProjectID: postgresID(plan.Scope.ProjectID), ID: target, Generation: signedStepGeneration(uint64(plan.BaseGeneration)),
 			Protected: input.Policy.Protected, MutableKeys: append([]string{}, input.Policy.MutableKeys...),
 			ConfirmationRisks: append([]string{}, input.Policy.ConfirmationRisks...),
 		}))
 	case "planAppDelete":
 		return hierarchyWrite(tx.queries.ArchiveHierarchyApplication(ctx, sqlgen.ArchiveHierarchyApplicationParams{
-			OrgID: tx.org(), AppID: target, Generation: int64(plan.BaseGeneration),
+			OrgID: tx.org(), AppID: target, Generation: signedStepGeneration(uint64(plan.BaseGeneration)),
 		}))
 	case "planAppScale":
 		return scaleHierarchyApplication(ctx, tx, target.Bytes, plan, input)
@@ -348,7 +348,7 @@ func scaleHierarchyApplication(ctx context.Context, tx *tenantTx, id work.ID, pl
 		return acceptLiveScale(ctx, tx, id, plan, spec, digest)
 	}
 	return hierarchyWrite(tx.queries.UpdateScaledApplication(ctx, sqlgen.UpdateScaledApplicationParams{
-		OrgID: args.OrgID, AppID: args.AppID, Generation: int64(plan.BaseGeneration), Spec: spec, SpecDigest: digest[:],
+		OrgID: args.OrgID, AppID: args.AppID, Generation: signedStepGeneration(uint64(plan.BaseGeneration)), Spec: spec, SpecDigest: digest[:],
 	}))
 }
 

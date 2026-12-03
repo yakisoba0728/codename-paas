@@ -333,16 +333,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		}
 		config.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
-	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
-		state, err := backend.Access(ctx)
-		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA,
-			LoginRateLimitEnabled: identityService.LoginRateLimitEnabled(), DREvidenceConfigured: state.DREvidenceConfigured}, err
-	})
-	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
-		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
-		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
-			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
-	}
+	deps := IdentityAPIDependencies(identityService, backend, operator)
 	releaseDeps := ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
@@ -364,6 +355,21 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})
 	return nil
+}
+
+// IdentityAPIDependencies wires the installation and operation stores into the API.
+func IdentityAPIDependencies(identityService *identity.Service, backend *postgres.IdentityStore, operator model.InstallAction) APIDependencies {
+	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
+		state, err := backend.Access(ctx)
+		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA,
+			LoginRateLimitEnabled: identityService.LoginRateLimitEnabled(), DREvidenceConfigured: state.DREvidenceConfigured}, err
+	})
+	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
+		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
+		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
+			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
+	}
+	return deps
 }
 
 func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) error {

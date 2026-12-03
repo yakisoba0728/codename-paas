@@ -36,6 +36,9 @@ func supplyDependencies(backing *postgres.PlanStore, config ReleaseDependencies)
 	return &rest.SupplyDependencies{Reader: backing, Installation: config.Installation, CursorKey: config.CursorKey,
 		StageSecret: config.SecretStage,
 		InspectArtifact: func(ctx context.Context, tx ports.TenantTx, app, registryID work.ID, digest work.Digest, base int64) ([]string, work.Generation, error) {
+			if base < 1 {
+				return nil, 0, errcode.REQ006
+			}
 			source, err := backing.ArtifactOrigin(ctx, tx, app, registryID, base)
 			if err != nil {
 				return nil, 0, err

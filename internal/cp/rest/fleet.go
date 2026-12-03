@@ -106,7 +106,7 @@ func (f *Fleet) cursorMAC(action model.Action, query ports.FleetQuery, data []by
 const fleetCursorPayload = 8 + len(work.ID{})
 
 func (f *Fleet) encodeCursor(action model.Action, query ports.FleetQuery, last work.ID) string {
-	data := binary.BigEndian.AppendUint64(nil, uint64(f.Now().Unix()))
+	data, _ := binary.Append(nil, binary.BigEndian, f.Now().Unix())
 	data = append(data, last[:]...)
 	data = append(data, f.cursorMAC(action, query, data)...)
 	return base64.RawURLEncoding.EncodeToString(data)
@@ -118,7 +118,11 @@ func (f *Fleet) decodeCursor(action model.Action, query ports.FleetQuery, token 
 		!hmac.Equal(data[fleetCursorPayload:], f.cursorMAC(action, query, data[:fleetCursorPayload])) {
 		return work.ID{}, errcode.REQ002
 	}
-	age := f.Now().Sub(time.Unix(int64(binary.BigEndian.Uint64(data[:8])), 0))
+	var issued int64
+	if _, err := binary.Decode(data[:8], binary.BigEndian, &issued); err != nil {
+		return work.ID{}, errcode.REQ002
+	}
+	age := f.Now().Sub(time.Unix(issued, 0))
 	if age < 0 || age >= 15*time.Minute {
 		return work.ID{}, errcode.REQ002
 	}

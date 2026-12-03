@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,7 +126,14 @@ func consumeBackupFixture(store *postgres.Store, scope model.ScopeRef, destinati
 		if job.IsVerification() && (input.Artifact != output.Artifact || input.Manifest != output.Manifest) {
 			return errors.New("verification did not bind the created artifact")
 		}
-		if err := store.FinishBackupJob(ctx, job, fence, output, nil); err != nil {
+		renewed, err := store.RenewBackupJob(ctx, job, fence)
+		if err != nil {
+			return err
+		}
+		if err := store.FinishBackupJob(ctx, job, fence, output, nil); !errors.Is(err, postgres.ErrFenceLost) {
+			return fmt.Errorf("backup completion with superseded lease returned %v", err)
+		}
+		if err := store.FinishBackupJob(ctx, job, renewed, output, nil); err != nil {
 			return err
 		}
 		completed <- input.Operation
