@@ -614,6 +614,18 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
 		"spec": map[string]string{"groupRef": f.group.String(), "providerAccountRef": f.cloudAccount.String()}}, 201)
 	op := f.apply(t, connect, 202)
 	n := f.notice(t, model.OperationID(op.Metadata.Uid))
+	waiting := worker
+	waiting.Connectors = nil
+	var unavailable interface{ ExecutorUnavailable() bool }
+	if err := waiting.Handle(f.ctx, n); !errors.As(err, &unavailable) || !unavailable.ExecutorUnavailable() {
+		t.Fatalf("커넥터가 없는 작업을 실행기 대기로 분류하지 않았습니다: %v", err)
+	}
+	delay, err := f.worker.RecordExecutorWait(f.ctx, n)
+	require(t, err)
+	if delay != time.Minute {
+		t.Fatalf("첫 커넥터 실행기 대기의 간격은 %v입니다", delay)
+	}
+	f.exec(t, "UPDATE codename.operations SET retry_at=now() WHERE org_id=$1 AND id=$2", f.org.String(), op.Metadata.Uid.String())
 	require(t, worker.Handle(f.ctx, n))
 	require(t, worker.Handle(f.ctx, n))
 	resource := path + "/" + connect.Spec.SubjectRef.Uid.String()
