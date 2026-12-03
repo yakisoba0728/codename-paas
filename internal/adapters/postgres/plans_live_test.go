@@ -24,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func TestPlanAcceptsWithActualRoleAndReplays(t *testing.T) {
@@ -478,6 +479,7 @@ func (db *tenantTx) consumeApprovalFixture(ctx context.Context, id model.Challen
 	}
 	count, err := db.queries.ConsumeStepUpProof(ctx, sqlgen.ConsumeStepUpProofParams{
 		ChallengeID: challenge.ID, SessionID: challenge.SessionID, ConsumedAt: timestamp(now),
+		Action: pgtype.Text{String: string(intent.Action), Valid: true}, ActionIntentDigest: intent.Digest[:],
 	})
 	if err == nil && count != 1 {
 		return ports.StepUpReceipt{}, errcode.AUTH003

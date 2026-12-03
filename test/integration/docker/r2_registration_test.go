@@ -116,7 +116,7 @@ func (f *r2Fixture) apiEvidence(operation func(*pgx.Conn)) {
 	operation(conn)
 }
 
-func (f *r2Fixture) seedMFA(conn *pgx.Conn, digest work.Digest) (work.ID, time.Time) {
+func (f *r2Fixture) seedMFA(conn *pgx.Conn, action string, digest work.Digest) (work.ID, time.Time) {
 	f.t.Helper()
 	challenge := must((id.Random{}).New())
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -124,8 +124,8 @@ func (f *r2Fixture) seedMFA(conn *pgx.Conn, digest work.Digest) (work.ID, time.T
 INSERT INTO step_up_challenges (id,session_id,operation_id,request_digest,challenge_expires_at,verified_at,proof_mac,proof_expires_at)
 VALUES ($1,$2,'bound-intent',$3,$4,$5,sha256($1::uuid::text::bytea),$4)`, challenge.String(), r2HumanSession, digest[:], at.Add(time.Minute), at)
 	check(f.t, err)
-	_, err = conn.Exec(f.ctx, `INSERT INTO mfa_consumptions (challenge_id,session_id,consumed_at) VALUES ($1,$2,$3)`,
-		challenge.String(), r2HumanSession, at)
+	_, err = conn.Exec(f.ctx, `INSERT INTO mfa_consumptions (challenge_id,session_id,consumed_at,action,action_intent_digest) VALUES ($1,$2,$3,$4,$5)`,
+		challenge.String(), r2HumanSession, at, action, digest[:])
 	check(f.t, err)
 	return challenge, at
 }
@@ -133,11 +133,13 @@ VALUES ($1,$2,'bound-intent',$3,$4,$5,sha256($1::uuid::text::bytea),$4)`, challe
 func (f *r2Fixture) approveReplacement(slot work.ID, purpose string, node trust.Identity, newKey, csr, intent work.Digest) {
 	f.t.Helper()
 	f.apiEvidence(func(conn *pgx.Conn) {
-		mfa, at := f.seedMFA(conn, intent)
+		action := "approveApproval"
 		var csrEvidence []byte
 		if purpose == "return" {
+			action = "approveEnrollment"
 			csrEvidence = csr[:]
 		}
+		mfa, at := f.seedMFA(conn, action, intent)
 		_, err := conn.Exec(f.ctx, `
 INSERT INTO agent_replacement_approvals (org_id,id,agent_id,purpose,enrollment_generation,trust_generation,
     previous_certificate,previous_key_id,new_key_id,csr_digest,intent_digest,approver_id,approver_session_id,mfa_challenge_id,expires_at)
@@ -332,7 +334,7 @@ VALUES ($1,$2,$3,ARRAY['workload']::agent_role[],$4,1,$5,'Pending')`, r2Org, reg
 	if pending.State != agentwire.EnrollmentPending || !bytes.Equal(receipt.PollChallenge, pending.PollChallenge) {
 		f.t.Fatal("enrollment challenge changed between authenticated polls")
 	}
-	f.approveEnrollment(registration, sha256.Sum256(csr))
+	f.approveEnrollment(registration, scope, sha256.Sum256(csr))
 	poll.Proof[0] ^= 1
 	if _, err := intake.Enroll(f.ctx, request); err == nil {
 		f.t.Fatal("unsigned polling request issued enrollment")
@@ -354,10 +356,10 @@ func (f *r2Fixture) enrollChallenge(c *agentwire.EnrollmentClient, token, csr []
 	}}})).GetSealingKeyChallenge()
 }
 
-func (f *r2Fixture) approveEnrollment(registration work.ID, csr work.Digest) {
+func (f *r2Fixture) approveEnrollment(registration work.ID, scope trust.EnrollmentScope, csr work.Digest) {
 	f.t.Helper()
 	f.apiEvidence(func(conn *pgx.Conn) {
-		mfa, at := f.seedMFA(conn, csr)
+		mfa, at := f.seedMFA(conn, "approveEnrollment", trust.EnrollmentApprovalDigest(registration, scope, csr))
 		_, err := conn.Exec(f.ctx, `
 INSERT INTO enrollment_decisions (org_id,enrollment_id,approver_id,mfa_at,mfa_challenge_id,csr_fingerprint)
 VALUES ($1,$2,$3,$4,$5,$6)`, r2Org, registration.String(), r2Approver, at, mfa.String(), csr[:])

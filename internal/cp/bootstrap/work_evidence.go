@@ -116,7 +116,7 @@ func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) 
 			Resource: e.resource, Role: work.RoleWorkload, CanonicalInput: ports.NewWirePayload(e.approvedBytes)},
 		Bindings: []signer.TargetBinding{{Writer: trust.API, IdentityWriter: trust.Signer, GroupID: row.Group, Scope: e.scope, Node: e.node}},
 		Key: signer.KeyRecord{Writer: trust.Signer, ID: e.key.ID, InstallationID: e.scope.InstallationID,
-			Generation: e.node.TrustGeneration, Public: e.key.Public, ExpiresAt: e.key.Expires},
+			Generation: e.node.TrustGeneration, Public: e.key.Public, NotBefore: e.key.NotBefore, ExpiresAt: e.key.Expires},
 	}, nil
 }
 

@@ -80,13 +80,11 @@ func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 }
 
 func startEnrollmentGateway(ctx context.Context, address string, certificate tls.Certificate, endpoint cpipc.Endpoint) (*Gateway, error) {
-	client, err := cpipc.NewEnrollmentClient(endpoint)
+	intake, err := NewEnrollmentRelay(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	server, err := gateway.Enrollment(certificate, enrollmentRelay{client}, func(ctx context.Context, event gateway.EnrollmentEvent) error {
-		return client.Audit(ctx, cpipc.EnrollmentAttempt{Procedure: event.Procedure, Admitted: event.Admitted})
-	})
+	server, err := gateway.Enrollment(certificate, intake, intake.audit)
 	if err != nil {
 		return nil, err
 	}
@@ -126,12 +124,16 @@ func (inbox gatewayInbox) Insert(ctx context.Context, scope gateway.Scope, frame
 
 type enrollmentRelay struct{ client *cpipc.EnrollmentClient }
 
-func NewEnrollmentRelay(endpoint cpipc.Endpoint) (agentwire.EnrollmentIntake, error) {
+func NewEnrollmentRelay(endpoint cpipc.Endpoint) (*enrollmentRelay, error) {
 	client, err := cpipc.NewEnrollmentClient(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	return enrollmentRelay{client}, nil
+	return &enrollmentRelay{client}, nil
+}
+
+func (r enrollmentRelay) audit(ctx context.Context, event gateway.EnrollmentEvent) error {
+	return r.client.Audit(ctx, cpipc.EnrollmentAttempt{Procedure: event.Procedure, Admitted: event.Admitted})
 }
 
 func (r enrollmentRelay) Enroll(ctx context.Context, req *agentwire.EnrollRequest) (*agentwire.EnrollResponse, error) {

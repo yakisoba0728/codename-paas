@@ -152,14 +152,14 @@ WHERE org_id=$1 AND id=$2 AND consumed_at IS NULL AND revoked_at IS NULL AND pha
 
 type InitialApprovalRow struct {
 	Approver, MFA work.ID
-	CSR           work.Digest
+	CSR, Intent   work.Digest
 	ConsumedAt    time.Time
 }
 
 func (t *EnrollmentTx) Approval(ctx context.Context, enrollment AgentEnrollmentRow) (InitialApprovalRow, error) {
 	var row InitialApprovalRow
 	var approver, session, mfa pgtype.UUID
-	var csr []byte
+	var csr, intent []byte
 	org, ref := postgresID(t.agent.scope.Org), postgresID(t.id)
 	err := t.agent.tx.QueryRow(ctx, `
 SELECT approver_id,approver_session_id FROM enrollment_decisions WHERE org_id=$1 AND enrollment_id=$2`, org, ref).
@@ -175,20 +175,21 @@ SELECT approver_id,approver_session_id FROM enrollment_decisions WHERE org_id=$1
 		return row, err
 	}
 	err = t.agent.tx.QueryRow(ctx, `
-SELECT d.mfa_challenge_id,d.csr_fingerprint::bytea,m.consumed_at
+SELECT d.mfa_challenge_id,d.csr_fingerprint::bytea,m.action_intent_digest::bytea,m.consumed_at
 FROM enrollment_decisions d
 JOIN mfa_consumptions m ON (m.challenge_id,m.session_id)=(d.mfa_challenge_id,d.approver_session_id)
 JOIN human_sessions hs ON (hs.id,hs.user_id)=(m.session_id,d.approver_id)
 JOIN users u ON u.id=hs.user_id AND u.credential_generation=hs.credential_generation
 JOIN memberships mem ON (mem.org_id,mem.user_id)=(d.org_id,d.approver_id)
 WHERE d.org_id=$1 AND d.enrollment_id=$2 AND d.approver_id=$3 AND d.approver_session_id=$4 AND d.mfa_at=m.consumed_at
+    AND m.action='approveEnrollment' AND m.action_intent_digest IS NOT NULL
     AND hs.trust_generation=$5 AND hs.revoked_at IS NULL AND hs.expires_at>statement_timestamp()
     AND mem.role='admin' AND mem.revoked_at IS NULL AND u.disabled_at IS NULL`,
-		org, ref, approver, session, signedStepGeneration(enrollment.Trust)).Scan(&mfa, &csr, &row.ConsumedAt)
+		org, ref, approver, session, signedStepGeneration(enrollment.Trust)).Scan(&mfa, &csr, &intent, &row.ConsumedAt)
 	if err != nil {
 		return row, rowError("could not verify the initial approval MFA", err)
 	}
-	row.Approver, row.MFA, row.CSR = approver.Bytes, mfa.Bytes, digestValue(csr)
+	row.Approver, row.MFA, row.CSR, row.Intent = approver.Bytes, mfa.Bytes, digestValue(csr), digestValue(intent)
 	return row, nil
 }
 

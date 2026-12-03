@@ -59,6 +59,8 @@ JOIN memberships AS mem ON mem.org_id=ap.org_id AND mem.user_id=ap.approver_id
 JOIN users AS u ON u.id=ap.approver_id AND u.credential_generation=hs.credential_generation
 WHERE ap.org_id=$1 AND ap.agent_id=$2 AND ap.id=$3 AND ap.purpose=$4
   AND ap.consumed_at IS NULL AND ap.revoked_at IS NULL AND ap.expires_at>statement_timestamp()
+  AND mfa.action_intent_digest=ap.intent_digest
+  AND mfa.action=CASE WHEN ap.purpose='rotate' THEN 'approveApproval' ELSE 'approveEnrollment' END
   AND mem.role='admin' AND mem.revoked_at IS NULL AND u.disabled_at IS NULL
   AND hs.revoked_at IS NULL AND hs.expires_at>statement_timestamp() AND hs.trust_generation=ap.trust_generation
   AND ap.approver_id=$5 AND ap.approver_session_id=$6

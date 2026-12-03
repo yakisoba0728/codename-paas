@@ -39,7 +39,7 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	}
 	path := os.Getenv(roleConfigEnv)
 	if path == "" {
-		if role == "worker" && (os.Getenv("CODENAME_INSTALLATION_ID") != "" || os.Getenv("CODENAME_DATABASE_DSN_FILE") != "") {
+		if role == "worker" && os.Getenv("CODENAME_CHECKPOINT_WORKER_ONLY") == "1" {
 			return runCheckpointWorkerRole(ctx, output)
 		}
 		if os.Getenv("CODENAME_BOOT_SMOKE") == "1" {

@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -37,6 +38,7 @@ type productConfig struct {
 	SigningSeed, SigningKeyID                 string
 	EnrollmentTokenKey                        string
 	WorkerPrincipal                           work.ID
+	CheckpointReplication                     bool
 	WorkerSocket, GatewaySocket               cpipc.Endpoint
 }
 
@@ -58,10 +60,7 @@ func runProductRole(ctx context.Context, role, configPath string) error {
 	dsn := strings.TrimSpace(string(rawDSN))
 	switch role {
 	case "worker":
-		return RunWorker(ctx, WorkerConfig{DatabaseDSN: dsn, Installation: roleConfig.Installation,
-			Principal: ports.SubjectID(roleConfig.WorkerPrincipal), LeaseTTL: postgres.DefaultLeaseTTL,
-			ScanInterval: 250 * time.Millisecond, Signer: roleConfig.WorkerSocket,
-		}, WorkerDependencies{Dispatch: dockerDispatch(roleConfig.Installation, roleConfig.WorkerPrincipal)})
+		return roleConfig.runWorker(ctx, dsn)
 	case "gateway":
 		return roleConfig.runGateway(ctx, dsn)
 	case "signer":
@@ -69,6 +68,25 @@ func runProductRole(ctx context.Context, role, configPath string) error {
 	default:
 		return errProductConfig
 	}
+}
+
+func (c productConfig) runWorker(ctx context.Context, dsn string) error {
+	config := WorkerConfig{DatabaseDSN: dsn, Installation: c.Installation,
+		Principal: ports.SubjectID(c.WorkerPrincipal), LeaseTTL: postgres.DefaultLeaseTTL,
+		ScanInterval: 250 * time.Millisecond, Signer: c.WorkerSocket}
+	deps := WorkerDependencies{Dispatch: dockerDispatch(c.Installation, c.WorkerPrincipal)}
+	if !c.CheckpointReplication {
+		return RunWorker(ctx, config, deps)
+	}
+	store, err := postgres.Open(ctx, dsn, postgres.Worker, 2)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	replica := checkpointReplication(ctx, store, c.Installation, os.Stderr)
+	return waitProductPair(cancel, func() error { return RunWorker(ctx, config, deps) }, func() error { return replica.Run(ctx) })
 }
 
 func (c productConfig) runGateway(ctx context.Context, dsn string) error {

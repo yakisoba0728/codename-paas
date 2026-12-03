@@ -152,6 +152,9 @@ func (r registryTx) ApprovedRequest(ctx context.Context) (trust.Approval, trust.
 	if err != nil {
 		return trust.Approval{}, trust.Request{}, err
 	}
+	if row.Intent != trust.EnrollmentApprovalDigest(r.row.ID, r.scope(), row.CSR) {
+		return trust.Approval{}, trust.Request{}, trust.ErrDenied
+	}
 	approver, err := model.NewSubject(model.SubjectID(row.Approver), model.SubjectHuman)
 	if err != nil {
 		return trust.Approval{}, trust.Request{}, err

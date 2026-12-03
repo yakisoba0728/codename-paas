@@ -112,9 +112,10 @@ func (r *identityRows) VerifyStepUp(ctx context.Context, step identity.StepUp) e
 	}))
 }
 
-func (r *identityRows) ConsumeStepUp(ctx context.Context, id model.ChallengeID, session work.ID, now time.Time) (bool, error) {
+func (r *identityRows) ConsumeStepUp(ctx context.Context, id model.ChallengeID, session work.ID, now time.Time, intent ports.ActionIntent) (bool, error) {
 	result, err := r.q.ConsumeStepUpProof(ctx, sqlgen.ConsumeStepUpProofParams{
 		ChallengeID: postgresID(work.ID(id)), SessionID: postgresID(session), ConsumedAt: timestamp(now),
+		Action: pgtype.Text{String: string(intent.Action), Valid: true}, ActionIntentDigest: intent.Digest[:],
 	})
 	return result == 1, databaseError("could not consume step-up proof", err)
 }
