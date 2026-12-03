@@ -197,19 +197,30 @@ func TestDecodeFailureLeavesEmptyDestinationEmpty(t *testing.T) {
 	}
 }
 
-func TestCanonicalRejectionAllocatesIndependentlyOfSize(t *testing.T) {
+func TestEarlyRejectionReservesNoMessageSizedBuffer(t *testing.T) {
 	message := &agentv1.SignedEnvelope{InstallationId: "invalid", Signature: make([]byte, 1<<20)}
-	const calls = 8
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range calls {
-		if _, err := Canonical(message); err == nil {
-			t.Fatal("accepted a noncanonical installation ID")
-		}
+	wire, err := proto.MarshalOptions{Deterministic: true}.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
 	}
-	runtime.ReadMemStats(&after)
-	if perCall := (after.TotalAlloc - before.TotalAlloc) / calls; perCall > 64<<10 {
-		t.Fatalf("rejecting a 1 MiB message at its first field allocated %d bytes per call", perCall)
+	perCall := func(reject func() error) uint64 {
+		const calls = 8
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range calls {
+			if reject() == nil {
+				t.Fatal("accepted a noncanonical installation ID")
+			}
+		}
+		runtime.ReadMemStats(&after)
+		return (after.TotalAlloc - before.TotalAlloc) / calls
+	}
+	if got := perCall(func() error { _, err := Canonical(message); return err }); got > 64<<10 {
+		t.Errorf("Canonical allocated %d bytes per call rejecting a 1 MiB message at its first field", got)
+	}
+	// Unmarshal copies the signature before validation, so only a second copy of the frame is excess.
+	if got := perCall(func() error { return Decode(wire, new(agentv1.SignedEnvelope)) }); got > uint64(len(wire))+64<<10 {
+		t.Errorf("Decode allocated %d bytes per call rejecting a %d-byte frame at its first field", got, len(wire))
 	}
 }
 
