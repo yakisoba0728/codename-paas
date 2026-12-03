@@ -325,6 +325,15 @@ func (r *Renderer) restore(ctx context.Context, candidate routeConfig, prior con
 }
 
 func (r *Renderer) Observe(ctx context.Context, ref runtime.ResourceRef) (runtime.RouteObservation, error) {
+	return r.observe(ctx, ref, true)
+}
+
+// ObserveLocal confirms a revision through its local listener and management API.
+func (r *Renderer) ObserveLocal(ctx context.Context, ref runtime.ResourceRef) (runtime.RouteObservation, error) {
+	return r.observe(ctx, ref, false)
+}
+
+func (r *Renderer) observe(ctx context.Context, ref runtime.ResourceRef, public bool) (runtime.RouteObservation, error) {
 	observation := runtime.RouteObservation{Resource: ref}
 	if !runtime.ValidResource(ref) {
 		return observation, fmt.Errorf("%w: invalid route resource", ErrRoute)
@@ -357,7 +366,7 @@ func (r *Renderer) Observe(ctx context.Context, ref runtime.ResourceRef) (runtim
 		})
 	}
 	observation.ReadyAt, err = r.waitForRoute(ctx, known.Hostname, known.Revision)
-	if err == nil && r.publicProbe != nil {
+	if err == nil && public && r.publicProbe != nil {
 		observation.ReadyAt = r.publicReadyAt(ctx, known.Hostname)
 	}
 	return observation, err

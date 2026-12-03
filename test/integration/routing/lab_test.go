@@ -156,7 +156,18 @@ const tlsConfig = `tls:
         keyFile: /test-tls/server.key
 `
 
-const probeAPI = "http://127.0.0.1:9000/api/http/routers"
+const (
+	managementPort = "9000"
+	probeAPI       = "http://127.0.0.1:" + managementPort + "/api/http/routers"
+)
+
+func managementEntryPoint(agentAPI bool) string {
+	host := "127.0.0.1"
+	if agentAPI {
+		host = ""
+	}
+	return "--entrypoints.traefik.address=" + net.JoinHostPort(host, managementPort)
+}
 
 type proxy struct {
 	instance testcontainers.Container
@@ -168,7 +179,7 @@ type proxy struct {
 	https    bool
 }
 
-func (l *lab) startProxy(name, bridge, root, sni string, publish bool) proxy {
+func (l *lab) startProxy(name, bridge, root, sni string, publish, agentAPI bool) proxy {
 	l.t.Helper()
 	dynamic := filepath.Join(root, "dynamic")
 	makeDir(l.t, dynamic)
@@ -179,7 +190,7 @@ func (l *lab) startProxy(name, bridge, root, sni string, publish bool) proxy {
 		writeConfig(l.t, dynamic, "tls.yml", tlsConfig)
 	}
 	args[0] += port
-	args = append(args, "--providers.file.directory=/dynamic", "--api.insecure=true", "--entrypoints.traefik.address=127.0.0.1:9000")
+	args = append(args, "--providers.file.directory=/dynamic", "--api.insecure=true", managementEntryPoint(agentAPI))
 	if sni != "" {
 		args = append(args, "--entrypoints."+name+".http.tls=true")
 	}

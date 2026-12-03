@@ -86,7 +86,10 @@ func (r *Renderer) projectWithHealth(ctx context.Context, config routeConfig, sa
 		return nil, err
 	}
 	routerName := routeName(config.Handle.Resource)
-	router := rendered.HTTP.Routers[routerName]
+	router, ok := rendered.HTTP.Routers[routerName]
+	if !ok {
+		return nil, ErrRoute
+	}
 	name := routerName + "-" + config.Revision
 	backend := rendered.HTTP.Services[router.Service]
 	if router.Service != name {
@@ -171,6 +174,9 @@ func (r *Renderer) refreshHealth(ctx context.Context, prior map[runtime.Prepared
 	}
 	next := make(map[runtime.PreparedRoute][]healthSample, len(routes))
 	for _, route := range routes {
+		if route.Removed {
+			continue
+		}
 		samples := prior[route.Handle]
 		if samples == nil {
 			samples = make([]healthSample, len(route.Backends))

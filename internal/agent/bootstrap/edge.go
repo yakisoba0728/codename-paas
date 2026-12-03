@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"net/netip"
 	"slices"
@@ -34,6 +35,34 @@ type TunnelEdgeConfig struct {
 	Directory  string `json:"directory"`
 	Listener   string `json:"listener"`
 	EntryPoint string `json:"entryPoint"`
+	TraefikAPI string `json:"traefikApi"`
+}
+
+type localRequest func(ctx context.Context, listener netip.AddrPort, host, header string) (int, string, error)
+
+func loopbackEndpoint(raw string) (netip.AddrPort, error) {
+	endpoint, err := netip.ParseAddrPort(raw)
+	if err != nil || !endpoint.Addr().IsLoopback() || endpoint.Port() == 0 {
+		return netip.AddrPort{}, errcode.RUN002
+	}
+	return netip.AddrPortFrom(endpoint.Addr().Unmap(), endpoint.Port()), nil
+}
+
+func (edge EdgeRuntimeConfig) managementAPI() (netip.AddrPort, error) {
+	return loopbackEndpoint(cmp.Or(edge.TraefikAPI, "127.0.0.1:8080"))
+}
+
+// routeProbe confirms a route against the Traefik instance that serves listener.
+func routeProbe(management, listener netip.AddrPort, request localRequest) traefik.Probe {
+	return func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
+		status, revision, err := probe.TraefikRoute(func() (string, error) {
+			return probe.LocalTraefikRevision(ctx, management, string(host))
+		}, func() (int, error) {
+			status, _, err := request(ctx, listener, string(host), "")
+			return status, err
+		})
+		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
+	}
 }
 
 func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, error) {
@@ -45,43 +74,31 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	if slices.ContainsFunc(edge.PeerRanges, func(peer runtime.EdgePeerRange) bool { return !peer.Valid() }) {
 		return RuntimeComponents{}, errcode.RUN002
 	}
-	listener, err := netip.ParseAddrPort(edge.Listener)
-	if err != nil || !listener.Addr().IsLoopback() || listener.Port() == 0 {
-		return RuntimeComponents{}, errcode.RUN002
+	listener, err := loopbackEndpoint(edge.Listener)
+	if err != nil {
+		return RuntimeComponents{}, err
 	}
-	apiAddress := edge.TraefikAPI
-	if apiAddress == "" {
-		apiAddress = "127.0.0.1:8080"
-	}
-	management, err := netip.ParseAddrPort(apiAddress)
-	if err != nil || !management.Addr().IsLoopback() || management.Port() == 0 {
-		return RuntimeComponents{}, errcode.RUN002
+	management, err := edge.managementAPI()
+	if err != nil {
+		return RuntimeComponents{}, err
 	}
 	probes, err := network.New(probe.PrivateTCP, publicHTTPS)
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
 	}
-	routeProbe := probe.LocalRoute
+	request := probe.LocalRoute
 	var probeTimeout time.Duration
 	if edge.ProbeTimeoutSeconds > 120 {
 		return RuntimeComponents{}, errcode.RUN002
 	}
 	if edge.ACMEResolver != "" {
-		routeProbe = probe.LocalTLSRoute
+		request = probe.LocalTLSRoute
 		probeTimeout = 2 * time.Minute
 	}
 	if edge.ProbeTimeoutSeconds > 0 {
 		probeTimeout = time.Duration(edge.ProbeTimeoutSeconds) * time.Second
 	}
-	renderer, err := traefik.New(ctx, edge.Directory, func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-		status, revision, err := probe.TraefikRoute(func() (string, error) {
-			return probe.LocalTraefikRevision(ctx, management, string(host))
-		}, func() (int, error) {
-			status, _, err := routeProbe(ctx, listener, string(host), "")
-			return status, err
-		})
-		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
-	}, traefik.Options{
+	renderer, err := traefik.New(ctx, edge.Directory, routeProbe(management, listener, request), traefik.Options{
 		Target: config.Target, Installation: config.Installation,
 		BackendProbe: edgeBackendProbe(probes, slices.Clone(edge.Peers), slices.Clone(edge.PeerRanges)),
 		PublicProbe: func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
@@ -135,27 +152,20 @@ func (config RuntimeConfig) openEdgeExecution(ctx context.Context, renderer *tra
 func (config RuntimeConfig) openTunnelRenderer(ctx context.Context, timeout time.Duration) (*traefik.Renderer, error) {
 	edge := config.Edge
 	tunnel := edge.Tunnel
-	listener, err := netip.ParseAddrPort(tunnel.Listener)
-	if err != nil || !listener.Addr().IsLoopback() || listener.Port() == 0 ||
-		tunnel.Directory == edge.Directory || tunnel.Listener == edge.Listener {
+	listener, err := loopbackEndpoint(tunnel.Listener)
+	if err != nil {
+		return nil, err
+	}
+	// A separate directory is a separate File provider, so its state is read from its own instance.
+	management, err := loopbackEndpoint(tunnel.TraefikAPI)
+	if err != nil {
+		return nil, err
+	}
+	shared, err := edge.managementAPI()
+	if err != nil || management == shared || tunnel.Directory == edge.Directory || tunnel.Listener == edge.Listener {
 		return nil, errcode.RUN002
 	}
-	return traefik.New(ctx, tunnel.Directory, func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-		status, _, err := probe.LocalRoute(ctx, listener, string(host), "")
-		if err != nil {
-			return traefik.ProbeResponse{}, err
-		}
-		api := edge.TraefikAPI
-		if api == "" {
-			api = "127.0.0.1:8080"
-		}
-		management, err := netip.ParseAddrPort(api)
-		if err != nil {
-			return traefik.ProbeResponse{}, err
-		}
-		revision, err := probe.LocalTraefikRevision(ctx, management, string(host))
-		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
-	}, traefik.Options{
+	return traefik.New(ctx, tunnel.Directory, routeProbe(management, listener, probe.LocalRoute), traefik.Options{
 		Target: config.Target, Installation: config.Installation, EntryPoint: tunnel.EntryPoint,
 		ReservedHosts: edge.ReservedHosts, ProbeTimeout: timeout,
 	})
