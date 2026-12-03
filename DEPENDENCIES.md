@@ -28,7 +28,7 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 | `k8s.io/api` | `v0.37.3` | Kubernetes | Kubernetes 리소스 타입. 수동 JSON 선언을 대체한다. | Apache-2.0 |
 | `k8s.io/apimachinery` | `v0.37.3` | Kubernetes | 메타데이터·UID·오류·직렬화. 런타임의 API 공통 규칙을 재사용한다. | Apache-2.0 |
 | `k8s.io/client-go` | `v0.37.3` | Kubernetes | 제한된 자격 및 타입 기반 리소스 왕복. 제품에서 kubectl 호출을 피한다. | Apache-2.0 |
-| `modernc.org/sqlite` | `v1.64.0` | modernc | 노드 로컬 저널·스풀의 cgo 없는 SQLite. 에이전트 정적 빌드를 유지한다. | BSD-3-Clause |
+| `modernc.org/sqlite` | `v1.64.0` | modernc | 노드 로컬 저널·스풀의 cgo 없는 SQLite. 에이전트 정적 빌드를 유지한다. | BSD-3-Clause. SQLite 원본은 public domain이며 전이 고지·시험 픽스처는 파일별로 SBOM에서 분류한다. |
 | `sigs.k8s.io/gateway-api` | `v1.7.0` | Kubernetes SIG Network | HTTPRoute·Gateway 타입과 적용 입력. 수동 비정형 객체를 피한다. | Apache-2.0 |
 
 전이 모듈의 해결 버전과 체크섬은 `go.mod`와 `go.sum`이 기록한다. 실제 제품에서 사용하는 범위와 라이선스는 바이너리별 SBOM으로 판정하고, 통합 시험 전용 라이브러리의 합류는 배포 의존 경계에서 검사한다. Go 도구와 Redocly는 개발 도구 BOM에 속한다.

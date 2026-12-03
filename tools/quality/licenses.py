@@ -45,6 +45,24 @@ REVIEWED_FILES = {
         "sigs.k8s.io/randfill", "v1.0.0", "NOTICE",
         "sha256:69b2d8ca988fc62b41cd6217562c7804aed88826c393f40512e22e4aaa5ea38f",
     ): "Apache-2.0",
+    # The pinned SQLite stack includes notices, a logo attribution, and SQLite's public-domain dedication.
+    (
+        "modernc.org/libc", "v1.80.1", "LICENSE-3RD-PARTY.md",
+        "sha256:f597097efe3d97021f89170746bd3a0fb9a8b6fb26b82043ed68a4e0283bee6c",
+    ): "BSD-3-Clause",
+    (
+        "modernc.org/memory", "v1.12.1", "LICENSE-LOGO",
+        "sha256:5ae5bee3072a841376451b48d8cfcec7188e10543926d5870828d36c8a750dc5",
+    ): "BSD-3-Clause",
+    (
+        "modernc.org/sqlite", "v1.64.0", "LICENSE-SQLITE",
+        "sha256:8438c9c89b849131ead81d5435cb97fcf052df5b0b286dda8a2d4c29e6cb3fd0",
+    ): "BSD-3-Clause",
+    (
+        "modernc.org/sqlite", "v1.64.0", "LICENSE-3RD-PARTY.md",
+        "sha256:f4a00ade8f4057ab0ea49097d9c459df8559fcf10ca78da0c950343fb7428d37",
+    ): "BSD-3-Clause",
+
 }
 
 
@@ -79,6 +97,30 @@ def reviewed_file(item, entry):
         other.get("spdxExpression") == expected and base + "LICENSE" in other.get("urls", [])
         for other in item["licenses"]
     )
+
+
+def libc_test_license(item, entry):
+    module, version = "modernc.org/libc", "v1.80.1"
+    if item["type"] != "go-module" or (item["name"], item["version"]) != (module, version):
+        return False
+    if item.get("metadata", {}).get("h1Digest") != "h1:ejn7HtTV3GknNKbklqWQ1nvUrfX8mTxs1D+xp/JQwy4=":
+        return False
+    base = f"file://$GOPATH/pkg/mod/{module}@{version}/"
+    relative = "testdata/nsz.repo.hu/libc-test/src/math/crlibm/COPYING"
+    if entry.get("spdxExpression") != "GPL-2.0-only" or entry.get("urls") != [base + relative]:
+        return False
+    if not any(other.get("spdxExpression") == "BSD-3-Clause" and base + "LICENSE" in other.get("urls", [])
+               for other in item["licenses"]):
+        return False
+    cache = os.getenv("SYFT_GOLANG_LOCAL_MOD_CACHE_DIR")
+    if not cache:
+        return False
+    # The agent links the Go libc packages, whose build does not include the C test fixture.
+    try:
+        digest = hashlib.sha256((Path(cache) / f"{module}@{version}" / relative).read_bytes()).hexdigest()
+    except OSError:
+        return False
+    return digest == "dcc100d4161cc0b7177545ab6e47216f84857cda3843847c792a25289852dcaa"
 
 
 def mcp_documentation_license(item, entry):
@@ -116,7 +158,7 @@ def check(path):
         licenses = [
             entry.get("spdxExpression") or entry["value"]
             for entry in item["licenses"]
-            if not reviewed_file(item, entry) and not mcp_documentation_license(item, entry)
+            if not reviewed_file(item, entry) and not mcp_documentation_license(item, entry) and not libc_test_license(item, entry)
         ]
         # Even an optional disallowed operand needs a reviewed module-specific decision.
         identifiers = {
