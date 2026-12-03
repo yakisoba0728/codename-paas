@@ -35,7 +35,7 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 			return err
 		}
 		if evidence.Action == "planAppRestart" {
-			prior, err := tx.PriorRestartReceipt(ctx, evidence)
+			prior, err := tx.PriorRestartReceipt(ctx, evidence, sameRevisionPlacement(evidence))
 			if err != nil {
 				return err
 			}

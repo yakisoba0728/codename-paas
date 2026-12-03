@@ -9,6 +9,15 @@ import (
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
+// sameRevisionPlacement selects the signed revision inputs that placed the step's revision on its placement.
+func sameRevisionPlacement(step postgres.ManagedStepEvidence) func([]byte) bool {
+	return func(input []byte) bool {
+		raw, err := agentwire.DecodeEnvelopeInput(input)
+		revision := raw.GetEnsureRevision()
+		return err == nil && revision.GetPlacementId() == step.Placement.String() && revision.GetRevisionId() == step.Revision.String()
+	}
+}
+
 func matchesRestartReceipt(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte, prior postgres.RestartReceipt) bool {
 	r, err := agentwire.DecodeCommittedReceipt(prior.SigningBytes, prior.Signature)
 	if err != nil || !ed25519.Verify(publicKey[:], prior.SigningBytes, prior.Signature) ||
