@@ -83,14 +83,16 @@ func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision
 	}
 	groups := make([]pgtype.UUID, 0, len(placements))
 	selected := make([]pgtype.UUID, 0, len(placements))
-	stateful := false
+	mayLoseData := false
 	for _, placement := range placements {
 		if placement.DesiredReplicas == 0 {
 			return deploy.Snapshot{}, errcode.RUN002
 		}
 		groups = append(groups, placement.GroupID)
 		selected = append(selected, placement.ID)
-		stateful = stateful || placement.Availability == "stateful"
+		if placement.Availability == "stateful" && placement.ActiveRevisionID.Valid && placement.ActiveRevisionID.Bytes != revision {
+			mayLoseData = true
+		}
 	}
 	targets, err := db.queries.ReadDeployTargetVersions(ctx, sqlgen.ReadDeployTargetVersionsParams{OrgID: org, Groups: groups})
 	if err != nil {
@@ -118,7 +120,7 @@ func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision
 	for _, stage := range stages {
 		step := deploy.Step{
 			Stage: stage, EffectDigest: sha256.Sum256(append([]byte("codename/deployment/"+stage+"/v1\x00"), fingerprint...)),
-			MayLoseData: stateful && stage == deploy.Shift && current.Image != (work.Digest{}) && current.Image != desired.Image,
+			MayLoseData: stage == deploy.Shift && mayLoseData,
 		}
 		steps = append(steps, step)
 	}
