@@ -37,7 +37,7 @@ func TestPostgresMigrations(t *testing.T) {
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)
-	checkAdapter(t, ctx, dsns, adminDSN)
+	checkAdapter(t, ctx, dsns, adminDSN, "")
 	// Lifecycle assertions expect the blueprint's fixture counts after adapter writes.
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE; DROP SCHEMA qa4 CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
@@ -55,6 +55,17 @@ func TestPostgresRoleRegistry(t *testing.T) {
 	dsns := provision(t, ctx, admin, dsn)
 	checkRoundTrip(t, ctx, admin, root, dsns)
 	checkRegistry(t, ctx, admin)
+}
+
+func TestPostgresR2ReceiptBoundary(t *testing.T) {
+	ctx, dsn := testkit.Postgres(t)
+	admin := connect(t, ctx, dsn)
+	root, err := filepath.Abs("../../..")
+	require(t, err)
+	dsns := provision(t, ctx, admin, dsn)
+	checkRoundTrip(t, ctx, admin, root, dsns)
+	runBoundaries(t, ctx, admin, dsns)
+	checkAdapter(t, ctx, dsns, dsn, "^TestWorkStoreInboxAndAcknowledgementDeadline$")
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {
@@ -188,7 +199,7 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	t.Log("catalog rights registry matches")
 }
 
-func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN string) {
+func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN, only string) {
 	t.Helper()
 	roleDSNs := map[string]string{"test_admin": adminDSN}
 	for _, role := range roles[1:] {
@@ -201,8 +212,11 @@ func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adm
 	work := t.TempDir()
 	config := filepath.Join(work, "roles.json")
 	require(t, os.WriteFile(config, data, 0600))
-	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), "-test.v",
-		"-test.coverprofile="+os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture="+config)
+	args := []string{"-test.v", "-test.coverprofile=" + os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture=" + config}
+	if only != "" {
+		args = append(args, "-test.run="+only)
+	}
+	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), args...)
 }
 
 func connect(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {
