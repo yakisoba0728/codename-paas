@@ -33,7 +33,10 @@ func (r Request) frontendOptions(contextDir string) ([]string, error) {
 	if err != nil || !file.Mode().IsRegular() {
 		return nil, ErrInput
 	}
-	options := []string{"--opt=filename=" + name}
+	var options []string
+	if name != "Dockerfile" {
+		options = append(options, "--opt=filename="+name)
+	}
 	switch r.Platform {
 	case "linux/amd64", "linux/arm64":
 		options = append(options, "--opt=platform="+r.Platform)
