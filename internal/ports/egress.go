@@ -89,8 +89,18 @@ func (destination ApprovedDestination) ResolveURL(raw string) (*url.URL, error) 
 		!strings.HasPrefix(candidate.Path, destination.scope+"/") {
 		return nil, ErrDestination
 	}
-	candidate.Host = destination.Address()
+	candidate.Host = destination.authority()
 	return candidate, nil
+}
+
+func (destination ApprovedDestination) authority() string {
+	if destination.port != "443" {
+		return destination.Address()
+	}
+	if strings.Contains(destination.host, ":") {
+		return "[" + destination.host + "]"
+	}
+	return destination.host
 }
 
 func (destination ApprovedDestination) Address() string {
