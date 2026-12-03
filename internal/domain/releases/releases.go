@@ -115,6 +115,7 @@ type Command struct {
 
 // ReceiptBinding identifies the issued work that may settle this command.
 type ReceiptBinding struct {
+	Target, Agent  work.ID
 	Step           work.StepNumber
 	Digest         work.Digest
 	ResourceID     work.ID

@@ -381,7 +381,10 @@ func (db *tenantTx) insertReleaseForSubject(ctx context.Context, plan model.Chan
 		return err
 	}
 	count, err = db.queries.AttachAcceptedRelease(ctx, sqlgen.AttachAcceptedReleaseParams{OrgID: org, ID: op.ID, ReleaseID: op.ID})
-	return affected("could not link the release to its operation", count, err)
+	if err := affected("could not link the release to its operation", count, err); err != nil {
+		return err
+	}
+	return db.approveDockerRouteShift(ctx, op.ID, intent.Placements)
 }
 
 func (s *Store) ReleasePolicyGeneration(ctx context.Context, scope ports.TenantScope) (work.Generation, error) {

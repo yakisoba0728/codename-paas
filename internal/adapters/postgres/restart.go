@@ -165,5 +165,13 @@ INSERT INTO approved_restart_steps (org_id, plan_id, plan_digest, step_no, place
 		}
 		step++
 	}
-	return nil
+	op, err := tx.queries.ReadReleaseForOperation(ctx, sqlgen.ReadReleaseForOperationParams{OrgID: tx.org(), PlanID: postgresID(work.ID(plan.ID))})
+	if err != nil {
+		return rowError("could not load restart operation", err)
+	}
+	placements := make([]pgtype.UUID, 0, len(issued))
+	for placement := range issued {
+		placements = append(placements, postgresID(placement))
+	}
+	return tx.approveDockerRouteShift(ctx, op.ID, placements)
 }

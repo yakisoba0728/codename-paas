@@ -374,9 +374,12 @@ func (a WorkApproval) allowsRestart(input workcodec.SignerInput) bool {
 		return input.RestartOrdinal() == a.RestartOrdinal
 	case work.ActionRetireRevision:
 		return input.RetiredOrdinal() < a.RestartOrdinal
-	default:
-		return false
+	case work.ActionApplyRoute:
+		return true
+	case work.ActionSetReplicas, work.ActionEnsureVolume, work.ActionRunBuild, work.ActionDeliverSecret,
+		work.ActionApplyAgentUpgrade, work.ActionEnsureTunnelConnector, work.ActionRetireTunnelConnector:
 	}
+	return false
 }
 
 func (a WorkApproval) allowsBuild(input workcodec.SignerInput) bool {

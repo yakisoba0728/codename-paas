@@ -47,6 +47,13 @@ func TestNodeReceiptVerification(t *testing.T) {
 	for _, test := range []receiptCase{
 		{name: "completion", phase: "Completed", result: runtime.OutcomeObserved},
 		{name: "acceptance", change: asAccepted, phase: "Accepted"},
+		{name: "route acceptance includes its bound resource", change: func(r *workcodec.Receipt, a *ports.ReceiptAuthority) {
+			r.ReceiptPhase, r.ObservedGeneration, a.Route = workcodec.Accepted, 0, true
+		}, phase: "Accepted"},
+		{name: "route acceptance cannot name another resource", change: func(r *workcodec.Receipt, a *ports.ReceiptAuthority) {
+			r.ReceiptPhase, r.ObservedGeneration, a.Route = workcodec.Accepted, 0, true
+			r.ResourceIds = []string{receiptID(7).String()}
+		}, failure: errcode.AGENT003},
 		{name: "unknown", change: func(r *workcodec.Receipt, a *ports.ReceiptAuthority) {
 			asAccepted(r, a)
 			r.ReceiptPhase, r.Code = workcodec.ResultUnknown, "result-unknown"

@@ -54,7 +54,7 @@ func (v NodeReceipts) VerifyReceipt(ctx context.Context, org ports.ID, frame []b
 		!ed25519.Verify(authority.PublicKey[:], report.Evidence.Input, report.Evidence.Signature) {
 		return ports.VerifiedReceipt{}, errcode.AGENT003
 	}
-	result, err := receiptResult(message, authority.Resource, outcome)
+	result, err := receiptResult(message, authority, outcome)
 	if err != nil {
 		return ports.VerifiedReceipt{}, err
 	}
@@ -106,16 +106,23 @@ func receiptPhase(message *workcodec.Receipt) (string, runtime.Outcome) {
 
 var receiptCode = regexp.MustCompile(`^E-[A-Z]+-[0-9]{3}$`)
 
-func receiptResult(message *workcodec.Receipt, resource work.ResourceRef, outcome runtime.Outcome) (runtime.Receipt, error) {
+func receiptResult(message *workcodec.Receipt, authority ports.ReceiptAuthority, outcome runtime.Outcome) (runtime.Receipt, error) {
+	resource := authority.Resource
 	if resource.ID == (work.ID{}) {
 		return runtime.Receipt{}, errcode.AGENT003
 	}
-	if outcome == runtime.OutcomeObserved {
-		if message.ObservedGeneration != uint64(resource.Generation) ||
-			len(message.ResourceIds) != 1 || message.ResourceIds[0] != resource.ID.String() {
+	if outcome == runtime.OutcomeObserved || authority.Route {
+		if len(message.ResourceIds) != 1 || message.ResourceIds[0] != resource.ID.String() {
 			return runtime.Receipt{}, errcode.AGENT003
 		}
-	} else if message.ObservedGeneration != 0 || len(message.ResourceIds) != 0 {
+	} else if len(message.ResourceIds) != 0 {
+		return runtime.Receipt{}, errcode.AGENT003
+	}
+	var expectedGeneration uint64
+	if outcome == runtime.OutcomeObserved {
+		expectedGeneration = uint64(resource.Generation)
+	}
+	if message.ObservedGeneration != expectedGeneration {
 		return runtime.Receipt{}, errcode.AGENT003
 	}
 	result := runtime.Receipt{Resource: resource, Outcome: outcome}
