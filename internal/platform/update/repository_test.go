@@ -204,8 +204,8 @@ func TestUPF09RootRotationQuorums(t *testing.T) {
 			repo := f.repository(t, acceptSignature)
 			view, err := repo.Open(t.Context())
 			if scenario != "lost-key" {
-				if err == nil {
-					t.Fatal("untrusted release accepted")
+				if !errors.Is(err, &metadata.ErrUnsignedMetadata{}) {
+					t.Fatalf("untrusted release: %v", err)
 				}
 				return
 			}
@@ -289,13 +289,15 @@ func TestUPF09PinsAndSignatures(t *testing.T) {
 	}
 	name, _ := url.JoinPath("/release/targets", view.prefix, f.release.Version)
 	f.lookup[name] = []byte("modified!")
-	if _, err := view.Download(t.Context(), f.release.Version, nil); err == nil || calls != 1 {
+	if _, err := view.Download(t.Context(), f.release.Version, nil); !errors.Is(err, &metadata.ErrLengthOrHashMismatch{}) || calls != 1 {
 		t.Fatalf("modified artifact reached keyless verification: %v, %d", err, calls)
 	}
 }
 
 func TestMetadataRollbackAndFreeze(t *testing.T) {
-	for _, scenario := range []string{"version", "expired-root", "expired-timestamp", "expired-snapshot", "expired-targets", "snapshot-digest"} {
+	outdated := &metadata.ErrExpiredMetadata{}
+	for scenario, refusal := range map[string]error{"version": &metadata.ErrBadVersionNumber{}, "expired-root": outdated, "expired-timestamp": outdated,
+		"expired-snapshot": outdated, "expired-targets": outdated, "snapshot-digest": &metadata.ErrLengthOrHashMismatch{}} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newFixture(t, Server)
 			repo := f.repository(t, acceptSignature)
@@ -334,8 +336,8 @@ func TestMetadataRollbackAndFreeze(t *testing.T) {
 				ts.Signed.Meta["snapshot.json"] = link(2, []byte("different digest"))
 				f.lookup["/release/metadata/timestamp.json"] = signed(t, ts, f.timestamp)
 			}
-			if _, err := repo.Open(t.Context()); err == nil {
-				t.Fatal("invalid metadata accepted")
+			if _, err := repo.Open(t.Context()); !errors.Is(err, refusal) {
+				t.Fatalf("invalid metadata: %v", err)
 			}
 		})
 	}
