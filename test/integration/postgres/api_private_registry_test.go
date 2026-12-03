@@ -230,8 +230,8 @@ func (f *supplyFixture) createPullVersion(t *testing.T, key, credential string) 
 	t.Helper()
 	plan := f.plan(t, f.orgPath+"/secret-refs/value/plan",
 		server.ScopedSecretValuePlan{Key: key, Purpose: "registry-pull", Value: &credential})
-	approval := f.approveSecret(t, plan)
-	f.apply(t, plan, map[string]string{"approvalRef": approval.String()}, "")
+	scope := model.ScopeRef{InstallationID: f.installation, OrganizationID: f.org}
+	f.applyHumanPlan(t, f.admin, scope, f.bearer, plan, f.supplyStepUp)
 	return work.ID(plan.Metadata.Uid)
 }
 
