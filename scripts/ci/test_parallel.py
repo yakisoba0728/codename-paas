@@ -55,7 +55,7 @@ class ParallelTest(unittest.TestCase):
             "product-k3s": "isolated", "product-runbuild": "docker", "product-runtime-e2e": "docker",
         }
         self.assertEqual({name: job["lab"] for name, job in jobs.items()}, expected)
-        self.assertEqual(jobs["product-k3s"]["product"]["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "0")
+        self.assertEqual(jobs["product-k3s"]["product"]["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "1")
         e2e = jobs["product-runtime-e2e"]
         self.assertIn("TestCriticalAdvisories", e2e["product"]["cp_required"])
         self.assertIn("product-runtime-e2e-cp.test.jsonl", e2e["files"])

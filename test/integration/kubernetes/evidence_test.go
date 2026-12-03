@@ -4,7 +4,6 @@ package kubernetes_test
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"slices"
 	"testing"
@@ -15,12 +14,12 @@ import (
 	rbac "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 const networkProbeImage = "docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
@@ -148,45 +147,33 @@ func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 // nothing anywhere.
 func checkEncryptionAttestation(t *testing.T, fixture connectorFixture, target work.ID, prove func() []string) {
 	t.Helper()
-	servers, err := fixture.admin.CoreV1().Nodes().List(t.Context(), meta.ListOptions{LabelSelector: "node-role.kubernetes.io/control-plane"})
+	published, err := testkit.K3sEncryptionHash(t.Context(), fixture.admin)
 	check(t, err)
-	published := ""
-	for _, server := range servers.Items {
-		published = server.Annotations["k3s.io/encryption-config-hash"]
-	}
 	encrypted := os.Getenv("R3B_ENCRYPTION_VERIFIED") == "1"
 	if encrypted == (published == "") {
 		t.Fatalf("encryption verified: %t, but the k3s server publishes the hash %q", encrypted, published)
 	}
-	annotate := func(value any) {
-		patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]any{
-			"codename.example/secrets-encryption": value}}})
-		check(t, err)
-		_, err = fixture.admin.CoreV1().Namespaces().Patch(context.WithoutCancel(t.Context()), fixture.namespace, types.MergePatchType,
-			patch, meta.PatchOptions{})
-		check(t, err)
+	attest := func(attestation *testkit.SecretsEncryptionAttestation) {
+		check(t, testkit.AttestSecretsEncryption(context.WithoutCancel(t.Context()), fixture.admin, fixture.namespace, attestation))
 	}
-	t.Cleanup(func() { annotate(nil) })
-	attestation := func(observed time.Time, hash string) string {
-		raw, err := json.Marshal(map[string]any{"target": target.String(), "observedAt": observed, "encryptionConfig": hash,
-			"result": "encrypted"})
-		check(t, err)
-		return string(raw)
+	t.Cleanup(func() { attest(nil) })
+	attestation := func(observed time.Time, hash string) *testkit.SecretsEncryptionAttestation {
+		return &testkit.SecretsEncryptionAttestation{Target: target.String(), ObservedAt: observed, EncryptionConfig: hash, Result: "encrypted"}
 	}
 	attested := published
 	if attested == "" {
 		attested = "start-unpublished"
 	}
 	now := time.Now()
-	annotate(attestation(now, attested))
+	attest(attestation(now, attested))
 	if unproved := prove(); slices.Contains(unproved, "secrets_encryption") == encrypted {
 		t.Errorf("an attestation of %q where the server publishes %q left %v unproved", attested, published, unproved)
 	}
-	for name, value := range map[string]string{
+	for name, value := range map[string]*testkit.SecretsEncryptionAttestation{
 		"another configuration":  attestation(now, "reencrypt_finished-other"),
 		"an expired attestation": attestation(now.Add(-30*24*time.Hour), attested),
 	} {
-		annotate(value)
+		attest(value)
 		if unproved := prove(); !slices.Contains(unproved, "secrets_encryption") {
 			t.Errorf("%s proved Secret encryption", name)
 		}

@@ -133,7 +133,19 @@ func (tx *SigningStepTx) kubernetesEvidence(ctx context.Context) (KubernetesStep
 	if err := tx.bindApprover(ctx); err != nil {
 		return e, err
 	}
-	rows, err := tx.tx.Query(ctx, kubernetesStepEvidence, postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)),
+	// The signer reads this chain under the agent's receipt lock each time the
+	// gateway polls for connector work. The default join search plans it in
+	// seconds; the written order, which starts from the one operation, plans in
+	// milliseconds. Rolling back the savepoint ends the setting.
+	ordered, err := tx.tx.Begin(ctx)
+	if err != nil {
+		return e, err
+	}
+	defer func() { _ = ordered.Rollback(ctx) }()
+	if _, err := ordered.Exec(ctx, "SET LOCAL join_collapse_limit = 1"); err != nil {
+		return e, err
+	}
+	rows, err := ordered.Query(ctx, kubernetesStepEvidence, postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)),
 		signedStepNumber(uint32(tx.key.Step)), postgresID(tx.installation), signedStepGeneration(uint64(tx.key.TrustGeneration)))
 	if err != nil {
 		return e, err

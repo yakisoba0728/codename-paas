@@ -77,9 +77,9 @@ type k3sLab struct {
 // processes onto the host k3s: a first binding, then a shift between
 // revisions that retires the replaced one.
 //
-// The connector's cluster evidence is injected by the test for now. The
-// released agent has no verifier that produces it (owner: r3/cluster-evidence);
-// once it does, this fixture starts the codename-agent binary instead.
+// The connector runs in the test process with injected cluster evidence.
+// TestK3sConnectorEnrollmentProduct deploys through the released
+// codename-agent, which proves that evidence itself.
 func TestK3sProductRollout(t *testing.T) {
 	namespace := os.Getenv("R3B_NAMESPACE")
 	if os.Getenv("CODENAME_TEST_K3S_PRODUCT") != "1" || namespace == "" {
@@ -402,7 +402,7 @@ func (lab *k3sLab) progress() string {
     (SELECT string_agg(r.phase || ':' || coalesce(r.result_code,''), ',' ORDER BY r.report_counter) FROM work_receipts r
      WHERE (r.org_id,r.operation_id,r.step_no,r.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no))), E'\n'
     ORDER BY i.resource_fence), '')
-FROM step_signing_intents i LEFT JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no) WHERE i.target_id=$1`, &steps, k3sTarget)
+FROM step_signing_intents i LEFT JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)`, &steps)
 	lab.query(`SELECT coalesce(string_agg(format('%s %s %s', kind, state, errors[array_upper(errors,1)]->>'error'), E'\n' ORDER BY id), '')
 FROM codename_queue.river_job WHERE kind='operation.step'`, &jobs)
 	return fmt.Sprintf("steps:\n%s\njobs:\n%s", steps, jobs)

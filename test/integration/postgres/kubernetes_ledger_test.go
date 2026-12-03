@@ -105,7 +105,12 @@ func TestConnectorLedger(t *testing.T) {
 		if role, err := tx.IntentRole(lab.ctx); err != nil || role != "cluster-connector" {
 			return errors.Join(err, errors.New("the intent addresses role "+role))
 		}
-		evidence, err = tx.KubernetesEvidence(lab.ctx)
+		// This cold read runs under the agent receipt lock during a gateway poll.
+		read, cancel := context.WithTimeout(lab.ctx, 2*time.Second)
+		defer cancel()
+		started := time.Now()
+		evidence, err = tx.KubernetesEvidence(read)
+		t.Logf("first connector evidence read: %v", time.Since(started))
 		return err
 	})
 	if evidence.Namespace != want.Namespace || evidence.Retire || evidence.Service != service || evidence.Resource != service ||
