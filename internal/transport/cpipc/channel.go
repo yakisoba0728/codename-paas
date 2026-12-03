@@ -1,0 +1,262 @@
+// Package cpipc provides role-specific RPC over authenticated Unix sockets.
+package cpipc
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+)
+
+const (
+	maxBody      = 512 << 10 // A canonical 256 KiB envelope fits after JSON base64 encoding.
+	maxCalls     = 32
+	callDeadline = 5 * time.Second
+)
+
+var (
+	ErrConfig      = errors.New("invalid control plane IPC configuration")
+	ErrDenied      = errors.New("control plane IPC denied")
+	ErrUnavailable = errors.New("control plane IPC unavailable")
+)
+
+type Endpoint struct {
+	Path    string
+	PeerUID uint32
+}
+
+func (e Endpoint) Validate() error {
+	if runtime.GOOS != "linux" || !filepath.IsAbs(e.Path) || filepath.Clean(e.Path) != e.Path ||
+		e.PeerUID == 0 || os.Geteuid() <= 0 || int64(e.PeerUID) == int64(os.Geteuid()) {
+		return ErrConfig
+	}
+	return nil
+}
+
+func (e Endpoint) listen() (*net.UnixListener, error) {
+	if err := e.Validate(); err != nil {
+		return nil, err
+	}
+	if !ownedSocketDirectory(filepath.Dir(e.Path)) {
+		return nil, ErrConfig
+	}
+	// Never unlink an existing entry on bind failure.
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: e.Path, Net: "unix"})
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if err := os.Chmod(e.Path, 0o660); err != nil {
+		_ = l.Close()
+		return nil, ErrUnavailable
+	}
+	return l, nil
+}
+
+type Server struct {
+	done chan struct{}
+	err  error
+}
+
+func (s *Server) Wait() error {
+	<-s.done
+	return s.err
+}
+
+type request struct {
+	Method string
+	Body   json.RawMessage
+}
+
+type reply struct {
+	Status string
+	Body   json.RawMessage
+}
+
+type handler func(context.Context, json.RawMessage) (json.RawMessage, error)
+
+func serve(ctx context.Context, e Endpoint, handlers map[string]handler) (*Server, error) {
+	listener, err := e.listen()
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{done: make(chan struct{})}
+	go s.run(ctx, listener, e.PeerUID, handlers)
+	return s, nil
+}
+
+func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handlers map[string]handler) {
+	defer close(s.done)
+	defer func() { _ = l.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
+	defer stop()
+	limit := make(chan struct{}, maxCalls)
+	var active sync.WaitGroup
+	defer active.Wait()
+	for {
+		conn, err := l.AcceptUnix()
+		if err != nil {
+			if ctx.Err() == nil {
+				s.err = ErrUnavailable
+			}
+			return
+		}
+		if !matchesPeer(conn, uid) {
+			_ = conn.Close()
+			continue
+		}
+		select {
+		case limit <- struct{}{}:
+			active.Go(func() {
+				defer func() { <-limit }()
+				serveCall(ctx, conn, handlers)
+			})
+		default:
+			_ = conn.Close()
+		}
+	}
+}
+
+func serveCall(parent context.Context, conn *net.UnixConn, handlers map[string]handler) {
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(parent, callDeadline)
+	defer cancel()
+	if err := bindDeadline(ctx, conn); err != nil {
+		return
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	in, err := readFrame[request](conn)
+	if err != nil {
+		return
+	}
+	h, allowed := handlers[in.Method]
+	if !allowed {
+		_ = writeFrame(conn, reply{Status: "denied"})
+		return
+	}
+	out, err := h(ctx, in.Body)
+	switch {
+	case errors.Is(err, ErrDenied):
+		_ = writeFrame(conn, reply{Status: "denied"})
+	case err != nil:
+		_ = writeFrame(conn, reply{Status: "unavailable"})
+	default:
+		_ = writeFrame(conn, reply{Body: out})
+	}
+}
+
+func procedure[I, O any](handle func(context.Context, I) (O, error)) handler {
+	return func(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
+		input, err := decode[I](body)
+		if err != nil {
+			return nil, ErrDenied
+		}
+		out, err := handle(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	}
+}
+
+func decode[T any](data []byte) (T, error) {
+	var value T
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil {
+		return value, err
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		return value, ErrDenied
+	}
+	return value, nil
+}
+
+func writeFrame(w io.Writer, frame any) error {
+	encoded, err := json.Marshal(frame)
+	if err != nil || len(encoded) > maxBody {
+		return ErrDenied
+	}
+	buf := make([]byte, 4, 4+len(encoded))
+	binary.BigEndian.PutUint32(buf, uint32(len(encoded)))
+	n, err := w.Write(append(buf, encoded...))
+	if err == nil && n != 4+len(encoded) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
+func readFrame[T any](r io.Reader) (T, error) {
+	var zero T
+	var header [4]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return zero, err
+	}
+	size := binary.BigEndian.Uint32(header[:])
+	if size == 0 || size > maxBody {
+		return zero, ErrDenied
+	}
+	body := make([]byte, size)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return zero, err
+	}
+	return decode[T](body)
+}
+
+func call[I, O any](parent context.Context, endpoint Endpoint, method string, input I) (O, error) {
+	var zero O
+	body, err := json.Marshal(input)
+	if err != nil || len(body) > maxBody {
+		return zero, ErrDenied
+	}
+	ctx, cancel := context.WithTimeout(parent, callDeadline)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint.Path)
+	if err != nil {
+		return zero, ErrUnavailable
+	}
+	defer func() { _ = conn.Close() }()
+	if !matchesPeer(conn.(*net.UnixConn), endpoint.PeerUID) {
+		return zero, ErrDenied
+	}
+	if err := bindDeadline(ctx, conn); err != nil {
+		return zero, ErrUnavailable
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	return exchange[O](conn, request{Method: method, Body: body})
+}
+
+func bindDeadline(ctx context.Context, conn net.Conn) error {
+	deadline, _ := ctx.Deadline()
+	return conn.SetDeadline(deadline)
+}
+
+func exchange[O any](conn net.Conn, req request) (O, error) {
+	var zero O
+	if err := writeFrame(conn, req); err != nil {
+		return zero, ErrUnavailable
+	}
+	res, err := readFrame[reply](conn)
+	if err != nil {
+		return zero, ErrUnavailable
+	}
+	switch res.Status {
+	case "denied":
+		return zero, ErrDenied
+	case "":
+		out, err := decode[O](res.Body)
+		if err == nil {
+			return out, nil
+		}
+	}
+	return zero, ErrUnavailable
+}

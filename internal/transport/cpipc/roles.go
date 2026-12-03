@@ -1,0 +1,72 @@
+package cpipc
+
+import (
+	"context"
+
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+const (
+	signStep = "/v1/steps/sign"
+	enroll   = "/v1/agents/enroll"
+	rejoin   = "/v1/agents/return"
+)
+
+type StepSigner interface {
+	SignApprovedStep(context.Context, ports.ApprovedStepRef) (ports.SignedEnvelope, error)
+}
+
+func StartSigner(ctx context.Context, endpoint Endpoint, sign func(context.Context, ports.ApprovedStepRef) (ports.SignedEnvelope, error)) (*Server, error) {
+	if sign == nil {
+		return nil, ErrConfig
+	}
+	return serve(ctx, endpoint, map[string]handler{signStep: procedure(func(ctx context.Context, ref ports.ApprovedStepRef) ([]byte, error) {
+		envelope, err := sign(ctx, ref)
+		return ports.WirePayload(envelope).Bytes(), err
+	})})
+}
+
+type SignerClient struct{ endpoint Endpoint }
+
+func NewSignerClient(endpoint Endpoint) (*SignerClient, error) {
+	if err := endpoint.Validate(); err != nil {
+		return nil, err
+	}
+	return &SignerClient{endpoint}, nil
+}
+
+func (s *SignerClient) SignApprovedStep(ctx context.Context, ref ports.ApprovedStepRef) (ports.SignedEnvelope, error) {
+	body, err := call[ports.ApprovedStepRef, []byte](ctx, s.endpoint, signStep, ref)
+	if err == nil && len(body) == 0 {
+		err = ErrUnavailable
+	}
+	return ports.SignedEnvelope(ports.NewWirePayload(body)), err
+}
+
+type EnrollmentHandlers struct {
+	Enroll, Return func(context.Context, []byte) ([]byte, error)
+}
+
+func StartEnrollment(ctx context.Context, endpoint Endpoint, intake EnrollmentHandlers) (*Server, error) {
+	if intake.Enroll == nil || intake.Return == nil {
+		return nil, ErrConfig
+	}
+	return serve(ctx, endpoint, map[string]handler{enroll: procedure(intake.Enroll), rejoin: procedure(intake.Return)})
+}
+
+type EnrollmentClient struct{ endpoint Endpoint }
+
+func NewEnrollmentClient(endpoint Endpoint) (*EnrollmentClient, error) {
+	if err := endpoint.Validate(); err != nil {
+		return nil, err
+	}
+	return &EnrollmentClient{endpoint}, nil
+}
+
+func (c *EnrollmentClient) Enroll(ctx context.Context, frame []byte) ([]byte, error) {
+	return call[[]byte, []byte](ctx, c.endpoint, enroll, frame)
+}
+
+func (c *EnrollmentClient) Return(ctx context.Context, frame []byte) ([]byte, error) {
+	return call[[]byte, []byte](ctx, c.endpoint, rejoin, frame)
+}
