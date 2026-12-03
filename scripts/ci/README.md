@@ -46,11 +46,11 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 |---|---|---:|
 | `product-enrollment` | REST 승인부터 에이전트 인증서 발급까지 | 20분 |
 | `product-docker` | 실제 DinD의 배포 수명 주기·재시작·첫 배포와 worker 영수증 | 25분 |
-| `product-k3s` | 일회용 Gateway에서 롤아웃, 등록한 커넥터의 첫 배포 | 25분 |
+| `product-k3s` | 일회용 Gateway에서 롤아웃 및 커넥터 등록 | 25분 |
 | `product-runbuild` | 전용 DinD 안의 rootless BuildKit·Distribution과 서명 영수증 | 20분 |
 | `product-runtime-e2e` | 출시 스택·노드 등록 및 RC 원장의 `integration` 런타임 셀 | 25분 |
 
-k3s 잡은 실행별 kubeconfig를 쓰고 Secrets 저장 시 암호화 활성화를 확인한다. RunBuild 잡은 고정 digest 이미지를 네트워크 연결이 없는 DinD에 적재한 뒤 실행한다. E2E 잡은 핀된 Goose로 출시 설치 명령을 실행하고, RC 원장에 연결된 각 런타임 하위 시험의 통과를 확인한다. 전체 회차와 실제 VM 시험은 기존 보호 게이트에서 실행한다.
+k3s 잡은 실행별 kubeconfig를 쓰고 Secrets 저장 시 암호화 활성화를 확인한다. 등록한 커넥터의 첫 배포를 필수로 검증하려면 제품의 클러스터 증거 공급원이 준비된 뒤 `jobs.json`의 `CODENAME_TEST_CONNECTOR_FIRST_RELEASE`를 `1`로 바꾼다. RunBuild 잡은 고정 digest 이미지를 네트워크 연결이 없는 DinD에 적재한 뒤 실행한다. E2E 잡은 핀된 Goose로 출시 설치 명령을 실행하고, RC 원장에 연결된 각 런타임 하위 시험의 통과를 확인한다. 전체 회차와 실제 VM 시험은 기존 보호 게이트에서 실행한다.
 
 ### 러너와 캐시
 

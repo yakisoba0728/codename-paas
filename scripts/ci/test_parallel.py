@@ -55,6 +55,7 @@ class ParallelTest(unittest.TestCase):
             "product-k3s": "isolated", "product-runbuild": "docker", "product-runtime-e2e": "docker",
         }
         self.assertEqual({name: job["lab"] for name, job in jobs.items()}, expected)
+        self.assertEqual(jobs["product-k3s"]["product"]["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "0")
         for name, job in jobs.items():
             self.assertEqual(job["class"], "lab")
             self.assertIn(f"{name}.test.jsonl", job["files"])

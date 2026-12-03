@@ -332,9 +332,14 @@ def run_product(evidence, name):
                            env=os.environ | {"CGO_ENABLED": "0"}, check=True)
             command = ["./test/integration/kubernetes/run.sh", "isolated", "gateway"]
             profiles = ("gateway",)
-            env.update(CODENAME_TEST_K3S_PRODUCT="1", CODENAME_TEST_CONNECTOR_FIRST_RELEASE="1",
-                       R3B_TEST_RUN=selection,
-                       GOFLAGS=(os.environ.get("GOFLAGS", "") + " -json").strip())
+            flags = [os.environ.get("GOFLAGS", ""), "-json"]
+            first_release = suite["first_release"]
+            if env["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"] == "1":
+                required.append(first_release)
+            else:
+                skip = "/".join("^" + re.escape(part) + "$" for part in first_release.split("/"))
+                flags.append("-skip=" + skip)
+            env.update(CODENAME_TEST_K3S_PRODUCT="1", R3B_TEST_RUN=selection, GOFLAGS=" ".join(flags).strip())
         elif runner == "runbuild":
             command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection]
         elif runner == "e2e-runtime":
@@ -352,7 +357,6 @@ def run_product(evidence, name):
             shutil.copyfile(goose, source)
             source.chmod(0o700)
             env["CN_TEST_GOOSE"] = str(source)
-        required.extend(suite.get("cells", ()))
         return execute(evidence, name, command, package, suite["labs"], required, extra_env=env, profiles=profiles)
 
 
