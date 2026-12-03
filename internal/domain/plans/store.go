@@ -17,7 +17,6 @@ type Store interface {
 
 // Rows are bound to the caller's transaction. Missing lookups return zero rows.
 type Rows interface {
-	LockOrganizationForApply(context.Context) error
 	// Boundary resolves the parent chain, active grant, risk and live generations under the transaction.
 	// It validates the input according to the action before deriving the change units.
 	Boundary(context.Context, ports.Principal, model.Action, ports.ScopedResource, json.RawMessage) (Boundary, error)
