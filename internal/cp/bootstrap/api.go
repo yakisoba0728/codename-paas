@@ -342,12 +342,8 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if env.certificate != "" || env.privateKey != "" {
-		pair, err := tls.LoadX509KeyPair(env.certificate, env.privateKey)
-		if err != nil {
-			return err
-		}
-		config.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	if err := env.configureManagementTLS(&config); err != nil {
+		return err
 	}
 	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
 		state, err := backend.Access(ctx)
@@ -380,6 +376,18 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})
+	return nil
+}
+
+func (env apiEnvironment) configureManagementTLS(config *APIConfig) error {
+	if env.certificate == "" && env.privateKey == "" {
+		return nil
+	}
+	pair, err := tls.LoadX509KeyPair(env.certificate, env.privateKey)
+	if err != nil {
+		return err
+	}
+	config.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	return nil
 }
 

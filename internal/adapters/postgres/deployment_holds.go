@@ -133,35 +133,9 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 	if err != nil {
 		return deploy.StepBoundary{}, err
 	}
-	var stored storedDeployment
-	switch {
-	case row.Action == string(deploy.RestartAction) && row.AppliedReview && c.stage == deploy.Restart:
-		var reviews []deploy.RestartReview
-		if json.Unmarshal(row.SanitizedDiff, &reviews) != nil || len(reviews) != 1 {
-			return deploy.StepBoundary{}, errcode.PLATFORM001
-		}
-		approved, err := reviews[0].Step(fence.Key.Step)
-		if err != nil {
-			return deploy.StepBoundary{}, err
-		}
-		stored.Review.Steps = []deploy.RatedStep{approved}
-	case row.ReleaseID.Valid && (row.Action == string(deploy.Action) || row.Action == string(deploy.ScaleAction)):
-		var reviews []storedDeployment
-		if json.Unmarshal(row.SanitizedDiff, &reviews) != nil || len(reviews) != 1 {
-			return deploy.StepBoundary{}, errcode.PLATFORM001
-		}
-		stored = reviews[0]
-	case approvedHeldResolution(row, deploy.Rollback) && row.ReleaseID.Valid:
-		hold, err := db.loadReviewedHold(ctx, row)
-		if err != nil {
-			return deploy.StepBoundary{}, err
-		}
-		if hold.Rollback == nil {
-			return deploy.StepBoundary{}, errcode.PLAN003
-		}
-		stored, c.rollback = hold.Rollback.Deployment, &hold
-	default:
-		return deploy.StepBoundary{}, errcode.RES001
+	stored, err := c.reviewForStep(ctx, db, row, fence.Key.Step)
+	if err != nil {
+		return deploy.StepBoundary{}, err
 	}
 	if row.AcceptedPolicy <= 0 || row.CurrentPolicy <= 0 {
 		return deploy.StepBoundary{}, errcode.PLATFORM001
@@ -195,6 +169,42 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 		ResultUnknown: !currentScale,
 	}
 	return c.boundary, nil
+}
+
+func (c *deploymentCheck) reviewForStep(ctx context.Context, db *tenantTx, row sqlgen.LoadScopedHeldDeploymentRow, step work.StepNumber) (storedDeployment, error) {
+	var err error
+	var stored storedDeployment
+	switch {
+	case row.Action == string(deploy.RestartAction) && row.AppliedReview && c.stage == deploy.Restart:
+		stored, err = storedRestartDeployment(row.SanitizedDiff, step)
+	case row.ReleaseID.Valid && (row.Action == string(deploy.Action) || row.Action == string(deploy.ScaleAction)):
+		var reviews []storedDeployment
+		if json.Unmarshal(row.SanitizedDiff, &reviews) != nil || len(reviews) != 1 {
+			return storedDeployment{}, errcode.PLATFORM001
+		}
+		stored = reviews[0]
+	case approvedHeldResolution(row, deploy.Rollback) && row.ReleaseID.Valid:
+		hold, err := db.loadReviewedHold(ctx, row)
+		if err != nil {
+			return storedDeployment{}, err
+		}
+		if hold.Rollback == nil {
+			return storedDeployment{}, errcode.PLAN003
+		}
+		stored, c.rollback = hold.Rollback.Deployment, &hold
+	default:
+		return storedDeployment{}, errcode.RES001
+	}
+	return stored, err
+}
+
+func storedRestartDeployment(diff []byte, step work.StepNumber) (storedDeployment, error) {
+	var reviews []deploy.RestartReview
+	if json.Unmarshal(diff, &reviews) != nil || len(reviews) != 1 {
+		return storedDeployment{}, errcode.PLATFORM001
+	}
+	approved, err := reviews[0].Step(step)
+	return storedDeployment{Review: deploy.Review{Steps: []deploy.RatedStep{approved}}}, err
 }
 
 func (c *deploymentCheck) save(ctx context.Context, db *tenantTx, fence ports.LeaseFence) error {
