@@ -260,3 +260,33 @@ func TestSSHIdentityRejectsPublicFile(t *testing.T) {
 		t.Fatalf("public identity accepted: %v", err)
 	}
 }
+
+func TestSSHIdentityRejectsTrailingSeparator(t *testing.T) {
+	fixture := newSSHFixture(t, "")
+	path := fixture.settings.IdentityPath
+	data, err := sshIdentity(path)
+	if err != nil || data == nil {
+		t.Fatalf("invalid fixture identity: %v", err)
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	key, err := root.ReadFile(filepath.Base(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Remove(filepath.Base(path)); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Mkdir(filepath.Base(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(filepath.Join(filepath.Base(path), filepath.Base(path)), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sshIdentity(path + string(os.PathSeparator)); err == nil {
+		t.Fatal("directory path selected a same-named SSH key inside it")
+	}
+}
