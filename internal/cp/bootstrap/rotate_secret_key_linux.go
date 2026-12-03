@@ -5,7 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"syscall"
+
+	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 // WithLock serializes rotation with local setup and backup key-file operations.
@@ -20,7 +21,7 @@ func (f SecretKeyFiles) WithLock(run func() error) error {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockKeyDirectory(lock); err != nil {
 		return err
 	}
 	return run()
@@ -53,8 +54,7 @@ func openKeyDirectory(path string) (*os.Root, error) {
 }
 
 func rootKeyDirectory(info os.FileInfo, stickyAllowed bool) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && stat.Uid == 0 && info.IsDir() &&
+	return validate.OwnedByRoot(info) && info.IsDir() &&
 		(info.Mode().Perm()&0o022 == 0 || (stickyAllowed && info.Mode()&os.ModeSticky != 0))
 }
 

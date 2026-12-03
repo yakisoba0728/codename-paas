@@ -181,7 +181,17 @@ func assertRestoreEvidence(t *testing.T, ctx context.Context, admin *pgx.Conn, d
 		name, detail, change, undo string
 	}{
 		{"ACL", "schema or object ACLs", "REVOKE SELECT ON codename.projects FROM codename_backup", ""},
-		{"RLS", "FORCE RLS", "ALTER TABLE codename.projects NO FORCE ROW LEVEL SECURITY", ""},
+		{"schema ACL", "schema or object ACLs", "GRANT USAGE ON SCHEMA codename TO PUBLIC", ""},
+		{"default ACL", "schema or object ACLs",
+			"ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator IN SCHEMA codename GRANT SELECT ON TABLES TO PUBLIC", ""},
+		{"column ACL", "schema or object ACLs", "GRANT SELECT (id) ON codename.projects TO codename_gateway", ""},
+		{"routine ACL", "schema or object ACLs", "GRANT EXECUTE ON FUNCTION codename.tenant_org() TO PUBLIC", ""},
+		{"policy", "schema or object ACLs", "DROP POLICY local_scope ON codename.installations", ""},
+		{"policy roles", "schema or object ACLs", "ALTER POLICY local_scope ON codename.installations TO codename_api", ""},
+		{"policy predicate", "schema or object ACLs",
+			"ALTER POLICY local_scope ON codename.installations USING (true) WITH CHECK (true)", ""},
+		{"owner", "tenant table ownership", "ALTER TABLE codename.projects OWNER TO CURRENT_USER", ""},
+		{"RLS", "tenant table ownership", "ALTER TABLE codename.projects NO FORCE ROW LEVEL SECURITY", ""},
 		{"database privileges", "PUBLIC can create temporary objects", "GRANT TEMP ON DATABASE restored TO PUBLIC", "REVOKE TEMP ON DATABASE restored FROM PUBLIC"},
 		{"organizations", "organization row counts", `UPDATE codename.projects
 			SET org_id='00000000-0000-4000-8000-00000000000b', id='00000000-0000-4000-8000-000000000012', name='relocated-fixture'

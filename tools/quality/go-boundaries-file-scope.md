@@ -14,3 +14,16 @@ B.13.3 반영판은 `db/migrations/sync-blueprint sync "$BLUEPRINT_DIR" go-bound
 연결 규칙은 `net.Dialer`·`tls.Dialer` 타입과 `Dial*` 메서드를 검사한다. 패킷 규칙에는 `net.ListenMulticastUDP`를 포함한다. `internal/transport/egress/management`는 관리 HTTPS의 TCP 연결기이며, `internal/client/rest`만 가져온다.
 
 패킷 리스너 규칙은 인터페이스를 포함한 `ListenPacket` 메서드 선택을 잡는다. 리플렉션에서 문자열로 메서드 이름을 넘기는 경우는 이 규칙의 검사 범위 밖이다.
+
+## 청사진 반영을 기다리는 등록
+
+아래 등록은 [검사기 사본](testdata/blueprint/go-boundaries.py)에만 있다. 12 청사진 §8.1의 시스템 호출 범주 표와 `verification/go-boundaries.py`에는 아직 없으므로 `db/migrations/sync-blueprint check "$BLUEPRINT_DIR" go-boundaries`는 이 차이를 보고한다. 설계가 반영하면 사본을 다시 동기화한다.
+
+| 범주 | 경로와 기호 | 유지할 동작 | 설계 근거 |
+|---|---|---|---|
+| 파일 | `internal/cp/bootstrap/secret_keys_unix.go`, 시험 `internal/cp/bootstrap/secret_keys_test.go` | 키 파일을 `O_NONBLOCK`·`O_NOFOLLOW`로 열고, 키 폴더에 `Flock(LOCK_EX \| LOCK_NB)`를 걸어 회전·설정·백업의 키 파일 작업을 직렬화한다. 시험은 `Stat_t`와 `Mkfifo`로 소유·링크·FIFO 거부를 확인한다. | 12 청사진 §8.1의 경로·소유·심볼릭 링크 검증과 `O_NONBLOCK` 규칙, §8.2의 CP 비밀 키 파일. |
+| 파일 | `internal/platform/update/store.go` | 업그레이드 상태 폴더에 `Flock(LOCK_EX \| LOCK_NB)`를 걸어 한 번에 한 업그레이드만 진행한다. | 02 아키텍처 §10.2 호스트 업그레이드, 12 청사진 §8.3 로컬 업그레이드. |
+| 파일 | `internal/adapters/buildkit/disk_linux.go` | `Statfs`로 빌더 호스트의 여유 공간을 읽어, 빌드 하나의 최대 사용량보다 적으면 시작 전에 거부한다. | D-019 해석(2026-12-03, 빌더의 제품 연결) 「디스크」 항, 02 아키텍처 §8.1의 빌더 디스크 한도 분리. |
+| 파일·소켓·넷링크 | `internal/adapters/buildkit/netfilter_linux.go`. 넷링크 기호는 `SockaddrNetlink`, `ParseNetlinkMessage`, `Poll`, `PollFd`와 `NETLINK_`·`NFNL`·`NLMSG_`·`POLL` 상수다. | nf_tables 넷링크 그룹을 구독해 규칙 변경 사건마다 둘째 격리 층을 다시 확인한다. 유실(`NLMSG_OVERRUN`, `ENOBUFS`)은 구독 유실로 처리한다. 원시 넷링크 소켓은 이 파일 밖에서 쓰지 않는다. | 02 아키텍처 §8.1 「엔진·방화벽 재적재 이벤트 때 확인」, D-019 해석(2026-12-03) 「알림 원천」 항의 nf_tables 넷링크 규칙 변경 사건. |
+| 프로세스 정리 | `internal/platform/execargv/process_unix.go`의 `Credential` | root 키 회전 도구가 도우미 명령을 API 역할 UID와 그 그룹으로 실행한다. UID·GID·보조 그룹 0은 거부한다. | D-010 2항(프로세스마다 UID 분리), 12 청사진 §10.1의 역할별 IPC 승인 UID 제한. |
+| HTTP·상수 | `test/e2e/revisionfixture/main.go` | E2E 워크로드 증인이 픽스처 프로토콜만 서빙하고 `SIGTERM`으로 종료한다. 송신 HTTP 예외는 없다. | 12 청사진 E2E-13 워크로드 증인. |

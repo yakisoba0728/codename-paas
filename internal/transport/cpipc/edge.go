@@ -46,15 +46,34 @@ func NewRouteReportSessionClient(endpoint Endpoint) (func(context.Context, ports
 	}, nil
 }
 
-const routeCompletion = "/v1/edge/route-completion"
+const (
+	routeCompletion  = "/v1/edge/route-completion"
+	routeWaitRelease = "/v1/edge/route-wait-release"
+)
 
-func StartRouteCompletion(ctx context.Context, endpoint Endpoint, finalize func(context.Context, ports.RouteCompletion) error) (*Server, error) {
-	if finalize == nil {
+func StartRouteCompletion(ctx context.Context, endpoint Endpoint, finalize func(context.Context, ports.RouteCompletion) error,
+	release func(context.Context, ports.RouteWaitRelease) error) (*Server, error) {
+	if finalize == nil || release == nil {
 		return nil, ErrConfig
 	}
-	return serve(ctx, endpoint, map[string]handler{routeCompletion: procedure(func(ctx context.Context, ref ports.RouteCompletion) (bool, error) {
-		return true, finalize(ctx, ref)
-	})})
+	return serve(ctx, endpoint, map[string]handler{
+		routeCompletion: procedure(func(ctx context.Context, ref ports.RouteCompletion) (bool, error) {
+			return true, finalize(ctx, ref)
+		}),
+		routeWaitRelease: procedure(func(ctx context.Context, ref ports.RouteWaitRelease) (bool, error) {
+			return true, release(ctx, ref)
+		}),
+	})
+}
+
+func NewRouteWaitReleaseClient(endpoint Endpoint) (func(context.Context, ports.RouteWaitRelease) error, error) {
+	if err := endpoint.Validate(); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, ref ports.RouteWaitRelease) error {
+		_, err := call[ports.RouteWaitRelease, bool](ctx, endpoint, routeWaitRelease, ref)
+		return err
+	}, nil
 }
 
 func NewRouteCompletionClient(endpoint Endpoint) (func(context.Context, ports.RouteCompletion) error, error) {

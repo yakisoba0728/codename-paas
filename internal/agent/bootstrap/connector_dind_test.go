@@ -25,6 +25,7 @@ import (
 	"github.com/codename-dev/codename/internal/agent/secretfiles"
 	"github.com/codename-dev/codename/internal/cp/gateway"
 	"github.com/codename-dev/codename/internal/cp/signer"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -105,6 +106,33 @@ type connectorFixture struct {
 	delivery  secretfiles.ConnectorKey
 	recipient age.Recipient
 	binding   ports.TunnelConnectorBinding
+	// tokenTunnel is the remote tunnel the sealed token itself names.
+	tokenTunnel work.ID
+}
+
+// The approved delivery names one remote tunnel; a sealed token minted for
+// another must never reach the connector runtime.
+func TestSignedConnectorRefusesTokenOfAnotherTunnel(t *testing.T) {
+	f := newConnectorFixture(t)
+	var applied int
+	run := func() error {
+		agent := f.agent(docker.CloudflaredConfig{})
+		agent.apply = func(context.Context, runtime.VerifiedEnvelope, workcodec.TunnelConnectorAction, secretvalue.Value) ([]runtime.TunnelConnectorObservation, error) {
+			applied++
+			return nil, nil
+		}
+		verified, err := agent.bind(t.Context(), f.relay(t, t.Context(), f.signed(t, work.ID{})), f.verify)
+		checkConnectorFixture(t, err)
+		_, err = agent.execute(t.Context(), verified, verified.Action().(workcodec.TunnelConnectorAction))
+		return err
+	}
+	if err := run(); err != nil || applied != 1 {
+		t.Fatalf("승인된 터널의 토큰이 커넥터에 전달되지 않음: %v", err)
+	}
+	f.tokenTunnel = work.ID{13}
+	if err := run(); !errors.Is(err, errcode.SECRET001) || applied != 1 {
+		t.Fatalf("다른 터널의 토큰이 커넥터에 전달됨: %v", err)
+	}
 }
 
 func newConnectorFixture(t *testing.T) connectorFixture {
@@ -124,7 +152,7 @@ func newConnectorFixture(t *testing.T) connectorFixture {
 			Installation: work.ID{1}, Organization: work.ID{2}, Target: work.ID{3}, Agent: work.ID{4},
 			Operation: work.ID{5}, Secret: work.ID{7}, Version: work.ID{8}, Tunnel: work.ID{9}, Group: work.ID{10},
 			Remote: work.ID{11}, DeliveryKey: sha256.Sum256(public), Generation: 1, Trust: 1, Policy: 1, Enrollment: 1, Step: 2, Fence: 10,
-		}}
+		}, tokenTunnel: work.ID{11}}
 }
 
 func (f connectorFixture) signed(t *testing.T, session work.ID) ports.SignedEnvelope {
@@ -138,7 +166,7 @@ func (f connectorFixture) signed(t *testing.T, session work.ID) ports.SignedEnve
 	header, err := workcodec.TunnelTokenBinding(key, b.Agent, b.Secret, b.Version, b.Enrollment, b.DeliveryKey)
 	checkConnectorFixture(t, err)
 	raw, err := workcodec.EncodeTunnelConnector(b.Tunnel, b.Group, b.Remote, b.Secret, b.Version,
-		b.Session, b.DeliveryKey, sealTestConnector(t, f.recipient, header, b.Remote), false)
+		b.Session, b.DeliveryKey, sealTestConnector(t, f.recipient, header, f.tokenTunnel), false)
 	checkConnectorFixture(t, err)
 	approved, err := signer.PrepareTunnelConnector(b, raw)
 	checkConnectorFixture(t, err)

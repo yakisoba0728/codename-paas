@@ -3,29 +3,27 @@
 package buildkit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"math"
-	"net/http"
 	"os"
 	"sync"
-	"syscall"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/client"
-	"golang.org/x/sys/unix"
 )
+
+var errEngineSilent = errors.New("docker did not answer the events request")
 
 type watchReloads func(context.Context, func()) error
 
 func (b *Builder) serveSubscription(ctx context.Context) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	docker, err := client.New(client.WithHTTPClient(&http.Client{
-		Transport: &http.Transport{ResponseHeaderTimeout: commandTimeout}, CheckRedirect: client.CheckRedirect,
-	}), client.WithHost("unix://"+b.socketPath))
+	docker, err := client.New(client.WithHost("unix://" + b.socketPath))
 	if err != nil {
 		return err
 	}
@@ -34,7 +32,7 @@ func (b *Builder) serveSubscription(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("subscribe to nf_tables: %w", err)
 	}
-	defer func() { _ = unix.Close(nft) }()
+	defer closeNetfilter(nft)
 	firewall, err := openFirewalld(ctx)
 	if err != nil {
 		return fmt.Errorf("subscribe to firewalld: %w", err)
@@ -42,10 +40,9 @@ func (b *Builder) serveSubscription(ctx context.Context) error {
 	if firewall != nil {
 		defer func() { _ = firewall.Close() }()
 	}
-	stream := docker.Events(ctx, client.EventsListOptions{
-		Filters: make(client.Filters).Add("type", "network", "daemon", "container"),
-	})
-	watches := []watchReloads{dockerReloads(stream), netfilterReloads(nft)}
+	engine, release := engineReloads(ctx, docker, commandTimeout)
+	defer release()
+	watches := []watchReloads{engine, netfilterReloads(nft)}
 	if firewall != nil {
 		watches = append(watches, firewalldReloads(firewall))
 	}
@@ -87,7 +84,21 @@ func (b *Builder) runSubscriptions(ctx context.Context, watches []watchReloads) 
 	}
 }
 
-func dockerReloads(stream client.EventsResult) watchReloads {
+// engineReloads subscribes to the engine's events. Events returns once the
+// engine has answered the request, so an engine that stays silent for patience
+// ends the stream and the subscription is retried instead of running without
+// Docker events.
+func engineReloads(ctx context.Context, docker *client.Client, patience time.Duration) (watchReloads, func()) {
+	request, abort := context.WithCancelCause(ctx)
+	answer := time.AfterFunc(patience, func() { abort(errEngineSilent) })
+	stream := docker.Events(request, client.EventsListOptions{
+		Filters: make(client.Filters).Add("type", "network", "daemon", "container"),
+	})
+	answer.Stop()
+	return dockerReloads(request, stream), func() { abort(nil) }
+}
+
+func dockerReloads(request context.Context, stream client.EventsResult) watchReloads {
 	return func(ctx context.Context, notify func()) error {
 		helpers := make(map[string]bool)
 		for {
@@ -95,7 +106,7 @@ func dockerReloads(stream client.EventsResult) watchReloads {
 			case <-ctx.Done():
 				return ctx.Err()
 			case err := <-stream.Err:
-				return fmt.Errorf("docker events disconnected: %w", err)
+				return fmt.Errorf("docker events disconnected: %w", cmp.Or(context.Cause(request), err))
 			case event := <-stream.Messages:
 				if dockerReloadEvent(event, helpers) {
 					notify()
@@ -135,75 +146,6 @@ func networkReload(event events.Message, helpers map[string]bool) bool {
 	default:
 		return false
 	}
-}
-
-func openNetfilter() (int, error) {
-	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.NETLINK_NETFILTER)
-	if err != nil {
-		return -1, err
-	}
-	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: 1 << (unix.NFNLGRP_NFTABLES - 1)}); err != nil {
-		_ = unix.Close(fd)
-		return -1, err
-	}
-	return fd, nil
-}
-
-func netfilterReloads(fd int) watchReloads {
-	return func(ctx context.Context, notify func()) error {
-		if fd < 0 || fd > math.MaxInt32 {
-			return ErrInput
-		}
-		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-		buffer := make([]byte, 64<<10)
-		for ctx.Err() == nil {
-			ready, err := unix.Poll(poll, 1000)
-			if errors.Is(err, unix.EINTR) || (ready == 0 && err == nil) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if err := readNetfilter(fd, buffer, notify); err != nil {
-				return err
-			}
-		}
-		return ctx.Err()
-	}
-}
-
-func readNetfilter(fd int, buffer []byte, notify func()) error {
-	n, _, flags, from, err := unix.Recvmsg(fd, buffer, nil, 0)
-	if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	source, ok := from.(*unix.SockaddrNetlink)
-	if !ok || source.Pid != 0 {
-		return nil
-	}
-	if flags&unix.MSG_TRUNC != 0 {
-		return unix.ENOBUFS
-	}
-	return nftChanges(buffer[:n], notify)
-}
-
-func nftChanges(packet []byte, notify func()) error {
-	messages, err := syscall.ParseNetlinkMessage(packet)
-	if err != nil {
-		return err
-	}
-	for _, message := range messages {
-		switch {
-		case message.Header.Type == unix.NLMSG_OVERRUN || message.Header.Type == unix.NLMSG_ERROR:
-			return unix.ENOBUFS
-		case message.Header.Type>>8 == unix.NFNL_SUBSYS_NFTABLES:
-			notify()
-		}
-	}
-	return nil
 }
 
 func openFirewalld(ctx context.Context) (*dbus.Conn, error) {

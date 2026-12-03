@@ -3,13 +3,85 @@
 package buildkit
 
 import (
-	"encoding/binary"
+	"context"
 	"errors"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/events"
-	"golang.org/x/sys/unix"
+	"github.com/moby/moby/client"
 )
+
+// fakeEngine serves the Docker API on a Unix socket with the given events handler.
+func fakeEngine(t *testing.T, events http.HandlerFunc) *client.Client {
+	t.Helper()
+	socket := filepath.Join(t.TempDir(), "docker.sock")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/_ping") {
+			w.Header().Set("Api-Version", client.MaxAPIVersion)
+			return
+		}
+		events(w, r)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	docker, err := client.New(client.WithHost("unix://" + socket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = docker.Close() })
+	return docker
+}
+
+func TestBuilderLosesASilentEngineSubscription(t *testing.T) {
+	docker := fakeEngine(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	started := time.Now()
+	watch, release := engineReloads(t.Context(), docker, 50*time.Millisecond)
+	defer release()
+	err := watch(t.Context(), func() { t.Error("a silent engine reported a reload") })
+	if !errors.Is(err, errEngineSilent) || time.Since(started) > 10*time.Second {
+		t.Fatalf("silent engine subscription ended with %v after %s", err, time.Since(started))
+	}
+}
+
+func TestBuilderKeepsAnAnsweredEngineSubscription(t *testing.T) {
+	const patience = 50 * time.Millisecond
+	docker := fakeEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"Type":"daemon","Action":"reload"}` + "\n"))
+		w.(http.Flusher).Flush()
+		// The second reload arrives only after the answer deadline has passed.
+		select {
+		case <-time.After(3 * patience):
+			_, _ = w.Write([]byte(`{"Type":"daemon","Action":"reload"}` + "\n"))
+			w.(http.Flusher).Flush()
+		case <-r.Context().Done():
+			return
+		}
+		<-r.Context().Done()
+	})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	watch, release := engineReloads(ctx, docker, patience)
+	defer release()
+	reloads := 0
+	err := watch(ctx, func() {
+		if reloads++; reloads == 2 {
+			stop()
+		}
+	})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, errEngineSilent) || reloads != 2 {
+		t.Fatalf("answered engine subscription ended with %v after %d reloads", err, reloads)
+	}
+}
 
 func TestBuilderSelectsDockerReloadSignals(t *testing.T) {
 	for _, test := range []struct {
@@ -32,28 +104,6 @@ func TestBuilderSelectsDockerReloadSignals(t *testing.T) {
 		message := events.Message{Type: test.kind, Action: test.action, Actor: events.Actor{Attributes: map[string]string{"name": test.network}}}
 		if got := dockerReloadEvent(message, map[string]bool{}); got != test.want {
 			t.Errorf("%+v: reload=%t", test, got)
-		}
-	}
-}
-
-func TestBuilderDetectsNetfilterChangesAndLostCoverage(t *testing.T) {
-	for _, test := range []struct {
-		kind uint16
-		want bool
-		lost bool
-	}{
-		{unix.NFNL_SUBSYS_NFTABLES<<8 | 6, true, false}, // NFT_MSG_NEWRULE
-		{unix.NFNL_SUBSYS_NFTABLES<<8 | 8, true, false}, // NFT_MSG_DELRULE
-		{unix.NLMSG_NOOP, false, false},
-		{unix.NLMSG_OVERRUN, false, true},
-	} {
-		packet := make([]byte, unix.NLMSG_HDRLEN)
-		binary.NativeEndian.PutUint32(packet, unix.NLMSG_HDRLEN)
-		binary.NativeEndian.PutUint16(packet[4:], test.kind)
-		notified := false
-		err := nftChanges(packet, func() { notified = true })
-		if notified != test.want || errors.Is(err, unix.ENOBUFS) != test.lost {
-			t.Errorf("nf_tables %d: notified=%t err=%v", test.kind, notified, err)
 		}
 	}
 }

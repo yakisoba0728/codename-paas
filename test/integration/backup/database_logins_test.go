@@ -192,8 +192,12 @@ func TestRecoveryLoginRejectionPreservesDatabase(t *testing.T) {
 	_, err = admin.Exec(ctx, "GRANT codename_api TO api_before_restore WITH INHERIT TRUE")
 	must(t, err)
 	checkLoginError(t, postgres.CheckExternalInstallationLogins(ctx, dsn, expected), "SET-only memberships")
-	_, err = admin.Exec(ctx, "GRANT codename_api TO api_before_restore WITH INHERIT FALSE")
+	_, err = admin.Exec(ctx, "GRANT codename_api TO api_before_restore WITH INHERIT FALSE, ADMIN TRUE")
 	must(t, err)
+	checkLoginError(t, postgres.CheckExternalInstallationLogins(ctx, dsn, expected), "SET-only memberships")
+	_, err = admin.Exec(ctx, "GRANT codename_api TO api_before_restore WITH ADMIN FALSE")
+	must(t, err)
+	must(t, postgres.CheckExternalInstallationLogins(ctx, dsn, expected))
 	expected["codename_api"] = "unexpected_login"
 	checkLoginError(t, postgres.CheckExternalInstallationLogins(ctx, dsn, expected), "SET-only memberships")
 	_, err = admin.Exec(ctx, "GRANT CONNECT ON DATABASE "+db+" TO PUBLIC")

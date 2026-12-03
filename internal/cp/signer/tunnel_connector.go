@@ -7,6 +7,33 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
+// PinTunnelRemote fixes the remote tunnel identity a delivery may name. The
+// identity comes from the first delivery this signer signed for the tunnel;
+// an approved connect establishes it with its own proposal. The worker's
+// observation of the remote identity is never an authority here.
+func PinTunnelRemote(binding ports.TunnelConnectorBinding, firstSigned, proposed []byte, establish bool) (ports.TunnelConnectorBinding, error) {
+	if binding.Retire {
+		return binding, nil
+	}
+	source := firstSigned
+	if len(source) == 0 {
+		if !establish {
+			return binding, errcode.TUN001
+		}
+		source = proposed
+	}
+	input, err := workcodec.DecodeSignerInput(source)
+	if err != nil {
+		return binding, errcode.TUN001
+	}
+	action, _, err := input.TunnelConnector(work.ResourceRef{ID: binding.Tunnel, Generation: binding.Generation, Fence: binding.Fence})
+	if err != nil || action.Kind() != work.ActionEnsureTunnelConnector {
+		return binding, errcode.TUN001
+	}
+	binding.Remote = action.Remote
+	return binding, nil
+}
+
 func PrepareTunnelConnector(binding ports.TunnelConnectorBinding, raw []byte) (EdgeWork, error) {
 	input, err := workcodec.DecodeSignerInput(raw)
 	if err != nil {
