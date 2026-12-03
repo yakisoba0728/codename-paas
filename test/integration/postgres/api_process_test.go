@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,6 +28,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -96,11 +96,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, os.WriteFile(keyFile, key, 0o600))
 	require(t, os.WriteFile(dsnFile, []byte(dsns["api"]), 0o600))
 
-	local := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}
-	defer local.CloseIdleConnections()
-	fixture.local = &http.Client{Transport: local, Timeout: 3 * time.Second}
+	fixture.useBootstrapSocket(t, socket, 3*time.Second)
 	t.Cleanup(fixture.management.CloseIdleConnections)
 
 	stop := startAPIBinary(t, ctx, root, workDir, []string{
@@ -165,34 +161,21 @@ func provisionSetup(t *testing.T, ctx context.Context, dsn string, installation 
 func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func() {
 	t.Helper()
 	binary := filepath.Join(directory, "codename-server")
-	goBinary, err := exec.LookPath("go")
-	require(t, err)
-	arguments := []string{"build", "-o", binary}
-	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
-		arguments = append(arguments, "-cover", "-covermode=atomic", "-coverpkg=./cmd/codename-server,./internal/adapters/postgres")
+	coverdir := os.Getenv("CN_TEST_API_COVERDIR")
+	if coverdir != "" {
 		env = append(env, "GOCOVERDIR="+coverdir)
 	}
-	arguments = append(arguments, "./cmd/codename-server")
-	build := exec.CommandContext(ctx, goBinary, arguments...)
-	build.Dir = root
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("API binary build failed: %s", output)
+	if output, err := execargv.BuildFixtureAPI(ctx, root, binary, coverdir != ""); err != nil {
+		t.Fatalf("API binary build failed: %v: %s", err, output)
 	}
-	proc := exec.CommandContext(ctx, binary, "--role", "api")
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "CODENAME_") {
-			proc.Env = append(proc.Env, value)
-		}
-	}
-	proc.Env = append(proc.Env, env...)
 	var logs bytes.Buffer
-	proc.Stderr = &logs
-	require(t, proc.Start())
+	proc, wait, err := execargv.StartFixtureAPI(ctx, binary, env, &logs)
+	require(t, err)
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			_ = proc.Process.Signal(testkit.TerminationSignal)
-			err := proc.Wait()
+			_ = proc.Signal(testkit.TerminationSignal)
+			err := wait()
 			stderr := logs.String()
 			tail := stderr[max(0, len(stderr)-4096):]
 			if err != nil {

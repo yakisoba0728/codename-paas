@@ -15,3 +15,103 @@
      "internal/transport/cpipc/socket_linux.go",
  })
  SOCKET_SCOPE = (
+@@ -290,21 +294,42 @@
+ def allowed_glob(pattern, scope, tests):
+     if pattern == "$test":
+         return tests
+-    for value in expand_braces(pattern):
++    for value in expand_braces(pattern.removeprefix("${config-path}/")):
+         value = value.removeprefix("**/")
+         if not any(value.startswith(entry) if entry.endswith("/") else value == entry for entry in scope):
+             return False
+     return True
+
+
++def depguard_match(entries, pkg):
++    # depguard selects the last sorted entry at or before the import path.
++    for entry in reversed(sorted(entries)):
++        path = entry.rstrip("$")
++        if path > pkg:
++            continue
++        if entry.endswith("$"):
++            return len(entry) if pkg == path else 0
++        if "." in pkg and not any(char in entry for char in "./"):
++            return 0
++        return len(entry) if pkg.startswith(entry) else 0
++    return 0
++
++
+ def deny_import(rules, pkg, scope, tests, errors):
+     candidates = []
+     for key, rule in rules.items():
+-        denied = [item["pkg"] for item in rule.get("deny", ())]
+-        if not any(item == pkg + "$" or pkg.startswith(item) for item in denied):
+-            continue
+-        if any(pkg.startswith(entry.removesuffix("$")) for entry in rule.get("allow", ())):
+-            errors.append(f"depguard: {key} 예외로 {pkg} 허용")
++        denied = depguard_match((item["pkg"] for item in rule.get("deny", ())), pkg)
++        allowed = depguard_match(rule.get("allow", ()), pkg)
++        mode = rule.get("list-mode", "").lower()
++        if mode == "strict":
++            blocked = not allowed or allowed <= denied
++        elif mode == "lax":
++            blocked = denied and allowed <= denied
++        else:
++            blocked = denied or (rule.get("allow") and not allowed)
++        if not blocked:
++            if denied:
++                errors.append(f"depguard: {key} 예외로 {pkg} 허용")
+             continue
+         files = rule.get("files", ["$all"])
+         if "$all" not in files:
+@@ -401,7 +426,9 @@
+
+
+ def system_category(name):
+-    if name in {"Stat_t", "Statfs_t"} or name.startswith(("O_", "LOCK_", "S_IF", "F_")) or name in FILE_CALLS:
++    file_mode = re.fullmatch(r"S_I(?:R(?:WX)?|W|X)(?:USR|GRP|OTH)", name)
++    if (name in {"Stat_t", "Statfs_t"} or name.startswith(("O_", "LOCK_", "S_IF", "F_"))
++            or name in FILE_CALLS or file_mode):
+         return "파일", FILE_SCOPE
+     if name in {"Ucred", "Sockaddr", "SockaddrUnix"} or name.startswith(("AF_", "SOCK_", "SOL_", "SO_", "MSG_")) or name in SOCKET_CALLS:
+         return "소켓", SOCKET_SCOPE
+@@ -455,6 +482,21 @@
+     assert not allowed_regex(r"^internal/client/rest/[^/]+\.go$", SOCKET_SCOPE)
+     assert not allowed_regex(r"^internal/transport/egress/|^internal/domain/", SOCKET_SCOPE)
+
++    assert allowed_glob("${config-path}/internal/cp/{rest,gateway}/**", HTTP_SCOPE, True)
++    for mode in ("original", "strict", "lax"):
++        for allow, deny, pkg, blocked in (
++            ("net$", "net/http$", "net/http", True),
++            ("net/http$", "net", "net/http", mode == "original"),
++            ("net/http$", "net", "net/http/httptest", True),
++            ("net", "net/http$", "net/http/httptest", False),
++            ("net$", "net/http$", "net/http/httptest", mode != "lax"),
++            ("net/http", "net/http", "net/http", True),
++        ):
++            errors = []
++            deny_import({"fixture": {"list-mode": mode, "allow": [allow], "deny": [{"pkg": deny}]}},
++                        pkg, (), False, errors)
++            assert (not errors) == blocked, (mode, allow, deny, pkg, errors)
++
+     fixture_module = "example.invalid/fixture"
+     denied_packages = {
+         "os/exec", "net/http", "net/smtp", "net/rpc", "golang.org/x/net/proxy",
+@@ -485,6 +527,8 @@
+         examples = {
+             ("internal/domain/plans/signal.go", "SIGTERM", "상수", False),
+             ("cmd/codename/file.go", "Mkfifo", "파일", False),
++            ("internal/client/bootstrap/ownership_unix.go", "S_IRUSR", "파일", True),
++            ("internal/client/bootstrap/fixture.go", "S_IRUSR", "파일", False),
+             ("internal/adapters/backup/socket_linux.go", "Socket", "소켓", False),
+         }
+         for category, symbol, paths in (
+@@ -510,7 +554,7 @@
+         for path, symbol, category, permitted in examples:
+             assert path in uses[category], (path, uses)
+             assert (f"시스템 호출 {category}: {path}: {symbol}" not in errors) == permitted, errors
+-    print(f"픽스처: 구조 8건, 경로 예외 5건, 린트 설정 4건, 시스템 호출 경로별 정상·부정 {len(examples)}건 통과")
++    print(f"픽스처: 구조 8건, 경로 예외 6건, depguard 판정 18건, 린트 설정 4건, 시스템 호출 경로별 정상·부정 {len(examples)}건 통과")
+
+
+ def main():

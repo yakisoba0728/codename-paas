@@ -183,7 +183,7 @@ func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args
 	defer stop()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	command := exec.CommandContext(ctx, executable.path, args...) // #nosec G204 -- Fixed native executable and adapter-validated argv.
+	command := executable.command(ctx, args)
 	command.Dir = executable.policy.Directory
 	command.Env = append([]string{}, executable.policy.Env...)
 	command.Stdin = bytes.NewReader(stdin)
@@ -200,6 +200,11 @@ func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args
 		return Result{}, failure{err}
 	}
 	return Result{Stdout: output.stdout.Bytes(), Stderr: output.stderr.Bytes()}, nil
+}
+
+func (executable ApprovedExecutable) command(ctx context.Context, args []string) *exec.Cmd {
+	command := exec.CommandContext(ctx, executable.path, args...) // #nosec G204 -- Fixed native executable and adapter-validated argv.
+	return command
 }
 
 func (executable ApprovedExecutable) unchanged() bool {

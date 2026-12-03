@@ -13,8 +13,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,10 +24,12 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/worker/supply"
 	domain "github.com/codename-dev/codename/internal/domain/supply"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/codename-dev/codename/internal/transport/egress"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -104,7 +106,9 @@ WHERE o.org_id=$1 AND g.source_id=$2`, f.org.String(), source.String()).Scan(&bu
 	f.checkConditionalPollIntake(t, admin, source, fakeHead, worker.Admit)
 	t.Log("public webhook API process: signed delivery, head lookup, worker IPC, one build admission and zero replay admissions verified")
 
-	pending, err := (&net.Dialer{Timeout: time.Second}).DialContext(f.ctx, "tcp", address)
+	endpoint, err := netip.ParseAddrPort(address)
+	require(t, err)
+	pending, err := egress.DialFixtureLoopback(f.ctx, endpoint)
 	require(t, err)
 	defer func() { _ = pending.Close() }()
 	_, err = io.WriteString(pending, "GET / HTTP/1.1\r\n")
@@ -162,26 +166,12 @@ FROM codename.trigger_observation_heads WHERE org_id=$1 AND source_id=$2 AND sou
 	t.Log("CH-12: 같은 SHA의 폴링 200 및 304를 웹훅과 같은 IPC로 전달해 조회 시작 시각만 전진")
 }
 
-const webhookPeerImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
-
 func sendWebhookPeer(ctx context.Context, shared string, uid int, observation ports.GitHubHeadObservation) error {
-	binary, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	args := []string{"run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-i",
-		"--name", "cn-r4d-intake-" + strings.ToLower(rand.Text()),
-		"--user", strconv.Itoa(uid) + ":" + strconv.Itoa(uid), "--group-add", strconv.Itoa(os.Getegid()),
-		"--volume", shared + ":/fixture:ro", "--volume", binary + ":/probe:ro",
-		"--env", "CN_R4D_API_PEER_UID=" + strconv.Itoa(os.Geteuid()), "--entrypoint", "/probe",
-		webhookPeerImage, "-test.run=^TestGitHubWebhookPeer$", "-test.timeout=10s"}
-	command := exec.CommandContext(ctx, "docker", args...)
 	payload, err := json.Marshal(observation)
 	if err != nil {
 		return err
 	}
-	command.Stdin = strings.NewReader(string(payload))
-	if output, err := command.CombinedOutput(); err != nil {
+	if output, err := execargv.RunFixtureWebhookPeer(ctx, shared, uid, payload); err != nil {
 		return fmt.Errorf("webhook IPC fixture: %w: %s", err, output)
 	}
 	return nil
