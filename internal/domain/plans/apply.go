@@ -282,15 +282,7 @@ func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows R
 	}
 	switch input.requirement {
 	case policy.FreshMFA:
-		if input.request.Confirmation != nil || input.request.ApprovalID != (work.ID{}) {
-			return errcode.APPROVAL002
-		}
-		intent, err := ApplyIntent(input.plan, input.meta, input.request.ApprovalID)
-		if err != nil {
-			return err
-		}
-		_, err = s.stepUp.ConsumeInTx(ctx, tx, input.request.Session, intent, input.request.StepUp)
-		return err
+		return s.consumeApplyMFA(ctx, tx, input)
 	case policy.Approval, policy.ApprovalOrConfirmation:
 		if input.request.Confirmation != nil {
 			if input.requirement != policy.ApprovalOrConfirmation {
@@ -307,6 +299,18 @@ func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows R
 	default:
 		return errcode.AUTH002
 	}
+}
+
+func (s *Service) consumeApplyMFA(ctx context.Context, tx ports.TenantTx, input application) error {
+	if input.request.Confirmation != nil || input.request.ApprovalID != (work.ID{}) {
+		return errcode.APPROVAL002
+	}
+	intent, err := ApplyIntent(input.plan, input.meta, work.ID{})
+	if err != nil {
+		return err
+	}
+	_, err = s.stepUp.ConsumeInTx(ctx, tx, input.request.Session, intent, input.request.StepUp)
+	return err
 }
 
 // MCP omits approvalRef (D-046), so the plan's own approval is bound; a supplied ref must still name it.

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/moby/moby/api/types/container"
@@ -23,7 +24,13 @@ const postgresImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea66
 // Postgres starts the pinned bundle and returns a short-lived loopback DSN.
 func Postgres(t testing.TB) (context.Context, string) {
 	t.Helper()
-	run := newLiveRun(t, "CODENAME_TEST_POSTGRES")
+	return PostgresWithTimeout(t, liveTimeout)
+}
+
+// PostgresWithTimeout bounds the entire test run including provisioning and API startup.
+func PostgresWithTimeout(t testing.TB, timeout time.Duration) (context.Context, string) {
+	t.Helper()
+	run := newLiveRunWithTimeout(t, "CODENAME_TEST_POSTGRES", timeout)
 	lab, err := newDockerRun(run)
 	if err != nil {
 		t.Fatal(err)

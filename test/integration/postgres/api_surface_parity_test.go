@@ -90,7 +90,7 @@ var readExpectations = map[string][]string{
 // IR6-B-01: REST, CLI and MCP return the same result, problem fields, audit and effect counts and event IDs on
 // the real API process.
 func TestSurfaceParity(t *testing.T) {
-	ctx, dsn := testkit.Postgres(t)
+	ctx, dsn := testkit.PostgresWithTimeout(t, 5*time.Minute)
 	admin := connect(t, ctx, dsn)
 	root, err := filepath.Abs("../../..")
 	require(t, err)
