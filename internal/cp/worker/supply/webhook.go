@@ -43,24 +43,19 @@ func (w Webhooks) Verify(ctx context.Context, item ports.QueuedGitHubDelivery, d
 		Source: ports.SourceConnectionRef(item.Source), RepositoryID: item.Repository, InstallationID: item.Installation,
 		Ref: ports.ApprovedGitRef(branch),
 	}
-	err = domain.AcceptGitHubSignal(ctx, webhookDuplicate{duplicate}, hook, receipt, key, func(ctx context.Context) error {
+	reserve := func(ctx context.Context, _ ports.VerifiedDelivery, accept func(context.Context) error) (bool, error) {
+		repeated, err := duplicate(ctx)
+		if repeated || err != nil {
+			return false, err
+		}
+		err = accept(ctx)
+		return err == nil, err
+	}
+	err = domain.AcceptGitHubSignal(ctx, hook, receipt, key, reserve, func(ctx context.Context) error {
 		return w.Lookup.Observe(ctx, GitHubBranch{Organization: item.Organization, Hook: hook}, item.Delivery.DeliveryID)
 	})
 	if errors.Is(err, domain.ErrDelivery) || errors.Is(err, domain.ErrReplay) {
 		return false, nil
 	}
-	return err == nil, err
-}
-
-type webhookDuplicate struct {
-	lookup func(context.Context) (bool, error)
-}
-
-func (w webhookDuplicate) AcceptPush(ctx context.Context, _ ports.VerifiedDelivery, accept func(context.Context) error) (bool, error) {
-	repeated, err := w.lookup(ctx)
-	if repeated || err != nil {
-		return false, err
-	}
-	err = accept(ctx)
 	return err == nil, err
 }

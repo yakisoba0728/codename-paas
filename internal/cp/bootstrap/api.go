@@ -218,6 +218,7 @@ type apiEnvironment struct {
 	certificate, privateKey       string
 	webhookAddress, webhookSocket string
 	webhookUID                    uint32
+	supplyIntake                  *SupplyIntakeConfig
 }
 
 func readAPIEnvironment() (apiEnvironment, error) {
@@ -243,7 +244,8 @@ func readAPIEnvironment() (apiEnvironment, error) {
 		}
 		env.webhookUID = uint32(uid)
 	}
-	return env, nil
+	env.supplyIntake, err = configuredSupplyIntake(os.Getenv("CODENAME_SUPPLY_INTAKE"), os.Getenv("CODENAME_OCI_TRUST_KEYS_FILE"))
+	return env, err
 }
 
 func runAPI(ctx context.Context, output io.Writer) int {
@@ -343,16 +345,12 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
-	supplyIntake, err := configuredSupplyIntake(os.Getenv("CODENAME_SUPPLY_INTAKE"), os.Getenv("CODENAME_OCI_TRUST_KEYS_FILE"))
-	if err != nil {
-		return err
-	}
 	releaseDeps := ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
 		SecretStage:     stageSecret,
 		GitHubIntake:    cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
-		GitHubPrincipal: model.SubjectID(env.installation), SupplyIntake: supplyIntake,
+		GitHubPrincipal: model.SubjectID(env.installation), SupplyIntake: env.supplyIntake,
 	}
 	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
 		return err
