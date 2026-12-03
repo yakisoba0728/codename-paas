@@ -73,8 +73,8 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 
 func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,
 	intent ports.ActionIntent, input ports.EnrollmentDecision, trust work.Generation, digest work.Digest) error {
-	err := s.CheckTokenReplay(ctx, tx, enrollmentApproval, input.IdempotencyKey, digest)
-	if errors.Is(err, errcode.APPROVAL003) {
+	result, err := s.FindTokenReplay(ctx, tx, enrollmentApproval, input.IdempotencyKey, digest)
+	if err == nil && result != (work.ID{}) {
 		return nil
 	}
 	if err != nil {
