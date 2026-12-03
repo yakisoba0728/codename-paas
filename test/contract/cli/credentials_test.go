@@ -28,7 +28,7 @@ func TestLoginAliasStoresSessionWithoutDisclosingCredentials(t *testing.T) {
 		"team": {Name: "team", Server: options.Getenv("CODENAME_SERVER"), CredentialRef: "keyring"},
 	}}
 	var saveCount int
-	options.SaveSession = func(_ context.Context, saved cli.SavedContext, value secretvalue.Value) error {
+	options.SaveSession = func(_ context.Context, saved cli.SavedContext, _ cli.Connection, value secretvalue.Value) error {
 		saveCount++
 		if saved.CredentialRef != "keyring" {
 			t.Error("credential was not bound to the selected context")

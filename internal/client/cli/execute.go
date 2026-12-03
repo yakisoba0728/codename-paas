@@ -117,6 +117,14 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	}
 	defer clear(input.body)
 	defer clear(input.params)
+	if op.ID == "createToken" && cmd.Flags().Changed("credential-ref") {
+		if cmd.Flags().Changed("credential-file") {
+			return issue(errcode.CLI001, "arguments", "")
+		}
+		if err := s.validateTokenRequest(cmd, input.body); err != nil {
+			return err
+		}
+	}
 	accept, err := s.accept(op, params)
 	if err != nil {
 		return err

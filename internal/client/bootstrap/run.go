@@ -272,7 +272,7 @@ func (options Options) mcp(ctx context.Context, args []string, store *contextSto
 	case len(args) == 0, slices.Equal(args, []string{"--help"}), slices.Equal(args, []string{"serve", "--help"}):
 		_, _ = fmt.Fprintln(options.Stdout, options.text("help.mcp-usage"))
 		return 0
-	case !slices.Equal(args, []string{"serve"}):
+	case args[0] != "serve":
 		return options.fail(2, "bootstrap.mcp-args")
 	}
 	flags := flag.NewFlagSet("mcp serve", flag.ContinueOnError)
@@ -280,7 +280,7 @@ func (options Options) mcp(ctx context.Context, args []string, store *contextSto
 	sets := flags.String("toolsets", strings.Join(options.MCPToolsets, ","), "MCP 도구 묶음")
 	budget := flags.Int("response-budget", 16<<10, "비신뢰 텍스트 응답 예산(바이트)")
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || *budget < 1 || *budget > mcp.MaxTextBudget {
-		return options.fail(2, "MCP 인수가 올바르지 않습니다")
+		return options.fail(2, "bootstrap.mcp-args")
 	}
 	var toolsets []string
 	if *sets != "" {
