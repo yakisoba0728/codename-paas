@@ -98,6 +98,23 @@ RUN wget -O /tmp/APKINDEX.tar.gz https://dl-cdn.alpinelinux.org/alpine/latest-st
 		testCancelBuild(t, ctx, docker, builder, request, false)
 		assertEmpty(t, artifactDir)
 	})
+	t.Run("rejects anchor firewall writes from a build step", func(t *testing.T) {
+		writeDockerfile(t, input, "FROM "+buildkit.NetworkImage+`
+RUN set -eu; if output=$(iptables -N CN_RUN_TEST 2>&1); then iptables -X CN_RUN_TEST; exit 1; fi; \
+    printf '%s' "$output" | grep -Ei 'permission denied|operation not permitted'
+`)
+		artifact, err := builder.Build(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(artifact.Path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("blocks and cancels on anchor rule loss during RUN", func(t *testing.T) {
+		testAnchorRuleLoss(t, ctx, docker, builder, request)
+		assertEmpty(t, artifactDir)
+	})
 	t.Run("cancels the export when the network namespace anchor stops", func(t *testing.T) {
 		testCancelBuild(t, ctx, docker, builder, request, true)
 		assertEmpty(t, artifactDir)
