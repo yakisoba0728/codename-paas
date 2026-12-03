@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -36,16 +37,18 @@ func (s session) PrincipalID() ports.SubjectID { return s.scope.Subject().ID() }
 func (s session) TraceID() ports.RequestID { return s.trace }
 
 type tenantTx struct {
-	session          session
-	queries          *sqlgen.Queries
-	raw              pgx.Tx
-	store            *Store
-	pendingPlan      model.ChangePlan
-	planSubjectName  string
-	stagedReview     storedDeployment
-	stagedHeld       *deploymentHold
-	deploymentIntent deploymentIntent
-	rollbackBase     work.Generation
+	session            session
+	queries            *sqlgen.Queries
+	raw                pgx.Tx
+	store              *Store
+	pendingPlan        model.ChangePlan
+	planSubjectName    string
+	stagedReview       storedDeployment
+	stagedHeld         *deploymentHold
+	deploymentIntent   deploymentIntent
+	rollbackBase       work.Generation
+	restartReview      deploy.RestartReview
+	restartGenerations map[work.ID]work.Generation
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)

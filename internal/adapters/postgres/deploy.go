@@ -3,9 +3,11 @@ package postgres
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
@@ -47,10 +49,44 @@ func (DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantTx,
 	if err != nil {
 		return deploy.Snapshot{}, err
 	}
-	if input.RevisionRef == nil {
-		return deploy.Snapshot{}, errcode.RUN001
+	revision, err := db.deploymentRevision(ctx, resource.Resource.ID, input)
+	if err != nil {
+		return deploy.Snapshot{}, err
 	}
-	return db.resolveRevisionDeployment(ctx, resource.Resource.ID, *input.RevisionRef, input.PlacementRefs)
+	return db.resolveRevisionDeployment(ctx, resource.Resource.ID, revision, input.PlacementRefs)
+}
+
+func (db *tenantTx) deploymentRevision(ctx context.Context, app work.ID, input deploy.Request) (work.ID, error) {
+	ref := db.session.scope.Ref()
+	org, project, environment, application := db.org(), postgresID(ref.ProjectID), postgresID(ref.EnvironmentID), postgresID(app)
+	var revision pgtype.UUID
+	var err error
+	switch {
+	case input.RevisionRef != nil:
+		return *input.RevisionRef, nil
+	case input.OCI != nil:
+		digest, decodeErr := hex.DecodeString(strings.TrimPrefix(input.OCI.Digest, "sha256:"))
+		if decodeErr != nil || len(digest) != len(work.Digest{}) {
+			return work.ID{}, errcode.REQ006
+		}
+		var registry pgtype.UUID
+		if input.OCI.RegistryRef != nil {
+			registry = postgresID(*input.OCI.RegistryRef)
+		}
+		revision, err = db.queries.ResolveRegisteredImageRevision(ctx, sqlgen.ResolveRegisteredImageRevisionParams{
+			OrgID: org, ProjectID: project, EnvironmentID: environment, ID: application, RegistryID: registry, ImageDigest: digest,
+		})
+	case input.Git != nil && input.Git.BuildPoolRef == nil:
+		revision, err = db.queries.ResolveObservedGitRevision(ctx, sqlgen.ResolveObservedGitRevisionParams{
+			OrgID: org, ProjectID: project, EnvironmentID: environment, ID: application, CommitSha: input.Git.SourceSHA,
+		})
+	default:
+		return work.ID{}, errcode.RUN001
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return work.ID{}, errcode.RUN002
+	}
+	return revision.Bytes, databaseError("could not resolve trusted deployment revision", err)
 }
 
 func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision work.ID, placementIDs []work.ID) (deploy.Snapshot, error) {
@@ -313,7 +349,7 @@ func (s DeploymentStore) Evaluate(ctx context.Context, tx ports.TenantTx, action
 		resource.Resource.Generation = op.Generation
 		return PlanEvaluation{Resource: resource, SubjectName: work.ID(op.ID).String(), Risk: model.RiskSensitive}, err
 	}
-	if action != deploy.Action && action != RollbackAction {
+	if action != deploy.Action && action != RollbackAction && action != deploy.RestartAction {
 		return PlanEvaluation{}, errcode.AUTH002
 	}
 	db, err := deployTx(tx, resource.Scope)
@@ -333,7 +369,7 @@ func (s DeploymentStore) Evaluate(ctx context.Context, tx ports.TenantTx, action
 	}
 	resource.Resource.Generation = work.Generation(row.Generation)
 	rule, _ := policy.Lookup(action)
-	if action == deploy.Action {
+	if action != RollbackAction {
 		return PlanEvaluation{Resource: resource, SubjectName: row.Name, Risk: rule.Risk}, nil
 	}
 	base, err := s.RollbackBoundary(ctx, tx, plans.Boundary{Resource: resource,

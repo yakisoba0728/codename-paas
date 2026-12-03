@@ -463,6 +463,81 @@ func (q *Queries) ResolveDeployRevision(ctx context.Context, arg ResolveDeployRe
 	return items, nil
 }
 
+const resolveObservedGitRevision = `-- name: ResolveObservedGitRevision :one
+SELECT r.id
+FROM applications app
+JOIN source_connections src ON (src.org_id, src.id) = (app.org_id, app.source_id)
+JOIN trigger_heads head ON (head.org_id, head.source_id) = (src.org_id, src.id)
+JOIN revisions r ON (r.org_id, r.application_id) = (app.org_id, app.id)
+JOIN revision_artifacts ra ON (ra.org_id, ra.revision_id) = (r.org_id, r.id)
+JOIN artifact_submissions artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
+WHERE app.org_id = $1 AND app.project_id = $2 AND app.environment_id = $3 AND app.id = $4
+    AND app.archived_at IS NULL AND r.spec_digest = app.spec_digest
+    AND head.source_ref = CASE WHEN left(src.approved_branch, 11) = 'refs/heads/' THEN src.approved_branch
+        ELSE 'refs/heads/' || src.approved_branch END
+    AND head.head_sha = $5::text AND r.source_sha = head.head_sha
+    AND artifact.source_sha = head.head_sha AND artifact.registry_id = app.registry_id
+ORDER BY r.created_at DESC, r.id DESC LIMIT 1
+`
+
+type ResolveObservedGitRevisionParams struct {
+	OrgID         pgtype.UUID
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+	ID            pgtype.UUID
+	CommitSha     string
+}
+
+func (q *Queries) ResolveObservedGitRevision(ctx context.Context, arg ResolveObservedGitRevisionParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, resolveObservedGitRevision,
+		arg.OrgID,
+		arg.ProjectID,
+		arg.EnvironmentID,
+		arg.ID,
+		arg.CommitSha,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const resolveRegisteredImageRevision = `-- name: ResolveRegisteredImageRevision :one
+SELECT r.id
+FROM applications app
+JOIN revisions r ON (r.org_id, r.application_id) = (app.org_id, app.id)
+JOIN revision_artifacts ra ON (ra.org_id, ra.revision_id) = (r.org_id, r.id)
+JOIN artifact_submissions artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
+WHERE app.org_id = $1 AND app.project_id = $2 AND app.environment_id = $3 AND app.id = $4
+    AND app.archived_at IS NULL AND r.spec_digest = app.spec_digest
+    AND artifact.registry_id = app.registry_id
+    AND ($5::uuid IS NULL OR artifact.registry_id = $5)
+    AND artifact.digest = $6::bytea
+ORDER BY r.created_at DESC, r.id DESC LIMIT 1
+`
+
+type ResolveRegisteredImageRevisionParams struct {
+	OrgID         pgtype.UUID
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+	ID            pgtype.UUID
+	RegistryID    pgtype.UUID
+	ImageDigest   []byte
+}
+
+func (q *Queries) ResolveRegisteredImageRevision(ctx context.Context, arg ResolveRegisteredImageRevisionParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, resolveRegisteredImageRevision,
+		arg.OrgID,
+		arg.ProjectID,
+		arg.EnvironmentID,
+		arg.ID,
+		arg.RegistryID,
+		arg.ImageDigest,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const resolveRollbackRevision = `-- name: ResolveRollbackRevision :one
 SELECT s.active_revision_id, s.last_healthy_revision_id,
     (SELECT r.revision_id

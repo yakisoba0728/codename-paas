@@ -176,7 +176,7 @@ func operationPhase(phase releases.Phase) model.OperationPhase {
 		return model.OperationPrepare
 	case releases.Verify, releases.VerifyServing:
 		return model.OperationVerify
-	case releases.Shift, releases.RestoreSelector:
+	case releases.Shift, releases.RestoreSelector, releases.Restore:
 		return model.OperationShift
 	case releases.Drain, releases.Retire:
 		return model.OperationDrain
@@ -224,7 +224,7 @@ func targetPhase(item releases.TargetProgress) string {
 		return "Prepare"
 	case releases.Verify, releases.VerifyServing:
 		return "Verify"
-	case releases.Shift, releases.RestoreSelector:
+	case releases.Shift, releases.RestoreSelector, releases.Restore:
 		return "Shift"
 	case releases.Drain:
 		if item.Target.Kind == work.RuntimeDocker && item.Effect == releases.Succeeded {

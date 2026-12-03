@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
@@ -121,6 +122,17 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		impact, kindName = "rolling", "Application"
 		if plan.Risk == model.RiskDestructive {
 			impact = "data"
+		}
+	}
+	if plan.Action == deploy.RestartAction {
+		var err error
+		diff, err = json.Marshal(r.restartReview)
+		if err != nil {
+			return err
+		}
+		impact, kindName = "rolling", "Application"
+		if r.restartReview.Risk == model.RiskChange {
+			impact = "disruptive"
 		}
 	}
 	if r.stagedHeld != nil {

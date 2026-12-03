@@ -24,22 +24,9 @@ func (s *State) Next(operation work.ID) (Command, bool, error) {
 	deployment := r.Plan.Deployments[r.PlacementIndex]
 	target := deployment.Targets[r.TargetIndex]
 	prior := s.Placements[deployment.PlacementID].Targets[target.Ref.TargetID]
-	phase := Prepare
-	sequence := work.StepNumber(1)
-	if len(r.Results) != 0 {
-		result := r.Results[len(r.Results)-1]
-		last := result.Token
-		if last.Sequence == math.MaxUint32 {
-			return Command{}, false, errcode.WORK001
-		}
-		sequence = last.Sequence + 1
-		if r.Plan.Restart && last.Target.Kind == work.RuntimeKubernetes {
-			if result.Effect == Failed && last.Phase == Prepare {
-				phase = Restore
-			}
-		} else {
-			phase = r.nextPhase(last, target.Ref.Kind)
-		}
+	phase, sequence, err := r.nextPosition(target.Ref.Kind)
+	if err != nil {
+		return Command{}, false, err
 	}
 	previous, previousOrdinal := prior.Serving, prior.AppliedOrdinal
 	if phase != Prepare {
@@ -64,17 +51,42 @@ func (s *State) Next(operation work.ID) (Command, bool, error) {
 	if phase == Prepare {
 		r.Previous, r.PreviousOrdinal = previous, previousOrdinal
 	}
-	if phase == Drain || phase == Retire {
-		command.Retiring = previous
-		if r.Restoring {
-			command.Retiring = deployment.Revision
-		}
-		if !r.Restoring && command.Retiring == command.Desired {
-			command.Retiring = Revision{}
-		}
-	}
+	r.setRetiring(&command, previous)
 	r.Current = &command
 	return command, true, nil
+}
+
+func (r *Run) nextPosition(kind work.RuntimeKind) (Phase, work.StepNumber, error) {
+	if len(r.Results) == 0 {
+		return Prepare, 1, nil
+	}
+	result := r.Results[len(r.Results)-1]
+	last := result.Token
+	if last.Sequence == math.MaxUint32 {
+		return 0, 0, errcode.WORK001
+	}
+	phase := Prepare
+	if r.Plan.Restart && last.Target.Kind == work.RuntimeKubernetes {
+		if result.Effect == Failed && last.Phase == Prepare {
+			phase = Restore
+		}
+	} else {
+		phase = r.nextPhase(last, kind)
+	}
+	return phase, last.Sequence + 1, nil
+}
+
+func (r *Run) setRetiring(command *Command, previous Revision) {
+	if command.Token.Phase != Drain && command.Token.Phase != Retire {
+		return
+	}
+	if r.Restoring {
+		command.Retiring = command.Desired
+		return
+	}
+	if previous != command.Desired || command.Ordinal != command.PreviousOrdinal {
+		command.Retiring = previous
+	}
 }
 
 func (r *Run) nextPhase(last Token, kind work.RuntimeKind) Phase {
@@ -96,7 +108,7 @@ func (r *Run) nextPhase(last Token, kind work.RuntimeKind) Phase {
 		return Drain
 	case Drain:
 		return Retire
-	case Prepare, Verify, Retire:
+	case Prepare, Verify, Retire, Restore:
 	}
 	return last.Phase + 1
 }

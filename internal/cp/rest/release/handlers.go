@@ -18,6 +18,11 @@ func (s *Service) PlanAppDeploy(ctx context.Context, actor ports.Principal, req 
 	return server.PlanAppDeploy201JSONResponse{PlanCreatedJSONResponse: body}, err
 }
 
+func (s *Service) PlanAppRestart(ctx context.Context, actor ports.Principal, req server.PlanAppRestartRequestObject) (server.PlanCreatedJSONResponse, error) {
+	return s.plan(ctx, actor, Application{req.OrgId, req.ProjectId, req.EnvironmentId, req.AppId},
+		"planAppRestart", req.Params.IdempotencyKey, req.Body)
+}
+
 func (s *Service) PlanReleaseRollback(ctx context.Context, actor ports.Principal, req server.PlanReleaseRollbackRequestObject) (server.PlanReleaseRollbackResponseObject, error) {
 	body, err := s.plan(ctx, actor, Application{req.OrgId, req.ProjectId, req.EnvironmentId, req.AppId},
 		"planReleaseRollback", req.Params.IdempotencyKey, req.Body)

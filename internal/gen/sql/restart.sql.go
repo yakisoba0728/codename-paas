@@ -46,6 +46,102 @@ func (q *Queries) IssueRestartOrdinal(ctx context.Context, arg IssueRestartOrdin
 	return issued_restart_ordinal, err
 }
 
+const readRestartTargets = `-- name: ReadRestartTargets :many
+SELECT p.id AS placement_id, p.generation::bigint, p.desired_replicas,
+    p.issued_restart_ordinal::bigint, svc.name::text AS service_name, svc.availability,
+    g.runtime::text, st.target_id, st.serving_revision_id, st.applied_restart_ordinal::bigint,
+    COALESCE(t.capabilities->'rollout.restart' = 'true'::jsonb, false)::boolean AS restart_capable,
+    (svc.spec ? 'fixedPort')::boolean AS fixed_port,
+    EXISTS (SELECT FROM service_volume_mounts m WHERE (m.org_id, m.service_id) = (svc.org_id, svc.id)
+        AND NOT m.read_only) AS single_writer
+FROM placements p
+JOIN services svc ON (svc.org_id, svc.id) = (p.org_id, p.service_id)
+JOIN placement_groups g ON (g.org_id, g.id) = (p.org_id, p.group_id)
+JOIN release_placement_states active ON (active.org_id, active.placement_id) = (p.org_id, p.id)
+JOIN LATERAL (
+    SELECT DISTINCT ON (s.target_id) s.target_id, s.serving_revision_id, s.applied_restart_ordinal
+    FROM release_target_states s
+    JOIN releases r ON (r.org_id, r.id) = (s.org_id, s.release_id)
+    WHERE (s.org_id, s.placement_id) = (p.org_id, p.id)
+        AND s.serving_revision_id = active.active_revision_id AND s.phase = 'Ready'
+    ORDER BY s.target_id, r.generation DESC, s.observed_at DESC NULLS LAST, s.release_id
+) st ON true
+JOIN placement_group_targets gt ON (gt.org_id, gt.group_id, gt.target_id) = (g.org_id, g.id, st.target_id)
+JOIN targets t ON (t.org_id, t.id) = (gt.org_id, gt.target_id)
+WHERE p.org_id = $1 AND p.project_id = $2 AND p.environment_id = $3 AND p.application_id = $4
+    AND ($5::uuid IS NULL OR p.id = $5)
+    AND ($6::text = '' OR svc.name = $6)
+    AND EXISTS (SELECT FROM agents a WHERE (a.org_id, a.target_id) = (t.org_id, t.id)
+        AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL)
+ORDER BY p.id, st.target_id LIMIT 501
+`
+
+type ReadRestartTargetsParams struct {
+	OrgID         pgtype.UUID
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+	ApplicationID pgtype.UUID
+	PlacementID   pgtype.UUID
+	ServiceName   string
+}
+
+type ReadRestartTargetsRow struct {
+	PlacementID             pgtype.UUID
+	PGeneration             int64
+	DesiredReplicas         int32
+	PIssuedRestartOrdinal   int64
+	ServiceName             string
+	Availability            string
+	GRuntime                string
+	TargetID                pgtype.UUID
+	ServingRevisionID       pgtype.UUID
+	StAppliedRestartOrdinal int64
+	RestartCapable          bool
+	FixedPort               bool
+	SingleWriter            bool
+}
+
+func (q *Queries) ReadRestartTargets(ctx context.Context, arg ReadRestartTargetsParams) ([]ReadRestartTargetsRow, error) {
+	rows, err := q.db.Query(ctx, readRestartTargets,
+		arg.OrgID,
+		arg.ProjectID,
+		arg.EnvironmentID,
+		arg.ApplicationID,
+		arg.PlacementID,
+		arg.ServiceName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadRestartTargetsRow
+	for rows.Next() {
+		var i ReadRestartTargetsRow
+		if err := rows.Scan(
+			&i.PlacementID,
+			&i.PGeneration,
+			&i.DesiredReplicas,
+			&i.PIssuedRestartOrdinal,
+			&i.ServiceName,
+			&i.Availability,
+			&i.GRuntime,
+			&i.TargetID,
+			&i.ServingRevisionID,
+			&i.StAppliedRestartOrdinal,
+			&i.RestartCapable,
+			&i.FixedPort,
+			&i.SingleWriter,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordRestartOrdinal = `-- name: RecordRestartOrdinal :execrows
 UPDATE release_target_states AS state
 SET applied_restart_ordinal = $1::bigint,

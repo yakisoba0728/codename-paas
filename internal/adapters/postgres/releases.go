@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
@@ -247,6 +248,19 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 			Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
 			Operation: row.OperationID.Bytes, Release: row.ReleaseID.Bytes, Approval: row.ApprovalID.Bytes,
 		}
+		if plan.Action == deploy.RestartAction {
+			var review deploy.RestartReview
+			if json.Unmarshal(row.SanitizedDiff, &review) != nil || len(review.Changes) == 0 {
+				return errcode.PLATFORM001
+			}
+			for _, change := range review.Changes {
+				output.Differences = append(output.Differences, ports.PlanDifferenceRecord{
+					Component: "restart-ordinal/" + change.Placement.String(), Reference: change.Target, Change: "replace",
+					Before: strconv.FormatUint(change.Before, 10), After: strconv.FormatUint(change.After, 10),
+				})
+			}
+			return nil
+		}
 		if plan.Action == deploy.ResolveHeldAction {
 			var reviewed []deploymentHold
 			if json.Unmarshal(row.SanitizedDiff, &reviewed) != nil || len(reviewed) != 1 {
@@ -313,4 +327,25 @@ func affected(message string, count int64, err error) error {
 		return databaseError(message, err)
 	}
 	return requireWrite(count, nil)
+}
+
+// ApprovalOrganizations locates eligible organizations through the caller's
+// own membership view. Each approval is then resolved in its tenant scope.
+func (s *Store) ApprovalOrganizations(ctx context.Context, install work.ID, actor ports.Principal) ([]work.ID, error) {
+	if s.role != API || actor.Kind() != model.SubjectHuman {
+		return nil, errcode.RES001
+	}
+	scope, err := model.NewTenantScope(actor, work.ScopeInstallation, model.ScopeRef{InstallationID: install})
+	if err != nil {
+		return nil, errcode.RES001
+	}
+	var result []work.ID
+	err = s.InTenantTx(ctx, scope, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
+		organizations, err := tx.(*tenantTx).queries.OwnApprovalOrganizations(ctx, postgresID(work.ID(actor.ID())))
+		for _, organization := range organizations {
+			result = append(result, organization.Bytes)
+		}
+		return databaseError("could not locate approval memberships", err)
+	})
+	return result, err
 }

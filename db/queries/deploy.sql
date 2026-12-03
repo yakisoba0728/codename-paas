@@ -88,3 +88,32 @@ WHERE s.org_id = $1 AND s.application_id = $2 AND s.placement_id = $3;
 SELECT name::text AS name, generation::bigint AS generation
 FROM applications
 WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND id = $4 AND archived_at IS NULL;
+
+-- name: ResolveRegisteredImageRevision :one
+SELECT r.id
+FROM applications app
+JOIN revisions r ON (r.org_id, r.application_id) = (app.org_id, app.id)
+JOIN revision_artifacts ra ON (ra.org_id, ra.revision_id) = (r.org_id, r.id)
+JOIN artifact_submissions artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
+WHERE app.org_id = $1 AND app.project_id = $2 AND app.environment_id = $3 AND app.id = $4
+    AND app.archived_at IS NULL AND r.spec_digest = app.spec_digest
+    AND artifact.registry_id = app.registry_id
+    AND (sqlc.narg(registry_id)::uuid IS NULL OR artifact.registry_id = sqlc.narg(registry_id))
+    AND artifact.digest = sqlc.arg(image_digest)::bytea
+ORDER BY r.created_at DESC, r.id DESC LIMIT 1;
+
+-- name: ResolveObservedGitRevision :one
+SELECT r.id
+FROM applications app
+JOIN source_connections src ON (src.org_id, src.id) = (app.org_id, app.source_id)
+JOIN trigger_heads head ON (head.org_id, head.source_id) = (src.org_id, src.id)
+JOIN revisions r ON (r.org_id, r.application_id) = (app.org_id, app.id)
+JOIN revision_artifacts ra ON (ra.org_id, ra.revision_id) = (r.org_id, r.id)
+JOIN artifact_submissions artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
+WHERE app.org_id = $1 AND app.project_id = $2 AND app.environment_id = $3 AND app.id = $4
+    AND app.archived_at IS NULL AND r.spec_digest = app.spec_digest
+    AND head.source_ref = CASE WHEN left(src.approved_branch, 11) = 'refs/heads/' THEN src.approved_branch
+        ELSE 'refs/heads/' || src.approved_branch END
+    AND head.head_sha = sqlc.arg(commit_sha)::text AND r.source_sha = head.head_sha
+    AND artifact.source_sha = head.head_sha AND artifact.registry_id = app.registry_id
+ORDER BY r.created_at DESC, r.id DESC LIMIT 1;

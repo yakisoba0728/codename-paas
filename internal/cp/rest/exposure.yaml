@@ -25,6 +25,7 @@ management:
   - listApproval
   - getApproval
   - approveApproval
+  - approveApprovalBatch
   - denyApproval
 unix:
   - getOnboardingStatus

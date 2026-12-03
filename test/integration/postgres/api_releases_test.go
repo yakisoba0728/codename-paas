@@ -53,6 +53,7 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 		f.callHeaders(t, false, "POST", application+"/releases/plan", humanToken, input,
 			map[string]string{"Idempotency-Key": rand.Text()}, 422, nil)
 	}
+	f.checkRegisteredImagePlan(t, admin, ref, app, application, humanToken)
 	var plan server.ChangePlan
 	f.callHeaders(t, false, "POST", application+"/releases/plan", aiToken,
 		map[string]any{"baseGeneration": 1, "revisionRef": revision.String()}, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
@@ -81,18 +82,31 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	if approval == (work.ID{}) {
 		t.Fatal("deployment approval was not listed")
 	}
-	intent, err := plans.ApprovalIntent(ref, []plans.ApprovalItem{{ID: approval, PlanID: planID, Digest: digest}}, false)
+	intent, err := plans.ApprovalBatchIntent(ref, []plans.ApprovalItem{{ID: approval, PlanID: planID, Digest: digest}})
 	require(t, err)
 	clock.now = time.Unix((f.step+13)*30, 0)
 	proof := f.proveIntent(t, ctx, auth, session, intent, f.step+13)
 	defer proof.Destroy()
-	approvalHeaders := map[string]string{"If-Match": plans.ETag(digest), "Idempotency-Key": rand.Text()}
+	approvalHeaders := map[string]string{"Idempotency-Key": rand.Text()}
 	require(t, proof.Reveal(func(raw []byte) error {
 		approvalHeaders["Codename-Step-Up"] = strings.TrimPrefix(string(raw), "cdn_step_")
 		return nil
 	}))
-	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", humanToken,
-		map[string]string{}, approvalHeaders, 200, &server.Approval{})
+	batchPath := "/api/v1/approvals/batch/approve"
+	item := server.ApprovalBatchItem{ApprovalId: server.UID(approval), PlanDigest: plan.Status.Digest}
+	batch := server.ApproveApprovalBatchInput{Items: []server.ApprovalBatchItem{item}}
+	stale := item
+	stale.PlanDigest = "sha256:" + (work.Digest{99}).String()
+	f.callHeaders(t, false, "POST", batchPath, humanToken,
+		server.ApproveApprovalBatchInput{Items: []server.ApprovalBatchItem{item, stale}}, approvalHeaders, 412, nil)
+	var decisions server.ApproveApprovalBatchResult
+	for range 2 {
+		f.callHeaders(t, false, "POST", batchPath, humanToken, batch, approvalHeaders, 200, &decisions)
+		if len(decisions.Items) != 1 || decisions.Items[0].Metadata.Uid != server.UID(approval) ||
+			decisions.Items[0].Status == nil || decisions.Items[0].Status.Phase != "Approved" {
+			t.Fatalf("batch did not return the approved item: %+v", decisions)
+		}
+	}
 	apply := map[string]string{"approvalRef": approval.String()}
 	var first, replay server.Operation
 	f.callHeaders(t, false, "POST", planPath+"/apply", aiToken, apply, headers, 202, &first)
@@ -110,7 +124,63 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	f.checkMixedProjection(t, admin, ref, app, revision, work.ID(first.Metadata.Uid), application, humanToken)
 	f.checkReleaseRollback(t, admin, ref, app, revision, application, humanToken)
 	f.checkPersistedHeldResolution(t, admin, ctx, backend, auth, scope, session, clock, app, revision, application, humanToken)
+	f.checkRestartPlanAPI(t, admin, ref, app, application, aiToken)
 	t.Log("HTTP process: deployment plan, If-Match, human approval, apply replay, mixed release history and placement rollback verified")
+}
+
+func (f *apiFixture) checkRegisteredImagePlan(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app work.ID, path, token string) {
+	t.Helper()
+	var registry pgtype.UUID
+	var image []byte
+	require(t, admin.QueryRow(f.ctx, `SELECT a.registry_id,a.digest FROM codename.artifact_submissions a
+WHERE a.org_id=$1 AND a.application_id=$2`, ref.OrganizationID.String(), app.String()).Scan(&registry, &image))
+	_, err := admin.Exec(f.ctx, `UPDATE codename.applications SET registry_id=$1,spec_digest=$2 WHERE org_id=$3 AND id=$4`,
+		registry, image, ref.OrganizationID.String(), app.String())
+	require(t, err)
+	for _, fixture := range []struct {
+		registry work.ID
+		status   int
+	}{{registry.Bytes, 201}, {newFixtureID(t), 422}} {
+		f.callHeaders(t, false, "POST", path+"/releases/plan", token, map[string]any{
+			"baseGeneration": 1, "oci": map[string]string{"registryRef": fixture.registry.String(), "digest": "sha256:" + work.Digest(image).String()},
+		}, map[string]string{"Idempotency-Key": rand.Text()}, fixture.status, nil)
+	}
+}
+
+func (f *apiFixture) checkRestartPlanAPI(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app work.ID, path, token string) {
+	t.Helper()
+	var placement, target, service pgtype.UUID
+	var generation int64
+	require(t, admin.QueryRow(f.ctx, `SELECT p.id, t.target_id, p.service_id, app.generation FROM codename.placements p
+JOIN codename.applications app ON (app.org_id,app.id)=(p.org_id,p.application_id)
+JOIN codename.placement_group_targets t ON (t.org_id,t.group_id)=(p.org_id,p.group_id)
+WHERE p.org_id=$1 AND p.application_id=$2 AND t.runtime='docker'`,
+		ref.OrganizationID.String(), app.String()).Scan(&placement, &target, &service, &generation))
+	_, err := admin.Exec(f.ctx, `UPDATE codename.targets SET capabilities='{"rollout.restart":true}'
+WHERE org_id=$1 AND id=$2`, ref.OrganizationID.String(), target)
+	require(t, err)
+	_, err = admin.Exec(f.ctx, `UPDATE codename.release_target_states SET phase='Ready'
+WHERE org_id=$1 AND placement_id=$2 AND target_id=$3 AND serving_revision_id IS NOT NULL`, ref.OrganizationID.String(), placement, target)
+	require(t, err)
+	input := map[string]any{"baseGeneration": generation, "placementRef": work.ID(placement.Bytes).String()}
+	newPlan := func() server.ChangePlan {
+		var plan server.ChangePlan
+		f.callHeaders(t, false, "POST", path+"/restart/plan", token, input, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
+		return plan
+	}
+	if plan := newPlan(); plan.Status == nil || plan.Status.Risk != "safe" || plan.Status.Phase != "Ready" {
+		t.Fatalf("rolling restart plan = %+v", plan.Status)
+	}
+	_, err = admin.Exec(f.ctx, `UPDATE codename.services SET availability='singleton' WHERE org_id=$1 AND id=$2`,
+		ref.OrganizationID.String(), service)
+	require(t, err)
+	plan := newPlan()
+	if plan.Status == nil || plan.Status.Risk != "change" || plan.Status.Phase != "AwaitingApproval" {
+		t.Fatalf("interrupted restart plan = %+v", plan.Status)
+	}
+	f.callHeaders(t, false, "POST", "/api/v1/change-plans/"+work.ID(plan.Metadata.Uid).String()+"/apply", token, map[string]string{},
+		map[string]string{"If-Match": `"` + plan.Status.Digest + `"`, "Idempotency-Key": rand.Text()}, 403, nil)
+	t.Log("REST restart: rolling plan safe, singleton plan requires approval, unapproved apply rejected")
 }
 
 func (f *apiFixture) checkMixedProjection(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app, revision, operation work.ID, application, bearer string) {

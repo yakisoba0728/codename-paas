@@ -35,6 +35,7 @@ var exposedOperations = map[string]exposure{
 	"ListApproval":             {management, "listApproval"},
 	"GetApproval":              {management, "getApproval"},
 	"ApproveApproval":          {management, "approveApproval"},
+	"ApproveApprovalBatch":     {management, "approveApprovalBatch"},
 	"DenyApproval":             {management, "denyApproval"},
 	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
 	"BootstrapBegin":           {unix, "bootstrapBegin"},
@@ -118,6 +119,9 @@ func (s *strictServer) GetApproval(ctx context.Context, request server.GetApprov
 }
 func (s *strictServer) ApproveApproval(ctx context.Context, request server.ApproveApprovalRequestObject) (server.ApproveApprovalResponseObject, error) {
 	return s.approveApproval(ctx, request)
+}
+func (s *strictServer) ApproveApprovalBatch(ctx context.Context, request server.ApproveApprovalBatchRequestObject) (server.ApproveApprovalBatchResponseObject, error) {
+	return s.approveApprovalBatch(ctx, request)
 }
 func (s *strictServer) DenyApproval(ctx context.Context, request server.DenyApprovalRequestObject) (server.DenyApprovalResponseObject, error) {
 	return s.denyApproval(ctx, request)

@@ -6,12 +6,14 @@ import (
 	"math"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // IssueRestartOrdinal reserves the next reviewed ordinal in the acceptance transaction.
@@ -68,4 +70,84 @@ func (s *Store) restartTransaction(transaction ports.TenantTx, role Role) (*tena
 		return nil, model.ScopeRef{}, ErrTenantScope
 	}
 	return tx, tx.session.scope.Ref(), nil
+}
+
+var _ deploy.RestartRows = DeploymentStore{}
+
+func (DeploymentStore) ResolveRestart(ctx context.Context, transaction ports.TenantTx, resource ports.ScopedResource,
+	request deploy.RestartRequest) ([]deploy.RestartTarget, error) {
+	tx, err := deployTx(transaction, resource.Scope)
+	if err != nil {
+		return nil, err
+	}
+	ref, app := resource.Scope, postgresID(resource.Resource.ID)
+	row, err := tx.queries.LockDeployApplication(ctx, sqlgen.LockDeployApplicationParams{
+		OrgID: tx.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID), ID: app,
+	})
+	if err != nil {
+		return nil, lookupError(err)
+	}
+	if work.Generation(unsignedCounter(row.Generation)) != request.BaseGeneration {
+		return nil, errcode.PLAN003
+	}
+	var placement pgtype.UUID
+	if request.PlacementRef != nil {
+		placement = postgresID(*request.PlacementRef)
+	}
+	targets, err := tx.queries.ReadRestartTargets(ctx, sqlgen.ReadRestartTargetsParams{
+		OrgID: tx.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID),
+		ApplicationID: app, PlacementID: placement, ServiceName: request.Service,
+	})
+	if err != nil {
+		return nil, databaseError("could not resolve serving restart targets", err)
+	}
+	result := make([]deploy.RestartTarget, 0, len(targets))
+	tx.restartGenerations = make(map[work.ID]work.Generation, len(targets))
+	for _, target := range targets {
+		kind := work.RuntimeDocker
+		if target.GRuntime == "kubernetes" {
+			kind = work.RuntimeKubernetes
+		}
+		if target.DesiredReplicas < 0 || target.PGeneration <= 0 || target.PIssuedRestartOrdinal < 0 || target.StAppliedRestartOrdinal < 0 {
+			return nil, errcode.PLATFORM001
+		}
+		result = append(result, deploy.RestartTarget{
+			Placement: target.PlacementID.Bytes, Target: target.TargetID.Bytes, Revision: target.ServingRevisionID.Bytes,
+			Service: target.ServiceName, Replicas: uint32(target.DesiredReplicas), Runtime: kind, Availability: target.Availability,
+			IssuedOrdinal: uint64(target.PIssuedRestartOrdinal), AppliedOrdinal: uint64(target.StAppliedRestartOrdinal),
+			FixedPort: target.FixedPort, SingleWriter: target.SingleWriter, SupportsRestart: target.RestartCapable,
+		})
+		tx.restartGenerations[target.PlacementID.Bytes] = work.Generation(target.PGeneration)
+	}
+	tx.restartReview, err = deploy.AnalyzeRestart(request, result)
+	return result, err
+}
+
+func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.TenantTx, plan model.ChangePlan,
+	resource ports.ScopedResource, review deploy.RestartReview) error {
+	tx, err := deployTx(transaction, resource.Scope)
+	if err != nil || len(review.Changes) == 0 {
+		return errcode.PLAN003
+	}
+	intent := deploymentIntent{Revision: review.Changes[0].Revision}
+	issued := make(map[work.ID]uint64)
+	for _, change := range review.Changes {
+		if change.Revision != intent.Revision || change.After == 0 {
+			return errcode.RUN002
+		}
+		if previous, found := issued[change.Placement]; found {
+			if previous != change.After {
+				return errcode.PLAN003
+			}
+			continue
+		}
+		ordinal, err := tx.store.IssueRestartOrdinal(ctx, transaction, resource.Resource.ID, change.Placement,
+			tx.restartGenerations[change.Placement], change.After-1)
+		if err != nil {
+			return err
+		}
+		issued[change.Placement] = ordinal
+		intent.Placements = append(intent.Placements, postgresID(change.Placement))
+	}
+	return tx.insertRelease(ctx, plan, resource.Resource.ID, intent)
 }

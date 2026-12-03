@@ -45,7 +45,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	if held == nil {
 		held = postgres.DeploymentHolds{}
 	}
-	stores := deploy.Store{Deployments: deployments, Held: held, Plans: plans.Store(backing)}
+	stores := deploy.Store{Deployments: deployments, Restarts: deployments, Held: held, Plans: plans.Store(backing)}
 	log := audit.New(audit.Writer(releases.Identity), func(action model.Action) bool {
 		_, known := policy.Lookup(action)
 		return known
@@ -68,6 +68,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	if err != nil {
 		return nil, err
 	}
+	deps.PlanAppRestart = deps.Releases.PlanAppRestart
 	if config.WebhookAddress == "" {
 		return StartAPI(ctx, config, deps)
 	}
