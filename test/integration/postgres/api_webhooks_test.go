@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -112,13 +113,16 @@ func sendWebhookPeer(ctx context.Context, shared string, uid int, observation po
 		"--volume", shared + ":/fixture:ro", "--volume", binary + ":/probe:ro",
 		"--env", "CN_R4D_API_PEER_UID=" + strconv.Itoa(os.Geteuid()), "--entrypoint", "/probe",
 		webhookPeerImage, "-test.run=^TestGitHubWebhookPeer$", "-test.timeout=10s"}
-	command := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- Fixed fixture image and non-secret typed argv.
+	command := exec.CommandContext(ctx, "docker", args...)
 	payload, err := json.Marshal(observation)
 	if err != nil {
 		return err
 	}
 	command.Stdin = strings.NewReader(string(payload))
-	return command.Run()
+	if output, err := command.CombinedOutput(); err != nil {
+		return fmt.Errorf("webhook IPC fixture: %w: %s", err, output)
+	}
+	return nil
 }
 
 func TestGitHubWebhookPeer(t *testing.T) {
