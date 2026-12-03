@@ -211,6 +211,21 @@ class TestChangeGate(unittest.TestCase):
                     self.assertIn(f"{directory}: 보호 경로의 심링크", result.stdout)
                     self.assertNotIn("acl.sql", result.stdout)
 
+    def test_uncommitted_protected_symlinks_are_rejected(self):
+        check = self.write("scripts/ci/check", "#!/bin/sh\nexit 0\n")
+        self.commit("baseline")
+        check.rename(self.directory / "check.sh")
+        check.symlink_to("../../check.sh")
+        changed = self.gate(CI_TEST_CHANGE_REASON="검토한 변경")
+        check.unlink()
+        (self.directory / "check.sh").rename(check)
+        (self.directory / "scripts/ci/run").symlink_to("check")
+        untracked = self.gate(CI_TEST_CHANGE_REASON="검토한 변경")
+        for path, result in (("scripts/ci/check", changed), ("scripts/ci/run", untracked)):
+            with self.subTest(path=path):
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{path}: 보호 경로의 심링크", result.stdout)
+
     def test_push_before_and_trailers_in_range(self):
         self.write("Makefile", "baseline\n")
         before = self.commit("baseline\n\nTest-Change-Reason: 이전 범위")
