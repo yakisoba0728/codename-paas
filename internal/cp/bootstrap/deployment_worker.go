@@ -42,7 +42,7 @@ func DeploymentDispatch(store *postgres.Store, principal ports.Principal, resolv
 		if store == nil || resolve == nil || issuer == nil {
 			return errcode.REQ006
 		}
-		handled, err := store.DispatchHeldSkip(ctx, principal, notice)
+		handled, err := store.DispatchHeldResolution(ctx, principal, notice)
 		if err != nil || handled {
 			return err
 		}

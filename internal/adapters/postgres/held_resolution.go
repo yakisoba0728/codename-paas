@@ -39,9 +39,17 @@ func (db *tenantTx) reviewHeldRollback(ctx context.Context, hold deploymentHold)
 	if err != nil {
 		return heldRollback{}, databaseError("could not load held release placements", err)
 	}
+	app := parent.SubjectID.Bytes
+	activePlacement, err := db.heldRolloutPlacement(ctx, app, hold.Parent)
+	if err != nil {
+		return heldRollback{}, err
+	}
 	var revision work.ID
 	ids := make([]work.ID, 0, len(placements))
 	for _, placement := range placements {
+		if activePlacement != (work.ID{}) && placement.PlacementID.Bytes != activePlacement {
+			continue
+		}
 		healthy := placement.LastHealthyRevisionID
 		if !healthy.Valid || (revision != (work.ID{}) && revision != healthy.Bytes) {
 			return heldRollback{}, errcode.RUN002
@@ -52,7 +60,6 @@ func (db *tenantTx) reviewHeldRollback(ctx context.Context, hold deploymentHold)
 	if len(ids) == 0 {
 		return heldRollback{}, errcode.RUN002
 	}
-	app := parent.SubjectID.Bytes
 	snapshot, err := db.resolveRevisionDeployment(ctx, app, revision, ids)
 	if err != nil {
 		return heldRollback{}, err
@@ -68,6 +75,15 @@ func (db *tenantTx) reviewHeldRollback(ctx context.Context, hold deploymentHold)
 		Deployment: storedDeployment{Review: review, Intent: db.deploymentIntent}}, nil
 }
 
+func (db *tenantTx) heldRolloutPlacement(ctx context.Context, app work.ID, parent ports.OperationID) (work.ID, error) {
+	position := rolloutPosition(db.session.scope.Ref(), app)
+	state, err := db.readRollout(ctx, position)
+	if err != nil || state.Run == nil || state.Run.Plan.OperationID != work.ID(parent) || state.Run.Current == nil {
+		return work.ID{}, err
+	}
+	return state.Run.Current.PlacementID, nil
+}
+
 func (db *tenantTx) acceptHeldRollback(ctx context.Context, plan model.ChangePlan, snapshot deploy.HeldSnapshot) error {
 	rollback := db.stagedHeld.Rollback
 	if rollback == nil {
@@ -77,8 +93,9 @@ func (db *tenantTx) acceptHeldRollback(ctx context.Context, plan model.ChangePla
 	return db.insertReleaseForSubject(ctx, plan, work.ID(snapshot.Operation.ID), rollback.Application, rollback.Deployment.Intent)
 }
 
-// DispatchHeldSkip handles control-plane-only resolution before runtime dispatch.
-func (store *Store) DispatchHeldSkip(ctx context.Context, principal ports.Principal, notice ports.DispatchNotice) (bool, error) {
+// DispatchHeldResolution applies a skip and closes a rollback's parent before
+// the runtime resolver can start the reviewed replacement rollout.
+func (store *Store) DispatchHeldResolution(ctx context.Context, principal ports.Principal, notice ports.DispatchNotice) (bool, error) {
 	if principal.Kind() != model.SubjectSystem || notice.Step != 1 {
 		return false, nil
 	}
@@ -99,22 +116,22 @@ func (store *Store) DispatchHeldSkip(ctx context.Context, principal ports.Princi
 		if json.Unmarshal(candidate.TypedInput, &request) != nil {
 			return errcode.PLAN003
 		}
-		if request.Resolution != deploy.Skip {
+		if request.Resolution != deploy.Skip && request.Resolution != deploy.Rollback {
 			return nil
 		}
-		handled = true
-		return store.applyHeldSkip(ctx, tx, q, principal, key, candidate)
+		handled = request.Resolution == deploy.Skip
+		return store.applyHeldResolution(ctx, tx, q, principal, key, candidate, request.Resolution)
 	})
 	return handled, err
 }
 
-func (store *Store) applyHeldSkip(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, principal ports.Principal,
-	key ports.StepKey, candidate sqlgen.ReadHeldResolutionOperationRow) error {
+func (store *Store) applyHeldResolution(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, principal ports.Principal,
+	key ports.StepKey, candidate sqlgen.ReadHeldResolutionOperationRow, resolution deploy.Resolution) error {
 	state, err := store.lockOperation(ctx, q, key)
 	if err != nil || state.Phase == sqlgen.OperationPhaseSucceeded {
 		return err
 	}
-	if state.Phase != sqlgen.OperationPhaseQueued || state.CancelRequestedAt.Valid {
+	if err := runnableOperation(state); err != nil {
 		return errcode.PLAN003
 	}
 	ref := model.ScopeRef{InstallationID: store.installation, OrganizationID: key.OrganizationID,
@@ -131,14 +148,14 @@ func (store *Store) applyHeldSkip(ctx context.Context, tx pgx.Tx, q *sqlgen.Quer
 	if err != nil {
 		return lookupError(err)
 	}
-	if !approvedHeldResolution(row, deploy.Skip) {
+	if !approvedHeldResolution(row, resolution) || (resolution == deploy.Rollback && !row.ReleaseID.Valid) {
 		return errcode.PLAN003
 	}
 	hold, err := db.loadReviewedHold(ctx, row)
 	if err != nil {
 		return err
 	}
-	if err := db.finishHeldParent(ctx, hold, key, deploy.Skip); err != nil {
+	if err := db.finishHeldParent(ctx, hold, key, resolution); err != nil || resolution == deploy.Rollback {
 		return err
 	}
 	return settleStep(ctx, q, key, sqlgen.OperationPhaseSucceeded, "")

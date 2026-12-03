@@ -42,7 +42,14 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 				ref.OrganizationID.String(), app.String()).Scan(&generation))
 			original := f.createHeldParent(t, appPath, token, placement, healthy, generation)
 			issued := 0
-			dispatch := heldExecutionDispatch(worker, system, ref, original, &issued)
+			dispatch := heldExecutionDispatch(worker, system, ref, original, &issued, func(ctx context.Context) {
+				var phase string
+				require(t, admin.QueryRow(ctx, "SELECT phase::text FROM codename.operations WHERE org_id=$1 AND id=$2",
+					ref.OrganizationID.String(), work.ID(original).String()).Scan(&phase))
+				if phase != "Cancelled" {
+					t.Fatalf("rollout resolver ran before the held parent stopped: %s", phase)
+				}
+			})
 			notice := func(operation model.OperationID) ports.DispatchNotice {
 				return ports.DispatchNotice{DispatchRef: ports.DispatchRef{OrganizationID: ref.OrganizationID},
 					OperationID: operation, Step: 1, TrustGeneration: 1}
@@ -75,8 +82,11 @@ func (f *apiFixture) createHeldParent(t *testing.T, appPath, token, placement st
 }
 
 func heldExecutionDispatch(worker *postgres.Store, system ports.Principal, ref model.ScopeRef,
-	original model.OperationID, issued *int) ports.DispatchHandler {
-	return bootstrap.DeploymentDispatch(worker, system, func(_ context.Context, notice ports.DispatchNotice) (*bootstrap.DeploymentEffect, error) {
+	original model.OperationID, issued *int, assertParentClosed func(context.Context)) ports.DispatchHandler {
+	return bootstrap.DeploymentDispatch(worker, system, func(ctx context.Context, notice ports.DispatchNotice) (*bootstrap.DeploymentEffect, error) {
+		if notice.OperationID != original {
+			assertParentClosed(ctx)
+		}
 		return &bootstrap.DeploymentEffect{Scope: ref, Stage: deploy.Shift, Digest: work.Digest{56},
 			Evaluate: func(_ context.Context, _ ports.TenantTx, approved deploy.RatedStep) (deploy.Step, deploy.Vector, deploy.Vector, error) {
 				step := approved.Step

@@ -71,8 +71,11 @@ func (lookup GitHubLookup) Observe(ctx context.Context, branch GitHubBranch, del
 			ETag:     head.ETag, NotModified: head.NotModified,
 		})
 		failures = errors.Join(failures, err, completeErr)
-		if completeErr != nil {
+		if completeErr != nil || !result.Accepted {
 			return failures
+		}
+		if result.Next.Number != 0 && result.Next.Number <= fence.Number {
+			return errors.Join(failures, errcode.WORK001)
 		}
 		fence, delivery = result.Next, ports.ID{}
 	}

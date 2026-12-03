@@ -73,3 +73,41 @@ func TestGitHubPollReadsETagFromAdmittedFence(t *testing.T) {
 		t.Fatalf("200/304 intake = %+v", accepted)
 	}
 }
+
+func TestGitHubLookupRunsOneCoalescedRecheck(t *testing.T) {
+	branch := GitHubBranch{Organization: ports.ID{1}, Hook: domain.GitHubHook{Source: ports.SourceConnectionRef{2}, Ref: "refs/heads/main"}}
+	delivery := ports.ID{3}
+	var reads, finishes int
+	lookup := GitHubLookup{
+		Intake: lookupIntake{
+			begin: func(context.Context, ports.GitHubLookupKey) (ports.GitHubLookupFence, error) {
+				return ports.GitHubLookupFence{Number: 4, ExpiresAt: time.Now().Add(30 * time.Second)}, nil
+			},
+			complete: func(_ context.Context, head ports.GitHubHeadObservation) (ports.GitHubLookupResult, error) {
+				finishes++
+				if finishes == 1 && head.Fence == 4 && head.Delivery == delivery {
+					return ports.GitHubLookupResult{Accepted: true, Next: ports.GitHubLookupFence{
+						Number: 5, ETag: head.ETag, ExpiresAt: time.Now().Add(30 * time.Second),
+					}}, nil
+				}
+				if finishes != 2 || head.Fence != 5 || head.Delivery != (ports.ID{}) || !head.NotModified {
+					t.Fatalf("wrong follow-up observation: %+v", head)
+				}
+				return ports.GitHubLookupResult{Accepted: true}, nil
+			},
+		},
+		Poll: func(_ context.Context, _ GitHubBranch, condition string) (PolledHead, error) {
+			reads++
+			if reads == 1 && condition == "" {
+				return PolledHead{Commit: strings.Repeat("a", 40), ETag: `"A"`}, nil
+			}
+			if reads != 2 || condition != `"A"` {
+				t.Fatalf("recheck used unexpected ETag %q", condition)
+			}
+			return PolledHead{ETag: condition, NotModified: true}, nil
+		},
+	}
+	if err := lookup.Observe(t.Context(), branch, delivery); err != nil || reads != 2 || finishes != 2 {
+		t.Fatalf("coalesced recheck did not run once: reads=%d, completions=%d, err=%v", reads, finishes, err)
+	}
+}
