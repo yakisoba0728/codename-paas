@@ -12,6 +12,7 @@ import (
 type DispatchSource interface {
 	NextDispatchBatch(context.Context, time.Duration) (ports.ID, []ports.DispatchRef, error)
 	HoldUnacknowledged(context.Context, ports.ID) error
+	PruneReceiptInbox(context.Context, ports.ID) (int64, error)
 }
 
 type Worker struct {
@@ -91,5 +92,6 @@ func (w Worker) scan(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	return true, nil
+	_, err = w.Outbox.PruneReceiptInbox(ctx, org)
+	return true, err
 }

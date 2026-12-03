@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -154,6 +155,7 @@ func (f *fixture) receipts(t *testing.T) {
 	if stored != 1 || handled != 6 || denied != 4 {
 		t.Fatalf("persisted receipts=%d handled inbox frames=%d audited rejections=%d", stored, handled, denied)
 	}
+	f.pruneInbox(t, n.OperationID, pub)
 	n = f.newOperation(t, 11, 1, true)
 	fence, err = f.worker.Acquire(f.ctx, key(n, holderA))
 	must(t, err)
@@ -181,6 +183,41 @@ func (f *fixture) receipts(t *testing.T) {
 		return f.complete(ctx, got, holderB)
 	})
 	f.waitState(t, n, "completed", 1)
+}
+
+func (f *fixture) pruneInbox(t *testing.T, op ports.OperationID, pub ed25519.PublicKey) {
+	t.Helper()
+	exec(t, f.ctx, f.admin, `UPDATE receipt_inbox
+		SET received_at=now()-interval '2 days', processed_at=now()-interval '25 hours'
+		WHERE org_id=$1 AND processed_at IS NOT NULL`, orgA.String())
+	exec(t, f.ctx, f.admin, `INSERT INTO receipt_inbox (org_id,frame,received_at,processed_at)
+		SELECT $1::uuid,'old'::bytea,now()-interval '2 days',now()-interval '25 hours' FROM generate_series(1,59)
+		UNION ALL VALUES ($1,'recent',now()-interval '23 hours',now()-interval '23 hours'),
+		                 ($1,'pending',now()-interval '2 days',NULL),
+		                 ($2::uuid,'other organization',now()-interval '2 days',now()-interval '25 hours')`,
+		orgA.String(), orgB.String())
+
+	for _, want := range []int64{64, 1, 0} {
+		removed, err := f.worker.PruneReceiptInbox(f.ctx, orgA)
+		must(t, err)
+		if removed != want {
+			t.Fatalf("pruned %d inbox frames, want %d", removed, want)
+		}
+	}
+	rows, err := f.admin.Query(f.ctx, `SELECT convert_from(frame, 'UTF8') FROM receipt_inbox ORDER BY frame`)
+	must(t, err)
+	frames, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	must(t, err)
+	if !slices.Equal(frames, []string{"other organization", "pending", "recent"}) {
+		t.Fatalf("unexpected retained frames: %v", frames)
+	}
+
+	var signingBytes, signature []byte
+	must(t, f.admin.QueryRow(f.ctx, `SELECT report_signing_bytes, report_signature FROM work_receipts WHERE operation_id=$1`,
+		ports.ID(op).String()).Scan(&signingBytes, &signature))
+	if !ed25519.Verify(pub, signingBytes, signature) {
+		t.Fatal("stored receipt signature did not verify after raw frame deletion")
+	}
 }
 
 func (f *fixture) checkACL(t *testing.T) {

@@ -20,6 +20,11 @@ func (f *workFixture) NextDispatchBatch(context.Context, time.Duration) (ports.I
 	return f.ref.OrganizationID, []ports.DispatchRef{f.ref}, nil
 }
 
+func (f *workFixture) PruneReceiptInbox(context.Context, ports.ID) (int64, error) {
+	f.events = append(f.events, "prune")
+	return 0, nil
+}
+
 func (f *workFixture) HoldUnacknowledged(context.Context, ports.ID) error {
 	f.events = append(f.events, "deadline")
 	return nil
@@ -54,7 +59,7 @@ func TestWorkerVerifiesInboxBeforeDeadlineAndPublication(t *testing.T) {
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if expected := []string{"scan", "receipts", "deadline", "publish"}; !reflect.DeepEqual(f.events, expected) {
+	if expected := []string{"scan", "receipts", "deadline", "publish", "prune"}; !reflect.DeepEqual(f.events, expected) {
 		t.Fatalf("scan sequence: %v, want %v", f.events, expected)
 	}
 }
