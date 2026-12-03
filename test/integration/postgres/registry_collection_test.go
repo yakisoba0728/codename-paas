@@ -164,6 +164,55 @@ VALUES ($1,$2,$3,$4,gen_random_uuid(),$5,$6,ARRAY['linux/amd64'])`, org.String()
 			t.Fatalf("registry deletion calls after resubmission = %d", calls)
 		}
 	})
+	t.Run("SharedDigest", func(t *testing.T) {
+		shared, next := work.Digest{3}, work.Digest{4}
+		for _, id := range []work.ID{app, otherApp} {
+			seed(insert, org.String(), project.String(), env.String(), id.String(), registry.String(), shared[:], nil)
+		}
+		seed(insert, org.String(), project.String(), env.String(), app.String(), registry.String(), next[:], nil)
+		state := func(digest work.Digest) (rows int, reserved bool) {
+			t.Helper()
+			require(t, admin.QueryRow(ctx, `SELECT
+(SELECT count(*) FROM codename.artifact_submissions WHERE org_id=$1 AND registry_id=$2 AND digest=$3),
+EXISTS (SELECT FROM codename.registry_collection_claims WHERE org_id=$1 AND registry_id=$2 AND digest=$3 AND deleted_at IS NULL)`,
+				org.String(), registry.String(), digest[:]).Scan(&rows, &reserved))
+			return rows, reserved
+		}
+
+		// A manifest whose rows the worker cannot remove stays reserved.
+		seed("CREATE POLICY test_keep_artifacts ON codename.artifact_submissions AS RESTRICTIVE FOR DELETE TO codename_worker USING (false)")
+		err := collection.WithDigest(ctx, shared, func(context.Context) error { return nil })
+		seed("DROP POLICY test_keep_artifacts ON codename.artifact_submissions")
+		if rows, reserved := state(shared); !errors.Is(err, postgres.ErrNotFound) || rows != 2 || !reserved {
+			t.Fatalf("collection without removable rows: %v, %d rows, reserved %t", err, rows, reserved)
+		}
+
+		for range 2 {
+			candidates, err := collection.Candidates(ctx)
+			require(t, err)
+			for _, digest := range candidates {
+				require(t, collection.WithDigest(ctx, digest, func(context.Context) error { calls++; return nil }))
+			}
+		}
+		if calls != 4 {
+			t.Fatalf("registry deletion calls for a shared digest and its successor = %d", calls-2)
+		}
+		for _, digest := range []work.Digest{shared, next} {
+			if rows, reserved := state(digest); rows != 0 || reserved {
+				t.Fatalf("collected digest %s kept %d rows, reserved %t", digest, rows, reserved)
+			}
+		}
+		tx, err := api.Begin(ctx)
+		require(t, err)
+		defer func() { _ = tx.Rollback(ctx) }()
+		_, err = tx.Exec(ctx, "SET LOCAL ROLE codename_api")
+		require(t, err)
+		_, err = tx.Exec(ctx, "SELECT set_config('app.org_id',$1,true)", org.String())
+		require(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO codename.artifact_submissions(org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms)
+VALUES ($1,$2,$3,$4,gen_random_uuid(),$5,$6,ARRAY['linux/amd64'])`, org.String(), project.String(), env.String(), otherApp.String(), registry.String(), shared[:])
+		require(t, err)
+	})
 	mismatch, err := worker.NewRegistryCollection(org, registry, origin+"/other")
 	require(t, err)
 	_, err = mismatch.Candidates(ctx)

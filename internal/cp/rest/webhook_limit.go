@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/netip"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 type webhookBucket struct {
@@ -33,8 +35,12 @@ func (b *webhookBucket) allow(now time.Time, burst, perSecond float64) bool {
 }
 
 const (
+	// Admitted requests may still be sending their bodies; only read bodies take a processing slot,
+	// so senders that stall cannot keep deliveries from being processed.
+	webhookAdmissions      = 32
 	webhookConcurrency     = 4
 	webhookPeerConcurrency = 2
+	webhookBodyTimeout     = 5 * time.Second
 )
 
 type webhookLimiter struct {
@@ -43,7 +49,8 @@ type webhookLimiter struct {
 	hooks      map[work.ID]webhookBucket
 	peers      map[netip.Addr]webhookBucket
 	sweep      time.Time
-	active     int
+	admitted   int
+	processing int
 	peerActive map[netip.Addr]int
 }
 
@@ -63,9 +70,7 @@ func (l *webhookLimiter) serveAt(next http.HandlerFunc, now func() time.Time) ht
 			writeProblem(w, r, errcode.RES001)
 			return
 		}
-		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		peer, _ := netip.ParseAddr(host)
-		peer = peer.Unmap()
+		peer := webhookPeer(r.RemoteAddr)
 		if !l.enter(now(), hook, peer) {
 			writeProblem(w, r, errcode.AUTH004)
 			return
@@ -73,6 +78,45 @@ func (l *webhookLimiter) serveAt(next http.HandlerFunc, now func() time.Time) ht
 		defer l.leave(peer)
 		next(w, r)
 	}
+}
+
+// webhookPeer is what one sender controls: an IPv4 address or an IPv6 /64.
+func webhookPeer(remote string) netip.Addr {
+	host, _, _ := net.SplitHostPort(remote)
+	peer, _ := netip.ParseAddr(host)
+	peer = peer.Unmap()
+	if peer.Is6() {
+		network, _ := peer.Prefix(64)
+		return network.Addr()
+	}
+	return peer
+}
+
+// process runs receive in a processing slot, or refuses the delivery when none is free.
+func (l *webhookLimiter) process(receive ReceiveWebhook) ReceiveWebhook {
+	return func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
+		if !l.claim() {
+			return false, errcode.AUTH004
+		}
+		defer l.release()
+		return receive(ctx, delivery)
+	}
+}
+
+func (l *webhookLimiter) claim() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.processing >= webhookConcurrency {
+		return false
+	}
+	l.processing++
+	return true
+}
+
+func (l *webhookLimiter) release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.processing--
 }
 
 func (l *webhookLimiter) enter(now time.Time, hook work.ID, peer netip.Addr) bool {
@@ -85,14 +129,15 @@ func (l *webhookLimiter) enter(now time.Time, hook work.ID, peer netip.Addr) boo
 	}
 	peerBucket, peerOK := webhookToken(l.peers, peer, now)
 	hookBucket, hookOK := webhookToken(l.hooks, hook, now)
-	if !peerOK || !hookOK || l.peerActive[peer] >= webhookPeerConcurrency || l.active >= webhookConcurrency {
+	if !peerOK || !hookOK || l.peerActive[peer] >= webhookPeerConcurrency ||
+		l.admitted >= webhookAdmissions || l.processing >= webhookConcurrency {
 		return false
 	}
 	if !l.global.allow(now, 32, 10) {
 		return false
 	}
 	l.peers[peer], l.hooks[hook] = peerBucket, hookBucket
-	l.active++
+	l.admitted++
 	l.peerActive[peer]++
 	return true
 }
@@ -100,7 +145,7 @@ func (l *webhookLimiter) enter(now time.Time, hook work.ID, peer netip.Addr) boo
 func (l *webhookLimiter) leave(peer netip.Addr) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.active--
+	l.admitted--
 	l.peerActive[peer]--
 	if l.peerActive[peer] == 0 {
 		delete(l.peerActive, peer)
