@@ -249,10 +249,19 @@ func (f *r2Fixture) startRoles() {
 		"GatewaySocket": r2Endpoint("/sockets/agent.sock", signerUID),
 	}, "-v", f.root+"/ipc:/sockets:ro", "-v", f.root+"/ca.pem:/ca.pem:ro",
 		"-v", f.root+"/gateway.key:/gateway.key:ro", "-v", f.root+"/gateway.pem:/gateway.pem:ro")
-	f.startRole("api", apiUID, group, r2Config{
-		"Listen": f.api, "Origin": "http://" + f.api, "BootstrapSocket": "/bootstrap/local.sock",
-		"AccessProfile": "local", "IsolationProfile": "standard",
-	}, "--tmpfs", fmt.Sprintf("/bootstrap:mode=0700,uid=%d,gid=%d", apiUID, apiUID))
+	var identityKey [32]byte
+	rand.Read(identityKey[:])
+	f.write("identity.key", identityKey[:], 0o400)
+	clear(identityKey[:])
+	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+		strconv.Itoa(apiUID), "/lab/identity.key")
+	f.sql("UPDATE installations SET management_origin=$1 WHERE id=$2", "http://"+f.api, r2Installation)
+	f.startRole("api", apiUID, group, nil,
+		"--tmpfs", fmt.Sprintf("/bootstrap:mode=0700,uid=%d,gid=%d", apiUID, apiUID),
+		"-v", f.root+"/identity.key:/identity.key:ro",
+		"-e", "CODENAME_INSTALLATION_ID="+r2Installation, "-e", "CODENAME_DATABASE_DSN_FILE=/database",
+		"-e", "CODENAME_IDENTITY_KEY_FILE=/identity.key", "-e", "CODENAME_BOOTSTRAP_SOCKET=/bootstrap/local.sock",
+		"-e", "CODENAME_MANAGEMENT_ADDRESS="+f.api)
 	f.wait("management API", func() bool {
 		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
 		defer cancel()
@@ -271,17 +280,22 @@ func r2Endpoint(path string, peer int) r2Config { return r2Config{"Path": path, 
 
 func (f *r2Fixture) startRole(role string, uid, group int, cfg r2Config, options ...string) {
 	f.t.Helper()
-	cfg["Installation"], cfg["DatabaseDSNFile"] = r2Installation, "/database"
-	f.write(role+".config", must(json.Marshal(cfg)), 0o400)
 	f.write(role+".dsn", []byte(f.dsns[role]), 0o400)
-	if uid != os.Getuid() {
-		f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
-			strconv.Itoa(uid), "/lab/"+role+".config", "/lab/"+role+".dsn")
-	}
+	files := []string{"/lab/" + role + ".dsn"}
 	name := f.prefix + "-" + role
 	args := []string{"run", "-d", "--name", name, "--network", "host", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--user", fmt.Sprintf("%d:%d", uid, uid), "--group-add", strconv.Itoa(group), "-e", "CODENAME_ROLE_CONFIG=/config",
-		"-v", f.root + "/codename-server:/codename-server:ro", "-v", f.root + "/" + role + ".config:/config:ro", "-v", f.root + "/" + role + ".dsn:/database:ro"}
+		"--user", fmt.Sprintf("%d:%d", uid, uid), "--group-add", strconv.Itoa(group),
+		"-v", f.root + "/codename-server:/codename-server:ro", "-v", f.root + "/" + role + ".dsn:/database:ro"}
+	if cfg != nil {
+		cfg["Installation"], cfg["DatabaseDSNFile"] = r2Installation, "/database"
+		f.write(role+".config", must(json.Marshal(cfg)), 0o400)
+		files = append(files, "/lab/"+role+".config")
+		args = append(args, "-e", "CODENAME_ROLE_CONFIG=/config", "-v", f.root+"/"+role+".config:/config:ro")
+	}
+	if uid != os.Getuid() {
+		chown := []string{"run", "--rm", "--network", "none", "-v", f.root + ":/lab", "--entrypoint", "/bin/chown", roleImage, strconv.Itoa(uid)}
+		f.docker(append(chown, files...)...)
+	}
 	if directory := os.Getenv("CN_TEST_R2_COVERAGE_DIR"); directory != "" {
 		args = append(args, "-v", directory+":/coverage", "-e", "GOCOVERDIR=/coverage")
 	}

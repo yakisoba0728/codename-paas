@@ -20,16 +20,20 @@
 각 로그인에는 대응 `codename_<role>` 멤버십만 `WITH INHERIT FALSE, SET TRUE`로 부여한다.
 마이그레이션과 초기 시드 자격은 런타임에 배치하지 않는다.
 
-서비스가 `/etc/codename/<role>/server.json`을 읽는다. 별도 파일을 쓸 때는 `CODENAME_ROLE_CONFIG`로 절대 경로를 지정한다.
+worker, gateway, signer 서비스는 `/etc/codename/<role>/server.json`을 읽는다. 별도 파일을 쓸 때는 `CODENAME_ROLE_CONFIG`로 절대 경로를 지정한다.
 각 JSON에는 `Installation`과 `DatabaseDSNFile`이 필요하다. 역할 설정과 DB 자격 파일은 해당 역할 또는 root 소유의 `0400` 또는 `0600` 파일로 둔다.
 Unix 소켓 설정에는 절대 `Path`와 상대 프로세스의 `PeerUID`를 지정한다.
 
 | 역할 | 추가 설정 |
 | --- | --- |
-| api | `Listen`, `Origin`, `BootstrapSocket`, `AccessProfile`, `IsolationProfile`. 로컬 TLS를 쓸 때는 `TLSCertificate`, `TLSKey`도 둔다. |
 | worker | `WorkerPrincipal`, `WorkerSocket` |
 | gateway | `Listen`, `TLSCertificate`, `TLSKey`, `NodeCA`, `GatewaySocket` |
 | signer | `SigningSeed`, `SigningKeyID`, `NodeCA`, `WorkerSocket`, `GatewaySocket`. 운영 인증서 갱신용 `NodeCAKey`도 signer 소유의 32바이트 Ed25519 seed 파일로 둔다. |
+
+API 서비스는 `/etc/codename/api/environment`에 `CODENAME_INSTALLATION_ID`, `CODENAME_DATABASE_DSN_FILE`,
+`CODENAME_IDENTITY_KEY_FILE`, `CODENAME_MANAGEMENT_ADDRESS`, `CODENAME_BOOTSTRAP_SOCKET`을 설정한다.
+관리 출처와 접근 프로필은 설치 행에서 읽는다. 로컬 TLS를 쓰면 `CODENAME_MANAGEMENT_CERT_FILE`과
+`CODENAME_MANAGEMENT_KEY_FILE`을 지정한다.
 
 등록된 Docker 에이전트에는 기존 `CODENAME_AGENT_RUNTIME_CONFIG_JSON`과 함께 `CODENAME_AGENT_SESSION_CONFIG`로
 세션 설정 파일의 절대 경로를 지정한다. 세션 JSON에는 `Identity`, `Certificate`, `CA`, `CAFingerprint`, `Journal`,
