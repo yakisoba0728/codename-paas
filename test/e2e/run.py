@@ -311,7 +311,7 @@ COMPONENTS = (
     ("secrets", ("TestIR5A01StageBinding", "TestIR5A01NodeDelivery", "TestIR5A01ProviderCredential"), ("./test/integration/secrets",)),
     ("observability", ("TestOperationStreamRecordsMatchOpenAPI",), ("./test/integration/observability",)),
     ("mcp-contract", ("TestStdioResponses", "TestStdioPlanThenApply", "TestSecurity_PromptInjectionAndStepUp"), ("./test/contract/mcp",)),
-    ("full-stack", ("TestStackServesTheOwner",), ("./test/e2e",)),
+    ("full-stack", ("TestStackServesTheOwner", "TestStackEnrollsANode"), ("./test/e2e",)),
 )
 
 

@@ -56,11 +56,24 @@ AI 쓰기 중지(`disableAI`·`enableAI`)는 사람 세션의 REST 요청이고,
 
 - `codename-server`, `codename-agent`, `codename`을 빌드하고, `codename-server`를 signer·worker·gateway·api 네 역할의 컨테이너로 실행한다(호스트 네트워크, 권한 없음). signer·worker·gateway는 서로 다른 UID로 돌고 `/etc/codename/<역할>/server.json`을 기본 경로에서 읽는다. API는 시험을 실행한 사용자의 UID로 돌아, 시험이 로컬 운영자처럼 API 전용 디렉터리의 초기화 소켓에 접근한다.
 - 설치마다 루프백 주소 하나를 골라 관리 `:8443`, 노드 세션 `:7443`, 등록 `:7444` 리스너를 연다. 등록 주소의 포트가 고정이라 주소로 설치를 구분한다.
-- 설치 프로그램 몫은 픽스처가 준비한다. 역할별 DB 로그인, 마이그레이션, River 스키마, 설치 행, 작업 서명 신뢰 키, 설정 토큰이다. 그 뒤의 변경은 소유자 세션의 계획·적용 요청(`plan`, `apply`)으로만 한다. `admin` 연결은 관측에만 쓴다.
+- 설치 프로그램 몫 가운데 출시 명령이 있는 것은 그 명령으로 한다.
+  - 설치 행, 작업 서명 신뢰 키, 설정 토큰: 설치 문서대로 `codename-server init --access local`을 실행한다. 설치 호스트의 root처럼 root 컨테이너에서 돌린다.
+  - 역할별 DB 로그인, 마이그레이션, River 스키마: 아직 픽스처가 준비한다.
+  - 그 뒤의 변경은 소유자 세션의 계획·적용 요청(`plan`, `apply`)으로만 한다. `admin` 연결은 관측에만 쓴다.
 - 준비는 조건을 기다린다. signer는 두 소켓, worker는 자기 DB 로그인의 세션, gateway는 두 리스너, API는 초기화 소켓과 관리 리스너다. 기다리는 동안 역할 프로세스가 끝나면 그 로그와 함께 바로 실패한다.
 - `stopRole`·`restartRole`로 역할을 내렸다 올리고, `logs`로 역할 로그를 읽어 자격 노출을 확인한다. 끝나면 컨테이너와 임시 디렉터리를 지운다.
+- 노드는 DinD 데몬이다(`daemons`). `node_test.go`의 `enrollNode`는 제품 경로만 쓴다:
+  1. 서버를 REST로 등록하고, 1회용 등록 토큰을 소유자 step-up으로 발급한다.
+  2. 출시 `codename-agent enroll`이 토큰을 표준 입력으로 받아 등록하고, 지문을 출력한 뒤 기다린다.
+  3. 소유자가 그 지문을 API가 보여 주는 지문과 대조한 뒤 승인한다. step-up의 `targetRef`는 등록 ID, `requestDigest`는 `trust.EnrollmentApprovalDigest`다.
+  4. 에이전트는 인증서를 받은 뒤 노드의 Docker 엔진에서 게이트웨이와 세션을 맺는다. 픽스처는 첫 진행 체크포인트가 저장될 때까지 기다린다.
+- 등록 명령의 형식은 `stackNode.enroll` 한 곳에만 둔다.
+- 픽스처가 다룬 자격(설정 토큰, 등록 토큰, step-up 증명)은 `canary`로 모은다. `leakedCanaries`가 역할 로그, 에이전트 출력, 저장 행에서 이 자격을 찾는다.
 
-`TestStackServesTheOwner`는 네 역할이 각자 DB 로그인으로 도는지, 소유자가 REST로 프로젝트를 만들 수 있는지, 역할 로그에 소유자 자격이 없는지 확인한다. `run.py`의 `full-stack` 점검이 이 시험을 실행한다.
+`run.py`의 `full-stack` 점검은 두 시험을 실행한다.
+
+- `TestStackServesTheOwner`: 네 역할이 각자 DB 로그인으로 도는지, 소유자가 REST로 프로젝트를 만들 수 있는지, 역할 로그에 소유자 자격이 없는지 확인한다.
+- `TestStackEnrollsANode`: 노드 하나가 제품 경로로 등록·승인되는지 확인한다. 인증서와 세션 설정, 에이전트 1·인증서 1인 발급 수, 세션 유지, 자격 비노출을 본다.
 
 ## RC 권고 바인딩
 

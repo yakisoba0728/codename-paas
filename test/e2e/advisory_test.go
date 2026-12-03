@@ -645,7 +645,13 @@ func requestDigest(t *testing.T, body any) work.Digest {
 // stepUp returns the owner's one-use proof for an operation in the own organization.
 func (h *advisoryHarness) stepUp(t *testing.T, operation string, project work.ID, digest work.Digest) string {
 	t.Helper()
-	proof := h.api.stepUp(t, h.owner, h.totp, operation, h.own.Org, project, digest)
+	return h.stepUpFor(t, operation, project, work.ID{}, digest)
+}
+
+// stepUpFor is stepUp bound also to the operation's target.
+func (h *advisoryHarness) stepUpFor(t *testing.T, operation string, project, target work.ID, digest work.Digest) string {
+	t.Helper()
+	proof := h.api.stepUpFor(t, h.owner, h.totp, operation, h.own.Org, project, target, digest)
 	h.secrets = append(h.secrets, []byte(proof))
 	return proof
 }
@@ -654,11 +660,22 @@ func (h *advisoryHarness) stepUp(t *testing.T, operation string, project work.ID
 func (c *managementClient) stepUp(t *testing.T, session string, totp *authenticator, operation, org string, project work.ID,
 	digest work.Digest) string {
 	t.Helper()
+	return c.stepUpFor(t, session, totp, operation, org, project, work.ID{}, digest)
+}
+
+// stepUpFor returns a session's one-use proof bound also to the operation's target, such as the enrollment an approval
+// decides.
+func (c *managementClient) stepUpFor(t *testing.T, session string, totp *authenticator, operation, org string, project, target work.ID,
+	digest work.Digest) string {
+	t.Helper()
 	// The code comes first: waiting for the next TOTP window must not age the challenge.
 	code := totp.code(t)
 	request := map[string]string{"operation": operation, "orgRef": org, "requestDigest": "sha256:" + digest.String()}
 	if project != (work.ID{}) {
 		request["projectRef"] = project.String()
+	}
+	if target != (work.ID{}) {
+		request["targetRef"] = target.String()
 	}
 	var challenge struct {
 		ChallengeID string `json:"challengeId"`

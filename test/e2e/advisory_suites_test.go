@@ -361,7 +361,8 @@ func (h *advisoryHarness) approvalProof(t *testing.T) string {
 	require(t, err)
 	fingerprint, err := hex.DecodeString(strings.Repeat("2", 64))
 	require(t, err)
-	return h.stepUp(t, "approveEnrollment", work.ID{}, trust.EnrollmentApprovalDigest(enrollment, org, work.Digest(fingerprint), work.ID{}))
+	return h.stepUpFor(t, "approveEnrollment", work.ID{}, enrollment,
+		trust.EnrollmentApprovalDigest(enrollment, org, work.Digest(fingerprint), work.ID{}))
 }
 
 // emptyTrust approves no enrollment without the key the agent presented, with or without a valid step-up, and leaves

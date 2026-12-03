@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,6 +80,16 @@ type fullStack struct {
 	prefix   string
 	commands map[string][]string
 	apiEnv   map[string]string
+	// tokenKey is the enrollment token key the signer and the API share.
+	tokenKey [32]byte
+
+	// dind holds the node daemons once a test asked for them.
+	dind []testkit.DinDNode
+	// mu guards what tests and agent runs add while subtests run.
+	mu sync.Mutex
+	// canaries are the credentials the fixture handled beyond the owner's; agents are the agent runs it started.
+	canaries [][]byte
+	agents   []*agentProcess
 }
 
 // startFullStack builds the shipped binaries, prepares PostgreSQL and the installation, starts signer, worker, gateway and API
@@ -94,8 +105,10 @@ func startFullStack(t *testing.T) *fullStack {
 	s.dir = s.directory()
 	s.address = s.reserveAddress()
 	s.build()
-	token := s.database(adminDSN)
+	s.database(adminDSN)
 	s.trust()
+	token := s.initialize()
+	s.canary([]byte(token))
 	s.startSigner()
 	s.startWorker()
 	s.startGateway()
@@ -188,9 +201,9 @@ func (s *fullStack) build() {
 	}
 }
 
-// database prepares what the installer owns: the role logins, the schema, the queue, the installation row and the
-// setup token. It returns the setup token.
-func (s *fullStack) database(adminDSN string) string {
+// database prepares what the installer owns before initialization: the role logins, the schema, the queue and the
+// API's files with its identity key.
+func (s *fullStack) database(adminDSN string) {
 	s.t.Helper()
 	admin, err := pgx.Connect(s.ctx, adminDSN)
 	require(s.t, err)
@@ -200,15 +213,45 @@ func (s *fullStack) database(adminDSN string) string {
 	s.dsns = provisionRoles(s.t, s.ctx, admin, adminDSN, root)
 	applyMigrations(s.t, s.ctx, s.dsns["migrator"], root)
 	migrateQueue(s.t, s.ctx, s.dsns["migrator"], root, s.installation)
-	_, err = admin.Exec(s.ctx, `INSERT INTO codename.installations(id, access_profile, isolation_profile, management_origin, issuance_locked)
-VALUES ($1,'local','standard',$2,false)`, s.installation.String(), s.origin())
-	require(s.t, err)
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	defer clear(key)
-	token := issueSetupToken(s.t, s.ctx, s.dsns["recovery"], s.installation, key)
 	s.apiEnv = writeAPIFiles(s.t, filepath.Join(s.dir, "api"), key, s.dsns["api"], s.address)
-	return token
+}
+
+// initialize runs the shipped install initialization as the installation host's root, as the install documentation
+// describes: codename-server init --access creates the installation with its first work signing key in one transaction
+// and writes the setup token to a root-only file. The fixture first copies its inputs, the recovery login's DSN, the
+// API's identity key and the raw work signing public key, into root-owned 0600 files, and afterwards hands the token
+// file to the test's user to read. It returns the setup token.
+func (s *fullStack) initialize() string {
+	s.t.Helper()
+	input, output := filepath.Join(s.dir, "install", "in"), filepath.Join(s.dir, "install", "out")
+	require(s.t, os.MkdirAll(input, 0o700))
+	require(s.t, os.Mkdir(output, 0o700))
+	identity, err := os.ReadFile(filepath.Join(s.dir, "api", "identity.key"))
+	require(s.t, err)
+	defer clear(identity)
+	for name, data := range map[string][]byte{"recovery.dsn": []byte(s.dsns["recovery"]), "identity.key": identity, "work.pub": s.workKey} {
+		require(s.t, os.WriteFile(filepath.Join(input, name), data, 0o600))
+	}
+	const script = `umask 077; mkdir /etc/codename; cp /in/recovery.dsn /in/identity.key /in/work.pub /etc/codename/; ` +
+		`/codename-server init --access local --installation "$1" --management-origin "$2" ` +
+		`--recovery-dsn-file /etc/codename/recovery.dsn --identity-key-file /etc/codename/identity.key ` +
+		`--work-key-id "$3" --work-public-key-file /etc/codename/work.pub --work-key-expires-at "$4"; ` +
+		`cp /etc/codename/setup-token /out/setup-token; chown "$5" /out/setup-token`
+	printed := s.docker("run", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro", "-v", output+":/out",
+		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script, "init",
+		s.installation.String(), s.origin(), stackSigningKey, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339),
+		fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()))
+	if string(printed) != "/etc/codename/setup-token\n" {
+		s.t.Fatalf("install initialization printed %q, want only the token file's path", printed)
+	}
+	require(s.t, os.RemoveAll(input))
+	token, err := os.ReadFile(filepath.Join(output, "setup-token"))
+	require(s.t, err)
+	require(s.t, os.Remove(filepath.Join(output, "setup-token")))
+	return string(token)
 }
 
 // migrateQueue installs the River schema and its per-installation access as codename_migrator, which the worker,
@@ -237,8 +280,8 @@ func pemBlock(kind string, der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
 }
 
-// trust creates the node CA, the gateway's server certificate, the work signing key and the enrollment token key, and
-// registers the work signing key as the installation's trust key.
+// trust creates the node CA, the gateway's server certificate, the work signing key and the enrollment token key. The
+// install initialization registers the work signing key's public half as the installation's trust key.
 func (s *fullStack) trust() {
 	s.t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
@@ -272,13 +315,9 @@ func (s *fullStack) trust() {
 	s.write("signer/enrollment-token.key", tokenKey[:], 0o400)
 	s.write("api/enrollment-token.key", tokenKey[:], 0o400)
 	s.workKey = ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey)
+	s.tokenKey = tokenKey
 	clear(seed[:])
 	clear(tokenKey[:])
-	_, err = s.admin.Exec(s.ctx, `INSERT INTO codename.trust_keys
-(installation_id, key_id, purpose, trust_generation, public_key, not_before, expires_at)
-VALUES ($1,$2,'work-signing',1,$3,now()-interval '1 minute',now()+interval '24 hours')`,
-		s.installation.String(), stackSigningKey, []byte(s.workKey))
-	require(s.t, err)
 }
 
 // NodeCAFingerprint is the SHA-256 of the node CA a node pins.
