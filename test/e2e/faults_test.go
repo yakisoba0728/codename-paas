@@ -331,40 +331,74 @@ FROM codename.trigger_observations WHERE org_id=$1 ORDER BY transition_no`, p.or
 	return state, err
 }
 
-// intakeObservation is the harness's wire form of one worker head lookup; the peer builds the ports value from it.
-type intakeObservation struct {
-	Organization string    `json:"org"`
-	Source       string    `json:"source"`
-	Delivery     string    `json:"delivery"`
-	Ref          string    `json:"ref"`
-	SHA          string    `json:"sha"`
-	Started      time.Time `json:"lookupStartedAt"`
+// intakeStep is the harness's wire form of one worker head lookup step: begin a lookup of the approved branch, or
+// complete one under its fence with what GitHub answered (a head, 304 Not Modified with the stored ETag, or a failure).
+type intakeStep struct {
+	Op           string `json:"op"`
+	Organization string `json:"org"`
+	Source       string `json:"source"`
+	Ref          string `json:"ref"`
+	Fence        uint64 `json:"fence,omitempty"`
+	Delivery     string `json:"delivery,omitempty"`
+	SHA          string `json:"sha,omitempty"`
+	ETag         string `json:"etag,omitempty"`
+	NotModified  bool   `json:"notModified,omitempty"`
+	Failed       bool   `json:"failed,omitempty"`
 }
 
-func (o intakeObservation) head() (ports.GitHubHeadObservation, error) {
-	org, err := work.ParseID(o.Organization)
+// intakeOutcome is what the API answered: the fence a begin was given (zero when a live lookup must look again) or,
+// for a completion, whether it was accepted and admitted and the fence of the lookup it asks for next.
+type intakeOutcome struct {
+	Fence    uint64 `json:"fence"`
+	ETag     string `json:"etag"`
+	Accepted bool   `json:"accepted"`
+	Admitted bool   `json:"admitted"`
+	Error    string `json:"error,omitempty"`
+}
+
+func (s intakeStep) key() (ports.GitHubLookupKey, error) {
+	org, err := work.ParseID(s.Organization)
 	if err != nil {
-		return ports.GitHubHeadObservation{}, err
+		return ports.GitHubLookupKey{}, err
 	}
-	source, err := work.ParseID(o.Source)
+	source, err := work.ParseID(s.Source)
 	if err != nil {
-		return ports.GitHubHeadObservation{}, err
+		return ports.GitHubLookupKey{}, err
 	}
-	head := ports.GitHubHeadObservation{Organization: org, LookupStartedAt: o.Started,
-		Revision: ports.SourceRevision{Source: ports.SourceConnectionRef(source), Ref: ports.ApprovedGitRef(o.Ref), Commit: o.SHA}}
-	if o.Delivery != "" {
-		head.Delivery, err = work.ParseID(o.Delivery)
+	return ports.GitHubLookupKey{Organization: org, Source: ports.SourceConnectionRef(source), Ref: ports.ApprovedGitRef(s.Ref)}, nil
+}
+
+func (s intakeStep) run(ctx context.Context, client *cpipc.GitHubIntakeClient) (intakeOutcome, error) {
+	key, err := s.key()
+	if err != nil {
+		return intakeOutcome{}, err
 	}
-	return head, err
+	switch s.Op {
+	case "begin":
+		fence, err := client.Begin(ctx, key)
+		return intakeOutcome{Fence: uint64(fence.Number), ETag: fence.ETag}, err
+	case "complete":
+		head := ports.GitHubHeadObservation{Organization: key.Organization, Fence: work.Generation(s.Fence), ETag: s.ETag,
+			NotModified: s.NotModified, Failed: s.Failed, Revision: ports.SourceRevision{Source: key.Source, Ref: key.Ref, Commit: s.SHA}}
+		if s.Delivery != "" {
+			if head.Delivery, err = work.ParseID(s.Delivery); err != nil {
+				return intakeOutcome{}, err
+			}
+		}
+		result, err := client.Complete(ctx, head)
+		return intakeOutcome{Fence: uint64(result.Next.Number), ETag: result.Next.ETag, Accepted: result.Accepted,
+			Admitted: result.Admitted}, err
+	}
+	return intakeOutcome{}, fmt.Errorf("unknown intake step %q", s.Op)
 }
 
 type intakeBatch struct {
-	Observations []intakeObservation `json:"observations"`
-	Concurrent   bool                `json:"concurrent"`
+	Steps      []intakeStep `json:"steps"`
+	Concurrent bool         `json:"concurrent"`
 }
 
 // TestGitHubIntakePeer runs inside a container as the worker UID so the API's peer-credential check accepts it. It
-// admits one batch of observations read from stdin, concurrently when asked, and prints one result per observation.
+// runs one batch of lookup steps read from stdin, concurrently when asked, and prints one outcome per step.
 func TestGitHubIntakePeer(t *testing.T) {
 	socket, peer := os.Getenv("CN_E2E_INTAKE_SOCKET"), os.Getenv("CN_E2E_INTAKE_API_UID")
 	if socket == "" || peer == "" {
@@ -376,27 +410,24 @@ func TestGitHubIntakePeer(t *testing.T) {
 	require(t, err)
 	var batch intakeBatch
 	require(t, json.NewDecoder(bufio.NewReader(os.Stdin)).Decode(&batch))
-	results := make([]string, len(batch.Observations))
-	admit := func(ctx context.Context, index int) {
-		head, err := batch.Observations[index].head()
-		if err == nil {
-			err = client.Admit(ctx, head)
-		}
-		results[index] = "ok"
+	outcomes := make([]intakeOutcome, len(batch.Steps))
+	step := func(ctx context.Context, index int) {
+		outcome, err := batch.Steps[index].run(ctx, client)
 		if err != nil {
-			results[index] = err.Error()
+			outcome = intakeOutcome{Error: err.Error()}
 		}
+		outcomes[index] = outcome
 	}
 	if batch.Concurrent {
 		var group sync.WaitGroup
-		for index := range batch.Observations {
-			group.Go(func() { admit(t.Context(), index) })
+		for index := range batch.Steps {
+			group.Go(func() { step(t.Context(), index) })
 		}
 		group.Wait()
 	} else {
-		for index := range batch.Observations {
-			admit(t.Context(), index)
+		for index := range batch.Steps {
+			step(t.Context(), index)
 		}
 	}
-	require(t, json.NewEncoder(os.Stdout).Encode(results))
+	require(t, json.NewEncoder(os.Stdout).Encode(outcomes))
 }
