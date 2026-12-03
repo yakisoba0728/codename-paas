@@ -519,7 +519,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "issueTailnetJoin", Command: "server add --network tailscale", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}},
+	{Operation: Operation{ID: "issueTailnetJoin", Command: "server add --network tailscale", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true},
 	{Operation: Operation{ID: "listAgent", Command: "agent list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"target-ref", "targetRef", "uid"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListAgentParams](input.params)

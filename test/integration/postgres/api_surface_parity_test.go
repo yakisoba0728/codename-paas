@@ -98,7 +98,7 @@ func TestSurfaceParity(t *testing.T) {
 	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migrationEnv(t, dsns["migrator"], "codename_migrator"),
 		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up"))
 	execute(t, ctx, admin, "ALTER ROLE api_login SET default_transaction_isolation = 'repeatable read'")
-	testAPIProcessWithEnv(t, ctx, admin, root, dsns, false, enrollmentEnvironment(t), func(f *apiFixture, installation, otherOrg work.ID, key []byte) {
+	testAPIProcessWithEnv(t, ctx, admin, root, dsns, false, parityAPIEnvironment(t), func(f *apiFixture, installation, otherOrg work.ID, key []byte) {
 		h := newHierarchyFixture(t, f, admin, installation, otherOrg, dsns["api"], key)
 		h.projects(t)
 		h.environments(t)
@@ -113,6 +113,7 @@ func TestSurfaceParity(t *testing.T) {
 		})
 		t.Run("HumanCommands", s.humanCommands)
 		t.Run("EnrollmentToken", func(t *testing.T) { s.enrollmentToken(t, dsns["signer"]) })
+		t.Run("ProductionVerification", s.productionVerification)
 		t.Run("MCPToolsets", s.mcpToolsets)
 		t.Run("ManagementStatus", s.managementAccess)
 		t.Run("AIRateLimits", s.aiRateLimits)
@@ -509,7 +510,7 @@ func (s *apiFixture) cliOptions(token string, stdin *strings.Reader, stdout, std
 // surfaces, with the same Problem fields and transport signal and the same audit count, and leave no plan or
 // operation behind (exposedExpectations). Successful writes are covered by PlanReplayAndEventIDs.
 func (s *surfaces) exposedOperations(t *testing.T) {
-	special := strings.Fields("applyChangePlan streamOperation approveApproval approveApprovalBatch approveEnrollment createToken denyApproval enableAI finishLogin finishStepUp logout reauthenticate revokeToken startLogin startStepUp")
+	special := strings.Fields("applyChangePlan streamOperation issueTailnetJoin approveApproval approveApprovalBatch approveEnrollment createToken denyApproval enableAI finishLogin finishStepUp logout reauthenticate revokeToken startLogin startStepUp")
 	expected := expectedCodes(exposedExpectations)
 	observed := map[string]string{}
 	for _, id := range s.exposed {

@@ -91,9 +91,15 @@ func (s *strictServer) accessStatus(state AccessState) server.AccessStatus {
 	}
 }
 
+func (s *strictServer) tailnetReady(ctx context.Context) bool {
+	return s.tailnetJoinAvailable && (s.deps.Edge == nil || s.deps.Edge.TailnetReady == nil || s.deps.Edge.TailnetReady(ctx))
+}
+
 func (s *strictServer) getAccess(ctx context.Context, _ server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {
 	state, err := s.deps.ReadAccess(ctx)
-	return server.GetAccess200JSONResponse{Body: s.accessStatus(state)}, err
+	status := s.accessStatus(state)
+	status.TailnetJoinAvailable = new(err == nil && s.tailnetReady(ctx))
+	return server.GetAccess200JSONResponse{Body: status}, err
 }
 
 func (s *strictServer) getOnboardingStatus(ctx context.Context, _ server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
@@ -102,8 +108,10 @@ func (s *strictServer) getOnboardingStatus(ctx context.Context, _ server.GetOnbo
 	if state.Ready {
 		phase = server.OnboardingStatusPhaseReady
 	}
+	status := s.accessStatus(state)
+	status.TailnetJoinAvailable = new(err == nil && s.tailnetReady(ctx))
 	return server.GetOnboardingStatus200JSONResponse{
-		Body: server.OnboardingStatus{Phase: phase, Access: s.accessStatus(state)},
+		Body: server.OnboardingStatus{Phase: phase, Access: status},
 	}, err
 }
 

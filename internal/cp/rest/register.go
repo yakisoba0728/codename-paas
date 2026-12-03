@@ -97,6 +97,8 @@ func (d Dependencies) exposes(op operation) bool {
 	switch {
 	case isHierarchyOperation(op.id, op.policy):
 		return d.Identity != nil && d.Hierarchy != nil
+	case op.id == "issueTailnetJoin":
+		return d.Edge != nil && d.Edge.TailnetClaim != nil
 	case op.id == "planAppRestart":
 		return d.PlanAppRestart != nil
 	case isBackupRead(op.id):

@@ -100,7 +100,7 @@ func checkpointReplication(ctx context.Context, store *postgres.Store, installat
 func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
 	id, file := os.Getenv("CODENAME_INSTALLATION_ID"), os.Getenv("CODENAME_DATABASE_DSN_FILE")
 	if id == "" && file == "" && os.Getenv("CODENAME_REGISTRY_INSPECTION_SOCKET") == "" &&
-		os.Getenv("CODENAME_REGISTRY_INSPECTION_API_UID") == "" {
+		os.Getenv("CODENAME_REGISTRY_INSPECTION_API_UID") == "" && os.Getenv(edgeCheckSocket) == "" {
 		log.WaitForShutdown(ctx, output, "worker")
 		return 0
 	}
@@ -108,7 +108,12 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
 	if err != nil {
 		return checkpointWorkerError(output)
 	}
-	store, err := openCheckpointDB(ctx, file, postgres.Worker)
+	dsn, err := readAPISecret(file, 4096)
+	if err != nil {
+		return checkpointWorkerError(output)
+	}
+	store, err := postgres.OpenWorker(ctx, strings.TrimSpace(string(dsn)), installation, 2, postgres.DefaultLeaseTTL)
+	clear(dsn)
 	if err != nil {
 		return checkpointWorkerError(output)
 	}
@@ -120,8 +125,16 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
 		_, _ = io.WriteString(output, "registry inspection worker startup failed\n")
 		return 1
 	}
+	edge, err := configuredEdgeWorker(run, store, installation)
+	if err != nil {
+		cancel()
+		if inspection != nil {
+			_ = inspection.Wait()
+		}
+		return checkpointWorkerError(output)
+	}
 	replication := checkpointReplication(run, store, installation, output)
-	if err := serveAPI(run, cancel, replication.Run, inspection); err != nil {
+	if err := serveAPI(run, cancel, replication.Run, inspection, edge); err != nil {
 		return checkpointWorkerError(output)
 	}
 	return 0

@@ -127,3 +127,11 @@ func BindHost(ctx context.Context, store HostBindingStore, spec RouteSpec, manag
 	}
 	return store.Reserve(ctx, wanted, challenge.pending)
 }
+
+func ReadDNSChallenge(claim ports.HostClaim, token ports.PendingTXT) DNSChallenge {
+	if claim.Installation == (ports.ID{}) || claim.Organization == (ports.ID{}) || claim.Route == (ports.ID{}) ||
+		!validHost(claim.Host) || !validTXTToken(token.Value) {
+		return DNSChallenge{}
+	}
+	return DNSChallenge{claim: claim, pending: token}
+}

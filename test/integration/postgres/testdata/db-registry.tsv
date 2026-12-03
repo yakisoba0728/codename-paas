@@ -98,7 +98,8 @@ source_hook_index|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:
 staged_secret_values|조직|codename_api:INSERT:ciphertext,expires_at,id,key_id,org_id,plan_id,request_mac;codename_api:SELECT:ciphertext,consumed_at,expires_at,id,key_id,org_id,plan_id,request_mac;codename_api:UPDATE:ciphertext,consumed_at,key_id;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:SELECT:consumed_at,expires_at,id,org_id,plan_id
 step_signing_intents|조직|codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
 step_up_challenges|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
-tailnet_join_material|조직|codename_api:INSERT:account_id,expires_at,id,operation_id,org_id,server_id,token_version_id;codename_backup:SELECT:*;codename_worker:SELECT:*;codename_worker:UPDATE:claimed_at
+tailnet_join_admissions|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*
+tailnet_join_material|조직|codename_api:INSERT:account_id,expires_at,id,operation_id,org_id,server_id,token_version_id;codename_api:SELECT:account_id,claimed_at,expires_at,operation_id,org_id,server_id;codename_backup:SELECT:*;codename_worker:SELECT:*;codename_worker:UPDATE:claimed_at
 targets|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:capabilities,cluster_id,generation,id,org_id,runtime,server_id;codename_worker:SELECT:*
 trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:head_sha,lookup_started_at,transition_no;codename_backup:SELECT:*
 trigger_observations|조직|codename_api:INSERT:*;codename_api:SELECT:id,observed_sha,org_id,source_id,source_ref,transition_no;codename_backup:SELECT:*;codename_signer:SELECT:*

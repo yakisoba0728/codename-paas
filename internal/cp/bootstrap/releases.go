@@ -15,6 +15,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	domainrelease "github.com/codename-dev/codename/internal/domain/releases"
+	"github.com/codename-dev/codename/internal/domain/routing"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -39,6 +40,9 @@ type ReleaseDependencies struct {
 	SecretStage            func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error
 	InspectRegistry        func(context.Context, postgres.ArtifactRegistry, work.Digest) ([]string, error)
 	InspectPrivateRegistry cpipc.RegistryInspector
+	ObserveRouteTXT        routing.TXTObserver
+	TailnetRedeemer        ports.TailnetJoinRedeemer
+	TailnetReady           func(context.Context) bool
 }
 
 func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies, releases ReleaseDependencies) (*API, error) {
@@ -82,6 +86,13 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	}
 	deps.Supply = supplyDependencies(backing, releases)
 	deps.Edge = &rest.EdgeServices{Inventory: backing, Specs: backing, ConfigurationTarget: backing.ConfigurationTarget, Installation: releases.Installation, CursorKey: releases.CursorKey, Clock: now}
+	if releases.TailnetRedeemer != nil {
+		deps.Edge.TailnetClaim = tailnetClaim(releases)
+		deps.Edge.TailnetReady = releases.TailnetReady
+	}
+	if deps.VerifyRoute == nil {
+		deps.VerifyRoute = routeVerifier(releases, backing, now).Verify
+	}
 	if config.WebhookAddress != "" {
 		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
 			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)

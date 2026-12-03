@@ -224,6 +224,13 @@ func runBackupWorkerServices(ctx context.Context, output io.Writer, store *postg
 	outbound := egress.New()
 	replication := checkpointReplication(ctx, store, installation, output)
 	tasks := []func() error{func() error { return replication.Run(ctx) }}
+	edge, err := configuredEdgeWorker(ctx, store, installation)
+	if err != nil {
+		return err
+	}
+	if edge != nil {
+		tasks = append(tasks, edge.Wait)
+	}
 	if os.Getenv(backupProbeSocket) != "" {
 		endpoint, err := backupProbeEndpoint("CODENAME_BACKUP_API_UID")
 		if err != nil {

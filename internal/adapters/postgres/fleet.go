@@ -93,7 +93,8 @@ func (store *Store) FleetTargets(ctx context.Context, query ports.FleetQuery) ([
 func (store *Store) FleetAgents(ctx context.Context, query ports.FleetQuery) ([]ports.FleetAgent, error) {
 	return fleetRows(ctx, store, query, func(tx *tenantTx) ([]sqlgen.ReadFleetAgentsRow, error) {
 		return tx.queries.ReadFleetAgents(ctx, sqlgen.ReadFleetAgentsParams{
-			OrgID: tx.org(), ID: postgresID(query.ID), AfterID: postgresID(query.After), PageLimit: query.Limit, TargetID: postgresID(query.Target),
+			OrgID: tx.org(), ID: postgresID(query.ID), AfterID: postgresID(query.After), PageLimit: query.Limit,
+			TargetID: postgresID(query.Target), Role: sqlgen.NullAgentRole{AgentRole: sqlgen.AgentRole(query.Role), Valid: query.Role != ""},
 		})
 	}, func(row sqlgen.ReadFleetAgentsRow) ports.FleetAgent {
 		return ports.FleetAgent{FleetObject: fleetObject(row.ID, "", row.Generation, row.ApprovedAt, row.LastSeenAt),

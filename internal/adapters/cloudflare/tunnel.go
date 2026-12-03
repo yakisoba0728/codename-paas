@@ -85,21 +85,27 @@ func (t *Tunnel) CheckScope(ctx context.Context, account ports.ProviderAccountRe
 	if err != nil {
 		return report, err
 	}
+	return report, t.client.checkTunnelAccount(ctx)
+}
+
+func (c *Client) checkTunnelAccount(ctx context.Context) error {
 	var tunnels []tunnelResource
-	path := query(t.path(), url.Values{"per_page": {"1"}, "is_deleted": {"false"}})
-	if err := t.client.call(ctx, "GET", path, nil, &tunnels); err != nil {
-		return report, err
+	path := query(c.accountPath()+"/cfd_tunnel", url.Values{"per_page": {"1"}, "is_deleted": {"false"}})
+	if err := c.call(ctx, "GET", path, nil, &tunnels); err != nil {
+		return err
 	}
-	if len(tunnels) > 0 && tunnels[0].Account != t.client.scope.AccountID {
-		return report, errcode.PROVIDER001
+	if len(tunnels) > 0 && tunnels[0].Account != c.scope.AccountID {
+		return errcode.PROVIDER001
 	}
-	return report, nil
+	return nil
+}
+
+var tunnelPermissions = []string{
+	"Cloudflare Tunnel Write", "Cloudflare Tunnel Edit", "Cloudflare One Connectors Write", "Cloudflare One Connector: cloudflared Write",
 }
 
 func (t *Tunnel) checkTunnelPolicy(ctx context.Context) (TokenScope, error) {
-	return t.client.checkToken(ctx, "com.cloudflare.api.account."+t.client.scope.AccountID, []string{
-		"Cloudflare Tunnel Write", "Cloudflare Tunnel Edit", "Cloudflare One Connectors Write", "Cloudflare One Connector: cloudflared Write",
-	})
+	return t.client.checkToken(ctx, "com.cloudflare.api.account."+t.client.scope.AccountID, tunnelPermissions)
 }
 
 type tunnelResource struct {

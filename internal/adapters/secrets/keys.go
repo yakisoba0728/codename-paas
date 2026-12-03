@@ -104,3 +104,7 @@ func (r *StorageKeyring) identity(purpose ports.SecretPurpose, id string) (*age.
 	}
 	return identity, nil
 }
+
+func (r *StorageKeyring) CanOpen(purpose ports.SecretPurpose) bool {
+	return len(r.read[purpose]) > 0
+}

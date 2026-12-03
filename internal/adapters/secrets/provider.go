@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -53,4 +56,25 @@ func (r *StorageKeyring) CheckIssuedKey(material ports.SealedProviderMaterial) b
 	id, _, err := r.recipient(material.Version.Purpose)
 	return err == nil && id == hex.EncodeToString(material.Sealed.KeyID[:]) &&
 		len(material.Sealed.Ciphertext) >= 32 && len(material.Sealed.Ciphertext) <= maxCiphertext
+}
+
+// WithProviderVersion exposes only the selected purpose-bound value to the
+// worker callback. The worker resolves its authorization and ciphertext first.
+func (r *StorageKeyring) WithProviderVersion(scope model.ScopeRef, ref ports.SecretVersionRef,
+	payload ports.StorageCiphertext, use func(secretvalue.Value) error) error {
+	if r == nil || !validVersion(ref) || scope.InstallationID == (ports.ID{}) ||
+		scope.OrganizationID == (ports.ID{}) || use == nil {
+		return errcode.SECRET001
+	}
+	switch ref.Purpose {
+	case "provider-cloudflare", "provider-tailscale", "connector", "tailnet-join":
+	default:
+		return errcode.SECRET001
+	}
+	value, err := decryptStorage(r, ref.Purpose, versionContext(scope, ref), Ciphertext{KeyID: payload.KeyID, Data: payload.Data})
+	if err != nil {
+		return errcode.SECRET001
+	}
+	defer value.Destroy()
+	return safeSink(func() error { return use(value) })
 }

@@ -18,6 +18,8 @@ import (
 )
 
 type EdgeServices struct {
+	TailnetClaim        TailnetJoinClaim
+	TailnetReady        func(context.Context) bool
 	Inventory           ports.EdgeInventory
 	ConfigurationTarget func(context.Context, ports.TenantScope, model.Action, string) (work.ID, error)
 	Specs               ports.EnvironmentSpecs
