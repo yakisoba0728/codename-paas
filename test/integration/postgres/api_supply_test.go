@@ -37,6 +37,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 type supplyFixture struct {
@@ -61,16 +62,26 @@ func TestPostgresSupplyREST(t *testing.T) {
 		"-table", "codename_migrations.goose_db_version", "-timeout", "30s", "up"))
 
 	checkRegistry(t, ctx, admin)
-	f := startSupplyFixture(t, ctx, admin, dsns)
+	var private *authenticatedRegistry
+	if os.Getenv("CODENAME_TEST_PRIVATE_REGISTRY") == "1" {
+		private = startAuthenticatedRegistry(t)
+	}
+	f := startSupplyFixture(t, ctx, admin, dsns, private)
 	t.Run("BuildPool", f.checkSupplyPool)
 	t.Run("Registry", f.checkSupplyRegistry)
 	t.Run("Source", f.checkSupplySource)
 	t.Run("Artifact", f.checkSupplyArtifact)
 	t.Run("Secret", f.checkSupplySecret)
 	t.Run("AISecret", f.checkAISecret)
+	t.Run("PrivateArtifact", func(t *testing.T) {
+		if private == nil {
+			t.Skip("CODENAME_TEST_PRIVATE_REGISTRY=1")
+		}
+		f.checkPrivateArtifact(t, private)
+	})
 }
 
-func startSupplyFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, dsns map[string]string) *supplyFixture {
+func startSupplyFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, dsns map[string]string, private *authenticatedRegistry) *supplyFixture {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	require(t, err)
@@ -108,7 +119,15 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
-	seal := fixtureSupplySealer(t, store, key)
+	seal, workerKeys := fixtureSupplySealer(t, store, key)
+	var inspectPrivate cpipc.RegistryInspector
+	if private != nil {
+		worker, err := postgres.OpenWorker(ctx, dsns["worker"], f.installation, 2, postgres.DefaultLeaseTTL)
+		require(t, err)
+		t.Cleanup(worker.Close)
+		inspectPrivate = bootstrap.WorkerRegistryInspector(worker, f.installation, workerKeys, private)
+		private.inspect = inspectPrivate
+	}
 	socketDir := t.TempDir()
 	require(t, os.Chmod(socketDir, 0700))
 	socket := filepath.Join(socketDir, "bootstrap.sock")
@@ -119,6 +138,7 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 	}, deps, bootstrap.ReleaseDependencies{
 		Store: store, Identity: f.backend, Installation: f.installation, CursorKey: work.Digest{1}, PlanKey: key,
 		StepUp: f.auth, Confirmation: f.auth.ConsumeConfirmationInTx, SecretStage: seal,
+		InspectPrivateRegistry: inspectPrivate,
 		InspectRegistry: func(_ context.Context, source postgres.ArtifactRegistry, digest work.Digest) ([]string, error) {
 			if source.Origin != "https://registry.example.test" || digest != (work.Digest{1}) {
 				return nil, fmt.Errorf("unexpected registry request")
@@ -165,21 +185,27 @@ func (transport supplyBootstrapTransport) RoundTrip(request *http.Request) (*htt
 	return transport.Do(request)
 }
 
-func fixtureSupplySealer(t *testing.T, store *postgres.Store, key secretvalue.Value) func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error {
+func fixtureSupplySealer(t *testing.T, store *postgres.Store, key secretvalue.Value) (
+	func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error, *secrets.StorageKeyring,
+) {
 	t.Helper()
 	master, private, err := secrets.GenerateMasterKey()
 	require(t, err)
-	private.Destroy()
+	defer private.Destroy()
 	recipient, _, err := secrets.GenerateStorageKey(master, "runtime")
 	require(t, err)
-	ring, err := secrets.NewPublicKeyring(map[ports.SecretPurpose]string{"runtime": recipient})
+	pull, wrapped, err := secrets.GenerateStorageKey(master, "registry-pull")
+	require(t, err)
+	ring, err := secrets.NewPublicKeyring(map[ports.SecretPurpose]string{"runtime": recipient, "registry-pull": pull})
+	require(t, err)
+	worker, err := ring.Unlock(private, map[ports.SecretPurpose][]secrets.Ciphertext{"registry-pull": {wrapped}})
 	require(t, err)
 	return func(ctx context.Context, tx ports.TenantTx, plan ports.PlanRef, value ports.WriteOnlyValue) error {
 		_, err := store.StageSecretValue(ctx, tx, plan, func(intent ports.SecretStageIntent) (ports.SealedSecretStage, error) {
 			return secrets.SealApprovedVersionStage(ring, key, intent, value)
 		})
 		return err
-	}
+	}, worker
 }
 
 func (f *supplyFixture) seedSupply(t *testing.T) {
