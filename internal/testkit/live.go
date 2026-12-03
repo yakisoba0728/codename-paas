@@ -5,6 +5,7 @@ package testkit
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"os"
 	"os/signal"
 	"strings"
@@ -19,6 +20,11 @@ const (
 	gateLabel = "codename.example/ir0-gate"
 )
 
+// TerminationSignal requests graceful shutdown of a fixture process.
+const TerminationSignal = syscall.SIGTERM
+
+func AddressInUse(err error) bool { return errors.Is(err, syscall.EADDRINUSE) }
+
 type liveRun struct {
 	name string
 	ctx  context.Context
@@ -30,7 +36,7 @@ func newLiveRun(t testing.TB, toggle string) liveRun {
 	if os.Getenv(toggle) != "1" {
 		t.Skipf("%s=1", toggle)
 	}
-	signalCtx, release := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+	signalCtx, release := signal.NotifyContext(t.Context(), os.Interrupt, TerminationSignal)
 	t.Cleanup(release)
 	ctx, cancel := context.WithTimeout(signalCtx, 3*time.Minute)
 	t.Cleanup(cancel)

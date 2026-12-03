@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
+
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 func TestR2VSigningKeyFileChecks(t *testing.T) {
@@ -38,9 +39,7 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	fifo := filepath.Join(dir, "fifo")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testkit.MakeFIFO(t, dir, "fifo")
 	sub := filepath.Join(dir, "sub")
 	if err := os.Mkdir(sub, 0o700); err != nil {
 		t.Fatal(err)

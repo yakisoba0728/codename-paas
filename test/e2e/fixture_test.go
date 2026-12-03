@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -26,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 func fixtureDir(t *testing.T) string {
@@ -39,7 +38,7 @@ func fixtureDir(t *testing.T) string {
 
 func fixtureContext(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := signal.NotifyContext(t.Context(), syscall.SIGTERM, os.Interrupt)
+	ctx, cancel := signal.NotifyContext(t.Context(), testkit.TerminationSignal, os.Interrupt)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -73,7 +72,7 @@ func TestServeManagement(t *testing.T) {
 		config.ManagementOrigin = "https://" + config.ManagementAddress
 		require(t, reserved.Close())
 		api, err := bootstrap.StartAPI(ctx, config, deps)
-		if errors.Is(err, syscall.EADDRINUSE) {
+		if testkit.AddressInUse(err) {
 			continue
 		}
 		require(t, err)

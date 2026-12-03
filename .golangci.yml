@@ -46,6 +46,23 @@ linters:
               desc: 등록된 Connect 또는 로컬 IPC 경계를 사용한다.
             - pkg: golang.org/x/net/proxy
               desc: 송신 주소와 연결을 egress에서 검증한다.
+        system:
+          files:
+            - "$all"
+            - "!**/cmd/{codename,codename-agent,codename-server}/main.go"
+            - "!**/internal/adapters/backup/{postgres,watermark}_linux.go"
+            - "!**/internal/adapters/docker/state.go"
+            - "!**/internal/{agent/secretfiles/volume.go,agent/spool/snapshot.go}"
+            - "!**/internal/client/{bootstrap/ownership_unix.go,rest/request.go}"
+            - "!**/internal/cp/{bootstrap/signer.go,local/bootstrap/socket_linux.go,local/recovery/checkpoint_credential.go}"
+            - "!**/internal/platform/{config/flags_unix.go,execargv/process_unix.go,validate/owner_unix.go}"
+            - "!**/internal/testkit/live.go"
+            - "!**/internal/transport/cpipc/socket_linux.go"
+          deny:
+            - pkg: syscall$
+              desc: 시스템 패키지는 등록된 경계만 가져온다.
+            - pkg: golang.org/x/sys/unix$
+              desc: 시스템 패키지는 등록된 경계만 가져온다.
         sql:
           files: ["$all", "!**/internal/agent/journal/sqlite.go"]
           deny:
@@ -74,10 +91,16 @@ linters:
           msg: 고정 argv 래퍼의 context 경계를 사용한다.
         - pattern: '^exec\.CommandContext$'
           msg: 승인된 argv 호출 위치만 사용한다.
-        - pattern: '^((net|tls)\.Dial[A-Za-z]*|(net|tls)\.\(?\*?(net\.|tls\.)?Dialer\)?\.(Dial|DialContext))$'
+        - pattern: '^(net\.Dial(Timeout|TCP|Unix|UDP|IP)?|tls\.Dial(WithDialer)?|(net|tls)\.\(?\*?(net\.|tls\.)?Dialer\)?\.(Dial|DialContext))$'
           msg: 원시 연결은 지정 전송 경계에서만 연다.
         - pattern: '^(os\.StartProcess|(syscall|unix)\.(Exec|ForkExec|StartProcess))$'
           msg: 프로세스 실행은 검증된 execargv 경계를 사용한다.
+        - pattern: '^net\.(ListenPacket|ListenIP|ListenUDP|ListenUnixgram|\(?\*?(net\.)?ListenConfig\)?\.ListenPacket)$'
+          msg: 패킷 리스너는 지정 소켓 경계만 사용한다.
+        - pattern: '^(syscall|(golang\.org/x/sys/)?unix)\.(Socket|Socketpair|Connect|Bind|Listen|Accept|Accept4|Sendto|Sendmsg|Recvfrom|Recvmsg|GetsockoptUcred)$'
+          msg: 원시 소켓 호출은 지정 소켓 경계만 사용한다.
+        - pattern: '^(syscall|(golang\.org/x/sys/)?unix)\.(Open|Openat|Close|Flock|FcntlFlock|Mkfifo|Mkfifoat|Stat|Fstat|Lstat|Statfs|Chown|Fchown|Chmod|Fchmod)$'
+          msg: 원시 파일 호출은 지정 파일 경계만 사용한다.
     gosec:
       includes: [G107, G204, G304, G402]
       severity: low
@@ -106,8 +129,30 @@ linters:
         text: '원시 연결은 지정 전송 경계'
         source: '^\s*return \(&net\.Dialer\{\}\)\.DialContext\(ctx, "unix", socket\)\s*$'
       - linters: [forbidigo]
-        path: '^internal/client/rest/[^/]+\.go$'
+        path: '^internal/client/rest/client\.go$'
         text: '원시 연결은 지정 전송 경계'
+        source: '^\s*return dialer\.DialContext\(ctx, "unix", socket\)\s*$'
+      - linters: [forbidigo]
+        path: '^internal/cp/local/bootstrap/socket_linux\.go$'
+        text: '원시 소켓 호출은 지정 소켓 경계'
+      - linters: [forbidigo]
+        path: '^internal/transport/cpipc/socket_linux\.go$'
+        text: '원시 소켓 호출은 지정 소켓 경계'
+      - linters: [forbidigo]
+        path: '^internal/adapters/backup/(postgres|watermark)_linux\.go$'
+        text: '원시 파일 호출은 지정 파일 경계'
+      - linters: [forbidigo]
+        path: '^internal/adapters/docker/state\.go$'
+        text: '원시 파일 호출은 지정 파일 경계'
+      - linters: [forbidigo]
+        path: '^internal/agent/secretfiles/volume\.go$'
+        text: '원시 파일 호출은 지정 파일 경계'
+      - linters: [forbidigo]
+        path: '^internal/agent/spool/snapshot\.go$'
+        text: '원시 파일 호출은 지정 파일 경계'
+      - linters: [forbidigo]
+        path: '^internal/cp/local/(bootstrap/socket_linux|recovery/checkpoint_credential)\.go$'
+        text: '원시 파일 호출은 지정 파일 경계'
 formatters:
   enable:
     - gofmt

@@ -148,6 +148,8 @@ components:
     - internal/adapters/backup/**
   egress:
     in: internal/transport/egress
+  management-dial:
+    in: internal/transport/egress/management
   data-probe:
     in: internal/transport/egress/probe
   workload-uplink:
@@ -586,6 +588,7 @@ deps:
     - jsonschema
   rest-client:
     mayDependOn:
+    - management-dial
     - gen-client
     canUse:
     - crypto
@@ -1022,6 +1025,7 @@ deps:
     - exec
   testkit:
     mayDependOn:
+    - exec
     - ports
     - model
     - runtime-ports

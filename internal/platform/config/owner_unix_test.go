@@ -4,16 +4,10 @@ package config
 
 import (
 	"os"
-	"syscall"
 	"testing"
+
+	"github.com/codename-dev/codename/internal/testkit"
 )
-
-type fileInfoWithOwner struct {
-	os.FileInfo
-	owner uint32
-}
-
-func (info fileInfoWithOwner) Sys() any { return &syscall.Stat_t{Uid: info.owner} }
 
 func TestPrivateFileRejectsForeignOwner(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "config")
@@ -26,7 +20,7 @@ func TestPrivateFileRejectsForeignOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	uid := uint32(os.Geteuid())
-	if !privateFile(fileInfoWithOwner{info, uid}) || privateFile(fileInfoWithOwner{info, uid + 1}) {
+	if !privateFile(info) || privateFile(testkit.FileInfoWithOwner(t, info, uid+1)) {
 		t.Fatal("configuration file requires a trusted owner")
 	}
 }

@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -32,6 +31,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -219,7 +219,7 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			_ = proc.Process.Signal(syscall.SIGTERM)
+			_ = proc.Process.Signal(testkit.TerminationSignal)
 			err := proc.Wait()
 			stderr := logs.String()
 			tail := stderr[max(0, len(stderr)-4096):]
