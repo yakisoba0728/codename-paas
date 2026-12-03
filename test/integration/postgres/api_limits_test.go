@@ -30,15 +30,28 @@ func (f *apiFixture) checkAuditLockTimeout(t *testing.T, admin *pgx.Conn, sessio
 
 	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
 	defer cancel()
-	result, elapsed := f.timedLogin(ctx, nil, map[string]string{"account": "invalid account", "password": "test"})
-	require(t, result.err)
+	results := make(chan apiResult, 9)
+	password := rand.Text()
+	for i := range cap(results) {
+		input := map[string]string{"account": fmt.Sprintf("%d-locked-audit@example.test", i), "password": password}
+		go func() { results <- f.send(ctx, false, "POST", "/api/v1/auth/login", "", input, nil) }()
+	}
+	for range cap(results) {
+		result := <-results
+		require(t, result.err)
+		var problem server.Problem
+		require(t, json.Unmarshal(result.body, &problem))
+		if result.status != http.StatusUnauthorized || problem.Code != string(errcode.AUTH001) {
+			t.Fatalf("anonymous login with blocked audit returned HTTP %d, code %s", result.status, problem.Code)
+		}
+	}
+	known, elapsed := f.timedLogin(ctx, nil, map[string]string{"account": apiAccount, "password": password})
+	require(t, known.err)
 	var problem server.Problem
-	require(t, json.Unmarshal(result.body, &problem))
-	// The audit INSERT waited for the 1s lock_timeout, and that database bound, not the 15s request
-	// deadline, ended the wait.
-	if result.status != http.StatusServiceUnavailable || problem.Code != string(errcode.PLATFORM002) ||
-		!problem.Retryable || result.headers.Get("Retry-After") == "" || elapsed < time.Second || elapsed >= 10*time.Second {
-		t.Fatalf("blocked audit returned HTTP %d, code %s after %s", result.status, problem.Code, elapsed)
+	require(t, json.Unmarshal(known.body, &problem))
+	if known.status != http.StatusServiceUnavailable || problem.Code != string(errcode.PLATFORM002) ||
+		!problem.Retryable || known.headers.Get("Retry-After") == "" || elapsed < time.Second || elapsed >= 10*time.Second {
+		t.Fatalf("attributed login with blocked audit returned HTTP %d, code %s", known.status, problem.Code)
 	}
 	var waiters int
 	require(t, tx.QueryRow(f.ctx, `SELECT count(*) FROM pg_catalog.pg_locks

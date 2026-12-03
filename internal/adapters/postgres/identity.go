@@ -70,6 +70,7 @@ type identityRows struct {
 	owner        *IdentityStore
 	bootstrapMAC []byte
 	tenant       *tenantTx
+	auditWritten bool
 }
 
 func (s *IdentityStore) inTx(ctx context.Context, options pgx.TxOptions, fn func(*identityRows) error) error {
@@ -86,12 +87,19 @@ func (s *IdentityStore) InIdentityTx(ctx context.Context, installation work.ID, 
 	if installation != s.installation || fn == nil {
 		return ErrTenantScope
 	}
-	return s.inTx(ctx, pgx.TxOptions{}, func(rows *identityRows) error {
+	var auditWritten bool
+	err := s.inTx(ctx, pgx.TxOptions{}, func(rows *identityRows) error {
 		if err := rows.q.ShareTrustLock(ctx, postgresID(installation)); err != nil {
 			return databaseError("could not lock identity trust", err)
 		}
-		return fn(ctx, rows)
+		err := fn(ctx, rows)
+		auditWritten = rows.auditWritten
+		return err
 	})
+	if observer := ports.RequestAuditObserverFromContext(ctx); err == nil && auditWritten && observer != nil {
+		observer.ObserveInstallationAudit()
+	}
+	return err
 }
 
 func (s *IdentityStore) InTenant(transaction ports.TenantTx) (identity.TenantRows, error) {
@@ -434,7 +442,11 @@ func (r *identityRows) AppendIdentityEvent(ctx context.Context, event audit.Iden
 	if event.InstallationID != r.owner.installation {
 		return ErrTenantScope
 	}
-	return writeInstallationAudit(ctx, r.q, event)
+	err := writeInstallationAudit(ctx, r.q, event)
+	if err == nil && event.RequestID == ports.RequestIDFromContext(ctx) {
+		r.auditWritten = true
+	}
+	return err
 }
 
 func unsignedCounter(value int64) uint64 {
