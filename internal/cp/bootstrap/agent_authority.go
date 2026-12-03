@@ -53,7 +53,8 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 		switch verb {
 		case cpipc.AgentAuthenticate, cpipc.AgentCheckpoint, cpipc.AgentConfirm, cpipc.AgentCheck, cpipc.AgentAck:
 			loadIdentity = tx.ReportingIdentity
-		case cpipc.AgentLease, cpipc.AgentWork, cpipc.AgentCheckWork, cpipc.AgentRenew, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish:
+		case cpipc.AgentLease, cpipc.AgentWork, cpipc.AgentCheckWork, cpipc.AgentRenew, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish,
+			cpipc.AgentClusterVerification:
 		}
 		identity, err := loadIdentity(ctx)
 		if err != nil {
@@ -120,6 +121,8 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 		return a.confirm(ctx, req)
 	case cpipc.AgentLease:
 		return a.lease(ctx, req)
+	case cpipc.AgentClusterVerification:
+		return nil, a.verifyCluster(ctx, req)
 	case cpipc.AgentRenew:
 		return a.renew(ctx, req)
 	case cpipc.AgentRotationBegin, cpipc.AgentRotationFinish:
@@ -175,6 +178,16 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 	version, capabilities, compatible := compatibility.Negotiate(h)
 	if version != req.Protocol || !slices.Equal(capabilities, req.Capabilities) {
 		return nil, cpipc.ErrDenied
+	}
+	if a.isConnector() && compatible {
+		binding, err := approvedConnectorBinding(ctx, a.tx, a.scope.Org, a.row.Target, h.Capabilities)
+		if err != nil {
+			return nil, err
+		}
+		compatible = binding != ""
+		if compatible {
+			capabilities = append(capabilities, binding)
+		}
 	}
 	state, err := a.tx.Checkpoint(ctx, a.row)
 	if err != nil {
@@ -253,6 +266,18 @@ func (a agentAuthorityTx) confirmWritable(ctx context.Context, state postgres.Ag
 	if err := a.tx.SaveCheckpoint(ctx, a.row, state); err != nil {
 		return err
 	}
+	if a.isConnector() {
+		binding, err := approvedConnectorBinding(ctx, a.tx, a.scope.Org, a.row.Target, capabilities)
+		if err != nil {
+			return err
+		}
+		if binding == "" {
+			return cpipc.ErrDenied
+		}
+		if err := a.tx.ConfirmClusterBinding(ctx, state.Session, binding); err != nil {
+			return err
+		}
+	}
 	docker := slices.Equal(a.row.RoleNames, []string{"workload"}) && slices.Contains(capabilities, work.DockerRevisionCapability)
 	restart := (docker || a.isConnector()) && slices.Contains(capabilities, work.CapabilityRestart)
 	if docker || restart {
@@ -328,6 +353,11 @@ func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]
 	}
 	if state.Session != req.Session || state.Counter != h.ReportProof.JournalCounter {
 		return nil, cpipc.ErrDenied
+	}
+	if a.isConnector() {
+		if err := a.checkClusterBinding(ctx, req.Session); err != nil {
+			return nil, err
+		}
 	}
 	expiry, err := a.leaseExpiry(ctx, state.Counter)
 	if err != nil {

@@ -57,6 +57,7 @@ type Session struct {
 	Renewals           <-chan Renewal
 	ReplayLogs         LogReplay
 	ReconnectConnector func(context.Context, *workcodec.SignedEnvelope) error
+	VerifyCluster      func(context.Context) error
 }
 
 func (s Session) Run(parent context.Context) error {
@@ -91,6 +92,9 @@ func (s Session) Run(parent context.Context) error {
 		if err := l.lease(ctx); err != nil {
 			return err
 		}
+	}
+	if err := l.reportCluster(ctx); err != nil {
+		return err
 	}
 	if err := l.reportInventory(ctx); err != nil {
 		return err
@@ -177,6 +181,9 @@ func (l *live) run(ctx context.Context) error {
 
 func (l *live) onTick(ctx context.Context) error {
 	if err := l.renewIfWritable(ctx); err != nil {
+		return err
+	}
+	if err := l.reportCluster(ctx); err != nil {
 		return err
 	}
 	return l.reportInventory(ctx)
@@ -348,7 +355,8 @@ func (l *live) prove(ctx context.Context) error {
 	if err := l.Journal.ConfirmCheckpoint(ctx, l.cp); err != nil {
 		return err
 	}
-	l.writable = matched && l.time.safe && l.cp.ProtocolVersion != 0 && l.cp.ObservationMode == workcodec.Normal
+	bindingConfirmed := !agentwire.KubernetesInventoryPeer(l.hello) || slices.ContainsFunc(l.cp.Capabilities, agentwire.IsGatewayBindingCapability)
+	l.writable = matched && l.time.safe && l.cp.ProtocolVersion != 0 && l.cp.ObservationMode == workcodec.Normal && bindingConfirmed
 	return nil
 }
 

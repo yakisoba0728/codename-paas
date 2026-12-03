@@ -81,6 +81,17 @@ func (s gatewaySessions) Lease(ctx context.Context, peer gateway.Peer, checkpoin
 	return sessionCall(ctx, s.client, cpipc.AgentLease, agentPeerRequest(peer, checkpoint.SessionId), heartbeat, new(agentwire.SessionLease))
 }
 
+func (s gatewaySessions) RecordClusterVerification(ctx context.Context, peer gateway.Peer, session string, report *agentwire.Observation) error {
+	req := agentPeerRequest(peer, session)
+	var err error
+	req.Frame, err = agentwire.Encode(report)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.Call(ctx, cpipc.AgentClusterVerification, req)
+	return err
+}
+
 func (gatewaySessions) Observe(context.Context, gateway.Scope, *agentwire.Observation) error {
 	return cpipc.ErrDenied
 }

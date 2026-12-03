@@ -362,8 +362,7 @@ const clusterRegistryFile = "CODENAME_API_CLUSTER_REGISTRY_FILE"
 var errClusterCredentials = errors.New(clusterRegistryFile +
 	" is not supported: cluster verification runs in the connector; remove connector credentials from the control plane host")
 
-// configureReleaseAPI leaves ResolveCluster unset until connectors report
-// verification results, so cluster verify answers E-PLATFORM-002.
+// configureReleaseAPI configures providers and keeps Kubernetes credentials in the connector.
 func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) error {
 	if os.Getenv(clusterRegistryFile) != "" {
 		return errClusterCredentials

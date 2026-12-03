@@ -7,9 +7,9 @@ VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-00000000
     sha256(decode('KEY_HEX','hex')),decode('KEY_HEX','hex'),2,1,now());
 INSERT INTO codename.agent_sealing_keys (org_id,agent_id,enrollment_generation,key_id,public_key)
 VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000001c2',2,sha256(decode('KEY_HEX','hex')),decode('KEY_HEX','hex'));
-INSERT INTO codename.cluster_bindings (org_id,project_id,environment_id,cluster_id,namespace,gateway_namespace,gateway_name,verified_at)
+INSERT INTO codename.cluster_bindings (org_id,project_id,environment_id,cluster_id,namespace,gateway_namespace,gateway_name,gateway_listener,verified_at)
 VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3',
-    '00000000-0000-4000-8000-0000000001c0','WORKLOAD_NS','GATEWAY_NS','r3b-gateway',now());
+    '00000000-0000-4000-8000-0000000001c0','WORKLOAD_NS','GATEWAY_NS','r3b-gateway','websecure',now());
 INSERT INTO codename.registry_accounts (org_id,id,name,origin,repository)
 VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000001c6','cluster-registry','https://docker.io','traefik/whoami');
 INSERT INTO codename.applications (org_id,project_id,environment_id,id,name,spec_digest,spec,registry_id)

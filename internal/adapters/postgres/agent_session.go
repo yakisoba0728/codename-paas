@@ -191,7 +191,13 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
   restart_capable = agent_progress_checkpoints.restart_capable
       AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
   docker_workload_lease_until = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
-      THEN agent_progress_checkpoints.docker_workload_lease_until END`,
+      THEN agent_progress_checkpoints.docker_workload_lease_until END,
+  cluster_binding_capability = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.cluster_binding_capability END,
+  cluster_verified_at = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.cluster_verified_at END,
+  cluster_verification_sequence = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.cluster_verification_sequence ELSE 0 END`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Enrollment), signedStepGeneration(identity.Trust),
 		postgresID(checkpoint.Instance), signedStepGeneration(checkpoint.Counter), checkpoint.Digest[:], postgresID(checkpoint.Session))
 	return databaseError("could not save agent checkpoint", err)

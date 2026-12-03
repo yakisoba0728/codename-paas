@@ -94,6 +94,7 @@ func TestK3sProductRollout(t *testing.T) {
 	lab.seedRelease(first)
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
 	lab.startConnector()
+	f.restApprover(1).waitClusterVerified(r2ID("00000000-0000-4000-8000-0000000001c0"))
 
 	f.publishOperationStep(first.operation, first.outbox, 0)
 	lab.waitSucceeded(first)
@@ -230,7 +231,7 @@ func (f *r2Fixture) seedK3sProduct(namespace, gateway string) *k3sLab {
 	seed := strings.NewReplacer("KEY_HEX", hex.EncodeToString(public), "WORKLOAD_NS", namespace, "GATEWAY_NS", gateway,
 		"REPO", k3sRepository, "IMG_HEX", k3sImage).Replace(f.source("k3s_product_seed.sql"))
 	f.sql(seed)
-	f.sql("INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at) VALUES ($1,$2,$3,1,2,$4,$5,$6)",
+	f.sql("INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at,activated_at) VALUES ($1,$2,$3,1,2,$4,$5,$6,$5)",
 		r2Org, k3sAgent, leaf.SerialNumber.Bytes(), cert.ChainDER, leaf.NotBefore, leaf.NotAfter)
 
 	fingerprint := sha256.Sum256(public)
