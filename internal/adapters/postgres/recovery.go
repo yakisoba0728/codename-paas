@@ -11,7 +11,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type RecoveryStore struct {
@@ -48,7 +47,7 @@ func (s *RecoveryStore) initialize(ctx context.Context, state recovery.State) er
 	return s.lock(ctx, state.Installation, func(tx pgx.Tx) error {
 		hold, err := tx.Exec(ctx, `UPDATE installations SET restore_locked = restore_locked OR $3 = 'restore', issuance_locked = true
 			WHERE id = $1 AND trust_generation = $2 AND ($3 = 'restore' OR issuance_lock_reason = $3)`,
-			postgresID(state.Installation), int64(state.Generation), string(state.Cause))
+			postgresID(state.Installation), state.Generation, string(state.Cause))
 		if err != nil {
 			return databaseError("could not lock restored installation", err)
 		}
@@ -118,7 +117,8 @@ type recoveryTx struct {
 
 func loadRecoveryState(ctx context.Context, tx pgx.Tx, installation work.ID) (recovery.State, error) {
 	state := recovery.State{Installation: installation}
-	var sequence, generation pgtype.Int8
+	var sequence *uint64
+	var generation *work.Generation
 	var digest []byte
 	var installedGeneration work.Generation
 	err := tx.QueryRow(ctx, `SELECT r.cause, r.stage, r.trust_generation, r.floor_generation,
@@ -133,8 +133,11 @@ func loadRecoveryState(ctx context.Context, tx pgx.Tx, installation work.ID) (re
 	if err != nil {
 		return recovery.State{}, databaseError("could not read recovery state", err)
 	}
-	if sequence.Valid {
-		state.Checkpoint = recovery.Head{Sequence: uint64(sequence.Int64), Generation: work.Generation(generation.Int64)}
+	if sequence != nil {
+		if generation == nil || len(digest) != len(work.Digest{}) {
+			return recovery.State{}, recovery.ErrRestore
+		}
+		state.Checkpoint = recovery.Head{Sequence: *sequence, Generation: *generation}
 		copy(state.Checkpoint.Digest[:], digest)
 	}
 	if installedGeneration != state.Generation || state.Validate() != nil {
@@ -176,9 +179,9 @@ func (tx *recoveryTx) SaveRecoveryState(ctx context.Context, state recovery.Stat
 
 func recoveryArgs(state recovery.State) []any {
 	args := []any{postgresID(state.Installation), string(state.Cause), string(state.Stage),
-		int64(state.Generation), int64(state.Floor), nil, nil, nil, state.Emergency}
+		state.Generation, state.Floor, nil, nil, nil, state.Emergency}
 	if state.Checkpoint.Sequence != 0 {
-		args[5], args[6], args[7] = int64(state.Checkpoint.Sequence), int64(state.Checkpoint.Generation), state.Checkpoint.Digest[:]
+		args[5], args[6], args[7] = state.Checkpoint.Sequence, state.Checkpoint.Generation, state.Checkpoint.Digest[:]
 	}
 	return args
 }
