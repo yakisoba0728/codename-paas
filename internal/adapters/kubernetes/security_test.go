@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	core "k8s.io/api/core/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -31,6 +32,11 @@ func TestKubernetesReportsStoredStampAndRejectsStaleWork(t *testing.T) {
 	observation, err := executor.Observe(t.Context(), executor.config.Target, requested)
 	if err != nil || observation.Resource != current.Ref || observation.RevisionID != current.RevisionID {
 		t.Fatalf("observation = %+v, %v; want current stamp %v", observation, err, current.Ref)
+	}
+	wanted := executor.metadata(stale.Ref)
+	active, err := executor.kube.CoreV1().Services(executor.config.Namespace).Get(t.Context(), wanted.Name, meta.GetOptions{})
+	if err != nil || !errors.Is(ownership(active, &wanted), ErrStaleResource) {
+		t.Fatalf("stored Service must reject an older stamp: %v", err)
 	}
 	posts, patches := server.counts()
 	receipt, err := executor.Apply(t.Context(), bound(t, executor, stale))

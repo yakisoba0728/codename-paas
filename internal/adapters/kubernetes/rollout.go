@@ -91,7 +91,7 @@ func (e *Executor) sameRoute(ctx context.Context, stamp meta.ObjectMeta, active 
 		return false
 	}
 	ref := route.Spec.Rules[0].BackendRefs[0]
-	return ref.Namespace == nil && string(ref.Name) == active.Name && ref.Port != nil && uint16(*ref.Port) == port
+	return ref.Namespace == nil && string(ref.Name) == active.Name && ref.Port != nil && int32(*ref.Port) == int32(port)
 }
 
 func (e *Executor) waitCandidate(ctx context.Context, stamp meta.ObjectMeta, action runtime.KubernetesRoute) (*apps.Deployment, error) {
