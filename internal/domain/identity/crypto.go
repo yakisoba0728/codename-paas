@@ -12,7 +12,10 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"runtime/debug"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -25,10 +28,34 @@ const (
 	argon2PHC      = "$argon2id$v=19$m=65536,t=3,p=1$"
 	passwordMemory = 64 * 1024
 	passwordRounds = 3
+	passwordIdle   = 500 * time.Millisecond
 	totpKeySize    = 20
 	totpPeriod     = 30
 	secretSize     = 32
 )
+
+var (
+	derivations atomic.Int32
+	idleRelease = sync.OnceValue(func() *time.Timer {
+		return time.AfterFunc(passwordIdle, func() {
+			if derivations.Load() == 0 {
+				debug.FreeOSMemory()
+			}
+		})
+	})
+)
+
+// passwordKey runs Argon2id. The Go runtime keeps its passwordMemory work area resident, so it is
+// returned to the operating system once no derivation has run for passwordIdle.
+func passwordKey(password, salt []byte) []byte {
+	derivations.Add(1)
+	defer func() {
+		if derivations.Add(-1) == 0 {
+			idleRelease().Reset(passwordIdle)
+		}
+	}()
+	return argon2.IDKey(password, salt, passwordRounds, passwordMemory, 1, 32)
+}
 
 func passwordHash(password secretvalue.Value) (string, error) {
 	var salt [16]byte
@@ -38,7 +65,7 @@ func passwordHash(password secretvalue.Value) (string, error) {
 		if len(data) < 12 || len(data) > 1024 {
 			return errcode.REQ006
 		}
-		key := argon2.IDKey(data, salt[:], passwordRounds, passwordMemory, 1, 32)
+		key := passwordKey(data, salt[:])
 		defer clear(key)
 		phc = argon2PHC + base64.RawStdEncoding.EncodeToString(salt[:]) + "$" + base64.RawStdEncoding.EncodeToString(key)
 		return nil
@@ -68,7 +95,7 @@ func verifyPassword(password secretvalue.Value, phc string) bool {
 		if len(data) < 12 || len(data) > 1024 {
 			return errcode.AUTH001
 		}
-		actual := argon2.IDKey(data, salt, passwordRounds, passwordMemory, 1, 32)
+		actual := passwordKey(data, salt)
 		defer clear(actual)
 		if subtle.ConstantTimeCompare(actual, expected) != 1 {
 			return errcode.AUTH001
