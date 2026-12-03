@@ -37,7 +37,7 @@ type BuildProposal struct {
 }
 
 const signingRunBuildApproval = `
-SELECT op.project_id, op.environment_id, app.id, p.id, p.plan_digest::bytea, p.sanitized_diff, op.phase::text,
+SELECT op.project_id, op.environment_id, app.id, p.id, p.plan_digest::bytea, p.runbuild_source, op.phase::text,
        op.actor_id, h.id, h.expires_at, observed.id, observed.source_id, observed.source_ref, observed.observed_sha,
        p.typed_input->'git'->>'sourceSha'
 FROM operations op
@@ -61,7 +61,7 @@ WHERE op.org_id=$1 AND op.id=$2
   AND op.action='planAppDeploy' AND op.scope_kind='environment'
   AND (p.project_id,p.environment_id,p.subject_id,p.action,p.actor_id,p.trust_generation,p.base_policy_generation)
       =(op.project_id,op.environment_id,op.subject_id,op.action,op.actor_id,op.trust_generation,op.policy_generation)
-  AND p.phase='Applied' AND a.authorized_by=op.actor_id AND app.archived_at IS NULL AND app.generation=p.base_generation
+  AND p.phase='Applied' AND p.runbuild_source IS NOT NULL AND a.authorized_by=op.actor_id AND app.archived_at IS NULL AND app.generation=p.base_generation
   AND ( (op.authority='github-trigger' AND p.actor_kind='trigger' AND observed.id IS NOT NULL)
      OR (op.authority='managed' AND p.actor_kind='human' AND op.actor_id=u.id
           AND m.role='admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL
@@ -85,14 +85,13 @@ FROM operation_authorizations WHERE org_id=$1 AND operation_id=$2 AND authority=
 	if err != nil {
 		return approved, rowError("could not read API build approval", err)
 	}
-	var reviews []storedDeployment
-	if json.Unmarshal(snapshot, &reviews) != nil || len(reviews) != 1 || reviews[0].Intent.Source == nil ||
-		reviews[0].Intent.Source.Git == nil || len(digest) != 32 {
+	var approvedSource ports.DeploymentSource
+	if json.Unmarshal(snapshot, &approvedSource) != nil || approvedSource.Git == nil || len(digest) != 32 {
 		return approved, ErrTenantScope
 	}
 	approved.Principal, approved.Credential, approved.Observation = actor.Bytes, session.Bytes, observation.Bytes
 	approved.CredentialExpires, approved.Plan, approved.PlanDigest = expires.Time, plan.Bytes, work.Digest(digest)
-	git := reviews[0].Intent.Source.Git
+	git := approvedSource.Git
 	if observation.Valid {
 		if git.Revision != (ports.SourceRevision{Source: ports.SourceConnectionRef(source.Bytes), Ref: ports.ApprovedGitRef(ref.String), Commit: commit.String}) {
 			return approved, ErrTenantScope
@@ -103,7 +102,7 @@ FROM operation_authorizations WHERE org_id=$1 AND operation_id=$2 AND authority=
 	approved.Job = ports.SupplyJob{
 		Ref:         ports.SupplyWorkRef{Organization: tx.key.OrganizationID, Operation: tx.key.OperationID, TrustGeneration: tx.key.TrustGeneration},
 		Scope:       model.ScopeRef{InstallationID: tx.installation, OrganizationID: tx.key.OrganizationID, ProjectID: project.Bytes, EnvironmentID: environment.Bytes},
-		Application: app.Bytes, Source: *reviews[0].Intent.Source,
+		Application: app.Bytes, Source: approvedSource,
 		Artifact: work.BuildArtifactID(tx.key.OrganizationID, work.ID(tx.key.OperationID), plan.Bytes),
 	}
 	return approved, tx.checkBuildBindings(ctx, approved.Job)

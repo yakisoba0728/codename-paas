@@ -249,12 +249,12 @@ VALUES($1,$2,'builder','{builder}','byo')`, org, ids(12))
 	exec(`INSERT INTO codename.build_pool_members (org_id,pool_id,server_id) VALUES($1,$2,$3)`, org, ids(11), ids(12))
 	exec(`INSERT INTO codename.trigger_observations (org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
 VALUES ($1,$2,$3,'refs/heads/main',1,$4,now())`, org, ids(17), ids(9), l.job.Source.Git.Revision.Commit)
-	review, err := json.Marshal([]any{map[string]any{"Intent": map[string]any{"Source": l.job.Source}}})
+	source, err := json.Marshal(l.job.Source)
 	requireNoError(t, err)
 	exec(`INSERT INTO codename.change_plans (org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
-input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
-VALUES($1,$2,$3,$4,$5,'trigger','planAppDeploy','Application',$6,sha256('input'),sha256('diff'),sha256('plan'),'{}',$7,1,1,1,'change','rebuild',1,'Applied',now()+interval '15 minutes')`,
-		org, ids(18), project, env, ids(19), ids(5), review)
+input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,runbuild_source,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
+VALUES($1,$2,$3,$4,$5,'trigger','planAppDeploy','Application',$6,sha256('input'),sha256('diff'),sha256('plan'),'{}','[]',$7,1,1,1,'change','rebuild',1,'Applied',now()+interval '15 minutes')`,
+		org, ids(18), project, env, ids(19), ids(5), source)
 	exec(`INSERT INTO codename.operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,scope_kind,
 authority,authority_ref,trigger_ref,trust_generation,policy_generation)
 VALUES($1,$2,$3,$4,$5,sha256('plan'),$6,'Application',$7,'planAppDeploy','environment','github-trigger',$8,$8,1,1)`, org, ids(6), project, env, ids(18), ids(19), ids(5), ids(17))

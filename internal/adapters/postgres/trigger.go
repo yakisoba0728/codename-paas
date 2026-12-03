@@ -86,9 +86,10 @@ func (tx *tenantTx) enqueueTriggeredBuild(ctx context.Context, ids ports.IDSourc
 	inputDigest := sha256.Sum256(input)
 	diff, review := []byte("[]"), inputDigest
 	planDigest := inputDigest
+	var buildSource []byte
 	if materialize {
 		var err error
-		diff, review, err = tx.triggerSourceReview(ctx, head, app)
+		diff, buildSource, review, err = tx.triggerSourceReview(ctx, head, app)
 		if err != nil {
 			return err
 		}
@@ -101,7 +102,7 @@ func (tx *tenantTx) enqueueTriggeredBuild(ctx context.Context, ids ports.IDSourc
 	err = tx.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
 		OrgID: org, ID: postgresID(planID), ProjectID: app.ProjectID, EnvironmentID: app.EnvironmentID,
 		ActorID: actor, ActorKind: "trigger", Action: "planAppDeploy", SubjectKind: "Application", SubjectID: app.ID,
-		TypedInput: input, SanitizedDiff: diff, InputDigest: inputDigest[:], DiffDigest: review[:], PlanDigest: planDigest[:],
+		TypedInput: input, SanitizedDiff: diff, RunbuildSource: buildSource, InputDigest: inputDigest[:], DiffDigest: review[:], PlanDigest: planDigest[:],
 		BaseGeneration: app.Generation, BasePolicyGeneration: app.PolicyGeneration, TrustGeneration: app.TrustGeneration,
 		Impact: "rebuild", RiskLevel: "change", Phase: "Applied", ChangeCount: 1,
 		ResourceFence: int64(0),
@@ -133,12 +134,12 @@ func (tx *tenantTx) enqueueTriggeredBuild(ctx context.Context, ids ports.IDSourc
 }
 
 func (tx *tenantTx) triggerSourceReview(ctx context.Context, head ports.GitHubHeadObservation,
-	app sqlgen.ReadTriggeredAppsRow) ([]byte, work.Digest, error) {
+	app sqlgen.ReadTriggeredAppsRow) ([]byte, []byte, work.Digest, error) {
 	scope := tx.session.scope.Ref()
 	scope.ProjectID, scope.EnvironmentID = app.ProjectID.Bytes, app.EnvironmentID.Bytes
 	env, err := model.NewTenantScope(tx.session.scope.Subject(), work.ScopeEnvironment, scope)
 	if err != nil {
-		return nil, work.Digest{}, err
+		return nil, nil, work.Digest{}, err
 	}
 	db := *tx
 	db.session.scope = env
@@ -146,22 +147,26 @@ func (tx *tenantTx) triggerSourceReview(ctx context.Context, head ports.GitHubHe
 		BaseGeneration: work.Generation(unsignedCounter(app.Generation)), Git: &deploy.GitInput{SourceSHA: head.Revision.Commit},
 	})
 	if err != nil {
-		return nil, work.Digest{}, err
+		return nil, nil, work.Digest{}, err
 	}
 	if db.deploymentIntent.Source.Git.Revision != head.Revision {
-		return nil, work.Digest{}, errcode.RUN002
+		return nil, nil, work.Digest{}, errcode.RUN002
 	}
 	review, err := deploy.Analyze(snapshot.Base, snapshot.Desired, snapshot.Steps)
 	if err != nil {
-		return nil, work.Digest{}, err
+		return nil, nil, work.Digest{}, err
 	}
 	if review.Risk != model.RiskChange || review.Irreversible {
-		return nil, work.Digest{}, errcode.AUTH002
+		return nil, nil, work.Digest{}, errcode.AUTH002
 	}
 	fingerprint, err := review.Digest()
 	if err != nil {
-		return nil, work.Digest{}, err
+		return nil, nil, work.Digest{}, err
 	}
 	diff, err := json.Marshal([]storedDeployment{{Review: review, Intent: db.deploymentIntent}})
-	return diff, fingerprint, err
+	if err != nil {
+		return nil, nil, work.Digest{}, err
+	}
+	source, err := encodeRunBuildSource(db.deploymentIntent.Source)
+	return diff, source, fingerprint, err
 }

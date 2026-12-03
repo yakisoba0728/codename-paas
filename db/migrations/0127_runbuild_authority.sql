@@ -1,5 +1,8 @@
 -- +goose Up
-GRANT SELECT (sanitized_diff, base_generation) ON codename.change_plans TO codename_signer;
+SET LOCAL search_path = codename, pg_catalog;
+ALTER TABLE change_plans ADD COLUMN runbuild_source jsonb
+    CHECK (runbuild_source IS NULL OR (action = 'planAppDeploy' AND jsonb_typeof(runbuild_source) = 'object'));
+GRANT SELECT (runbuild_source, base_generation) ON codename.change_plans TO codename_signer;
 
 CREATE TABLE codename.builder_terminal_receipts (
     org_id uuid NOT NULL,
@@ -21,5 +24,7 @@ GRANT INSERT (org_id, operation_id, step_no, sequence_no, phase)
     ON codename.builder_terminal_receipts TO codename_signer;
 
 -- +goose Down
+SET LOCAL search_path = codename, pg_catalog;
 DROP TABLE codename.builder_terminal_receipts;
-REVOKE SELECT (sanitized_diff, base_generation) ON codename.change_plans FROM codename_signer;
+REVOKE SELECT (base_generation) ON codename.change_plans FROM codename_signer;
+ALTER TABLE change_plans DROP COLUMN runbuild_source;
