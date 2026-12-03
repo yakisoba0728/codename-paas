@@ -1,6 +1,7 @@
 package releases
 
 import (
+	"math"
 	"slices"
 	"time"
 
@@ -24,8 +25,16 @@ func (s *State) Next(operation work.ID) (Command, bool, error) {
 	target := deployment.Targets[r.TargetIndex]
 	prior := s.Placements[deployment.PlacementID].Targets[target.Ref.TargetID]
 	phase := Prepare
-	if len(r.Results) != 0 && r.Results[len(r.Results)-1].Token.Phase != Drain {
-		phase = r.Results[len(r.Results)-1].Token.Phase + 1
+	sequence := work.StepNumber(1)
+	if len(r.Results) != 0 {
+		last := r.Results[len(r.Results)-1].Token
+		if last.Sequence == math.MaxUint32 {
+			return Command{}, false, errcode.WORK001
+		}
+		sequence = last.Sequence + 1
+		if last.Phase != Drain {
+			phase = last.Phase + 1
+		}
 	}
 	previous := prior.Serving
 	if phase != Prepare {
@@ -33,7 +42,7 @@ func (s *State) Next(operation work.ID) (Command, bool, error) {
 	}
 	ref := work.ResourceRef{ID: target.ResourceID, Generation: r.Plan.Generation, Fence: r.Plan.Fence}
 	command := Command{
-		Token: Token{OperationID: operation, Sequence: work.StepNumber(len(r.Results) + 1),
+		Token: Token{OperationID: operation, Sequence: sequence,
 			Target: target.Ref, Resource: ref, Phase: phase},
 		PlacementID: deployment.PlacementID, Desired: deployment.Revision, Previous: previous, Exclusive: target.Exclusive,
 	}
