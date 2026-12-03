@@ -203,24 +203,11 @@ func (s *Store) AdmitGitHubHead(ctx context.Context, installation ports.ID, acto
 	}
 	var added bool
 	err = s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		q := tx.(*tenantTx).queries
-		head := sqlgen.LockGitHubHeadParams{
-			OrgID: postgresID(observation.Organization), SourceID: postgresID(ports.ID(revision.Source)), SourceRef: string(revision.Ref),
-		}
-		changed, transition, err := saveGitHubHead(ctx, q, head, installation, revision.Commit, observation.LookupStartedAt)
-		if err != nil || !changed {
+		var obs ports.ID
+		var err error
+		obs, err = recordGitHubObservation(ctx, tx.(*tenantTx).queries, installation, observation, ids)
+		if err != nil || obs == (ports.ID{}) {
 			return err
-		}
-		obs, err := ids.New()
-		if err != nil {
-			return err
-		}
-		err = q.AdmitGitHubHead(ctx, sqlgen.AdmitGitHubHeadParams{
-			OrgID: head.OrgID, SourceID: head.SourceID, SourceRef: head.SourceRef, ID: postgresID(obs),
-			DeliveryID: postgresID(observation.Delivery), ObservedSha: revision.Commit, TransitionNo: transition,
-		})
-		if err != nil {
-			return databaseError("could not admit approved GitHub head", err)
 		}
 		added = true
 		return admit(ctx, tx, observation, obs)
@@ -228,26 +215,48 @@ func (s *Store) AdmitGitHubHead(ctx context.Context, installation ports.ID, acto
 	return added && err == nil, err
 }
 
-func saveGitHubHead(ctx context.Context, q *sqlgen.Queries, key sqlgen.LockGitHubHeadParams,
-	installation ports.ID, sha string, started time.Time) (bool, int64, error) {
+func recordGitHubObservation(ctx context.Context, q *sqlgen.Queries, installation ports.ID,
+	observation ports.GitHubHeadObservation, ids ports.IDSource) (ports.ID, error) {
+	revision := observation.Revision
+	started := observation.LookupStartedAt.UTC().Truncate(time.Microsecond)
+	key := sqlgen.LockGitHubHeadParams{
+		OrgID: postgresID(observation.Organization), SourceID: postgresID(ports.ID(revision.Source)), SourceRef: string(revision.Ref),
+	}
 	previous, err := q.LockGitHubHead(ctx, key)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, 0, databaseError("could not lock GitHub head", err)
+		return ports.ID{}, databaseError("could not lock GitHub head", err)
 	}
 	if previous.LookupStartedAt.Valid && !started.After(previous.LookupStartedAt.Time) {
-		return false, 0, nil
+		return ports.ID{}, nil
 	}
-	changed := previous.HeadSha != sha
-	transition := previous.TransitionNo
-	if changed {
-		if transition == math.MaxInt64 {
-			return false, 0, errcode.PLATFORM001
-		}
-		transition++
-	}
-	count, err := q.SaveGitHubHead(ctx, sqlgen.SaveGitHubHeadParams{
+	params := sqlgen.SaveGitHubHeadParams{
 		OrgID: key.OrgID, SourceID: key.SourceID, SourceRef: key.SourceRef, InstallationID: postgresID(installation),
-		HeadSha: sha, TransitionNo: transition, LookupStartedAt: timestamp(started.UTC()),
+		HeadSha: revision.Commit, TransitionNo: previous.TransitionNo, LookupStartedAt: timestamp(started),
+	}
+	if previous.HeadSha == revision.Commit {
+		_, err := q.SaveGitHubHead(ctx, params)
+		return ports.ID{}, databaseError("could not refresh GitHub head", err)
+	}
+	if params.TransitionNo == math.MaxInt64 {
+		return ports.ID{}, errcode.PLATFORM001
+	}
+	params.TransitionNo++
+	return insertGitHubTransition(ctx, q, params, observation.Delivery, ids)
+}
+
+func insertGitHubTransition(ctx context.Context, q *sqlgen.Queries, head sqlgen.SaveGitHubHeadParams,
+	delivery ports.ID, ids ports.IDSource) (ports.ID, error) {
+	obs, err := ids.New()
+	if err != nil {
+		return ports.ID{}, err
+	}
+	count, err := q.AdmitGitHubHead(ctx, sqlgen.AdmitGitHubHeadParams{
+		OrgID: head.OrgID, SourceID: head.SourceID, SourceRef: head.SourceRef, ObservationID: postgresID(obs),
+		InstallationID: head.InstallationID, DeliveryID: postgresID(delivery), ObservedSha: head.HeadSha, TransitionNo: head.TransitionNo,
 	})
-	return changed && count == 1, transition, databaseError("could not record GitHub head", err)
+	if err != nil || count == 0 {
+		return ports.ID{}, databaseError("could not admit approved GitHub head", err)
+	}
+	count, err = q.SaveGitHubHead(ctx, head)
+	return obs, affected("could not record GitHub head", count, err)
 }

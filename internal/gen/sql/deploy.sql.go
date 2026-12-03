@@ -467,7 +467,7 @@ const resolveObservedGitRevision = `-- name: ResolveObservedGitRevision :one
 SELECT r.id
 FROM applications app
 JOIN source_connections src ON (src.org_id, src.id) = (app.org_id, app.source_id)
-JOIN trigger_heads head ON (head.org_id, head.source_id) = (src.org_id, src.id)
+JOIN trigger_observation_heads head ON (head.org_id, head.source_id) = (src.org_id, src.id)
 JOIN revisions r ON (r.org_id, r.application_id) = (app.org_id, app.id)
 JOIN revision_artifacts ra ON (ra.org_id, ra.revision_id) = (r.org_id, r.id)
 JOIN artifact_submissions artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)

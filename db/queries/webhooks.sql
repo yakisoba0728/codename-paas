@@ -50,10 +50,10 @@ SELECT EXISTS (SELECT FROM organizations WHERE id = $1 AND installation_id = $2)
 
 -- name: LockGitHubHead :one
 SELECT head_sha, transition_no::bigint, lookup_started_at
-FROM trigger_heads WHERE org_id = $1 AND source_id = $2 AND source_ref = $3 FOR UPDATE;
+FROM trigger_observation_heads WHERE org_id = $1 AND source_id = $2 AND source_ref = $3 FOR UPDATE;
 
 -- name: SaveGitHubHead :execrows
-INSERT INTO trigger_heads (org_id, source_id, source_ref, head_sha, transition_no, lookup_started_at)
+INSERT INTO trigger_observation_heads (org_id, source_id, source_ref, head_sha, transition_no, lookup_started_at)
 SELECT s.org_id, s.id, sqlc.arg(source_ref)::text, sqlc.arg(head_sha)::text,
     sqlc.arg(transition_no)::bigint, sqlc.arg(lookup_started_at)::timestamptz
 FROM source_connections s JOIN organizations o ON o.id = s.org_id
@@ -64,11 +64,17 @@ WHERE s.org_id = sqlc.arg(org_id) AND s.id = sqlc.arg(source_id)
 ON CONFLICT (org_id, source_id, source_ref) DO UPDATE
 SET head_sha = excluded.head_sha, transition_no = excluded.transition_no,
     lookup_started_at = excluded.lookup_started_at
-WHERE trigger_heads.lookup_started_at < excluded.lookup_started_at;
+WHERE trigger_observation_heads.lookup_started_at < excluded.lookup_started_at;
 
--- name: AdmitGitHubHead :exec
+-- name: AdmitGitHubHead :execrows
 INSERT INTO trigger_observations (org_id, id, source_id, delivery_id, source_ref, observed_sha, observed_at, transition_no)
-VALUES ($1, $2, $3, sqlc.narg(delivery_id)::uuid, $4, $5, clock_timestamp(), sqlc.arg(transition_no)::bigint);
+SELECT s.org_id, sqlc.arg(observation_id)::uuid, s.id, sqlc.narg(delivery_id)::uuid,
+    sqlc.arg(source_ref)::text, sqlc.arg(observed_sha)::text, clock_timestamp(), sqlc.arg(transition_no)::bigint
+FROM source_connections s JOIN organizations o ON o.id = s.org_id
+WHERE s.org_id = sqlc.arg(org_id) AND s.id = sqlc.arg(source_id)
+    AND o.installation_id = sqlc.arg(installation_id)
+    AND (CASE WHEN left(s.approved_branch, 11) = 'refs/heads/' THEN s.approved_branch
+        ELSE 'refs/heads/' || s.approved_branch END) = sqlc.arg(source_ref);
 
 -- name: ReadTriggeredApps :many
 SELECT app.id, app.project_id, app.environment_id, app.generation::bigint AS generation,
