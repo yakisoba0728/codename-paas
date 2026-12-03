@@ -12,3 +12,5 @@
 B.13.3 반영판은 `db/migrations/sync-blueprint sync "$BLUEPRINT_DIR" go-boundaries`로 [검사기 사본](testdata/blueprint/go-boundaries.py)을 갱신한다. 실대조에는 백엔드의 고정 린트 도구를 `PATH`에 두고 `python3 tools/quality/testdata/blueprint/go-boundaries.py .`를 실행한다. 검사기는 Go 의존 그래프와 arch-lint deep scan에 `-tags=integration`을 적용한다.
 
 연결 규칙은 `net.Dialer`·`tls.Dialer` 타입과 `Dial*` 메서드를 검사한다. 패킷 규칙에는 `net.ListenMulticastUDP`를 포함한다. `internal/transport/egress/management`는 관리 HTTPS의 TCP 연결기이며, `internal/client/rest`만 가져온다.
+
+패킷 리스너 규칙은 인터페이스를 포함한 `ListenPacket` 메서드 선택을 잡는다. 리플렉션에서 문자열로 메서드 이름을 넘기는 경우는 이 규칙의 검사 범위 밖이다.
