@@ -8,7 +8,7 @@ case "${1:-}" in
   host)
     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     export R3B_GATEWAY_VERSION=v1.6.3
-    exec flock -x "/tmp/codename-r3b-host-k3s-$UID.lock" ./profile.sh gateway
+    exec flock --close -x "/tmp/codename-r3b-host-k3s-v2-$UID.lock" ./profile.sh gateway
     ;;
   isolated) ;;
   *) printf '사용법: %s host|isolated\n' "$0" >&2; exit 2 ;;

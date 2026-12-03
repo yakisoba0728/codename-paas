@@ -181,7 +181,7 @@ if [[ "$profile" == gateway ]]; then
 fi
 connector="$ns-runtime"
 helm install "$connector" "$fixtures/connector" -n "$ns" --set-string "profile=$profile,className=$ns,gatewayName=r3b-gateway,gatewayNamespace=$edge_ns"
-operator port-forward --address 127.0.0.1 svc/r3b-edge :443 > "$tmp/forward" 2>&1 &
+kubectl -n "$edge_ns" port-forward --address 127.0.0.1 svc/r3b-edge :443 > "$tmp/forward" 2>&1 &
 forward=$!
 port=
 for ((attempt=0; attempt<100; attempt++)); do

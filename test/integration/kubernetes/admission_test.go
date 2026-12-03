@@ -21,7 +21,6 @@ func testAdmissionBoundary(t *testing.T, connector client.Interface, namespace s
 		check(t, err)
 		fixture := created.DeepCopy()
 		fixture.ObjectMeta = meta.ObjectMeta{Name: namespace + "-policy-check"}
-		fixture.Status = *created.Status.DeepCopy()
 		dryRun := meta.CreateOptions{DryRun: []string{meta.DryRunAll}}
 		_, err = deployments.Create(t.Context(), fixture, dryRun)
 		check(t, err)
