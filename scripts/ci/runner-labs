@@ -21,6 +21,10 @@ cleanup() {
     local rc=$?
     trap - EXIT
     set +e
+    if [[ -r /sys/fs/cgroup/memory.events ]]; then
+        printf 'Runquill cgroup 메모리 이벤트\n'
+        cat /sys/fs/cgroup/memory.events
+    fi
     if [[ -n $k3s_id ]]; then docker rm -fv "$k3s_id" >/dev/null || rc=1; fi
     if [[ -n $installed_config ]]; then "${sudo_cmd[@]}" rm -f -- "$kubeconfig" || rc=1; fi
     if [[ -n $socket_bound ]]; then
@@ -77,6 +81,7 @@ download() {
     cat cgroup.type cgroup.controllers cgroup.subtree_control cgroup.procs >&2
     exit 1
 CGROUP
+printf 'Runquill cgroup 메모리 제한 (bytes) %s\n' "$(cat /sys/fs/cgroup/memory.max)"
 
 docker_version=$(awk -F '|' '$1=="reference" && $2=="docker" {print $3}' tools/versions.lock)
 actual=$(docker version --format '{{.Server.Version}}')

@@ -34,13 +34,17 @@ changed_go() {
 
 lint() {
     local lint_tool staticcheck
+    local -a lint_env=()
+    if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == self-hosted ]]; then
+        lint_env=(env GOGC=40 GOMAXPROCS=2)
+    fi
     lint_tool=$("$install_tool" golangci-lint)
     staticcheck=$("$install_tool" staticcheck)
 
     # golangci-lint run은 v2의 gofmt 포맷터 차이도 검사한다.
     "$lint_tool" config verify --config .golangci.yml
-    "$lint_tool" run --config .golangci.yml ./...
-    "$staticcheck" ./...
+    "${lint_env[@]}" "$lint_tool" run --config .golangci.yml ./...
+    "${lint_env[@]}" "$staticcheck" ./...
     python3 -I "$quality/check-suppressions.py" .
 
     changed_go | sort -zu | while IFS= read -r -d '' path; do
