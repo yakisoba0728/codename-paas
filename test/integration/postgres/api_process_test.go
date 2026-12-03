@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -123,14 +124,14 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 		"CODENAME_DATABASE_DSN_FILE=" + dsnFile,
 	}
 	env = append(env, extra...)
-	launch := func(t *testing.T) func(bool) string {
+	launch := func(t *testing.T) func(apiExit) string {
 		t.Helper()
 		proc, stop := launchRoleBinary(t, ctx, fixture.binary, "api", env)
 		fixture.apiPID = proc.Pid
 		return stop
 	}
 	stop := launch(t)
-	defer stop(false)
+	defer stop(exitDrained)
 
 	fixture.waitReady(t)
 	adminClosed := beforeBootstrap != nil && beforeBootstrap(&fixture, installation)
@@ -144,7 +145,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 		return
 	}
 	token := fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
-	stop(false)
+	stop(exitDrained)
 	if !withBackups {
 		t.Run("AuthenticationSummaryLifecycle", func(t *testing.T) {
 			fixture.checkAuthenticationSummaryLifecycle(t, admin, installation, token, launch)
@@ -196,6 +197,15 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 	return stop
 }
 
+// apiExit is how a test ends a role process and what it expects of the exit.
+type apiExit int
+
+const (
+	exitDrained apiExit = iota // SIGTERM and a clean exit
+	exitKilled                 // SIGKILL
+	exitForced                 // SIGTERM while a request outlasts the shutdown deadline
+)
+
 func buildServer(t *testing.T, ctx context.Context, root, directory string) string {
 	t.Helper()
 	if binary := os.Getenv("CN_TEST_API_BINARY"); binary != "" {
@@ -212,12 +222,12 @@ func buildServer(t *testing.T, ctx context.Context, root, directory string) stri
 func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env []string) (*os.Process, func()) {
 	t.Helper()
 	proc, stop := launchRoleBinary(t, ctx, binary, role, env)
-	return proc, func() { stop(false) }
+	return proc, func() { stop(exitDrained) }
 }
 
-// launchRoleBinary returns a stop function that either terminates the role
-// and checks its lifecycle or kills it, and reports the role's stderr.
-func launchRoleBinary(t *testing.T, ctx context.Context, binary, role string, env []string) (*os.Process, func(bool) string) {
+// launchRoleBinary returns a stop function that ends the role the way the
+// test asks, checks that exit, and reports the role's stderr.
+func launchRoleBinary(t *testing.T, ctx context.Context, binary, role string, env []string) (*os.Process, func(apiExit) string) {
 	t.Helper()
 	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
 		env = append(env, "GOCOVERDIR="+coverdir)
@@ -242,10 +252,10 @@ func launchRoleBinary(t *testing.T, ctx context.Context, binary, role string, en
 	proc, wait, err := execargv.StartFixtureRole(ctx, binary, role, env, stderr, traceDir != "")
 	require(t, err)
 	var once sync.Once
-	stop := func(kill bool) string {
+	stop := func(exit apiExit) string {
 		t.Helper()
 		once.Do(func() {
-			if kill {
+			if exit == exitKilled {
 				require(t, proc.Kill())
 				if wait() == nil {
 					t.Fatalf("CP %s exited without the kill signal", role)
@@ -256,6 +266,13 @@ func launchRoleBinary(t *testing.T, ctx context.Context, binary, role string, en
 			err := wait()
 			stderr := logs.String()
 			tail := stderr[max(0, len(stderr)-4096):]
+			if exit == exitForced {
+				var status interface{ ExitCode() int }
+				if !errors.As(err, &status) || status.ExitCode() <= 0 {
+					t.Errorf("CP %s process did not fail its forced close: %v\nstderr tail:\n%s", role, err, tail)
+				}
+				return
+			}
 			if err != nil {
 				t.Errorf("CP %s process failed: %v\nstderr tail:\n%s", role, err, tail)
 			}
@@ -265,7 +282,7 @@ func launchRoleBinary(t *testing.T, ctx context.Context, binary, role string, en
 		})
 		return logs.String()
 	}
-	t.Cleanup(func() { stop(false) })
+	t.Cleanup(func() { stop(exitDrained) })
 	return proc, stop
 }
 
