@@ -48,7 +48,7 @@ func (s *surfaces) aiWriteGate(t *testing.T) {
 		"Idempotency-Key": "parity-ai-write-gate"})
 	var after int
 	require(t, s.admin.QueryRow(s.ctx, "SELECT count(*) FROM codename.change_plans WHERE org_id=$1", s.orgID()).Scan(&after))
-	if attempt.Code != "E-MCP-001" || apply.Code != "E-MCP-001" || after != before {
+	if attempt.code() != "E-MCP-001" || apply.code() != "E-MCP-001" || after != before {
 		t.Fatalf("AI 쓰기 경로: 생성 %s, 적용 %s, 계획 %d→%d", attempt, apply, before, after)
 	}
 	// Server boundaries for direct REST: no self approval, no token issuance, and the kill switch applies at once.
@@ -61,8 +61,8 @@ func (s *surfaces) aiWriteGate(t *testing.T) {
 	}
 	var generation int64
 	require(t, s.admin.QueryRow(s.ctx, "SELECT policy_generation FROM codename.organizations WHERE id=$1", s.orgID()).Scan(&generation))
-	off, _ := s.cli(t, s.ops["disableAI"], s.token, fmt.Sprintf(`{"baseGeneration":%d}`, generation), "parity-"+strings.ToLower(rand.Text()))
-	if off.Code != "ok" || off.Body.(map[string]any)["disabled"] != true {
+	off, _, _ := s.cli(t, s.ops["disableAI"], s.token, fmt.Sprintf(`{"baseGeneration":%d}`, generation), "parity-"+strings.ToLower(rand.Text()))
+	if off.code() != "ok" || off.Body.(map[string]any)["disabled"] != true {
 		t.Fatalf("CLI 킬 스위치: %s", off)
 	}
 	started := time.Now()
@@ -72,7 +72,7 @@ func (s *surfaces) aiWriteGate(t *testing.T) {
 	if denied.Code != "E-AI-001" || time.Since(started) > time.Minute {
 		t.Fatalf("킬 스위치 뒤 AI 쓰기: %s", denied.Code)
 	}
-	if result := session.call("org_show", map[string]any{"orgId": s.orgID().String()}); result.Code != "ok" {
+	if result := session.call("org_show", map[string]any{"orgId": s.orgID().String()}); result.code() != "ok" {
 		t.Fatalf("킬 스위치가 읽기 도구까지 막음: %s", result)
 	}
 }
@@ -96,9 +96,9 @@ func (s *surfaces) assertRate(t *testing.T, token, purpose string, limit int, op
 SELECT $1,$2,$3,date_trunc('minute',clock_timestamp()) + offset_minute * interval '1 minute',$4
 FROM generate_series(0,1) AS offset_minute`, s.orgID(), principal, purpose, limit-1)
 	require(t, err)
-	first := s.rest(t, op, token, body, rand.Text())
-	second, _ := s.cli(t, op, token, body, rand.Text())
-	if first.Code != "ok" || second.Code != "E-AI-003" {
+	first, _ := s.rest(t, op, token, body, rand.Text())
+	second, _, _ := s.cli(t, op, token, body, rand.Text())
+	if first.code() != "ok" || second.code() != "E-AI-003" {
 		t.Fatalf("%s 한도: REST %s, CLI %s", purpose, first, second)
 	}
 }
@@ -265,8 +265,8 @@ func (s *surfaces) assertNoEffectsAfterDisable(t *testing.T, operation server.Op
 	key := ports.StepKey{OrganizationID: s.orgID(), OperationID: opID, HolderID: holder, TrustGeneration: trustGeneration}
 	require(t, store.EnsureStep(s.ctx, key, sha256.Sum256([]byte("ai-kill-probe")), work.ID{}, work.ID{}))
 
-	off, _ := s.cli(t, s.ops["disableAI"], s.token, string(payload), rand.Text())
-	if off.Code != "ok" {
+	off, _, _ := s.cli(t, s.ops["disableAI"], s.token, string(payload), rand.Text())
+	if off.code() != "ok" {
 		t.Fatalf("킬 스위치 응답 %s", off)
 	}
 	timer := time.NewTimer(time.Minute)

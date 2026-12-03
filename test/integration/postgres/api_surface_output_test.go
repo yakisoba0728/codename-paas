@@ -19,11 +19,14 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
-func (s *surfaces) managementAccess(t *testing.T) {
+func (s *surfaces) managementAccess(t *testing.T, public bool) {
 	keys := []string{"accessProfile", "publicExposure", "listenAddresses", "listenPorts", "managementTlsTermination",
 		"adminMfaConfigured", "loginRateLimitEnabled"}
-	rest := s.rest(t, s.ops["getAccess"], s.token, "", "")
-	cliResult, warning := s.cli(t, s.ops["getAccess"], s.token, "", "")
+	rest, status := s.rest(t, s.ops["getAccess"], s.token, "", "")
+	cliResult, exit, warning := s.cli(t, s.ops["getAccess"], s.token, "", "")
+	if status != 200 || exit != 0 || !rest.OK || !cliResult.OK {
+		t.Fatalf("관리 상태: REST %s (HTTP %d), CLI %s (종료 %d)", rest, status, cliResult, exit)
+	}
 	var local struct {
 		Access map[string]any
 		Phase  string
@@ -49,13 +52,16 @@ func (s *surfaces) managementAccess(t *testing.T) {
 	}
 	var challenge map[string]any
 	s.call(t, false, "POST", "/api/v1/auth/login", "", map[string]string{"account": apiAccount, "password": s.password}, 200, &challenge)
-	exposed := remote["publicExposure"] == true
-	if challenge["publicExposure"] != remote["publicExposure"] || exposed != strings.Contains(warning, "publicly exposed") {
+	profile := "local"
+	if public {
+		profile = "public"
+	}
+	warned := strings.Contains(warning, "publicly exposed") || strings.Contains(warning, "공개되어 있습니다")
+	if remote["accessProfile"] != profile || remote["publicExposure"] != public || challenge["publicExposure"] != public || warned != public {
 		t.Fatalf("공개 경고 불일치: 상태 %v, 로그인 %v, CLI 경고 %q", remote["publicExposure"], challenge["publicExposure"], warning)
 	}
 }
 
-// A plan replayed through another surface with the same key returns the same plan, operation and event IDs.
 func (s *surfaces) readOutputSafety(t *testing.T) {
 	canary := "cdn_ai_" + strings.ToLower(rand.Text())
 	var agent stringID
@@ -75,15 +81,15 @@ FROM codename.services WHERE org_id=$4 AND application_id=$5 ORDER BY id LIMIT 1
 		t.Fatalf("MCP 로그 정제: %s", text)
 	}
 	foreign := map[string]any{"orgId": s.other.String()}
-	restResult := s.rest(t, s.ops["getOrg"], s.reader, "", "")
+	restResult, _ := s.rest(t, s.ops["getOrg"], s.reader, "", "")
 	s.ids["orgId"] = s.other.String()
-	otherREST := s.rest(t, s.ops["getOrg"], s.reader, "", "")
+	otherREST, _ := s.rest(t, s.ops["getOrg"], s.reader, "", "")
 	s.ids["orgId"] = s.orgID().String()
-	if result := session.call("org_show", foreign); restResult.Code != "ok" || otherREST.Code == "ok" || !reflect.DeepEqual(result, otherREST) {
+	if result := session.call("org_show", foreign); restResult.code() != "ok" || otherREST.code() == "ok" || !reflect.DeepEqual(result, otherREST) {
 		t.Fatalf("다른 조직 조회 범위: REST %s, MCP %s", otherREST, result)
 	}
 	if result := session.call("app_logs", map[string]any{"orgId": s.orgID().String(), "projectId": s.ref.ProjectID.String(),
-		"environmentId": s.ref.EnvironmentID.String(), "appId": s.app.String(), "scope": "installation"}); result.Code != "E-MCP-001" {
+		"environmentId": s.ref.EnvironmentID.String(), "appId": s.app.String(), "scope": "installation"}); result.code() != "E-MCP-001" {
 		t.Fatalf("서버 파생 범위 입력 수락: %s", result)
 	}
 }
@@ -133,7 +139,7 @@ CROSS JOIN generate_series(1,1000) AS n`, agent, newFixtureID(t), s.orgID(), s.a
 		session := s.mcp(t, s.reader, []string{"read"}, limit)
 		result := session.call("app_logs", s.toolArguments(t, s.ops["getAppLogs"], ""))
 		payload, ok := result.Body.(map[string]any)
-		if !ok || result.Code != "ok" || payload["truncated"] != true {
+		if !ok || result.code() != "ok" || payload["truncated"] != true {
 			t.Fatalf("MCP 로그 예산 %d: %s", limit, result)
 		}
 		var length int
