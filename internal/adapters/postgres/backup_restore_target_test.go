@@ -81,3 +81,28 @@ func expectBackupDenied(t *testing.T, err error) {
 		t.Fatalf("rehearsal error = %v, want %v", err, errcode.BACKUP001)
 	}
 }
+
+func TestRestoreDatabaseIdentityIncludesEveryFailoverAddress(t *testing.T) {
+	const archive = "postgres://archive@primary:5432,standby:5433/restore?sslmode=disable"
+	for _, tc := range []struct {
+		name, recovery string
+		want           bool
+	}{
+		{"IndependentLogin", "postgres://recovery@primary:5432,standby:5433/restore?sslmode=disable", true},
+		{"DifferentDatabase", "postgres://recovery@primary:5432,standby:5433/other?sslmode=disable", false},
+		{"DifferentPrimaryPort", "postgres://recovery@primary:5433,standby:5433/restore?sslmode=disable", false},
+		{"DifferentFailoverHost", "postgres://recovery@primary:5432,other:5433/restore?sslmode=disable", false},
+		{"DifferentFailoverPort", "postgres://recovery@primary:5432,standby:5434/restore?sslmode=disable", false},
+		{"OmittedFailover", "postgres://recovery@primary:5432/restore?sslmode=disable", false},
+		{"MalformedRecovery", "%", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SameRestoreDatabase(archive, tc.recovery); got != tc.want {
+				t.Fatalf("same restore database = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	if SameRestoreDatabase("%", archive) {
+		t.Fatal("accepted a malformed archive connection")
+	}
+}

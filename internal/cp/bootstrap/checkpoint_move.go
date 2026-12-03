@@ -177,7 +177,7 @@ func (r checkpointLocal) openCheckpointTransfer(ctx context.Context, command che
 	if err != nil {
 		return checkpointTransfer{}, nil, err
 	}
-	old, closeOld, err := r.transferSource(ctx, previous)
+	old, closeOld, err := r.transferSource(ctx, previous, command.force)
 	if err != nil {
 		closeNext()
 		return checkpointTransfer{}, nil, err
@@ -201,7 +201,7 @@ func (r checkpointLocal) openCheckpointTransfer(ctx context.Context, command che
 		func() { closeBackup(); close() }, nil
 }
 
-func (r checkpointLocal) transferSource(ctx context.Context, previous recovery.CheckpointLocation) (*backup.S3, func(), error) {
+func (r checkpointLocal) transferSource(ctx context.Context, previous recovery.CheckpointLocation, probeWrite bool) (*backup.S3, func(), error) {
 	remote, closeRemote, err := checkpointRemoteFromFile(r.Path, r.WorkerUID, r.Installation, r.Egress, previous)
 	if errors.Is(err, local.ErrCheckpointCredential) {
 		return nil, func() {}, nil
@@ -209,7 +209,11 @@ func (r checkpointLocal) transferSource(ctx context.Context, previous recovery.C
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := remote.CheckpointEnd(ctx); err != nil {
+	_, err = remote.CheckpointEnd(ctx)
+	if err == nil && probeWrite {
+		err = remote.VerifyCheckpointWrites(ctx)
+	}
+	if err != nil {
 		closeRemote()
 		return nil, func() {}, nil
 	}
@@ -297,11 +301,18 @@ func (r checkpointLocal) publishCheckpointTransfer(ctx context.Context, store *p
 		if err != nil {
 			return false, err
 		}
+		oldHead := copied
+		if move.old != nil {
+			oldHead, err = r.copyCheckpointChain(ctx, move.old)
+			if err != nil {
+				return false, err
+			}
+		}
 		base, generation, err := store.CheckpointMoveBase(ctx, r.Installation, public[:])
 		if err != nil {
 			return false, err
 		}
-		if copied != base {
+		if copied != base || oldHead != base {
 			continue
 		}
 		entry, err := r.recordCheckpointTransfer(ctx, store, move, base, generation, public[:])

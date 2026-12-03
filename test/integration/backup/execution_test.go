@@ -70,6 +70,9 @@ func TestRecoveryStagedExecution(t *testing.T) {
 	workerDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Worker)
 	provider := seedRecoveryProviderStep(t, ctx, admin, session, account)
 	cli.run(t, ctx, 1, "exclude", string(account.Reference()), "--reason", "queued reissue has not completed")
+	t.Run("HeldProviderReissueBlocksExclusion", func(t *testing.T) {
+		assertHeldProviderReissue(t, ctx, admin, service, account, provider.step)
+	})
 	cli.run(t, ctx, 1, "continue")
 	runRecoveredProvider(t, ctx, admin, dsn, workerDSN, api, provider, func(ctx context.Context) error {
 		return service.Exclude(ctx, installation, account, "attempt is waiting for ciphertext intake")
@@ -86,6 +89,22 @@ func TestRecoveryStagedExecution(t *testing.T) {
 	if status.Stage != recovery.Unlocked || status.Generation != 3 || restoreLocked || issuingLocked {
 		t.Fatalf("signed recovery did not reach unlocked: %+v", status)
 	}
+}
+
+func assertHeldProviderReissue(t *testing.T, ctx context.Context, admin *pgx.Conn, service *postgres.RecoveryStore,
+	account recovery.TargetRef, step ports.StepKey,
+) {
+	t.Helper()
+	const phase = `UPDATE codename.operations SET phase=$3, reason=$4 WHERE org_id=$1 AND id=$2`
+	for _, reason := range []string{"result-unknown", "principal-revoked", "ai-disabled", "policy-changed", "cp-history-regressed", "risk-escalated"} {
+		t.Run(reason, func(t *testing.T) {
+			_, err := admin.Exec(ctx, phase, step.OrganizationID, step.OperationID, "Held", reason)
+			must(t, err)
+			requireError(t, service.Exclude(ctx, installation, account, "held reissue has not completed"), recovery.ErrRestore)
+		})
+	}
+	_, err := admin.Exec(ctx, phase, step.OrganizationID, step.OperationID, "Queued", nil)
+	must(t, err)
 }
 
 type stagedRecoveryKeys struct {

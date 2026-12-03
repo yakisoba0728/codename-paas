@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/url"
 	"os"
@@ -92,7 +93,7 @@ func (c restoreCLI) collectCoverage(t *testing.T, ctx context.Context, directory
 	archive := tar.NewReader(stream)
 	for {
 		entry, err := archive.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return
 		}
 		must(t, err)

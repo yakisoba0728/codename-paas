@@ -45,7 +45,7 @@ def main():
                 "-e", f"{variable}={mode}", "-e", f"CN_R2D_PEER_UID={peer}",
                 "--entrypoint", "/fixture/peer.test", IMAGE, f"-test.run=^{test}$", "-test.timeout=45s")
 
-        def verify_ipc(scenario, approved_uid, denied_uid):
+        def verify_ipc(scenario, approved_uid, *denied_uids):
             _, _, filename = scenario
             instance = f"{name}-{filename}"
             try:
@@ -56,19 +56,22 @@ def main():
                         raise RuntimeError(f"{filename} IPC 시험 서버 시작 시간 초과")
                     time.sleep(0.05)
                 probe("allowed", approved_uid, signer_uid, scenario=scenario)
-                probe("wrong-client", denied_uid, signer_uid, scenario=scenario)
-                probe("wrong-server", approved_uid, denied_uid, scenario=scenario)
+                for denied_uid in denied_uids:
+                    probe("wrong-client", denied_uid, signer_uid, scenario=scenario)
+                    probe("wrong-server", approved_uid, denied_uid, scenario=scenario)
             finally:
                 subprocess.run(("docker", "rm", "-f", instance), capture_output=True, check=False, timeout=15)
 
         verify_ipc(("CN_R2D_IPC_PROBE", "TestPeerProcess", "work.sock"), worker_uid, api_uid)
         verify_ipc(("CN_REGISTRY_IPC_PROBE", "TestRegistryPeerProcess", "registry.sock"), api_uid, gateway_uid)
+        verify_ipc(("CN_GATEWAY_SESSION_IPC_PROBE", "TestGatewaySessionPeerProcess", "gateway-session.sock"),
+                   gateway_uid, api_uid, worker_uid)
         for uid in (signer_uid, worker_uid, api_uid, gateway_uid):
             result = run(*base, "--user", f"{uid}:{uid}", "-v", f"{keys}:/keys:ro",
                          "--entrypoint", "/usr/bin/test", IMAGE, "-r", "/keys/work.seed", check=False)
             if result.returncode != (0 if uid == signer_uid else 1):
                 raise RuntimeError(f"키 파일 읽기 권한 판정 불일치 (UID {uid})")
-        print("서명·레지스트리 IPC 양방향 UID 검사와 키 파일 4역할 접근 판정 통과")
+        print("서명·레지스트리·gateway 세션 IPC 양방향 UID 검사와 키 파일 4역할 접근 판정 통과")
 
 
 if __name__ == "__main__":
