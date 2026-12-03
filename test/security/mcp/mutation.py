@@ -75,7 +75,11 @@ MUTANTS = [
      [("\tif !deny && plan.Subject == decider.Subject().ID() {\n\t\treturn errcode.AUTH002\n\t}\n", "")],
      [(PLANS, "TestApprovalRejectsPlanCreator", "error = <nil>, want E-AUTH-002")]),
     ("D-049 이전 사람 계획은 승인과 거절 대상에서 제외", APPROVAL,
-     [("\tif metadata.SubjectKind == model.SubjectHuman {\n\t\treturn errcode.APPROVAL001\n\t}\n", "")],
+     [("\tif metadata.SubjectKind == model.SubjectHuman {\n"
+       "\t\tif plan.Action != \"planResolveHeldOperation\" {\n"
+       "\t\t\treturn errcode.APPROVAL001\n\t\t}\n"
+       "\t\t// The applicant's scope and MFA are rechecked at apply using their own session.\n"
+       "\t\treturn nil\n\t}\n", "")],
      [(PLANS, "TestLegacyHumanApprovalIsRejected", "error = E-AUTH-002, want E-APPROVAL-001")]),
     ("R6AB-002 잠금 뒤 시각으로 만료 판단", APPLY,
      [("\tnow := clock.Now()\n", ""),

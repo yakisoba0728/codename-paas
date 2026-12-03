@@ -107,20 +107,28 @@ func (lab dockerRun) postgresContainer(name, networkName, password string, env m
 	if err != nil {
 		return nil, "", err
 	}
-	ports, err := node.Ports(lab.ctx)
+	address, err := postgresLoopbackAddress(lab.ctx, node, port)
 	if err != nil {
 		return nil, "", err
 	}
-	bindings := ports[port]
-	if len(bindings) != 1 || bindings[0].HostIP.String() != "127.0.0.1" || bindings[0].HostPort == "" {
-		return nil, "", errors.New("PostgreSQL must have a loopback port binding")
-	}
 	dsn := (&url.URL{
-		Scheme: "postgres", Host: net.JoinHostPort("127.0.0.1", bindings[0].HostPort),
+		Scheme: "postgres", Host: address,
 		User: url.UserPassword("postgres", password), Path: "/codename_test",
 		RawQuery: "sslmode=disable",
 	}).String()
 	return node, dsn, nil
+}
+
+func postgresLoopbackAddress(ctx context.Context, node testcontainers.Container, port network.Port) (string, error) {
+	ports, err := node.Ports(ctx)
+	if err != nil {
+		return "", err
+	}
+	bindings := ports[port]
+	if len(bindings) != 1 || bindings[0].HostIP.String() != "127.0.0.1" || bindings[0].HostPort == "" {
+		return "", errors.New("PostgreSQL must have a loopback port binding")
+	}
+	return net.JoinHostPort("127.0.0.1", bindings[0].HostPort), nil
 }
 
 func (lab dockerRun) waitPostgres(dsn string) error {

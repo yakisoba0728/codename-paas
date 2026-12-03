@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 )
@@ -234,7 +235,11 @@ func (f *PostgresFailover) InterruptPrimary(ctx context.Context, downtime time.D
 	if err := f.primary.node.Start(ctx); err != nil {
 		return err
 	}
-	address, err := f.primary.node.PortEndpoint(ctx, "5432/tcp", "")
+	port, err := network.ParsePort("5432/tcp")
+	if err != nil {
+		return err
+	}
+	address, err := postgresLoopbackAddress(ctx, f.primary.node, port)
 	if err != nil {
 		return err
 	}
@@ -248,5 +253,6 @@ func (f *PostgresFailover) InterruptPrimary(ctx context.Context, downtime time.D
 	}
 	f.primary.dsn = dsn.String()
 	f.proxy.route(address)
-	return nil
+	dsn.Host = f.proxy.listener.Addr().String()
+	return f.lab.waitPostgres(dsn.String())
 }
