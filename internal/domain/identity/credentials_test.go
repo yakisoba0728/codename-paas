@@ -113,6 +113,58 @@ func TestTokenRevocationRequiresBoundMFAAndAudits(t *testing.T) {
 	}
 }
 
+func TestRevokedCredentialStaysAttributedAfterExpiry(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	human := f.login(t).Session
+	scope := f.tenantScope(t, model.SubjectHuman, f.subject)
+	spec := identity.TokenSpec{Scope: scope.Ref(), Kind: identity.TokenPAT, Permissions: []string{"applications:read"}}
+	revokedToken, expiredToken := f.issue(t, human, scope, spec), f.issue(t, human, scope, spec)
+	revokedSession, idleSession := f.login(t), f.login(t)
+	check(t, f.svc.RevokeSession(f.ctx, revokedSession.Token), nil)
+	check(t, f.store.rows.RevokeToken(f.ctx, revokedToken.ID, f.clock.Now()), nil)
+
+	failure := func(err error) identity.AuthFailure {
+		t.Helper()
+		var failure *identity.AuthFailure
+		if !errors.As(err, &failure) {
+			t.Fatalf("error = %v, want an authentication failure", err)
+		}
+		return *failure
+	}
+	session := func(issued identity.IssuedSession) identity.AuthFailure {
+		t.Helper()
+		_, err := f.svc.AuthenticateSession(f.ctx, issued.Token)
+		return failure(err)
+	}
+	token := func(issued identity.IssuedToken) identity.AuthFailure {
+		t.Helper()
+		_, err := f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, issued.Value, netip.Addr{})
+		return failure(err)
+	}
+	expired := identity.AuthFailure{Reason: "expired"}
+	usedSession := identity.AuthFailure{Reason: "revoked", Credential: revokedSession.Session.ID, Subject: f.subject}
+	usedToken := identity.AuthFailure{
+		Reason: "revoked", Credential: revokedToken.ID, Organization: scope.Ref().OrganizationID, Subject: model.SubjectID(revokedToken.ID),
+	}
+	// Idle expiry, the absolute session lifetime, then the longest token lifetime.
+	for _, wait := range []time.Duration{31 * time.Minute, 12 * time.Hour, 90 * 24 * time.Hour} {
+		f.clock.Advance(wait)
+		if got := session(revokedSession); got != usedSession {
+			t.Fatalf("revoked session after %s = %+v, want %+v", wait, got, usedSession)
+		}
+		if got := session(idleSession); got != expired {
+			t.Fatalf("unrevoked session after %s = %+v, want %+v", wait, got, expired)
+		}
+		if got := token(revokedToken); got != usedToken {
+			t.Fatalf("revoked token after %s = %+v, want %+v", wait, got, usedToken)
+		}
+	}
+	if got := token(expiredToken); got != expired {
+		t.Fatalf("unrevoked token = %+v, want %+v", got, expired)
+	}
+}
+
 func TestBootstrapExpiryAndLoginBudget(t *testing.T) {
 	f := newFixture(t)
 	token := must(f.svc.IssueBootstrapToken(f.ctx, f.actor))(t)

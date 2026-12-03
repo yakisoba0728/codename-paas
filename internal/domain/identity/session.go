@@ -244,10 +244,11 @@ func checkSession(ctx context.Context, rows userReader, session Session, now tim
 	switch {
 	case session.ID == (work.ID{}) || session.Subject == (model.SubjectID{}):
 		return User{}, rejectedCredential("unknown")
+	case session.Revoked:
+		// Revocation outranks expiry: later use of the credential stays attributed to it.
+		return User{}, revokedCredential(session.ID, work.ID{}, session.Subject)
 	case !session.ExpiresAt.After(now) || !session.LastSeenAt.Add(idleTTL).After(now):
 		return User{}, rejectedCredential("expired")
-	case session.Revoked:
-		return User{}, revokedCredential(session.ID, work.ID{}, session.Subject)
 	}
 	if err := checkTrust(ctx, rows, session.TrustGeneration); err != nil {
 		if errcode.Of(err) == errcode.AUTH001 {

@@ -434,10 +434,10 @@ func checkToken(ctx context.Context, rows userReader, token TokenRecord, now tim
 	switch {
 	case token.ID == (work.ID{}):
 		return rejectedCredential("unknown")
-	case !token.ExpiresAt.After(now):
-		return rejectedCredential("expired")
 	case token.Revoked:
 		return revokedCredential(token.ID, token.Scope.OrganizationID, model.SubjectID(token.ID))
+	case !token.ExpiresAt.After(now):
+		return rejectedCredential("expired")
 	}
 	if err := checkTrust(ctx, rows, token.TrustGeneration); err != nil {
 		if errcode.Of(err) == errcode.AUTH001 {

@@ -319,20 +319,9 @@ RETURNING id::text`, f.org.String(), f.project.String()).Scan((*stringID)(&actor
 func (f *supplyFixture) checkInactiveAuthenticationAudit(t *testing.T) {
 	t.Helper()
 	f.clock.now = f.clock.now.Add(12 * time.Minute)
-	var challenge server.MFAChallenge
-	f.call(t, false, http.MethodPost, "/api/v1/auth/login", "",
-		map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
-	var issued server.SessionIssued
-	f.call(t, false, http.MethodPost, "/api/v1/auth/login/verify", "",
-		map[string]string{"challengeToken": challenge.ChallengeToken, "totp": f.code(f.clock.now.Unix() / 30)}, 200, &issued)
-
+	issued := f.loginSession(t)
 	f.clock.now = f.clock.now.Add(30 * time.Second)
-	f.call(t, false, http.MethodPost, "/api/v1/auth/login", "",
-		map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
-	var second server.SessionIssued
-	f.call(t, false, http.MethodPost, "/api/v1/auth/login/verify", "",
-		map[string]string{"challengeToken": challenge.ChallengeToken, "totp": f.code(f.clock.now.Unix() / 30)}, 200, &second)
-	f.step = f.clock.now.Unix() / 30
+	second := f.loginSession(t)
 
 	f.exec(t, "UPDATE codename.users SET disabled_at=now() WHERE id=$1", f.subject.String())
 	defer f.exec(t, "UPDATE codename.users SET disabled_at=NULL WHERE id=$1", f.subject.String())
@@ -353,6 +342,19 @@ CHECK (action <> 'authenticationFailure') NOT VALID`)
 	f.auditRequest(t, http.MethodGet, path, second.SessionToken, nil, nil, 401)
 }
 
+// loginSession opens another administrator session at the fixture clock, which must be on an unused TOTP step.
+func (f *supplyFixture) loginSession(t *testing.T) server.SessionIssued {
+	t.Helper()
+	var challenge server.MFAChallenge
+	f.call(t, false, http.MethodPost, "/api/v1/auth/login", "",
+		map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
+	f.step = f.clock.now.Unix() / 30
+	var issued server.SessionIssued
+	f.call(t, false, http.MethodPost, "/api/v1/auth/login/verify", "",
+		map[string]string{"challengeToken": challenge.ChallengeToken, "totp": f.code(f.step)}, 200, &issued)
+	return issued
+}
+
 func (f *supplyFixture) checkAuthenticationAudit(t *testing.T) {
 	const path = "/api/v1/auth/session"
 	var requests sync.WaitGroup
@@ -370,13 +372,20 @@ func (f *supplyFixture) checkAuthenticationAudit(t *testing.T) {
 	}
 
 	scope := model.ScopeRef{InstallationID: f.installation, OrganizationID: f.org}
-	bearer := f.issueSupplyCredential(t, identity.TokenSpec{Kind: identity.TokenPAT, Scope: scope, Permissions: []string{"audit:read"}},
-		map[string]any{"kind": "pat", "scopes": []string{"audit:read"}})
-	revoked := tokenID(t, f, []string{"audit:read"})
-	issuerLost := f.issueSupplyCredential(t, identity.TokenSpec{Kind: identity.TokenPAT, Scope: scope, Permissions: []string{"inventory:read"}},
-		map[string]any{"kind": "pat", "scopes": []string{"inventory:read"}})
-	memberToken := tokenID(t, f, []string{"inventory:read"})
-	f.exec(t, "UPDATE codename.api_tokens SET revoked_at=now() WHERE org_id=$1 AND id=$2", f.org.String(), revoked.String())
+	issue := func(permission string) (string, work.ID) {
+		t.Helper()
+		scopes := []string{permission}
+		bearer := f.issueSupplyCredential(t, identity.TokenSpec{Kind: identity.TokenPAT, Scope: scope, Permissions: scopes},
+			map[string]any{"kind": "pat", "scopes": scopes})
+		return bearer, tokenID(t, f, scopes)
+	}
+	revoke := func(token work.ID) {
+		t.Helper()
+		f.exec(t, "UPDATE codename.api_tokens SET revoked_at=now() WHERE org_id=$1 AND id=$2", f.org.String(), token.String())
+	}
+	bearer, revoked := issue("audit:read")
+	issuerLost, memberToken := issue("inventory:read")
+	revoke(revoked)
 	t.Run("RevokedBeforeDrain", func(t *testing.T) {
 		request := f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", bearer, nil, nil, 401)
 		f.checkRevokedTokenFirst(t, request, revoked)
@@ -389,38 +398,72 @@ func (f *supplyFixture) checkAuthenticationAudit(t *testing.T) {
 	f.checkRevokedTokenFirst(t, issuerRequest, memberToken)
 	f.exec(t, "UPDATE codename.memberships SET revoked_at=NULL WHERE org_id=$1 AND user_id=$2", f.org.String(), f.subject.String())
 
+	lateBearer, late := issue("organizations:read")
+	revoke(late)
+	unrevokedBearer, unrevoked := issue("environments:read")
+	f.clock.now = f.clock.now.Add(30 * time.Second)
+	idle := f.loginSession(t)
+	var idleSession string
+	require(t, f.admin.QueryRow(f.ctx, "SELECT id::text FROM codename.human_sessions WHERE user_id=$1 ORDER BY authenticated_at DESC LIMIT 1",
+		f.subject.String()).Scan(&idleSession))
+	f.auditRequest(t, http.MethodPost, "/api/v1/auth/logout", idle.SessionToken, map[string]string{}, nil, 204)
+
 	f.auditRequest(t, http.MethodPost, "/api/v1/auth/logout", f.bearer, map[string]string{}, nil, 204)
-	request := f.auditRequest(t, http.MethodGet, path, f.bearer, nil, nil, 401)
-	var subject string
-	require(t, f.admin.QueryRow(f.ctx, `
-SELECT safe_fields->>'subjectRef' FROM codename.installation_audit
-WHERE request_id=$1 AND action='authenticationFailure' AND safe_fields->>'reason'='revoked'`, request).Scan(&subject))
-	if subject != f.subject.String() {
-		t.Fatal("revoked session audit did not identify the user")
-	}
+	session := f.revokedSessionFirst(t, f.auditRequest(t, http.MethodGet, path, f.bearer, nil, nil, 401))
 	f.auditRequest(t, http.MethodGet, path, f.bearer, nil, nil, 401)
+	f.clock.now = f.clock.now.Add(31 * time.Minute)
+	t.Run("RevokedIdleSessionBeforeDrain", func(t *testing.T) {
+		if got := f.revokedSessionFirst(t, f.auditRequest(t, http.MethodGet, path, idle.SessionToken, nil, nil, 401)); got != idleSession {
+			t.Fatalf("idle revoked session recorded credential %s, want %s", got, idleSession)
+		}
+	})
 	f.clock.now = f.clock.now.Add(31 * 24 * time.Hour)
+	t.Run("RevokedExpiredTokenBeforeDrain", func(t *testing.T) {
+		f.checkRevokedTokenFirst(t, f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", lateBearer, nil, nil, 401), late)
+	})
+	f.auditRequest(t, http.MethodGet, path, idle.SessionToken, nil, nil, 401)
 	f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", bearer, nil, nil, 401)
+	f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", unrevokedBearer, nil, nil, 401)
 	require(t, f.stopAPI())
 
 	f.checkInstallationSummary(t, "missing", 8, `["127.0.0.1"]`)
-	var sessionRows int
-	require(t, f.admin.QueryRow(f.ctx, `
+	for credential, rows := range map[string]int{session: 2, idleSession: 2} {
+		var got int
+		require(t, f.admin.QueryRow(f.ctx, `
 SELECT count(*) FROM codename.installation_audit
 WHERE installation_id=$1 AND action='authenticationFailure' AND safe_fields->>'reason'='revoked'
-AND safe_fields->>'subjectRef'=$2 AND (safe_fields->>'count')::int=1`, f.installation.String(), f.subject.String()).Scan(&sessionRows))
-	if sessionRows != 2 {
-		t.Fatalf("revoked session first event and summary rows: %d", sessionRows)
+AND safe_fields->>'subjectRef'=$2 AND safe_fields->>'credentialRef'=$3 AND (safe_fields->>'count')::int=1`,
+			f.installation.String(), f.subject.String(), credential).Scan(&got))
+		if got != rows {
+			t.Fatalf("revoked session %s first event and summary rows: %d, want %d", credential, got, rows)
+		}
 	}
 	f.checkInstallationSummary(t, "expired", 1, `["127.0.0.1"]`)
-	var one bool
-	require(t, f.admin.QueryRow(f.ctx, `
-SELECT count(*)=2 AND sum((safe_fields->>'count')::int)=3 AND bool_and(subject_actor IS NOT DISTINCT FROM ($2::text)::uuid)
+	for token, want := range map[work.ID][2]int{revoked: {2, 4}, late: {1, 1}, unrevoked: {0, 0}} {
+		var rows, uses int
+		var attributed bool
+		require(t, f.admin.QueryRow(f.ctx, `
+SELECT count(*), coalesce(sum((safe_fields->>'count')::int), 0), coalesce(bool_and(subject_actor IS NOT DISTINCT FROM ($2::text)::uuid), true)
 FROM codename.audit_events WHERE org_id=$1 AND action='authenticationFailure' AND safe_fields->>'credentialRef'=$2::text`,
-		f.org.String(), revoked.String()).Scan(&one))
-	if !one {
-		t.Fatal("revoked token did not record a first event and one attributed summary")
+			f.org.String(), token.String()).Scan(&rows, &uses, &attributed))
+		if rows != want[0] || uses != want[1] || !attributed {
+			t.Fatalf("token %s recorded %d attributed(%t) rows for %d uses, want %d rows for %d uses", token, rows, attributed, uses, want[0], want[1])
+		}
 	}
+}
+
+// revokedSessionFirst returns the session named by the first-event row that a revoked session left for its request.
+func (f *supplyFixture) revokedSessionFirst(t *testing.T, request string) string {
+	t.Helper()
+	var subject, credential string
+	require(t, f.admin.QueryRow(f.ctx, `
+SELECT safe_fields->>'subjectRef', safe_fields->>'credentialRef' FROM codename.installation_audit
+WHERE request_id=$1 AND action='authenticationFailure' AND safe_fields->>'reason'='revoked' AND (safe_fields->>'count')::int=1`,
+		request).Scan(&subject, &credential))
+	if subject != f.subject.String() {
+		t.Fatal("revoked session audit did not identify the user")
+	}
+	return credential
 }
 
 func (f *supplyFixture) checkRevokedTokenFirst(t *testing.T, request string, token work.ID) {
