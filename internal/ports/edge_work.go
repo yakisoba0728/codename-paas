@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"net/netip"
 	"time"
 )
 
@@ -12,7 +13,8 @@ type EdgeWorkBinding struct {
 	Route, Group, Target, Agent                                 work.ID
 	Generation, Policy, Trust, Enrollment                       work.Generation
 	Step                                                        work.StepNumber
-	Host                                                        string
+	Fence                                                       work.ResourceFence
+	Profile, Host                                               string
 	Remove                                                      bool
 }
 
@@ -46,13 +48,29 @@ type RouteNetworkInput struct {
 	PreviousTTL uint32           `json:"previousTTL,omitempty"`
 	Before      []RouteDNSRecord `json:"before,omitempty"`
 	After       []RouteDNSRecord `json:"after,omitempty"`
+	Credential  SecretVersionRef `json:"credential,omitzero"`
+	PathWork    RoutePathWork    `json:"pathWork,omitzero"`
+	TunnelWork  RouteTunnelWork  `json:"tunnelWork,omitzero"`
+}
+
+// RoutePathWork binds each signed agent effect before the provider transition starts.
+type RoutePathWork struct {
+	Prepare []byte `json:"prepare,omitempty"`
+	Retire  []byte `json:"retire,omitempty"`
+	Discard []byte `json:"discard,omitempty"`
+}
+
+type RouteTunnelWork struct {
+	Origin  netip.AddrPort `json:"origin,omitzero"`
+	HTTP01  netip.AddrPort `json:"http01,omitzero"`
+	Version uint64         `json:"version"`
 }
 
 type RouteNetworkWork struct {
 	Completion                  RouteCompletion
 	Project, Environment, Group ID
 	Host, From, To              string
-	Managed, Delete             bool
+	Managed, Delete, DNSOnly    bool
 	Account, Tunnel, NextTunnel ID
 	ProviderAccount             string
 	RemoteTunnel, NextRemote    ProviderTunnelRef

@@ -50,7 +50,16 @@ func (r *Renderer) removeRoute(ctx context.Context, intent runtime.RouteIntent) 
 	if previous.Removed && ref == previous.Handle.Resource && previous.Hostname == intent.Hostname {
 		return previous.Receipt, nil
 	}
-	if ctx.Err() != nil || r.recoveryRequired || previous.Document == nil || previous.Hostname != intent.Hostname ||
+	if ctx.Err() != nil || r.recoveryRequired {
+		return runtime.RouteReceipt{}, ErrRoute
+	}
+	if previous.Document == nil {
+		if _, err := r.root.Lstat(activePath(ref)); !errors.Is(err, fs.ErrNotExist) {
+			return runtime.RouteReceipt{}, ErrRoute
+		}
+		return r.rememberRemoval(intent, time.Now().UTC())
+	}
+	if previous.Hostname != intent.Hostname ||
 		ref.Generation <= previous.Handle.Resource.Generation || ref.Fence <= previous.Handle.Resource.Fence ||
 		r.owners[intent.Hostname] != ref.ID {
 		return runtime.RouteReceipt{}, ErrRoute
@@ -58,13 +67,11 @@ func (r *Renderer) removeRoute(ctx context.Context, intent runtime.RouteIntent) 
 
 	when, err := r.withdraw(ctx, ref, intent.Hostname)
 	if err == nil {
-		receipt := runtime.RouteReceipt{Resource: ref, AppliedAt: when}
-		document := []byte("{}")
-		tombstone := routeConfig{Hostname: intent.Hostname, Document: document,
-			Handle: runtime.PreparedRoute{Resource: ref, Digest: sha256.Sum256(document)}}
-		if err = r.writeConfirmed(confirmedRoute{routeConfig: tombstone, Receipt: receipt, Removed: true}); err == nil {
+		var receipt runtime.RouteReceipt
+		receipt, err = r.rememberRemoval(intent, when)
+		if receipt.Resource == ref {
 			delete(r.owners, intent.Hostname)
-			return receipt, r.syncDir(stageDir)
+			return receipt, err
 		}
 	}
 	if restoreErr := r.restore(ctx, previous.routeConfig, previous); restoreErr != nil {
@@ -72,6 +79,17 @@ func (r *Renderer) removeRoute(ctx context.Context, intent runtime.RouteIntent) 
 		return runtime.RouteReceipt{}, errors.Join(err, ErrRollback, restoreErr)
 	}
 	return runtime.RouteReceipt{}, errors.Join(runtime.ErrRouteRestored, err)
+}
+
+func (r *Renderer) rememberRemoval(intent runtime.RouteIntent, when time.Time) (runtime.RouteReceipt, error) {
+	receipt := runtime.RouteReceipt{Resource: intent.Resource, AppliedAt: when}
+	document := []byte("{}")
+	tombstone := routeConfig{Hostname: intent.Hostname, Document: document,
+		Handle: runtime.PreparedRoute{Resource: intent.Resource, Digest: sha256.Sum256(document)}}
+	if err := r.writeConfirmed(confirmedRoute{routeConfig: tombstone, Receipt: receipt, Removed: true}); err != nil {
+		return runtime.RouteReceipt{}, err
+	}
+	return receipt, r.syncDir(stageDir)
 }
 
 func (r *Renderer) withdraw(ctx context.Context, ref runtime.ResourceRef, host runtime.ApprovedHostname) (time.Time, error) {

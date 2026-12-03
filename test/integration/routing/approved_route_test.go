@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,7 +17,9 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/gateway"
+	"github.com/codename-dev/codename/internal/domain/providers"
 	"github.com/codename-dev/codename/internal/domain/routing"
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -40,21 +43,23 @@ func TestApprovedRouteRiverDinDPebble(t *testing.T) {
 	dns, issuer := l.startACMEAuthorities(bridge)
 	edge, storage := l.startACMETraefik(bridge)
 	dns.addAddress(acmeHost, l.ip(edge))
-	gatewayAddress := db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{})
 	listener, stop, err := egress.LabForwardLoopback(t.Context(), net.JoinHostPort(l.ip(edge), "8443"))
 	check(t, err)
 	t.Cleanup(func() { check(t, stop()) })
-	l.startEdgeAgent(gatewayAddress, listener, storage, keys, l.issuerPEM)
-
-	challenge := db.challenge(backend)
-	l.proveApprovedTXT(bridge, dns, challenge)
-	created := db.applyRoute(1, backend, goodRoutePort, challenge, false)
-	db.waitRoute(created, "Succeeded", 1)
+	tunnel, tunnelListener, tunnelStorage := l.openRouteTunnel(bridge)
 	transport := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
 		MinVersion: tls.VersionTLS12, RootCAs: issuer, ServerName: acmeHost,
 	}}
 	t.Cleanup(transport.CloseIdleConnections)
 	probe := acmeProbe{&http.Client{Transport: transport, Timeout: 2 * time.Second}, listener}
+	connector := fixtureRouteConnector{edge: probe, tunnel: tunnel}
+	gatewayAddress := db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{Connector: connector})
+	l.startEdgeAgent(gatewayAddress, listener, storage, tunnelListener, tunnelStorage, keys, l.issuerPEM)
+
+	challenge := db.challenge(backend)
+	l.proveApprovedTXT(bridge, dns, challenge)
+	created := db.applyRoute(1, backend, goodRoutePort, challenge, false)
+	db.waitRoute(created, "Succeeded", 1)
 	before := sampleApprovedRoute(t, probe)
 	t.Logf("TXT 소유 증명, River 서명 작업, 에이전트 mTLS, Pebble HTTPS 확인, 세대=1 일련번호=%x", before.cert.SerialNumber)
 
@@ -66,7 +71,18 @@ func TestApprovedRouteRiverDinDPebble(t *testing.T) {
 	}
 	t.Log("DinD 개정의 백엔드 실패를 확인했고 PostgreSQL 관측 세대와 기존 HTTPS 응답을 유지했습니다.")
 
-	deleted := db.applyRoute(3, "", 0, routing.DNSChallenge{}, true)
+	db.seedCloudflareAccount()
+	toTunnel := db.applyNetworkRoute("planRouteSet", manualRouteTransition(t, 3, backend, false))
+	db.waitNetwork(toTunnel, "tunnel", "cloudflare", 4)
+	tunnel.expect(acmeHost, "/", http.StatusOK, "approved DinD revision")
+
+	toEdge := db.applyNetworkRoute("planRouteSet", manualRouteTransition(t, 4, backend, true))
+	db.waitNetwork(toEdge, "edge", "edge", 4)
+	sampleApprovedRoute(t, probe)
+	tunnel.expect(acmeHost, "/", http.StatusNotFound, "")
+	t.Log("에지와 터널 사이 양방향 전환에서 준비·회수 모두 서명된 에이전트 작업으로 실행했습니다.")
+
+	deleted := db.applyRoute(5, "", 0, routing.DNSChallenge{}, true)
 	db.waitDeleted(deleted)
 	removed, err := probe.read(t.Context(), acmeHost)
 	check(t, err)
@@ -75,6 +91,59 @@ func TestApprovedRouteRiverDinDPebble(t *testing.T) {
 	}
 	db.verifyFinalizationReplay(deleted)
 	t.Log("서명된 제거 완료 후 API가 라우트와 호스트 예약을 한 거래에서 지웠고, 다른 세대의 마무리를 거부했습니다.")
+}
+
+func (l *lab) openRouteTunnel(bridge string) (proxy, string, string) {
+	t := l.t
+	t.Helper()
+	storage := t.TempDir()
+	makeDir(t, filepath.Join(storage, "dynamic"))
+	edge := l.startProxy("tunnel", bridge, storage, "", false)
+	listener, stop, err := egress.LabForwardLoopback(t.Context(), edge.address)
+	check(t, err)
+	t.Cleanup(func() { check(t, stop()) })
+	return edge, listener, storage
+}
+
+func manualRouteTransition(t *testing.T, generation work.Generation, backend string, towardsEdge bool) ports.RouteNetworkInput {
+	t.Helper()
+	from, to := agentv1.RouteProfile_ROUTE_PROFILE_EDGE, agentv1.RouteProfile_ROUTE_PROFILE_TUNNEL
+	if towardsEdge {
+		from, to = to, from
+	}
+	return ports.RouteNetworkInput{Generation: generation, PreviousTTL: 1, Credential: fixtureRouteCredential(), PathWork: ports.RoutePathWork{
+		Prepare: canonicalRoutePath(t, backend, goodRoutePort, to, false),
+		Retire:  canonicalRoutePath(t, "", 0, from, true),
+		Discard: canonicalRoutePath(t, "", 0, to, true),
+	}}
+}
+
+type fixtureRouteConnector struct {
+	edge   acmeProbe
+	tunnel proxy
+}
+
+func (fixtureRouteConnector) PrepareIngress(context.Context, ports.ApprovedStepRef, ports.RouteNetworkWork, bool) error {
+	return nil
+}
+
+func (fixtureRouteConnector) WithdrawIngress(context.Context, ports.ApprovedStepRef, ports.RouteNetworkWork, bool) error {
+	return nil
+}
+
+func (c fixtureRouteConnector) ProbePublic(ctx context.Context, _ ports.ApprovedStepRef, _ ports.RouteNetworkWork, path providers.Exposure) error {
+	if path == providers.Tunnel {
+		result, err := c.tunnel.request(ctx, acmeHost, "/")
+		if err != nil || result.StatusCode != http.StatusOK || result.Revision == "" {
+			return errcode.ROUTE002
+		}
+		return nil
+	}
+	result, err := c.edge.read(ctx, acmeHost)
+	if err != nil || result.route.StatusCode != http.StatusOK || result.route.Revision == "" {
+		return errcode.ROUTE002
+	}
+	return nil
 }
 
 func sampleApprovedRoute(t *testing.T, probe acmeProbe) acmeSample {

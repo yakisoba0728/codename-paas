@@ -18,6 +18,7 @@ type EdgeRenderer interface {
 
 type EdgeRoutes struct {
 	Renderer EdgeRenderer
+	Tunnel   EdgeRenderer
 	Target   work.TargetRef
 }
 
@@ -50,11 +51,18 @@ func (e EdgeRoutes) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope
 	if !ok {
 		return runtime.Receipt{}, errcode.AGENT003
 	}
+	renderer, other := e.Renderer, e.Tunnel
+	if route.Profile == "tunnel" {
+		renderer, other = e.Tunnel, e.Renderer
+	}
+	if renderer == nil {
+		return runtime.Receipt{}, errcode.ROUTE002
+	}
 	var receipt runtime.RouteReceipt
 	if route.Remove {
-		receipt, err = e.Renderer.Remove(ctx, envelope)
+		receipt, err = withdrawEdgePath(ctx, envelope, route, renderer, other)
 	} else {
-		receipt, err = e.publish(ctx, envelope, route.Intent, caps)
+		receipt, err = publishEdgePath(ctx, envelope, route.Intent, caps, renderer)
 	}
 	if errors.Is(err, runtime.ErrRouteRestored) {
 		return runtime.Receipt{Outcome: runtime.OutcomeRejected, Code: string(errcode.ROUTE002), Resource: route.Resource()}, nil
@@ -65,17 +73,42 @@ func (e EdgeRoutes) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope
 	return runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: receipt.Resource, ObservedAt: receipt.AppliedAt}, nil
 }
 
-func (e EdgeRoutes) publish(ctx context.Context, envelope runtime.VerifiedEnvelope, intent runtime.RouteIntent, caps runtime.CapabilitySet) (runtime.RouteReceipt, error) {
-	if len(e.Renderer.Validate(intent, caps)) != 0 {
+func publishEdgePath(ctx context.Context, envelope runtime.VerifiedEnvelope, intent runtime.RouteIntent, caps runtime.CapabilitySet, renderer EdgeRenderer) (runtime.RouteReceipt, error) {
+	if len(renderer.Validate(intent, caps)) != 0 {
 		return runtime.RouteReceipt{}, errcode.ROUTE002
 	}
-	last, err := e.Renderer.LastKnownRoute(ctx, intent.Resource.ID)
+	last, err := renderer.LastKnownRoute(ctx, intent.Resource.ID)
 	if err != nil {
 		return runtime.RouteReceipt{}, err
 	}
-	prepared, err := e.Renderer.Prepare(ctx, last, intent)
+	prepared, err := renderer.Prepare(ctx, last, intent)
 	if err != nil {
 		return runtime.RouteReceipt{}, err
 	}
-	return e.Renderer.Apply(ctx, envelope, prepared)
+	return renderer.Apply(ctx, envelope, prepared)
+}
+
+func withdrawEdgePath(ctx context.Context, envelope runtime.VerifiedEnvelope, route workcodec.EdgeRouteAction,
+	renderer, other EdgeRenderer) (runtime.RouteReceipt, error) {
+	if envelope.Key().Step == 3 || envelope.Key().Step == 4 {
+		if err := requireHealthyAlternate(ctx, other, route.Resource(), envelope.Key().Step == 3); err != nil {
+			return runtime.RouteReceipt{}, err
+		}
+	}
+	return renderer.Remove(ctx, envelope)
+}
+
+func requireHealthyAlternate(ctx context.Context, other EdgeRenderer, ref runtime.ResourceRef, current bool) error {
+	if other == nil {
+		return errcode.ROUTE002
+	}
+	previous, err := other.LastKnownRoute(ctx, ref.ID)
+	if err != nil || previous.Resource.ID != ref.ID || current && previous.Resource.Generation != ref.Generation {
+		return errcode.ROUTE002
+	}
+	seen, err := other.Observe(ctx, previous.Resource)
+	if err != nil || seen.ReadyAt.IsZero() {
+		return errcode.ROUTE002
+	}
+	return nil
 }

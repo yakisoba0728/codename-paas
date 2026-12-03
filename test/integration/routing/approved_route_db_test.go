@@ -233,18 +233,24 @@ func approvedRouteInput(t *testing.T, generation int64, backend string, port uin
 	if generation <= 0 || generation == math.MaxInt64 {
 		t.Fatal("잘못된 픽스처 라우트 세대")
 	}
-	action := &agentv1.ApplyRoute{RouteId: edgeRoute, GroupId: edgeGroup, Host: acmeHost,
-		Profile: agentv1.RouteProfile_ROUTE_PROFILE_EDGE, Remove: remove}
-	if !remove {
-		action.Backends = []*agentv1.BackendEndpoint{{Uid: edgeServer, PrivateAddress: backend, Port: uint32(port)}}
-	}
-	wire, err := workcodec.Canonical(&agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{ApplyRoute: action}})
-	check(t, err)
+	wire := canonicalRoutePath(t, backend, port, agentv1.RouteProfile_ROUTE_PROFILE_EDGE, remove)
 	raw, err := json.Marshal(map[string]ports.RouteExecutionInput{"routeExecution": {
 		Generation: work.Generation(generation), CanonicalInput: wire,
 	}})
 	check(t, err)
 	return raw
+}
+
+func canonicalRoutePath(t *testing.T, backend string, port uint16, profile agentv1.RouteProfile, remove bool) []byte {
+	t.Helper()
+	action := &agentv1.ApplyRoute{RouteId: edgeRoute, GroupId: edgeGroup, Host: acmeHost,
+		Profile: profile, Remove: remove}
+	if !remove {
+		action.Backends = []*agentv1.BackendEndpoint{{Uid: edgeServer, PrivateAddress: backend, Port: uint32(port)}}
+	}
+	wire, err := workcodec.Canonical(&agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{ApplyRoute: action}})
+	check(t, err)
+	return wire
 }
 
 func (db *routeDatabase) applyRouteOperation(tx pgx.Tx, op acceptedRoute, action string, raw []byte) {
