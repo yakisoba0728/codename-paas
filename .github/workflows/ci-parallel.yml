@@ -84,7 +84,8 @@ jobs:
       max-parallel: ${{ vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 3 || 2 }}
       matrix: ${{ fromJSON(needs.plan.outputs.plain) }}
     runs-on: ${{ format('runquill-{0}-{1}-{2}{3}', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '', matrix.id) }}
-    timeout-minutes: 15
+    # Cold lint installs and analyzes tools before the tagged and staticcheck passes.
+    timeout-minutes: ${{ matrix.id == 'lint' && 30 || 15 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -103,7 +104,8 @@ jobs:
       max-parallel: 1
       matrix: ${{ fromJSON(needs.plan.outputs.lab) }}
     runs-on: ${{ format('runquill-{0}-{1}-{2}{3}', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__lab__' || '', matrix.id) }}
-    timeout-minutes: 20
+    # PostgreSQL also collects process profiles from the routing, queue, and R2 labs.
+    timeout-minutes: ${{ matrix.id == 'postgres' && 45 || 20 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:

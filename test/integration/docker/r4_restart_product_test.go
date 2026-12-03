@@ -61,9 +61,13 @@ WHERE id=$1`, r2App)
 		return f.countWorkReceipt(r4RestartOperation) == 1
 	})
 	f.wait("candidate observation from the Docker agent", func() bool {
-		var facts int
-		f.query("SELECT count(*) FROM rollout_workload_evidence WHERE operation_id=$1 AND restart_ordinal=1", &facts, r4RestartOperation)
-		return facts > 0
+		var observed bool
+		f.query(`SELECT EXISTS (
+    SELECT FROM rollout_workload_evidence e
+    JOIN operation_steps s USING (org_id, operation_id, step_no, target_id, agent_id, work_digest)
+    WHERE e.operation_id=$1 AND e.step_no=0 AND e.target_id=$2 AND e.agent_id=$3 AND e.restart_ordinal=1
+)`, &observed, r4RestartOperation, r2Target, r2Agent)
+		return observed
 	})
 	var ordinal uint64
 	f.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1", &ordinal, r2Operation)

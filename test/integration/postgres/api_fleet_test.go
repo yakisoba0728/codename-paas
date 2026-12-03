@@ -21,6 +21,7 @@ import (
 	"github.com/codename-dev/codename/internal/client/cli"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/trust"
 	client "github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -358,9 +359,8 @@ func (f fleetFixture) checkEnrollmentApproval(t *testing.T, ids fleetIDs, org st
 	f.callHeaders(t, false, "POST", path, f.pat, body, headers, 401, nil)
 	f.callHeaders(t, false, "POST", org+"/enrollments/"+newFixtureID(t).String()+"/approve", f.human, body, headers, 404, nil)
 	f.callHeaders(t, false, "POST", path, f.human, server.EnrollmentApprovalInput{BaseGeneration: 1, Fingerprint: "invalid"}, headers, 422, nil)
-	canonical, err := plans.CanonicalInput(body)
-	require(t, err)
-	intent := ports.ActionIntent{Action: "approveEnrollment", Digest: sha256.Sum256(canonical),
+	intent := ports.ActionIntent{Action: "approveEnrollment",
+		Digest:   trust.EnrollmentApprovalDigest(ids.enrollment, f.scope.Ref().OrganizationID, digest, work.ID{}),
 		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: ids.enrollment}}}
 	headers["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+15)
 	var first, replay server.EnrollmentStatus
@@ -625,9 +625,8 @@ WHERE org_id=$1 AND agent_id=$2`, f.org.String(), ids.agent.String())
 	f.callHeaders(t, false, "POST", path+"/approve", f.human, body, headers, 409, nil)
 	body.QuarantineIncidentId = new(server.UID(incident))
 	f.callHeaders(t, false, "POST", path+"/approve", f.human, body, headers, 403, nil)
-	encoded, err := plans.CanonicalInput(body)
-	require(t, err)
-	intent := ports.ActionIntent{Action: "approveEnrollment", Digest: sha256.Sum256(encoded),
+	intent := ports.ActionIntent{Action: "approveEnrollment",
+		Digest:   trust.EnrollmentApprovalDigest(enrollment, f.scope.Ref().OrganizationID, work.Digest(digest), incident),
 		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: enrollment}}}
 	headers["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+36)
 	status = server.EnrollmentStatus{}

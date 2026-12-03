@@ -168,14 +168,14 @@ func (e *Executor) copyUplinkBinary(ctx context.Context, relay string) error {
 	return nil
 }
 
-func (e *Executor) retireUplink(ctx context.Context, input runtime.ResolvedPlacement) error {
+func (e *Executor) retireUplink(ctx context.Context, input runtime.ResolvedPlacement, grace time.Duration) error {
 	labels := resourceLabels(input)
 	labels[revisionLabel] = input.RevisionID.String()
 	relay, err := e.findUplink(ctx, containerName(input)+"-uplink", uplinkLabels(labels))
 	if err != nil || relay.ID == "" {
 		return err
 	}
-	if err := e.stop(ctx, relay.ID); err != nil {
+	if err := e.stopWithTimeout(ctx, relay.ID, grace); err != nil {
 		return err
 	}
 	_, err = e.engine.ContainerRemove(ctx, relay.ID, client.ContainerRemoveOptions{RemoveVolumes: true})

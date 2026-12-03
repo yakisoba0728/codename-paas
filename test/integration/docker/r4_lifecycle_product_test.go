@@ -3,12 +3,16 @@
 package docker_test
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/moby/moby/api/types/container"
@@ -102,6 +106,7 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 
 	f.seedR4Deployment(r4SecondDeploy, r4SecondRevision, second)
 	f.approveR4Shift(r4SecondDeploy)
+	f.assertR4IsolatedWorkerCannotShift(r4SecondDeploy)
 	f.publishOperationStep(r4SecondDeploy, "00000000-0000-4000-8000-0000000000c3", 0)
 	f.waitR4Rollout(r4SecondDeploy)
 	f.assertR4Serving(engine, r4SecondDeploy, r4SecondRevision, second)
@@ -130,6 +135,27 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 	f.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1", &ordinal, r4Rollback)
 	if ordinal != 1 {
 		t.Fatalf("applied restart ordinal: %d", ordinal)
+	}
+}
+
+func (f *r2Fixture) assertR4IsolatedWorkerCannotShift(operation string) {
+	f.t.Helper()
+	store := must(postgres.OpenWorker(f.ctx, f.dsns["worker"], r2ID(r2Installation), 1, time.Minute))
+	defer store.Close()
+	setIsolation := func(degraded bool) {
+		f.sql(`UPDATE servers SET isolation_degraded=$2
+WHERE (org_id,id)=(SELECT org_id,server_id FROM targets WHERE id=$1)`, r2Target, degraded)
+	}
+	key := ports.StepKey{OrganizationID: r2ID(r2Org), OperationID: ports.OperationID(r2ID(operation)),
+		Step: work.StepNumber(postgres.StageShift), TrustGeneration: 1}
+	source, err := store.DockerStepSource(f.ctx, key)
+	if err != nil || !source.HasShift || source.Routes != 1 {
+		f.t.Fatalf("the prepared shift was not eligible before isolation: %+v %v", source, err)
+	}
+	setIsolation(true)
+	defer setIsolation(false)
+	if _, err := store.DockerStepSource(f.ctx, key); !errors.Is(err, errcode.WORK001) {
+		f.t.Fatalf("isolated workload server was eligible for the edge shift: %v", err)
 	}
 }
 

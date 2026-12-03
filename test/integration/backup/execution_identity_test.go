@@ -17,6 +17,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/id"
@@ -122,7 +123,10 @@ func (a recoveryAdministrator) approveNode(t *testing.T, ctx context.Context, se
 	must(t, err)
 	scope, err := model.NewTenantScope(actor, work.ScopeOrganization, model.ScopeRef{InstallationID: installation, OrganizationID: request.Organization})
 	must(t, err)
-	digest := sha256.Sum256(append([]byte("fixtures/recovery-node-approval"), request.Enrollment[:]...))
+	var fingerprint []byte
+	must(t, a.admin.QueryRow(ctx, `SELECT csr_fingerprint FROM codename.enrollments WHERE org_id=$1 AND id=$2`, request.Organization,
+		request.Enrollment).Scan(&fingerprint))
+	digest := trust.EnrollmentApprovalDigest(request.Enrollment, request.Organization, work.Digest(fingerprint), work.ID{})
 	intent := ports.ActionIntent{Action: "approveEnrollment", Digest: digest,
 		Resource: ports.ScopedResource{Scope: scope.Ref(), Resource: work.ResourceRef{ID: request.Enrollment}}}
 	a.clock.current = a.clock.current.Add(30 * time.Second)
@@ -138,11 +142,8 @@ func (a recoveryAdministrator) approveNode(t *testing.T, ctx context.Context, se
 		t.Fatalf("verify recovery enrollment MFA: %v", err)
 	}
 	defer proof.Destroy()
-	var fingerprint []byte
-	must(t, a.admin.QueryRow(ctx, `SELECT csr_fingerprint FROM codename.enrollments WHERE org_id=$1 AND id=$2`, request.Organization,
-		request.Enrollment).Scan(&fingerprint))
 	approved, err := a.backend.ApproveEnrollment(ctx, scope, a.auth, ports.EnrollmentDecision{
-		ID: request.Enrollment, BaseGeneration: 1, Fingerprint: work.Digest(fingerprint), RequestDigest: digest,
+		ID: request.Enrollment, BaseGeneration: 1, Fingerprint: work.Digest(fingerprint), RequestDigest: sha256.Sum256(fingerprint), Intent: digest,
 		IdempotencyKey: "restore-fixture-approve-" + request.Enrollment.String(), Session: session, Proof: proof})
 	if err != nil {
 		t.Fatalf("approve recovery enrollment: %v", err)

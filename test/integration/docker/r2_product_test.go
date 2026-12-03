@@ -69,6 +69,7 @@ type r2Fixture struct {
 	nodeKey                    ed25519.PrivateKey
 	signSeed                   [32]byte
 	tokenKey                   [32]byte
+	identityKey                [32]byte
 	caDigest                   work.Digest
 	roles                      map[string]string
 }
@@ -167,14 +168,7 @@ func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) 
 	f.sql(testkit.PostgresInstallSQL(t, "../../../db", "codename_test"))
 	f.sql("REVOKE CONNECT,TEMP ON DATABASE codename_test FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC")
 	for _, role := range []string{"migrator", "api", "gateway", "worker", "signer"} {
-		password := rand.Text()
-		login := pgx.Identifier{"cn_r2i_" + role}.Sanitize()
-		base := pgx.Identifier{"codename_" + role}.Sanitize()
-		f.sql("CREATE ROLE " + login + " LOGIN NOINHERIT PASSWORD '" + password + "'; GRANT " + base + " TO " + login +
-			" WITH INHERIT FALSE, SET TRUE; GRANT CONNECT ON DATABASE codename_test TO " + login)
-		u := must(url.Parse(dsn))
-		u.User = url.UserPassword("cn_r2i_"+role, password)
-		f.dsns[role] = u.String()
+		f.roleLogin(role)
 	}
 	cfg := must(pgxpool.ParseConfig(f.dsns["migrator"]))
 	cfg.ConnConfig.RuntimeParams["role"] = "codename_migrator"
@@ -201,6 +195,19 @@ func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) 
 	f.seedCertificates()
 	f.seedWork(image)
 	return f
+}
+
+// roleLogin creates a login that may only assume the product role, the way an installation provisions its roles.
+func (f *r2Fixture) roleLogin(role string) {
+	f.t.Helper()
+	password := rand.Text()
+	login := pgx.Identifier{"cn_r2i_" + role}.Sanitize()
+	base := pgx.Identifier{"codename_" + role}.Sanitize()
+	f.sql("CREATE ROLE " + login + " LOGIN NOINHERIT PASSWORD '" + password + "'; GRANT " + base + " TO " + login +
+		" WITH INHERIT FALSE, SET TRUE; GRANT CONNECT ON DATABASE codename_test TO " + login)
+	u := must(url.Parse(f.adminDSN))
+	u.User = url.UserPassword("cn_r2i_"+role, password)
+	f.dsns[role] = u.String()
 }
 
 func r2Address(t *testing.T) string {
@@ -309,10 +316,9 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 		"GatewaySocket": r2Endpoint("/sockets/agent.sock", signerUID),
 	}, "-v", f.root+"/ipc:/sockets:ro", "-v", f.root+"/ca.pem:/ca.pem:ro",
 		"-v", f.root+"/gateway.key:/gateway.key:ro", "-v", f.root+"/gateway.pem:/gateway.pem:ro")
-	var identityKey [32]byte
-	rand.Read(identityKey[:])
-	f.write("identity.key", identityKey[:], 0o400)
-	clear(identityKey[:])
+	// The fixture keeps the API identity key so a test can bootstrap a human through the identity service.
+	rand.Read(f.identityKey[:])
+	f.write("identity.key", f.identityKey[:], 0o400)
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
 		strconv.Itoa(apiUID), "/lab/identity.key")
 	f.sql("UPDATE installations SET management_origin=$1 WHERE id=$2", "http://"+f.api, r2Installation)

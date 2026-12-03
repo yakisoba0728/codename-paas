@@ -12,14 +12,14 @@ import (
 
 func TestRelayAllowsDeniesCapsAndCancels(t *testing.T) {
 	t.Run("peer denied", func(t *testing.T) {
-		relay, _ := testRelay(t, nil)
+		relay, _ := testRelay(t, nil, 0)
 		conn := relayDial(t, relay)
 		if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 			t.Fatalf("denied peer read = %v", err)
 		}
 	})
 	t.Run("forward capacity and cancel", func(t *testing.T) {
-		relay, cancel := testRelay(t, []netip.Addr{netip.MustParseAddr("127.0.0.1")})
+		relay, cancel := testRelay(t, []netip.Addr{netip.MustParseAddr("127.0.0.1")}, 0)
 		var held []net.Conn
 		for range 128 {
 			conn := relayDial(t, relay)
@@ -42,7 +42,48 @@ func TestRelayAllowsDeniesCapsAndCancels(t *testing.T) {
 	})
 }
 
-func testRelay(t *testing.T, peers []netip.Addr) (string, context.CancelFunc) {
+func TestRelayDrainsExistingConnectionAfterListenerCloses(t *testing.T) {
+	relay, cancel := testRelay(t, []netip.Addr{netip.MustParseAddr("127.0.0.1")}, time.Second)
+	conn := relayDial(t, relay).(*net.TCPConn)
+	var data [1]byte
+	if _, err := io.ReadFull(conn, data[:]); err != nil || data[0] != 'R' {
+		t.Fatalf("initial forwarding: %q, %v", data, err)
+	}
+	cancel()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		next, err := (&net.Dialer{Timeout: 20 * time.Millisecond}).DialContext(t.Context(), "tcp4", relay)
+		if err != nil {
+			break
+		}
+		_ = next.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("the listener still accepts new connections during drain")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := conn.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(conn, data[:]); err != nil || data[0] != 'D' {
+		t.Fatalf("the original connection did not finish during drain: %q, %v", data, err)
+	}
+}
+
+func TestRelayClosesConnectionsAtDrainDeadline(t *testing.T) {
+	relay, cancel := testRelay(t, []netip.Addr{netip.MustParseAddr("127.0.0.1")}, 50*time.Millisecond)
+	conn := relayDial(t, relay)
+	var data [1]byte
+	if _, err := io.ReadFull(conn, data[:]); err != nil || data[0] != 'R' {
+		t.Fatalf("initial forwarding: %q, %v", data, err)
+	}
+	cancel()
+	if _, err := conn.Read(data[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("connection at the drain deadline: %v", err)
+	}
+}
+
+func testRelay(t *testing.T, peers []netip.Addr, grace time.Duration) (string, context.CancelFunc) {
 	t.Helper()
 	backend, relay := listen(t), listen(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -57,11 +98,12 @@ func testRelay(t *testing.T, peers []netip.Addr) (string, context.CancelFunc) {
 				defer func() { _ = conn.Close() }()
 				_, _ = conn.Write([]byte{'R'})
 				_, _ = io.Copy(io.Discard, conn)
+				_, _ = conn.Write([]byte{'D'})
 			}()
 		}
 	}()
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, relay, backend.Addr().(*net.TCPAddr).AddrPort(), peers) }()
+	go func() { done <- serve(ctx, relay, backend.Addr().(*net.TCPAddr).AddrPort(), peers, grace) }()
 	t.Cleanup(func() {
 		cancel()
 		select {

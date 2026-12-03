@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
@@ -32,9 +33,11 @@ func (s *strictServer) approveEnrollment(ctx context.Context, req server.Approve
 	if req.Body.QuarantineIncidentId != nil {
 		incident = work.ID(*req.Body.QuarantineIncidentId)
 	}
+	enrollment := work.ID(req.EnrollmentId)
 	value, err := f.Enrollment.ApproveEnrollment(ctx, scope, s.deps.Identity.service, ports.EnrollmentDecision{
-		ID: work.ID(req.EnrollmentId), Incident: incident, BaseGeneration: req.Body.BaseGeneration, Fingerprint: fingerprint,
-		RequestDigest: sha256.Sum256(body), IdempotencyKey: req.Params.IdempotencyKey, Proof: proof, Session: authSession(ctx).session,
+		ID: enrollment, Incident: incident, BaseGeneration: req.Body.BaseGeneration, Fingerprint: fingerprint,
+		RequestDigest: sha256.Sum256(body), Intent: trust.EnrollmentApprovalDigest(enrollment, scope.Ref().OrganizationID, fingerprint, incident),
+		IdempotencyKey: req.Params.IdempotencyKey, Proof: proof, Session: authSession(ctx).session,
 	})
 	return server.ApproveEnrollment200JSONResponse(fleetEnrollmentView(scope, value)), err
 }
