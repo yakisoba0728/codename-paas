@@ -145,6 +145,10 @@ func rejectPolicyArguments(t *testing.T, session *wire) {
 	for _, name := range []string{"secret_set", "backup_create", "unrecognized_name_with_synthetic_canary"} {
 		session.call(name, object{}).requireError(t, rpcInvalidParams, "E-MCP-001")
 	}
+	// The server derives scope; the tools whose REST operation takes it as a query must still refuse it.
+	for _, name := range []string{"event_list", "operation_list"} {
+		session.call(name, object{"scope": "installation"}).requireError(t, rpcInvalidParams, "E-MCP-001")
+	}
 	args := logArgs()
 	args["limit"] = 201
 	session.call("app_logs", args).requireError(t, rpcInvalidParams, "E-MCP-001")
@@ -154,7 +158,7 @@ func rejectPolicyArguments(t *testing.T, session *wire) {
 
 func logRecord(cursor, text string) object {
 	return object{"cursor": cursor, "at": "2026-12-03T00:00:00Z", "kind": "log", "stream": "runtime",
-		"entry": object{"untrusted": true, "source": "forged-source", "text": text, "truncated": false}}
+		"entry": object{"untrusted": true, "source": "runtime", "text": text, "truncated": false}}
 }
 
 func requireLogDefaults(t *testing.T, r *http.Request) {
@@ -258,7 +262,8 @@ func logRESTResponse(t *testing.T, w http.ResponseWriter, mode int32) {
 	}
 }
 
-// D-063 4 fallback gate: no delegation registers a write tool, and calls never reach REST.
+// D-063 4 fallback gate: no delegation registers a write tool, and calls never reach REST. The arguments
+// make a valid project_create request, so only the missing registration can refuse it.
 func TestStdioWriteToolsDisabled(t *testing.T) {
 	var calls atomic.Int32
 	api := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -274,7 +279,7 @@ func TestStdioWriteToolsDisabled(t *testing.T) {
 		session := start(t, specJSON(t), api, sets)
 		session.startSession()
 		for _, name := range names {
-			session.call(name, object{"orgId": uid, "Idempotency-Key": "contract-write",
+			session.call(name, object{"orgId": uid, "Idempotency-Key": "contract-write-tools",
 				"body": object{"name": "test-project", "baseGeneration": 0}}).requireError(t, rpcInvalidParams, "E-MCP-001")
 		}
 	}

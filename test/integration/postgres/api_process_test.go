@@ -5,11 +5,8 @@ package postgres_test
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1"
 	"encoding/base32"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -351,15 +348,7 @@ func (f *apiFixture) checkRecovery(t *testing.T) {
 	f.call(t, false, "GET", "/api/v1/auth/session", recovered.SessionToken, nil, 200, &server.SessionStatus{})
 }
 
-func (f *apiFixture) code(step int64) string {
-	var counter [8]byte
-	binary.BigEndian.PutUint64(counter[:], uint64(step))
-	mac := hmac.New(sha1.New, f.totpKey)
-	mac.Write(counter[:])
-	sum := mac.Sum(nil)
-	offset := sum[len(sum)-1] & 15
-	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[offset:])&0x7fffffff)%1000000)
-}
+func (f *apiFixture) code(step int64) string { return totpCode(f.totpKey, step) }
 
 func (f *apiFixture) call(t *testing.T, local bool, method, path, token string, body any, status int, out any) {
 	t.Helper()

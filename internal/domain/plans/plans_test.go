@@ -48,6 +48,8 @@ type state struct {
 	killed       bool
 	failAudit    bool
 	proofUsed    bool
+	// approvalWait runs when the approval row is read, standing in for the time spent waiting on its lock.
+	approvalWait func()
 }
 
 func (p *planRepo) inTenant(ctx context.Context, scope model.TenantScope, _ ports.TxMode, run func(context.Context, ports.TenantTx) error) error {
@@ -90,7 +92,7 @@ func (t tx) Insert(_ context.Context, plan model.ChangePlan) error {
 }
 
 func (t tx) Consume(ctx context.Context, evidence model.ConsumeEvidence) error {
-	return (planRows{t.state}).SetPhase(ctx, evidence.PlanID, model.PlanApplied)
+	return (planRows{state: t.state}).SetPhase(ctx, evidence.PlanID, model.PlanApplied)
 }
 
 func (t tx) Get(_ context.Context, id model.OperationID) (model.Operation, error) {
@@ -113,12 +115,20 @@ func (t tx) InsertNotice(_ context.Context, notice ports.DispatchNotice) error {
 type planStore struct{}
 
 func (planStore) InTenant(transaction ports.TenantTx) (plans.Rows, error) {
-	return planRows{transaction.(tx).state}, nil
+	current := transaction.(tx)
+	return planRows{state: current.state, session: current.scope.Subject()}, nil
 }
 
-type planRows struct{ *state }
+// planRows mirrors the PostgreSQL boundary: a human's access is only read through that human's session.
+type planRows struct {
+	*state
+	session ports.Principal
+}
 
 func (r planRows) Boundary(_ context.Context, principal ports.Principal, action model.Action, resource ports.ScopedResource, _ json.RawMessage) (plans.Boundary, error) {
+	if principal.Kind() == model.SubjectHuman && principal != r.session {
+		return plans.Boundary{}, errcode.AUTH002
+	}
 	rule, _ := policy.Lookup(action)
 	credential := policy.AI
 	if principal.Kind() == model.SubjectHuman {
@@ -132,7 +142,7 @@ func (r planRows) Boundary(_ context.Context, principal ports.Principal, action 
 		Irreversible: r.irreversible && action == "planAppDeploy",
 		Access: policy.Access{
 			Subject: principal, Scope: ref, Credential: credential,
-			Permissions: []string{"releases:write", "human-fresh-mfa"}, Tools: []string{"deploy"},
+			Permissions: []string{"releases:write", "human-fresh-mfa", "secrets:write-value", "backups:write"}, Tools: []string{"deploy"},
 			MaxRisk: model.RiskDestructive, Generation: 1, MFA: true, AIWriteDisabled: r.killed,
 		},
 		Resource: resource, Policy: ports.PolicySnapshot{Risk: rule.Risk, Generation: 1}, TrustGeneration: 1,
@@ -186,6 +196,9 @@ func (r planRows) DeletePending(_ context.Context, id model.PlanID) error {
 }
 
 func (r planRows) ApprovalForPlan(_ context.Context, id model.PlanID) (plans.Approval, error) {
+	if r.approvalWait != nil {
+		r.approvalWait()
+	}
 	return r.approvals[id], nil
 }
 func (r planRows) InsertApproval(_ context.Context, approval plans.Approval) error {
@@ -260,11 +273,12 @@ func newFixture(t *testing.T) fixture {
 	keyBytes := work.Digest{1}
 	key := secretvalue.New(keyBytes[:])
 	defer key.Destroy()
-	service, err := plans.New(ports.RepositoryStub{Tenant: p.inTenant}, planStore{}, ports.PlanRegistryStub{
-		action: func(context.Context, ports.TenantTx, model.ChangePlan) error { return nil },
-	}, writer, clock, id.Random{}, mfa{}, func(context.Context, ports.TenantTx, model.ChangePlan, work.Generation, int, secretvalue.Value) error {
+	accept := func(context.Context, ports.TenantTx, model.ChangePlan) error { return nil }
+	registry := ports.PlanRegistryStub{action: accept, ports.PlanSecretSet: accept, "planBackupCreate": accept}
+	confirm := func(context.Context, ports.TenantTx, model.ChangePlan, work.Generation, int, secretvalue.Value) error {
 		return errcode.APPROVAL002
-	}, key)
+	}
+	service, err := plans.New(ports.RepositoryStub{Tenant: p.inTenant}, planStore{}, registry, writer, clock, id.Random{}, mfa{}, confirm, key)
 	requireError(t, err, nil)
 	return fixture{clock: clock, repo: p, service: service}
 }
@@ -429,6 +443,68 @@ func TestApplyWithoutRefBindsPlanApproval(t *testing.T) {
 	apply.IdempotencyKey = "other-key-12345678"
 	_, err = f.service.Apply(t.Context(), apply)
 	requireError(t, err, errcode.PLAN005)
+}
+
+// R6AB-001: the human who created a plan never approves it, alone or in a batch and even with a fresh
+// proof; the approval stays pending until another human decides it.
+func TestApprovalRejectsPlanCreator(t *testing.T) {
+	for _, test := range []struct {
+		action model.Action
+		batch  bool
+	}{{ports.PlanSecretSet, false}, {"planBackupCreate", false}, {"planBackupCreate", true}} {
+		f := newFixture(t)
+		owner := scopeFor(t, 1, model.SubjectHuman)
+		request := createRequest(owner, 1, "creator-key-123456789")
+		request.Action = test.action
+		plan := f.create(t, request)
+		if plan.Phase != model.PlanAwaitingApproval {
+			t.Fatalf("%s: human plan skipped approval", test.action)
+		}
+		pending, audits := f.repo.state.approvals[plan.ID], len(f.repo.state.audit)
+		self := plans.ApprovalRequest{Scope: owner, RequestID: requestID, Batch: test.batch,
+			Session: ports.HumanSession{Subject: owner.Subject().ID()},
+			Items:   []plans.ApprovalItem{{ID: pending.ID, PlanID: plan.ID, Digest: plan.Digest}}}
+		requireError(t, f.service.DecideApproval(t.Context(), self), errcode.AUTH002)
+		if f.repo.state.approvals[plan.ID] != pending || f.repo.state.plans[plan.ID].Phase != model.PlanAwaitingApproval ||
+			f.repo.state.proofUsed || len(f.repo.state.audit) != audits || len(f.repo.denied) != 1 {
+			t.Fatalf("%s (batch %t): the creator's approval changed state", test.action, test.batch)
+		}
+		apply := plans.ApplyRequest{Scope: owner, RequestID: requestID, PlanID: plan.ID,
+			IdempotencyKey: "apply-key-12345678", IfMatch: plans.ETag(plan.Digest)}
+		_, err := f.service.Apply(t.Context(), apply)
+		requireError(t, err, errcode.APPROVAL001)
+		f.approve(t, plan)
+		if _, err := f.service.Apply(t.Context(), apply); err != nil || !f.repo.state.approvals[plan.ID].Consumed {
+			t.Fatalf("%s: another human's approval did not apply: %v", test.action, err)
+		}
+	}
+}
+
+// R6AB-002: an apply that waited on the approval lock judges expiry by the time after the wait, not the
+// time it started; the database repeats the comparison at the transition.
+func TestApprovalExpiryReadAfterLockWait(t *testing.T) {
+	for _, expiring := range []string{"approval", "plan"} {
+		f := newFixture(t)
+		owner := scopeFor(t, 1, model.SubjectAutomation)
+		plan := f.create(t, createRequest(owner, 1, "plan-key-123456789"))
+		f.approve(t, plan)
+		approval := f.repo.state.approvals[plan.ID]
+		deadline := plan.ExpiresAt
+		if expiring == "plan" {
+			approval.ExpiresAt = plan.ExpiresAt.Add(time.Hour)
+		} else {
+			deadline = plan.ExpiresAt.Add(-time.Minute)
+			approval.ExpiresAt = deadline
+		}
+		f.repo.state.approvals[plan.ID] = approval
+		f.repo.state.approvalWait = func() { f.clock.Advance(deadline.Sub(f.clock.Now())) }
+		apply := plans.ApplyRequest{Scope: owner, RequestID: requestID, PlanID: plan.ID,
+			IdempotencyKey: "apply-key-12345678", IfMatch: plans.ETag(plan.Digest)}
+		if _, err := f.service.Apply(t.Context(), apply); !errors.Is(err, errcode.APPROVAL001) ||
+			f.repo.state.approvals[plan.ID].Consumed || len(f.repo.state.operations) != 0 {
+			t.Fatalf("%s expired during the lock wait: error = %v", expiring, err)
+		}
+	}
 }
 
 func TestIR1B01ApplyStaleExpiryAndWrongSubject(t *testing.T) {

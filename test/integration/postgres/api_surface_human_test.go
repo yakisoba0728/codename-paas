@@ -88,8 +88,8 @@ func (s *apiFixture) runHumanMutation(t *testing.T, op surfaceOp, token string, 
 		args = append(args, "--request-file", path)
 	}
 	exit := cli.Run(s.ctx, args, options)
-	result := decodeOutcome(t, exit == 0, "", stdout.Bytes())
-	if result.Code != want || strings.Contains(stdout.String()+stderr.String(), proof) {
+	result := decodeOutcome(t, exit == 0, stdout.Bytes())
+	if result.code() != want || strings.Contains(stdout.String()+stderr.String(), proof) {
 		t.Fatalf("%s 결과 %s (종료 %d), 예상 %s", op.ID, result, exit, want)
 	}
 	return result
@@ -191,11 +191,11 @@ func (s *surfaces) humanProofParity(t *testing.T) {
 			}
 			result := s.send(s.ctx, false, op.Method, path, s.token, json.RawMessage(body), headers)
 			require(t, result.err)
-			rest := decodeOutcome(t, result.status < 300, "", result.body)
-			if rest.Code == "ok" || rest.Code == "" {
+			rest := decodeOutcome(t, result.status < 300, result.body)
+			if rest.code() == "ok" || rest.code() == "" {
 				t.Fatalf("MFA 거부 응답이 아님: %s", rest)
 			}
-			s.runHumanMutation(t, op, s.token, extra, body, proof, rest.Code)
+			s.runHumanMutation(t, op, s.token, extra, body, proof, rest.code())
 		})
 	}
 }

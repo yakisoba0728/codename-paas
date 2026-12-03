@@ -112,6 +112,28 @@ test_migrations() (
     python3 -I "$quality/check-coverage.py" "$profile" | tee "$evidence/postgres-coverage.txt"
 )
 
+# IR6-B-01·SEC-REQ-028·030 on the real API process: every listed subtest must pass, and parity.json binds
+# the verdict to the commit.
+parity_tests=(TestSurfaceParity TestSurfaceParity/ExposedOperations TestSurfaceParity/MCPReadTools
+    TestSurfaceParity/ManagementAccess TestSurfaceParity/PlanReplayAndEventIDs TestSurfaceParity/OperationStream
+    TestSurfaceParity/ApprovedPlanApply TestSurfaceParity/AIWriteGate TestSurfaceParity/ReadOutputSafety
+    TestSurfaceParity/PublicProfile)
+
+test_parity() (
+    local goose work result=0
+    goose=$("$install_tool" goose)
+    work=$(mktemp -d /tmp/cn-parity.XXXXXXXX)
+    trap 'rm -rf -- "$work"' EXIT
+    python3 -I "$quality/executable-paths.py" "$work"
+    install -m 0700 "$goose" "$work/goose"
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" \
+        go test -tags integration -race -count=1 -timeout 15m -json -run '^TestSurfaceParity$' ./test/integration/postgres \
+        >"$evidence/parity.test.jsonl" || result=$?
+    python3 -I "$quality/required-tests.py" "$evidence/parity.test.jsonl" "$evidence/parity.json" \
+        github.com/codename-dev/codename/test/integration/postgres "${parity_tests[@]}" || result=$?
+    return "$result"
+)
+
 coverage() {
     local profile="$evidence/coverage.out"
     if [[ ! -s "$evidence/postgres-coverage.out" ]]; then
@@ -230,6 +252,8 @@ run() {
         gen-sql) test/integration/postgres/sqlc generate ;;
         check-sql-generated) test/integration/postgres/sqlc check ;;
         test-migrations) test_migrations ;;
+        test-parity) test_parity ;;
+        test-security) CN_MUTATION_REPORT="$evidence/mutation.json" ./test/security/run ;;
         test-docker-smoke) python3 -I scripts/ci/live-labs.py "$evidence" postgres dind ;;
         test-k3s-smoke)
             [[ ${CI_PROFILE:-pr} == protected ]] || { printf '호스트 k3s는 CI_PROFILE=protected에서 실행하세요.\n' >&2; return 2; }
@@ -256,7 +280,7 @@ run() {
 round_zero() {
     local gate
     python3 -I "$quality/test-changes.py" "${CI_BASE:-}"
-    for gate in ci-preflight vet lint build check-generated check-contracts check-postgres-source check-sql-generated arch-lint test-regression test-migrations test-race boot-smoke test-docker-smoke vuln sec; do
+    for gate in ci-preflight vet lint build check-generated check-contracts check-postgres-source check-sql-generated arch-lint test-regression test-migrations test-parity test-security test-race boot-smoke test-docker-smoke vuln sec; do
         run "$gate"
     done
     run sbom
@@ -279,7 +303,7 @@ round_integration() {
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
-    ci-pr|ci-round|cover|test-race|test-migrations|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|vuln|scan-security)
+    ci-pr|ci-round|cover|test-race|test-migrations|test-parity|test-security|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|vuln|scan-security)
         evidence_root=${CI_EVIDENCE_ROOT:-dist/ci}
         mkdir -p "$evidence_root"
         evidence=$(mktemp -d "$evidence_root/run.XXXXXXXX")

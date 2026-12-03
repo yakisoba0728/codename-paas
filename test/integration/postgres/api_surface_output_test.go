@@ -22,8 +22,8 @@ import (
 func (s *surfaces) managementAccess(t *testing.T) {
 	keys := []string{"accessProfile", "publicExposure", "listenAddresses", "listenPorts", "managementTlsTermination",
 		"adminMfaConfigured", "loginRateLimitEnabled"}
-	rest := s.rest(t, s.ops["getAccess"], s.token, "", "")
-	cliResult, warning := s.cli(t, s.ops["getAccess"], s.token, "", "")
+	rest, _ := s.rest(t, s.ops["getAccess"], s.token, "", "")
+	cliResult, _, warning := s.cli(t, s.ops["getAccess"], s.token, "", "")
 	var local struct {
 		Access map[string]any
 		Phase  string
@@ -75,15 +75,15 @@ FROM codename.services WHERE org_id=$4 AND application_id=$5 ORDER BY id LIMIT 1
 		t.Fatalf("MCP 로그 정제: %s", text)
 	}
 	foreign := map[string]any{"orgId": s.other.String()}
-	restResult := s.rest(t, s.ops["getOrg"], s.reader, "", "")
+	restResult, _ := s.rest(t, s.ops["getOrg"], s.reader, "", "")
 	s.ids["orgId"] = s.other.String()
-	otherREST := s.rest(t, s.ops["getOrg"], s.reader, "", "")
+	otherREST, _ := s.rest(t, s.ops["getOrg"], s.reader, "", "")
 	s.ids["orgId"] = s.orgID().String()
-	if result := session.call("org_show", foreign); restResult.Code != "ok" || otherREST.Code == "ok" || !reflect.DeepEqual(result, otherREST) {
+	if result := session.call("org_show", foreign); restResult.code() != "ok" || otherREST.code() == "ok" || !reflect.DeepEqual(result, otherREST) {
 		t.Fatalf("다른 조직 조회 범위: REST %s, MCP %s", otherREST, result)
 	}
 	if result := session.call("app_logs", map[string]any{"orgId": s.orgID().String(), "projectId": s.ref.ProjectID.String(),
-		"environmentId": s.ref.EnvironmentID.String(), "appId": s.app.String(), "scope": "installation"}); result.Code != "E-MCP-001" {
+		"environmentId": s.ref.EnvironmentID.String(), "appId": s.app.String(), "scope": "installation"}); result.code() != "E-MCP-001" {
 		t.Fatalf("서버 파생 범위 입력 수락: %s", result)
 	}
 }
@@ -133,7 +133,7 @@ CROSS JOIN generate_series(1,1000) AS n`, agent, newFixtureID(t), s.orgID(), s.a
 		session := s.mcp(t, s.reader, []string{"read"}, limit)
 		result := session.call("app_logs", s.toolArguments(t, s.ops["getAppLogs"], ""))
 		payload, ok := result.Body.(map[string]any)
-		if !ok || result.Code != "ok" || payload["truncated"] != true {
+		if !ok || result.code() != "ok" || payload["truncated"] != true {
 			t.Fatalf("MCP 로그 예산 %d: %s", limit, result)
 		}
 		var length int

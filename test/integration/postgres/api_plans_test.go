@@ -128,6 +128,9 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	t.Log("approve plan batch using a bound proof")
 	f.checkApprovalStepUp(t, ctx, backend, auth, service, human, session, clock, items, sessionToken)
 	f.checkApprovedApply(t, ctx, service, aiScope, items[0])
+	t.Run("ApprovalDatabaseExpiry", func(t *testing.T) {
+		f.checkApprovalDatabaseExpiry(t, ctx, admin, backend, planStore, service, aiScope, items[1], clock)
+	})
 	f.checkHumanApply(t, ctx, service, planStore, human)
 	t.Log("revoke issued credential")
 	f.checkCredentialRevocation(t, ctx, auth, human, session, clock, ai, sessionToken)
@@ -142,11 +145,14 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 			session: session, clock: clock, human: sessionToken, pat: apiToken.Token, otherOrg: otherOrg}.run(t)
 	})
 	if f.migratorDSN != "" {
+		approver := addPlanApprover(t, f, admin, installation, keyData)
+		approver.login(t, f, time.Now().Unix()/30)
+		approver.bind(t, f.ctx, backend, auth)
 		t.Run("BackupConfiguration", func(t *testing.T) {
-			f.checkBackupConfiguration(t, admin, ctx, auth, human.Ref(), session, clock, sessionToken, apiToken.Token)
+			f.checkBackupConfiguration(t, admin, ctx, auth, human.Ref(), approver, clock, sessionToken, apiToken.Token)
 		})
 		t.Run("BackupJobs", func(t *testing.T) {
-			f.checkBackupJobs(t, admin, ctx, auth, human.Ref(), session, clock, sessionToken, apiToken.Token)
+			f.checkBackupJobs(t, admin, ctx, auth, human.Ref(), approver, clock, sessionToken, apiToken.Token)
 		})
 	}
 	t.Run("EdgeApproval", func(t *testing.T) {

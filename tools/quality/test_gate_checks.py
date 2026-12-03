@@ -1,4 +1,4 @@
-"""Regression cases for the image, execution path and test-count gates."""
+"""Regression cases for the image, execution path, test-count and required-test gates."""
 
 import json
 import os
@@ -97,6 +97,40 @@ class TestTestCounts(unittest.TestCase):
                 failed = check(*cases)
                 self.assertEqual(failed.returncode, 1, failed.stderr)
                 self.assertIn("시험 0개", failed.stderr)
+
+
+class TestRequiredTests(unittest.TestCase):
+    def test_required_tests_bind_to_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            git = ["git", "-C", directory, "-c", "user.name=gate", "-c", "user.email=gate@example.test",
+                   "-c", "commit.gpgsign=false"]
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "probe"], check=True)
+            commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+            events, report = Path(directory, "probe.test.jsonl"), Path(directory, "probe.json")
+            package = {"Package": "example.test/probe"}
+            parent, child = {**package, "Test": "TestProbe"}, {**package, "Test": "TestProbe/Case"}
+
+            def check(*cases, result="pass"):
+                events.write_text("\n".join(map(json.dumps, (*cases, {**package, "Action": result}))) + "\n")
+                return run_gate("required-tests.py", directory, str(events), str(report), "example.test/probe",
+                                "TestProbe", "TestProbe/Case")
+
+            passed = check({**child, "Action": "pass"}, {**parent, "Action": "pass"})
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            evidence = json.loads(report.read_text())
+            self.assertEqual((evidence["status"], evidence["commit"]), ("passed", commit))
+            for name, cases, result in (
+                ("missing subtest", ({**parent, "Action": "pass"},), "pass"),
+                ("skipped subtest", ({**child, "Action": "skip"}, {**parent, "Action": "pass"}), "pass"),
+                ("failed subtest", ({**child, "Action": "fail"}, {**parent, "Action": "fail"}), "fail"),
+                ("build failure", ({"ImportPath": "example.test/probe", "Action": "build-fail"},), "fail"),
+                ("package result missing", ({**child, "Action": "pass"}, {**parent, "Action": "pass"}), "start"),
+            ):
+                with self.subTest(name):
+                    failed = check(*cases, result=result)
+                    self.assertEqual(failed.returncode, 1, failed.stderr)
+                    self.assertEqual(json.loads(report.read_text())["status"], "failed")
 
 
 if __name__ == "__main__":

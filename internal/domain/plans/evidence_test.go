@@ -16,7 +16,8 @@ import (
 type evidenceStore struct{}
 
 func (evidenceStore) InTenant(transaction ports.TenantTx) (plans.Rows, error) {
-	return evidenceRows{planRows{transaction.(tx).state}}, nil
+	rows, err := planStore{}.InTenant(transaction)
+	return evidenceRows{rows.(planRows)}, err
 }
 
 type evidenceRows struct{ planRows }
