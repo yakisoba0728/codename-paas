@@ -60,6 +60,7 @@ type Builder struct {
 	dns, filter string
 	egress      EgressConfig
 	slot        chan struct{}
+	isolation   isolationState
 }
 
 type Request struct {
@@ -117,7 +118,8 @@ func New(config Config) (*Builder, error) {
 	egress.Protected = slices.Clone(egress.Protected)
 	egress.PrivateRegistries = slices.Clone(egress.PrivateRegistries)
 	return &Builder{docker: docker, host: host, artifactDir: dir, dns: egress.DNS.String(), filter: filter,
-		egress: egress, prefix: config.ResourcePrefix, cacheMaxMB: config.CacheMaxMB, slot: make(chan struct{}, 1)}, nil
+		egress: egress, prefix: config.ResourcePrefix, cacheMaxMB: config.CacheMaxMB, slot: make(chan struct{}, 1),
+		isolation: isolationState{reload: make(chan struct{}, 1)}}, nil
 }
 
 func (builder *Builder) Build(ctx context.Context, request Request) (artifact Artifact, resultErr error) {
@@ -142,6 +144,9 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 		return Artifact{}, ctx.Err()
 	}
 	defer func() { <-builder.slot }()
+	if err := builder.admitBuild(); err != nil {
+		return Artifact{}, err
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, buildTimeout)
 	defer cancel()
@@ -171,6 +176,9 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 	defer clear(secrets)
 
 	if err := session.run(ctx, contextDir, secrets, ids, options); err != nil {
+		if errors.Is(err, ErrIsolationHeld) {
+			return Artifact{}, builder.holdIsolation(err)
+		}
 		return Artifact{}, err
 	}
 	export := filepath.Join(stage, "export")
@@ -220,7 +228,7 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 	filter, err := session.startNetwork(create)
 	if err != nil {
 		stop()
-		return sessionError("network setup", err)
+		return errors.Join(ErrIsolationHeld, sessionError("network setup", err))
 	}
 	_, err = session.docker(create, nil, "create",
 		"--name", session.name, "--label", "codename.build="+session.name,
@@ -244,7 +252,7 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 		return sessionError("readiness", err)
 	}
 	if err := session.checkFilter(ctx, filter); err != nil {
-		return err
+		return errors.Join(ErrIsolationHeld, err)
 	}
 	if err := session.pruneCache(ctx); err != nil {
 		return err

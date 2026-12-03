@@ -96,13 +96,13 @@ func (session *buildSession) startNetwork(ctx context.Context) (networkFilters, 
 	if _, err := session.docker(ctx, []byte(session.builder.filter), "exec", "-i", name, "/usr/sbin/iptables-restore"); err != nil {
 		return networkFilters{}, err
 	}
-	anchor, err := session.readFilter(ctx)
-	if err != nil {
+	anchor := restorePolicies(session.builder.filter)
+	session.hostFilterAttempted = true
+	if err := session.installHostFilter(ctx); err != nil {
 		return networkFilters{}, err
 	}
-	session.hostFilterAttempted = true
-	host, err := session.installHostFilter(ctx)
-	return networkFilters{anchor: anchor, host: host}, err
+	filters := networkFilters{anchor: anchor, host: session.hostFilterRules()}
+	return filters, session.checkFilter(ctx, filters)
 }
 
 func (session buildSession) readFilter(ctx context.Context) (string, error) {
@@ -115,11 +115,11 @@ func (session buildSession) readFilter(ctx context.Context) (string, error) {
 
 func (session buildSession) checkFilter(ctx context.Context, expected networkFilters) error {
 	anchor, err := session.readFilter(ctx)
-	if err != nil || anchor != expected.anchor {
+	if err != nil || !sameFilterRules(expected.anchor, anchor) {
 		return sessionError("anchor network policy", errors.Join(ErrBuild, err))
 	}
 	host, err := session.readHostFilter(ctx)
-	if err != nil || host != expected.host {
+	if err != nil || !sameFilterRules(expected.host, host) {
 		return sessionError("host network policy", errors.Join(ErrBuild, err))
 	}
 	return nil
@@ -172,8 +172,11 @@ func (session buildSession) export(ctx context.Context, expected networkFilters,
 		case err := <-done:
 			// A lost filter can break the network before the periodic check runs.
 			if ctx.Err() == nil {
+				if session.builder.isolation.missingEvents.Load() {
+					return ErrIsolationHeld
+				}
 				if filterErr := session.checkFilter(ctx, expected); filterErr != nil {
-					return filterErr
+					return errors.Join(ErrIsolationHeld, filterErr)
 				}
 			}
 			if err != nil {
@@ -181,15 +184,25 @@ func (session buildSession) export(ctx context.Context, expected networkFilters,
 			}
 			return ctx.Err()
 		case err := <-stopped:
-			return sessionError("network stopped", errors.Join(ErrBuild, err))
-		case <-ticker.C:
-			check, stop := context.WithTimeout(ctx, commandTimeout)
-			err := session.checkFilter(check, expected)
-			stop()
-			if err != nil {
-				cancel()
-				return errors.Join(err, <-done)
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
+			return errors.Join(ErrIsolationHeld, sessionError("network stopped", err))
+		case <-session.builder.isolation.reload:
+		case <-ticker.C:
+		}
+		if session.builder.isolation.missingEvents.Load() {
+			return ErrIsolationHeld
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		check, stop := context.WithTimeout(ctx, commandTimeout)
+		err := session.checkFilter(check, expected)
+		stop()
+		if err != nil {
+			cancel()
+			return errors.Join(ErrIsolationHeld, err, <-done)
 		}
 	}
 }

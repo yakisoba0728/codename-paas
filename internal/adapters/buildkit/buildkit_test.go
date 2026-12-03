@@ -36,6 +36,8 @@ type argvFixture struct {
 	networkRemoved bool
 	commands       []string
 	createArgs     []string
+	anchorFilter   string
+	hostFilter     string
 }
 
 func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...string) (execargv.Result, error) {
@@ -72,10 +74,15 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 	case "create":
 		fixture.createArgs = slices.Clone(args)
 		fixture.checkCreate(args)
+	case "filter install":
+		fixture.anchorFilter = restorePolicies(string(stdin))
 	case "filter read":
-		return execargv.Result{Stdout: []byte("-P OUTPUT DROP\n-A OUTPUT -d 169.254.0.0/16 -j REJECT")}, nil
+		return execargv.Result{Stdout: []byte(fixture.anchorFilter)}, nil
 	case "run":
-		return fixtureHostFilter(stdin, args), nil
+		if slices.Contains(args, "--noflush") {
+			fixture.hostFilter = string(stdin)
+		}
+		return fixtureHostFilter(stdin, args, fixture.hostFilter), nil
 	case "prune":
 		fixture.checkPrune(args)
 	case "secret":
@@ -106,14 +113,22 @@ func (fixture *argvFixture) checkPrune(args []string) {
 	}
 }
 
-func fixtureHostFilter(stdin []byte, args []string) execargv.Result {
+func fixtureHostFilter(stdin []byte, args []string, installed string) execargv.Result {
 	if !strings.Contains(string(stdin), "iptables -w -S INPUT") {
 		return execargv.Result{}
 	}
 	bridge := args[len(args)-1]
-	return execargv.Result{Stdout: []byte("-A INPUT -i " + bridge + " -j REJECT\n" +
-		"-A FORWARD -i " + bridge + " -j " + bridge + "\n-A DOCKER-USER -i " + bridge + " -j " + bridge + "\n-N " + bridge +
-		"\n-A " + bridge + " -j REJECT\n")}
+	var output strings.Builder
+	output.WriteString("-N " + bridge + "\n")
+	for line := range strings.SplitSeq(installed, "\n") {
+		switch {
+		case strings.HasPrefix(line, "-I "):
+			output.WriteString("-A " + strings.Replace(strings.TrimPrefix(line, "-I "), " 1 ", " ", 1) + "\n")
+		case strings.HasPrefix(line, "-A "):
+			output.WriteString(line + "\n")
+		}
+	}
+	return execargv.Result{Stdout: []byte(output.String())}
 }
 
 func commandName(args []string) string {
@@ -324,9 +339,14 @@ func TestBuildCleansUpAfterErrors(t *testing.T) {
 			if !errors.Is(err, test.want) || artifact != (Artifact{}) || fixture.removed != test.removed {
 				t.Fatalf("build=%+v err=%v commands=%v", artifact, err, fixture.commands)
 			}
-			entries, err := os.ReadDir(builder.artifactDir)
-			if err != nil || len(entries) > 0 {
-				t.Fatalf("failure leaked staging: %v, %v", entries, err)
+			entries, readErr := os.ReadDir(builder.artifactDir)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			for _, entry := range entries {
+				if entry.Name() != isolationMarker || !errors.Is(err, ErrIsolationHeld) {
+					t.Fatalf("failure leaked staging: %v", entries)
+				}
 			}
 		})
 	}
