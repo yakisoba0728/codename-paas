@@ -152,14 +152,12 @@ func (s *session) preflightTailnet(ctx context.Context, cmd *cobra.Command, api 
 	if err != nil {
 		return executionError(err)
 	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode == 404 {
-		return issue(errcode.CLI001, "join.unavailable", "")
+	status, err := credentialResponse[client.AccessStatus](
+		reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, guard)
+	if err != nil {
+		return err
 	}
-	if response.StatusCode != 200 {
-		return readProblem(reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, guard)
-	}
-	if response.Header.Get("Codename-Tailnet-Join") != "1" {
+	if status.TailnetJoinAvailable == nil || !*status.TailnetJoinAvailable {
 		return issue(errcode.CLI001, "join.unavailable", "")
 	}
 	return nil

@@ -81,7 +81,8 @@ func (store *Store) BeginProviderAccountVerification(ctx context.Context, lease 
 			return err
 		}
 		ready = true
-		return markProviderAttempt(ctx, q, key)
+		_, err = markProviderAttempt(ctx, q, key)
+		return err
 	})
 	return work, ready, err
 }

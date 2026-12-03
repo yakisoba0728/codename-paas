@@ -145,6 +145,7 @@ test_providers() (
 # IR6-B-01·SEC-REQ-028·030 on the real API process: every listed subtest must pass, and parity.json binds
 # the verdict to the commit.
 parity_tests=(TestSurfaceParity TestSurfaceParity/ExposedOperations TestSurfaceParity/MCPReadTools
+    TestSurfaceParity/VerificationCases TestSurfaceParity/HumanCommands TestSurfaceParity/AIKillSwitchRace
     TestSurfaceParity/ManagementAccess TestSurfaceParity/PlanReplayAndEventIDs TestSurfaceParity/OperationStream
     TestSurfaceParity/ApprovedPlanApply TestSurfaceParity/AIWriteGate TestSurfaceParity/ReadOutputSafety
     TestSurfaceParity/PublicProfile)
@@ -156,9 +157,13 @@ test_parity() (
     trap 'rm -rf -- "$work"' EXIT
     python3 -I "$quality/executable-paths.py" "$work"
     install -m 0700 "$goose" "$work/goose"
-    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" \
-        go test -tags integration -race -count=1 -timeout 15m -json -run '^TestSurfaceParity$' ./test/integration/postgres \
-        >"$evidence/parity.test.jsonl" || result=$?
+    if python3 -I "$quality/required-tests.py" --begin "$evidence/parity.test.jsonl"; then
+        TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" \
+            go test -tags integration -race -count=1 -timeout 15m -json -run '^TestSurfaceParity$' ./test/integration/postgres \
+            >>"$evidence/parity.test.jsonl" || result=$?
+    else
+        result=$?
+    fi
     python3 -I "$quality/required-tests.py" "$evidence/parity.test.jsonl" "$evidence/parity.json" \
         github.com/codename-dev/codename/test/integration/postgres "${parity_tests[@]}" || result=$?
     return "$result"

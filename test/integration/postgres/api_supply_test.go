@@ -47,7 +47,6 @@ type supplyFixture struct {
 	auth                                                              *identity.Service
 	clock                                                             *testClock
 	bearer                                                            string
-	approver                                                          *planApprover
 	orgPath, envPath                                                  string
 	installation, other, project, environment, app, builder, registry work.ID
 }
@@ -73,7 +72,7 @@ func TestPostgresSupplyREST(t *testing.T) {
 	t.Run("Source", f.checkSupplySource)
 	t.Run("Artifact", f.checkSupplyArtifact)
 	t.Run("Secret", f.checkSupplySecret)
-	t.Run("SecretSelfApproval", f.checkSecretSelfApproval)
+	t.Run("HumanSecretStepUp", f.checkHumanSecretStepUp)
 	t.Run("AISecret", f.checkAISecret)
 	t.Run("PrivateArtifact", func(t *testing.T) {
 		if private == nil {
@@ -161,10 +160,6 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 	}, 200, &issued)
 	f.bearer = issued.SessionToken
 	f.seedSupply(t)
-	f.approver = addPlanApprover(t, &f.apiFixture, admin, f.installation, data[:])
-	f.step++
-	f.clock.now = time.Unix(f.step*30, 0)
-	f.approver.login(t, &f.apiFixture, f.step)
 	return f
 }
 
@@ -444,8 +439,8 @@ func (f *supplyFixture) checkSupplySecret(t *testing.T) {
 	}
 	var plan server.ChangePlan
 	require(t, json.Unmarshal(create.body, &plan))
-	if plan.Status.Phase != server.ChangePlanStatusPhaseAwaitingApproval {
-		t.Fatal("secret version was not gated by approval")
+	if plan.Status.Phase != server.ChangePlanStatusPhaseReady || len(plan.Status.RequiredApprovals) != 0 {
+		t.Fatal("human secret plan did not reach step-up review")
 	}
 	f.callHeaders(t, false, "POST", path+"/value/plan", f.bearer, input, headers, 201, &server.ChangePlan{})
 	conflicting := input
@@ -457,8 +452,8 @@ func (f *supplyFixture) checkSupplySecret(t *testing.T) {
 	}
 	planPath := "/api/v1/change-plans/" + plan.Metadata.Uid.String()
 	f.callHeaders(t, false, "POST", planPath+"/apply", f.bearer, map[string]string{}, applyTag(plan), 403, nil)
-	approval := f.approveSecret(t, plan)
-	f.apply(t, plan, map[string]string{"approvalRef": approval.String()}, "")
+	scope := model.ScopeRef{InstallationID: f.installation, OrganizationID: f.org}
+	f.applyHumanPlan(t, f.admin, scope, f.bearer, plan, f.supplyStepUp)
 	f.callHeaders(t, false, "POST", path+"/value/plan", f.bearer, input, headers, 201, &server.ChangePlan{})
 	planID := work.ID(plan.Metadata.Uid)
 	var id work.ID
@@ -499,12 +494,12 @@ func (f *supplyFixture) checkSupplySecret(t *testing.T) {
 	f.assertSecretAbsent(t, planID, canary, create.body, rejected.body, read.body, list.body, showPlan.body, logs.Bytes())
 }
 
-// approveSecret has the second human approve: whoever created the plan never approves it (R6AB-001).
+// The token issuer can decide the approval requested by the token.
 func (f *supplyFixture) approveSecret(t *testing.T, plan server.ChangePlan) work.ID {
 	t.Helper()
 	id, intent := f.secretApproval(t, plan)
-	proof := f.stepUpAs(t, f.approver.token, f.approver.totpKey, intent)
-	f.callHeaders(t, false, "POST", f.orgPath+"/approvals/"+id.String()+"/approve", f.approver.token, map[string]string{},
+	proof := f.supplyStepUp(t, intent)
+	f.callHeaders(t, false, "POST", f.orgPath+"/approvals/"+id.String()+"/approve", f.bearer, map[string]string{},
 		map[string]string{"Idempotency-Key": rand.Text(), "If-Match": `"` + plan.Status.Digest + `"`, "Codename-Step-Up": proof}, 200, &server.Approval{})
 	return id
 }
@@ -512,7 +507,7 @@ func (f *supplyFixture) approveSecret(t *testing.T, plan server.ChangePlan) work
 func (f *supplyFixture) secretApproval(t *testing.T, plan server.ChangePlan) (work.ID, ports.ActionIntent) {
 	t.Helper()
 	var page server.ApprovalPage
-	f.call(t, false, "GET", f.orgPath+"/approvals", f.approver.token, nil, 200, &page)
+	f.call(t, false, "GET", f.orgPath+"/approvals", f.bearer, nil, 200, &page)
 	for _, entry := range page.Items {
 		if entry.Spec.PlanRef != plan.Metadata.Uid {
 			continue
@@ -529,39 +524,34 @@ func (f *supplyFixture) secretApproval(t *testing.T, plan server.ChangePlan) (wo
 	return work.ID{}, ports.ActionIntent{}
 }
 
-// R6AB-001: one human working alone cannot approve their own secret plan, even with a fresh step-up
-// proof. Nothing changes until a second human approves; the creator then applies without approvalRef.
-// Run alone: go test -tags=integration -run 'TestPostgresSupplyREST/SecretSelfApproval' ./test/integration/postgres
-func (f *supplyFixture) checkSecretSelfApproval(t *testing.T) {
-	var plan server.ChangePlan
-	f.callHeaders(t, false, "POST", f.orgPath+"/secret-refs/value/plan", f.bearer,
-		server.ScopedSecretValuePlan{Key: "SELF_APPROVAL", Purpose: "runtime", Value: new("self-approval-marker")},
-		map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
-	if plan.Status == nil || plan.Status.Phase != server.ChangePlanStatusPhaseAwaitingApproval {
-		t.Fatal("the human secret plan was not gated by approval")
+func (f *supplyFixture) checkHumanSecretStepUp(t *testing.T) {
+	var users int
+	require(t, f.admin.QueryRow(f.ctx, "SELECT count(*) FROM codename.users WHERE installation_id=$1", f.installation).Scan(&users))
+	if users != 1 {
+		t.Fatalf("expected only the installation owner, found %d users", users)
 	}
-	planPath := "/api/v1/change-plans/" + plan.Metadata.Uid.String()
-	var problem struct{ Code string }
-	if f.callHeaders(t, false, "POST", planPath+"/apply", f.bearer, map[string]string{}, applyTag(plan), 403, &problem); problem.Code != "E-APPROVAL-001" {
-		t.Fatalf("apply before approval: %s", problem.Code)
+	const value = "single-owner-cli-marker"
+	var out, stderr bytes.Buffer
+	options := f.cliOptions(f.bearer, strings.NewReader(value), &out, &stderr)
+	read := 0
+	options.ReadTOTP = func(context.Context) (string, error) {
+		read++
+		f.step++
+		f.clock.now = time.Unix(f.step*30, 0)
+		return f.code(f.step), nil
 	}
-	id, intent := f.secretApproval(t, plan)
-	approve := func(bearer, proof string, status int, out any) {
-		f.callHeaders(t, false, "POST", f.orgPath+"/approvals/"+id.String()+"/approve", bearer, map[string]string{},
-			map[string]string{"Idempotency-Key": rand.Text(), "If-Match": `"` + plan.Status.Digest + `"`, "Codename-Step-Up": proof}, status, out)
+	exit := cli.Run(f.ctx, []string{"secret", "set", "OWNER_SECRET", "--org-id", f.org.String(), "--purpose", "runtime",
+		"--base-generation", "0", "--from-stdin", "--yes", "--no-wait", "-o", "json"}, options)
+	var operation server.Operation
+	if exit != 0 || json.Unmarshal(out.Bytes(), &operation) != nil || operation.Spec.PlanRef == nil || read != 1 {
+		t.Fatalf("owner CLI apply exit %d, TOTP reads %d: %s %s", exit, read, out.String(), stderr.String())
 	}
-	// The service denies with E-AUTH-002, which organization routes report as E-RES-001.
-	approve(f.bearer, f.supplyStepUp(t, intent), 404, &problem)
-	var shown server.ChangePlan
-	f.call(t, false, "GET", planPath, f.bearer, nil, 200, &shown)
-	if problem.Code != "E-RES-001" || f.approvalPhase(t, plan) != "Pending" ||
-		shown.Status == nil || shown.Status.Phase != server.ChangePlanStatusPhaseAwaitingApproval {
-		t.Fatalf("the creator's own approval: %s, approval %s", problem.Code, f.approvalPhase(t, plan))
-	}
-	approve(f.approver.token, f.stepUpAs(t, f.approver.token, f.approver.totpKey, intent), 200, &server.Approval{})
-	f.apply(t, plan, map[string]string{}, "")
-	if phase := f.approvalPhase(t, plan); phase != "Consumed" {
-		t.Fatalf("second human's approval was not consumed by the creator's apply: %s", phase)
+	var phase string
+	var approvals int
+	require(t, f.admin.QueryRow(f.ctx, `SELECT p.phase,(SELECT count(*) FROM codename.approvals a WHERE a.org_id=p.org_id AND a.plan_id=p.id)
+FROM codename.change_plans p WHERE p.org_id=$1 AND p.id=$2`, f.org, operation.Spec.PlanRef.String()).Scan(&phase, &approvals))
+	if phase != "Applied" || approvals != 0 {
+		t.Fatalf("owner CLI plan phase %s, approvals %d", phase, approvals)
 	}
 }
 
@@ -593,8 +583,16 @@ func (f *supplyFixture) checkAISecret(t *testing.T) {
 	if plan.Status == nil || plan.Status.Phase != server.ChangePlanStatusPhaseAwaitingApproval {
 		t.Fatal("delegated secret write did not require approval")
 	}
+	applyPath := "/api/v1/change-plans/" + plan.Metadata.Uid.String() + "/apply"
+	f.callHeaders(t, false, "POST", applyPath, bearer, server.ApplyInput{}, applyTag(plan), 403, nil)
+	id, _ := f.secretApproval(t, plan)
+	f.callHeaders(t, false, "POST", f.orgPath+"/approvals/"+id.String()+"/approve", bearer, map[string]string{},
+		map[string]string{"Idempotency-Key": rand.Text(), "If-Match": `"` + plan.Status.Digest + `"`, "Codename-Step-Up": strings.Repeat("A", 43)}, 401, nil)
 	approval := f.approveSecret(t, plan)
 	f.apply(t, plan, map[string]string{"approvalRef": approval.String()}, bearer)
+	if phase := f.approvalPhase(t, plan); phase != "Consumed" {
+		t.Fatalf("token issuer's approval phase %s", phase)
+	}
 	f.assertSecretAbsent(t, work.ID(plan.Metadata.Uid), canary)
 }
 

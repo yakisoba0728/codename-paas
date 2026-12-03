@@ -91,7 +91,7 @@ var catalog = map[model.Action]Rule{
 	"getSecret":                  {Permission: "secrets:read-metadata", Risk: model.RiskRead, Toolsets: []string{"config", "read"}},
 	"planSecretBind":             {Permission: "secrets:write-reference", Risk: model.RiskSensitive, Toolsets: []string{"config"}},
 	"planSecretRevoke":           {Permission: "secrets:write-reference", Risk: model.RiskDestructive, Toolsets: []string{"config"}},
-	"planSecretSet":              {Permission: "secrets:write-value", Risk: model.RiskSensitive, Toolsets: []string{"config"}},
+	"planSecretSet":              {RequiresApproval: true, Permission: "secrets:write-value", Risk: model.RiskSensitive, Toolsets: []string{"config"}},
 	"listVolumeClaim":            {Permission: "applications:read", Risk: model.RiskRead, Toolsets: []string{"backups", "read"}},
 	"getVolumeClaim":             {Permission: "applications:read", Risk: model.RiskRead, Toolsets: []string{"backups", "read"}},
 	"listBackupPolicy":           {Permission: "backups:read", Risk: model.RiskRead, Toolsets: []string{"backups", "read"}},

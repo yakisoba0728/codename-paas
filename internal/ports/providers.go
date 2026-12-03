@@ -126,6 +126,7 @@ type ApprovedProviderMaterial struct {
 	ExpiresAt        time.Time
 	Recorded         bool
 	AttemptStartedAt time.Time
+	CheckSend        ProviderSendCheck
 	Reissued         bool
 }
 

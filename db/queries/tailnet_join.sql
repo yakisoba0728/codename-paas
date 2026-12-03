@@ -61,7 +61,7 @@ WHERE o.org_id=sqlc.arg(org_id) AND o.id=sqlc.arg(operation_id) AND o.action='pl
 
 -- name: LoadTailnetWork :one
 SELECT o.plan_digest::bytea,o.finished_at,o.phase,o.reason,w.server_id,w.account_id,w.material,a.provider_account_id,
-    clock_timestamp()::timestamptz AS database_now,step.provider_attempt_started_at AS attempt_started_at,(issued.operation_id IS NOT NULL)::boolean AS recorded,
+    clock_timestamp()::timestamptz AS database_now,COALESCE(step.provider_attempt_started_at, step.tailnet_issue_started_at)::timestamptz AS attempt_started_at,(issued.operation_id IS NOT NULL)::boolean AS recorded,
     a.credential_version_id,v.secret_id,d.key_id,d.ciphertext,auth.principal_user_id,
     (o.policy_generation=z.policy_generation AND NOT i.issuance_locked AND auth.principal_user_id=o.actor_id
         AND a.active AND a.generation=w.account_generation AND s.generation=w.server_generation

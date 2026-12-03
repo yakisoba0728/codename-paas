@@ -16,7 +16,7 @@ func (purpose SecretPurpose) Valid() bool {
 
 // ResolveSecretDelivery resolves the permitted delivery mode of a metadata-only binding.
 func ResolveSecretDelivery(key, requested string, fileOnly bool) (string, bool) {
-	if !secretKeyPattern.MatchString(key) {
+	if !ValidSecretKey(key) {
 		return "", false
 	}
 	if requested == "" {
@@ -25,7 +25,7 @@ func ResolveSecretDelivery(key, requested string, fileOnly bool) (string, bool) 
 		}
 		return "compat", true
 	}
-	if requested == "file" || (requested == "compat" && !fileOnly) {
+	if SecretDeliveryMode(requested).Allowed(fileOnly) {
 		return requested, true
 	}
 	return "", false

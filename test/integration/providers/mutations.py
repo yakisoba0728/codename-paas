@@ -96,6 +96,34 @@ MUTATIONS = {
         "internal/adapters/secrets/store.go", "return append(binding, ref.VersionID[:]...)", "return binding",
         "TestCloudflareRotationLostResponseAndIntakeReplay",
     ),
+    "unknown-mint-as-known": (
+        "internal/adapters/tailscale/client.go", "unknown: write}", "unknown: false}",
+        "TestTailscaleUncertainMintSchedulesAutomaticHold",
+    ),
+    "revoke-failure-as-known": (
+        "internal/cp/bootstrap/provider_effects.go", "if key != (tailscale.KeyBinding{}) {",
+        "if key != (tailscale.KeyBinding{}) && false {",
+        "TestTailscaleUncertainMintSchedulesAutomaticHold",
+    ),
+    "automatic-hold-with-cause": (
+        "internal/cp/bootstrap/provider_effects.go", "return ports.ProviderMaterialRetry{At: at}",
+        "return errors.Join(ports.ProviderMaterialRetry{At: at}, err)",
+        "TestTailscaleUncertainMintSchedulesAutomaticHold",
+    ),
+    "unverifiable-rotation-not-retried": (
+        "internal/cp/bootstrap/provider_effects.go", "|| (errors.Is(err, errcode.TUN001)",
+        "|| (false && errors.Is(err, errcode.TUN001)",
+        "TestCloudflareRotationRetriesUnverifiableToken",
+    ),
+    "unconfirmed-intake-not-retried": (
+        "internal/cp/bootstrap/provider_effects.go", "if unconfirmedAcceptance ||",
+        "if (false && unconfirmedAcceptance) ||",
+        "TestCloudflareRotationLostResponseAndIntakeReplay",
+    ),
+    "key-outlives-approval": (
+        "internal/cp/bootstrap/provider_effects.go", "expires.After(limit) {",
+        "true {", "TestTailscaleKeyExpiryRespectsApproval",
+    ),
     "recorded-intake": (
         "internal/cp/bootstrap/provider_effects.go",
         'm.readApproval(ctx, step, node, client.AccountRef(), "tailnet-join")\n\t\tif err != nil || approved.Recorded {',
@@ -136,7 +164,7 @@ def run_mutation(name, directory):
     overlay = directory / "overlay.json"
     overlay.write_text(json.dumps({"Replace": {str(source): str(mutated)}}))
     result = subprocess.run(
-        ["go", "test", "-tags=integration", "-count=1", "-timeout=40s", f"-overlay={overlay}",
+        ["go", "test", "-vet=off", "-tags=integration", "-count=1", "-timeout=40s", f"-overlay={overlay}",
          "-run", f"^{test}$", package[0] if package else SUITE],
         cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
     )
@@ -145,32 +173,53 @@ def run_mutation(name, directory):
     print(f"{name}: {test} 실패 검출", flush=True)
 
 
-def run_database_mutation(directory):
-    source = ROOT / "internal/adapters/postgres/provider_attempts.go"
+DATABASE_MUTATIONS = {
+    "tailnet-wait": (
+        "internal/adapters/postgres/provider_attempts.go", "started.Add(11 * time.Minute)",
+        "started.Add(10 * time.Minute)",
+    ),
+    "stored-expiry-unclamped": (
+        "internal/adapters/postgres/provider_material.go", "limit.Before(approved.ExpiresAt)",
+        "limit.Before(approved.ExpiresAt) && false",
+    ),
+    "legacy-wait-disabled": (
+        "internal/adapters/postgres/provider_attempts.go", ", s.tailnet_issue_started_at)",
+        ")",
+    ),
+}
+
+
+def run_database_mutation(name, directory):
+    path, old, new = DATABASE_MUTATIONS[name]
+    source = ROOT / path
+    contents = source.read_text()
+    if contents.count(old) != 1:
+        raise RuntimeError(f"{name}: 변이 기준이 한 곳과 일치해야 합니다.")
     mutated = directory / "mutated.go"
-    mutated.write_text(source.read_text().replace("started.Add(11 * time.Minute)", "started.Add(10 * time.Minute)"))
+    mutated.write_text(contents.replace(old, new))
     overlay = directory / "overlay.json"
     overlay.write_text(json.dumps({"Replace": {str(source): str(mutated)}}))
     binary = directory / "postgres.test"
-    subprocess.run(["go", "test", "-c", f"-overlay={overlay}", "-o", binary, "./internal/adapters/postgres"],
+    subprocess.run(["go", "test", "-vet=off", "-c", f"-overlay={overlay}", "-o", binary, "./internal/adapters/postgres"],
                    cwd=ROOT, check=True)
     binary.chmod(0o700)
     goose = subprocess.check_output(["./scripts/ci/install-tool", "goose"], cwd=ROOT, text=True).strip()
     runner = directory / "goose"
     shutil.copyfile(goose, runner)
     runner.chmod(0o700)
-    evidence = directory / "wait-assertion"
-    env = {**os.environ, "TESTCONTAINERS_RYUK_DISABLED": "true", "CODENAME_TEST_POSTGRES": "1",
-           "CN_TEST_GOOSE": str(runner), "CN_TEST_PG_ADAPTER_BINARY": str(binary),
-           "CN_TEST_PROVIDER_WAIT_EVIDENCE": str(evidence)}
+    evidence = directory / "provider-assertion"
+    evidence.unlink(missing_ok=True)
+    env = {**os.environ, "CN_TEST_PROVIDER_MUTATION_EVIDENCE": str(evidence), "TESTCONTAINERS_RYUK_DISABLED": "true", "CODENAME_TEST_POSTGRES": "1",
+           "CN_TEST_GOOSE": str(runner), "CN_TEST_PG_ADAPTER_BINARY": str(binary)}
     result = subprocess.run(
         ["go", "test", "-tags=integration", "-v", "-count=1", "-timeout=90s",
          "-run", "^TestProviderMaterialRecovery$", "./test/integration/postgres"],
         cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
     )
-    if result.returncode != 1 or not evidence.is_file() or evidence.read_text() != "tailnet wait assertion failed\n":
-        raise RuntimeError(f"tailnet-wait: 지정 시험 실패를 확인할 수 없습니다.\n{result.stdout}")
-    print("tailnet-wait: TestProviderMaterialAcceptanceUsesApprovedStep 실패 검출", flush=True)
+    assertion = evidence.read_text() if evidence.is_file() else "없음"
+    if result.returncode != 1 or assertion != name:
+        raise RuntimeError(f"{name}: 지정 시험 실패를 확인할 수 없습니다 (기록된 단언: {assertion}).\n{result.stdout}")
+    print(f"{name}: TestProviderMaterialAcceptanceUsesApprovedStep 실패 검출", flush=True)
 
 
 def main():
@@ -185,7 +234,8 @@ def main():
         for name in names:
             run_mutation(name, Path(work))
         if args.database or args.database_only:
-            run_database_mutation(Path(work))
+            for name in DATABASE_MUTATIONS:
+                run_database_mutation(name, Path(work))
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ disagrees with the test events and an edit that no longer matches exactly once a
 
 import importlib.util
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -70,6 +71,25 @@ class TestMutationVerdicts(unittest.TestCase):
         for text in ("nothing to edit", "target target"):
             with self.subTest(text), self.assertRaisesRegex(mutation.HarnessError, "변이 대상 불일치"):
                 mutation.apply_edits(text, [("target", "")], "drift")
+
+    def test_evidence_rejects_dirty_or_changed_checkout(self):
+        checkout = self.module / "repo"
+        subprocess.run(["git", "init", "-q", checkout], check=True)
+        git = ["git", "-C", str(checkout), "-c", "user.name=gate", "-c", "user.email=gate@example.test",
+               "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "baseline"], check=True)
+        dirty = checkout / "untracked"
+        dirty.touch()
+        with mock.patch.object(mutation, "ROOT", checkout), mock.patch.object(sys, "argv", ["mutation"]):
+            with mock.patch.object(mutation, "run") as run:
+                self.assertEqual(mutation.main(), 2)
+                run.assert_not_called()
+            dirty.unlink()
+            for change in (dirty.touch, lambda: subprocess.run(
+                    [*git, "commit", "-q", "--allow-empty", "-m", "changed HEAD"], check=True)):
+                with mock.patch.object(mutation, "run", side_effect=lambda _: change()):
+                    self.assertEqual(mutation.main(), 2)
+                dirty.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

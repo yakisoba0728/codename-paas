@@ -82,7 +82,7 @@ SELECT id FROM organizations WHERE id = $1 FOR NO KEY UPDATE;
 -- name: StaleDisabledAIPlans :exec
 WITH closed AS (
     UPDATE change_plans p
-    SET phase = 'Stale', phase_reason = 'ai-disabled', phase_changed_at = clock_timestamp()
+    SET phase = 'Stale', stale_reason = 'ai-disabled', stale_at = clock_timestamp()
     WHERE p.org_id = sqlc.arg(org_id) AND p.actor_kind = 'ai' AND phase IN ('Planned', 'AwaitingApproval', 'Ready')
     RETURNING p.org_id, p.id
 )

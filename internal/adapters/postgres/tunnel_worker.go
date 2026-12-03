@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -28,6 +29,8 @@ type TunnelWork struct {
 	Credential                           ports.SecretVersionRef
 	Payload                              ports.StorageCiphertext
 	Material                             ports.ID
+	AttemptStartedAt                     time.Time
+	CheckSend                            ports.ProviderSendCheck
 }
 
 type TunnelWorkNotice struct {
@@ -37,11 +40,12 @@ type TunnelWorkNotice struct {
 	Found             bool
 	Complete          bool
 	ReconcileComplete bool
+	RetryPending      bool
 }
 
 func (store *Store) TunnelWorkStep(ctx context.Context, key ports.StepKey) (TunnelWorkNotice, error) {
 	var notice TunnelWorkNotice
-	err := store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+	err := store.inWorkerTx(ctx, key.OrganizationID, func(raw pgx.Tx, q *sqlgen.Queries) error {
 		row, err := q.LoadTunnelWork(ctx, tunnelWorkParams(key))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -55,6 +59,14 @@ func (store *Store) TunnelWorkStep(ctx context.Context, key ports.StepKey) (Tunn
 		notice = TunnelWorkNotice{Action: model.Action(row.Action), Group: row.GroupID.Bytes, Found: true,
 			Complete:          row.FinishedAt.Valid || row.OperationPhase == sqlgen.OperationPhaseHeld,
 			ReconcileComplete: row.OperationPhase == sqlgen.OperationPhaseSucceeded,
+		}
+		if notice.Action != "planTunnelDelete" && row.OperationPhase == sqlgen.OperationPhaseHeld {
+			err := raw.QueryRow(ctx, `SELECT retry_at IS NOT NULL FROM operations WHERE org_id=$1 AND id=$2`,
+				postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID))).Scan(&notice.RetryPending)
+			if err != nil {
+				return databaseError("could not read tunnel provider retry", err)
+			}
+			notice.Complete = !notice.RetryPending
 		}
 		hash := sha256.New()
 		_, _ = hash.Write([]byte("codename/provider-tunnel-work/v1"))
@@ -72,9 +84,10 @@ func tunnelWorkParams(key ports.StepKey) sqlgen.LoadTunnelWorkParams {
 
 func (store *Store) BeginTunnelWork(ctx context.Context, lease ports.LeaseFence) (TunnelWork, bool, error) {
 	var output TunnelWork
+	var send providerSendApproval
 	var ready bool
 	key := lease.Key
-	err := store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+	err := store.inWorkerTx(ctx, key.OrganizationID, func(raw pgx.Tx, q *sqlgen.Queries) error {
 		row, err := store.tunnelWorkFenced(ctx, q, lease)
 		if err != nil {
 			return err
@@ -103,13 +116,21 @@ func (store *Store) BeginTunnelWork(ctx context.Context, lease ports.LeaseFence)
 		})); err != nil {
 			return err
 		}
-		if err := markProviderAttempt(ctx, q, key); err != nil {
+		started, err := markProviderAttempt(ctx, q, key)
+		if err != nil {
 			return err
 		}
 		output, err = tunnelWorkValue(key, row)
-		ready = err == nil
-		return err
+		if err != nil {
+			return err
+		}
+		output.AttemptStartedAt = started
+		ready = true
+		return send.bind(ctx, raw)
 	})
+	if err == nil && ready {
+		output.CheckSend = send.committed(store)
+	}
 	return output, ready, err
 }
 

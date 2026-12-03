@@ -112,6 +112,9 @@ func storeHostPin(root *os.Root, name, fingerprint string) error {
 }
 
 func sshIdentity(path string) (ssh.Signer, error) {
+	if path == "" || os.IsPathSeparator(path[len(path)-1]) {
+		return nil, ErrSSHOptions
+	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, ErrSSHOptions

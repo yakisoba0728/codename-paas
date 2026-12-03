@@ -76,8 +76,9 @@ func (d Dependencies) validate() error {
 
 type strictServer struct {
 	server.UnexposedStrictServer
-	config Config
-	deps   Dependencies
+	config               Config
+	deps                 Dependencies
+	tailnetJoinAvailable bool
 }
 
 var _ server.StrictServerInterface = (*strictServer)(nil)
@@ -94,6 +95,7 @@ func (s *strictServer) accessStatus(state AccessState) server.AccessStatus {
 		AdminMfaConfigured:       state.AdminMFAConfigured,
 		LoginRateLimitEnabled:    state.LoginRateLimitEnabled,
 		DrEvidenceConfigured:     new(state.DREvidenceConfigured),
+		TailnetJoinAvailable:     new(s.tailnetJoinAvailable),
 		RestoreLocked:            new(state.RestoreLocked),
 		UpgradeFailureLocked:     new(state.UpgradeFailureLocked),
 	}
@@ -164,14 +166,28 @@ func (s *strictServer) bootstrapComplete(ctx context.Context, request server.Boo
 }
 
 func (s *strictServer) verifyRoute(ctx context.Context, request server.VerifyRouteRequestObject) (server.VerifyRouteResponseObject, error) {
+	scope, err := s.edgeScope(ctx, request.OrgId, request.ProjectId, request.EnvironmentId)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := edgeGet(ctx, s.deps.Edge, scope, request.RouteId, s.deps.Edge.Inventory.Routes); err != nil {
+		return nil, err
+	}
 	if s.deps.VerifyRoute == nil {
-		return nil, errcode.RES001
+		return nil, errcode.PLATFORM002
 	}
 	body, err := s.deps.VerifyRoute(ctx, Principal(ctx), request)
 	return server.VerifyRoute200JSONResponse(body), err
 }
 
 func (s *strictServer) verifyProviderAccount(ctx context.Context, request server.VerifyProviderAccountRequestObject) (server.VerifyProviderAccountResponseObject, error) {
+	scope, err := s.edgeScope(ctx, request.OrgId, server.UID{}, server.UID{})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := edgeGet(ctx, s.deps.Edge, scope, request.ProviderAccountId, s.deps.Edge.Inventory.ProviderAccounts); err != nil {
+		return nil, err
+	}
 	if s.deps.VerifyProviderAccount == nil {
 		if s.deps.Edge == nil {
 			return nil, errcode.RES001

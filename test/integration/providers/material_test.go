@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/cloudflare"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	"github.com/codename-dev/codename/internal/cp/worker/providers"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
@@ -271,5 +273,155 @@ func TestTailscaleCommittedIntakeReplaysWithoutMinting(t *testing.T) {
 	requireOK(t, newWorker().Tailnet(client, approved.Target, tags)(t.Context(), approved.Step))
 	if commits != 1 {
 		t.Fatal("retry minted another key after the version was already committed")
+	}
+}
+
+func TestTailscaleUncertainMintSchedulesAutomaticHold(t *testing.T) {
+	for _, reusable := range []bool{false, true} {
+		t.Run(strconv.FormatBool(reusable), func(t *testing.T) {
+			approved := approval("tailnet-join")
+			approved.AttemptStartedAt = time.Now()
+			approved.Step.Fence.ExpiresAt = time.Now().Add(time.Minute)
+			mint := issueKey(t, reusable, func(w http.ResponseWriter) { loseResponse(t, w) })
+			steps := []exchange{oauth(t), listKeys(t), mint}
+			if reusable {
+				steps[2] = issueKey(t, true, nil)
+				steps = append(steps, exchange{http.MethodDelete, keysPath + "/" + joinKeyID, func(w http.ResponseWriter, _ *http.Request) {
+					reply(t, w, http.StatusForbidden, nil)
+				}})
+			}
+			client := newTailscale(t, replay(t, tsHost, steps...))
+			ring, _ := keysFor(t, approved.Version.Purpose)
+			material := bootstrap.IssuedMaterial{Keys: ring, Approval: func(context.Context, ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+				return approved, nil
+			}, Intake: materialIntake(func(context.Context, ports.ApprovedStepRef, ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+				t.Error("uncertain key reached intake")
+				return ports.SecretVersionRef{}, errcode.SECRET001
+			})}
+			approved.ExpiresAt = approved.AttemptStartedAt.Add(20 * time.Minute)
+			lease := &effectLease{fence: approved.Step.Fence}
+			var held time.Time
+			dispatch := providers.Dispatch{Holder: approved.Step.Key.HolderID, Leases: lease,
+				Resolve: func(context.Context, ports.DispatchNotice) (providers.Effect, error) {
+					effect := material.Tailnet(client, approved.Target, tags)
+					return func(ctx context.Context, step ports.ApprovedStepRef) error {
+						err := effect(ctx, step)
+						var unknown interface{ OutcomeUnknown() bool }
+						if errors.As(err, &unknown) && unknown.OutcomeUnknown() {
+							t.Error("automatic hold retained the manual-hold cause")
+						}
+						return err
+					}, nil
+				},
+				HoldRetry: func(_ context.Context, _ ports.LeaseFence, retry ports.ProviderMaterialRetry) error {
+					held = retry.At
+					return nil
+				}}
+			err := dispatch.Handle(t.Context(), ports.DispatchNotice{})
+			if !errors.As(err, new(ports.ProviderMaterialRetry)) || !held.Equal(approved.AttemptStartedAt.Add(11*time.Minute)) || lease.result != 0 {
+				t.Fatalf("uncertain mint did not schedule the automatic hold: %v", err)
+			}
+		})
+	}
+}
+
+func TestTailscaleKeyExpiryRespectsApproval(t *testing.T) {
+	approved := approval("tailnet-join")
+	approved.ExpiresAt = time.Now().Add(time.Minute)
+	ring, _ := keysFor(t, approved.Version.Purpose)
+	mint := issueKey(t, false, nil)
+	original := mint.respond
+	mint.respond = func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		var req joinRequest
+		if json.Unmarshal(body, &req) != nil || req.ExpirySeconds > 60 {
+			t.Error("key lifetime exceeds the approval")
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		original(w, r)
+	}
+	client := newTailscale(t, replay(t, tsHost, oauth(t), listKeys(t), mint))
+	material := bootstrap.IssuedMaterial{Keys: ring,
+		Approval: func(context.Context, ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+			return approved, nil
+		},
+		Intake: materialIntake(func(context.Context, ports.ApprovedStepRef, ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+			return approved.Version, nil
+		}),
+	}
+	requireOK(t, material.Tailnet(client, approved.Target, tags)(t.Context(), approved.Step))
+}
+
+func TestCloudflareRotationRetriesUnverifiableToken(t *testing.T) {
+	approved := approval("connector")
+	approved.AttemptStartedAt = time.Now()
+	approved.ExpiresAt = approved.AttemptStartedAt.Add(20 * time.Minute)
+	ring, _ := keysFor(t, approved.Version.Purpose)
+	state := &rotationFixture{current: "initial remotely configured secret"}
+	wrong := cfReply(t, tunnelPath+"/"+cfTunnel+"/token", connectorToken(t, cfTunnel, []byte(newTunnelSecret)))
+	steps := append(cloudflareTunnel(t), state.patch(t, false), wrong)
+	client := newCloudflare(t, replay(t, cfHost, steps...))
+	material := bootstrap.IssuedMaterial{Keys: ring,
+		Approval: func(context.Context, ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+			return approved, nil
+		},
+		Intake: materialIntake(func(context.Context, ports.ApprovedStepRef, ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+			t.Error("unverifiable token reached intake")
+			return ports.SecretVersionRef{}, errcode.SECRET001
+		}),
+	}
+	err := material.RotateConnector(client, approved.Target, connectorBinding())(t.Context(), approved.Step)
+	if !errors.As(err, new(ports.ProviderMaterialRetry)) {
+		t.Fatalf("unverifiable token was not scheduled for overwrite: %v", err)
+	}
+}
+
+func TestCloudflareRotationStopsAtRetryLimit(t *testing.T) {
+	approved := approval("connector")
+	approved.Step.Fence.Attempt = 6
+	approved.AttemptStartedAt = time.Now()
+	approved.ExpiresAt = approved.AttemptStartedAt.Add(20 * time.Minute)
+	ring, _ := keysFor(t, approved.Version.Purpose)
+	client := newCloudflare(t, replay(t, cfHost))
+	material := bootstrap.IssuedMaterial{Keys: ring,
+		Approval: func(context.Context, ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+			return approved, nil
+		},
+		Intake: materialIntake(func(context.Context, ports.ApprovedStepRef, ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+			t.Error("exhausted rotation reached intake")
+			return ports.SecretVersionRef{}, errcode.SECRET001
+		}),
+	}
+	rotate := material.RotateConnector(client, approved.Target, connectorBinding())
+	var unknown interface{ OutcomeUnknown() bool }
+	if err := rotate(t.Context(), approved.Step); !errors.As(err, &unknown) || !unknown.OutcomeUnknown() {
+		t.Fatalf("exhausted rotation was not held for operator review: %v", err)
+	}
+	approved.Recorded = true
+	requireOK(t, rotate(t.Context(), approved.Step))
+}
+
+func TestCloudflareRotationDoesNotPatchAfterApprovalIsBlocked(t *testing.T) {
+	approved := approval("connector")
+	approved.CheckSend = func(context.Context) (time.Time, error) {
+		return time.Time{}, ports.ProviderSendBlocked{}
+	}
+	ring, _ := keysFor(t, approved.Version.Purpose)
+	client := newCloudflare(t, replay(t, cfHost, cloudflareTunnel(t)...))
+	material := bootstrap.IssuedMaterial{Keys: ring,
+		Approval: func(context.Context, ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+			return approved, nil
+		},
+		Intake: materialIntake(func(context.Context, ports.ApprovedStepRef, ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+			t.Error("blocked rotation reached intake")
+			return ports.SecretVersionRef{}, errcode.SECRET001
+		}),
+	}
+	err := material.RotateConnector(client, approved.Target, connectorBinding())(t.Context(), approved.Step)
+	if !errors.Is(err, ports.ProviderSendBlocked{}) {
+		t.Fatalf("blocked rotation did not report an unsent attempt: %v", err)
 	}
 }

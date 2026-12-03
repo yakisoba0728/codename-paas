@@ -98,6 +98,11 @@ func networkFlag(op operation) string {
 }
 
 func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string, op operation) error {
+	fromStdin, _ := cmd.Flags().GetBool("from-stdin")
+	totpStdin, _ := cmd.Flags().GetBool("totp-stdin")
+	if fromStdin && totpStdin {
+		return issue(errcode.CLI001, "arguments", "")
+	}
 	if op.ID == "streamOperation" || op.ID == "applyChangePlan" || op.Flow == "plan-apply" {
 		if err := validateWait(cmd); err != nil {
 			return err

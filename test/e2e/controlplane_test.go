@@ -95,6 +95,14 @@ type seededApp struct {
 	Environment string `json:"environment"`
 	Revision    string `json:"revision"`
 	Placement   string `json:"placement"`
+	Service     string `json:"service"`
+	Server      string `json:"server"`
+	Target      string `json:"target"`
+	Agent       string `json:"agent"`
+	Group       string `json:"group"`
+	Plan        string `json:"plan"`
+	Operation   string `json:"operation"`
+	Registry    string `json:"registry"`
 }
 
 type auditRow struct {
@@ -112,6 +120,15 @@ type auditRow struct {
 func TestServeControlPlane(t *testing.T) {
 	dir := fixtureDir(t)
 	ctx := fixtureContext(t)
+	plane, ready := startControlPlane(t, ctx, dir)
+	require(t, json.NewEncoder(os.Stdout).Encode(ready))
+	readCommands(t, plane.handle)
+}
+
+// startControlPlane provisions PostgreSQL with the shipped roles and migrations, one installation, its setup token
+// and the files the API role reads, and returns what the API role needs in its environment.
+func startControlPlane(t *testing.T, ctx context.Context, dir string) (*controlPlane, controlPlaneReady) {
+	t.Helper()
 	_, adminDSN := testkit.Postgres(t)
 	admin := openDB(t, ctx, adminDSN)
 	root := repositoryRoot(t)
@@ -147,8 +164,7 @@ VALUES ($1,'local','standard',$2)`, ready.Installation, ready.Origin)
 	parsed, err := url.Parse(adminDSN)
 	require(t, err)
 	ready.Postgres = parsed.Host
-	require(t, json.NewEncoder(os.Stdout).Encode(ready))
-	readCommands(t, plane.handle)
+	return plane, ready
 }
 
 func repositoryRoot(t *testing.T) *os.Root {
@@ -186,10 +202,9 @@ func provisionRoles(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN
 	}
 	base, err := url.Parse(adminDSN)
 	require(t, err)
-	roles, err := root.ReadFile("db/roles.sql")
-	require(t, err)
 	database := pgx.Identifier{admin.Config().Database}.Sanitize()
-	execSQL(t, ctx, admin, strings.ReplaceAll(string(roles), `:"DBNAME"`, database))
+	// The installation blueprint: base roles, the migrator's database grant and the new-install schemas.
+	execSQL(t, ctx, admin, testkit.PostgresInstallSQL(t, filepath.Join(root.Name(), "db"), admin.Config().Database))
 	execSQL(t, ctx, admin, "REVOKE CONNECT, TEMP ON DATABASE "+database+" FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC;")
 	dsns := make(map[string]string, len(databaseRoles))
 	for _, role := range databaseRoles {
@@ -224,10 +239,20 @@ func applyMigrations(t *testing.T, ctx context.Context, dsn string, root *os.Roo
 	for _, file := range files {
 		source, err := root.ReadFile(file)
 		require(t, err)
-		up, found := strings.CutPrefix(string(source), "-- +goose Up\n")
+		body, untransacted := strings.CutPrefix(string(source), "-- +goose NO TRANSACTION\n")
+		up, found := strings.CutPrefix(body, "-- +goose Up\n")
 		up, _, down := strings.Cut(up, "\n-- +goose Down")
 		if !found || !down {
 			t.Fatalf("%s has no goose Up/Down sections", filepath.Base(file))
+		}
+		if untransacted {
+			// As goose does, each statement runs on its own outside a transaction (CREATE INDEX CONCURRENTLY).
+			for _, statement := range gooseStatements(up) {
+				if _, err := conn.PgConn().Exec(ctx, statement).ReadAll(); err != nil {
+					t.Fatalf("%s: %v", filepath.Base(file), err)
+				}
+			}
+			continue
 		}
 		tx, err := conn.Begin(ctx)
 		require(t, err)
@@ -237,6 +262,43 @@ func applyMigrations(t *testing.T, ctx context.Context, dsn string, root *os.Roo
 		}
 		require(t, tx.Commit(ctx))
 	}
+}
+
+// gooseStatements splits a migration section the way goose does: a StatementBegin/StatementEnd block is one statement
+// and elsewhere a statement ends at a line ending in a semicolon. Comment-only lines never end a statement.
+func gooseStatements(section string) []string {
+	var statements []string
+	var current strings.Builder
+	flush := func() {
+		statement := current.String()
+		current.Reset()
+		for line := range strings.Lines(statement) {
+			if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+				statements = append(statements, statement)
+				return
+			}
+		}
+	}
+	block := false
+	for line := range strings.Lines(section) {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "-- +goose StatementBegin"):
+			flush()
+			block = true
+		case strings.HasPrefix(trimmed, "-- +goose StatementEnd"):
+			flush()
+			block = false
+		case strings.HasPrefix(trimmed, "-- +goose"):
+		default:
+			current.WriteString(line)
+			if !block && !strings.HasPrefix(trimmed, "--") && strings.HasSuffix(trimmed, ";") {
+				flush()
+			}
+		}
+	}
+	flush()
+	return statements
 }
 
 func execSQL(t *testing.T, ctx context.Context, conn *pgx.Conn, sql string) {

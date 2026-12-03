@@ -65,7 +65,7 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 			delete(operations, key)
 		}
 	}
-	service := &strictServer{config: config, deps: deps}
+	service := newStrictServer(config, deps, operations)
 	listeners := &Routers{}
 	listeners.management, err = register(service, management, origin, operations)
 	if err != nil {
@@ -84,6 +84,17 @@ func configuredWebhookRouter(profile string, operations map[routeKey]operation, 
 		receive = nil
 	}
 	return webhookRouter(receive)
+}
+
+func newStrictServer(config Config, deps Dependencies, operations map[routeKey]operation) *strictServer {
+	s := &strictServer{config: config, deps: deps}
+	for _, op := range operations {
+		if op.id == "issueTailnetJoin" && op.surface == management {
+			s.tailnetJoinAvailable = true
+			break
+		}
+	}
+	return s
 }
 
 func (d Dependencies) exposes(op operation) bool {
@@ -233,12 +244,6 @@ func register(service *strictServer, listener surface, origin middleware.Origin,
 	all := chi.NewRouter()
 	server.HandlerWithOptions(strict, server.ChiServerOptions{BaseRouter: all, ErrorHandlerFunc: badRequest})
 	registered := 0
-	claimAvailable := false
-	for _, op := range operations {
-		if op.surface == listener && op.id == "issueTailnetJoin" {
-			claimAvailable = true
-		}
-	}
 	err := chi.Walk(all, func(method, path string, handler http.Handler, wrapped ...func(http.Handler) http.Handler) error {
 		op, ok := operations[routeKey{method, path}]
 		if !ok || op.surface != listener {
@@ -246,13 +251,6 @@ func register(service *strictServer, listener surface, origin middleware.Origin,
 		}
 		if len(wrapped) != 0 {
 			return fmt.Errorf("generated route %s has unexpected middleware", op.route.Operation.OperationID)
-		}
-		if op.id == "getAccess" && claimAvailable && service.deps.Edge != nil && service.deps.Edge.TailnetClaim != nil {
-			delegate := handler
-			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Codename-Tailnet-Join", "1")
-				delegate.ServeHTTP(w, r)
-			})
 		}
 		mux.Method(method, path, service.boundary(origin, op, handler))
 		registered++

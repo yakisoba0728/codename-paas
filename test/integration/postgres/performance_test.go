@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,11 +49,19 @@ func TestPerformanceOnboarding(t *testing.T) {
 	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migration,
 		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up"))
 
+	var roleStops []func()
+	defer func() {
+		for _, stop := range slices.Backward(roleStops) {
+			stop()
+		}
+	}()
 	var pids map[string]int
 	var operational bool
 	var peak int64
 	testAPIProcessWithHooks(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation work.ID) {
-		pids, operational = startCPMeasurementRoles(t, admin, f, installation, dsns)
+		pids, operational = startCPMeasurementRoles(t, admin, f, installation, dsns, func(stop func()) {
+			roleStops = append(roleStops, stop)
+		})
 		// Give initialized listeners and DB pools an idle period before sampling.
 		waitUntil(t, ctx, time.Now().Add(2*time.Second))
 		peak = cpMemorySample(t, pids, "cold-idle", 2*time.Second)
@@ -63,7 +72,8 @@ func TestPerformanceOnboarding(t *testing.T) {
 			waitUntil(t, ctx, idleSince.Add(after))
 			peak = max(peak, cpMemorySample(t, pids, "after-login-idle", time.Since(idleSince)))
 		}
-		gcObserved := cpObservedGC(t, traceDir)
+		gcObserved := cpObservedGC(t, traceDir, "api")
+		cpObservedGC(t, traceDir, "worker")
 		if !operational {
 			t.Logf("PERF_CP_RESULT unmeasured 운영 경로 미조립: api·worker 진단 최고 %d KiB", peak)
 			return
@@ -104,7 +114,7 @@ type cpRoleSocket struct {
 	PeerUID uint32
 }
 
-func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, installation work.ID, dsns map[string]string) (map[string]int, bool) {
+func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, installation work.ID, dsns map[string]string, rememberStop func(func())) (map[string]int, bool) {
 	t.Helper()
 	goBinary, err := exec.LookPath("go")
 	require(t, err)
@@ -122,7 +132,8 @@ func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, insta
 		return path
 	}
 	start := func(role string, env []string) {
-		process, _ := startRoleBinary(t, f.ctx, f.binary, role, env)
+		process, stop := startRoleBinary(t, f.ctx, f.binary, role, env)
+		rememberStop(stop)
 		pids[role] = process.Pid
 	}
 	workerDSN := writePrivate("worker.dsn", []byte(dsns["worker"]))
@@ -254,21 +265,21 @@ func waitUntil(t *testing.T, ctx context.Context, at time.Time) {
 	}
 }
 
-func cpObservedGC(t *testing.T, traceDir string) bool {
+func cpObservedGC(t *testing.T, traceDir, role string) bool {
 	t.Helper()
-	trace, err := os.ReadFile(filepath.Join(traceDir, "api.log"))
+	trace, err := os.ReadFile(filepath.Join(traceDir, role+".log"))
 	require(t, err)
-	stamps := regexp.MustCompile(`(?m)^gc [0-9]+ @([0-9.]+)s `).FindAllSubmatch(trace, -1)
-	for i := len(stamps) - 1; i >= 0; i-- {
-		seconds, err := strconv.ParseFloat(string(stamps[i][1]), 64)
-		require(t, err)
-		if seconds >= 120 {
-			t.Logf("PERF_CP_GC api elapsed_since_start_s=%.3f", seconds)
-			return true
-		}
+	stamps := regexp.MustCompile(`(?m)^(GC forced
+)?gc [0-9]+ @([0-9.]+)s `).FindAllSubmatch(trace, -1)
+	if len(stamps) == 0 {
+		t.Logf("PERF_CP_GC role=%s GC 관측 없음", role)
+		return false
 	}
-	t.Log("PERF_CP_GC api 120초 이후 GC 관측 없음")
-	return false
+	latest := stamps[len(stamps)-1]
+	seconds, err := strconv.ParseFloat(string(latest[2]), 64)
+	require(t, err)
+	t.Logf("PERF_CP_GC role=%s elapsed_since_start_s=%.3f forced=%t", role, seconds, len(latest[1]) != 0)
+	return seconds >= 120
 }
 
 func cpMemorySample(t *testing.T, pids map[string]int, phase string, idle time.Duration) int64 {

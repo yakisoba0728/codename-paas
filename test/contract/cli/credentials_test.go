@@ -135,3 +135,22 @@ func TestTokenCreateUsesPrivateFiles(t *testing.T) {
 		t.Fatal("an existing credential file allowed another issuance")
 	}
 }
+
+func TestStatusReusesSavedSSHRoute(t *testing.T) {
+	options := optionsFor(t, func(w http.ResponseWriter, _ *http.Request) {
+		respond(w, 200, `{}`)
+	}, map[string]string{})
+	origin := options.Getenv("CODENAME_SERVER")
+	ssh := cli.SSHConnection{Endpoint: "operator@bastion.example", RemotePort: "7400"}
+	options.Contexts = &fakeContexts{active: "team", contexts: map[string]cli.SavedContext{
+		"team": {Name: "team", Server: origin, SSH: ssh},
+	}}
+	direct := options.NewClient
+	options.NewClient = func(ctx context.Context, link cli.Connection) (client.ClientInterface, error) {
+		if link.Origin != origin || link.SSH != ssh {
+			t.Fatalf("status did not route via saved SSH settings: %+v", link.SSH)
+		}
+		return direct(ctx, link)
+	}
+	requireStatus(t, invoke(t, options, "status", "-o", "json"), 0)
+}

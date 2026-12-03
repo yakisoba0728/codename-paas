@@ -4,6 +4,10 @@ package bootstrap
 
 import (
 	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"github.com/codename-dev/codename/internal/adapters/backup"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -43,5 +47,20 @@ func TestBackupArchiveCredentialBindsApprovedVersion(t *testing.T) {
 	got, err := root.proof(request)
 	if err != nil || got == want {
 		t.Fatal("a different operation reused the credential proof")
+	}
+}
+
+func TestBackupVerificationClassifiesIntegritySeparatelyFromTransientFailure(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want errcode.Code
+	}{
+		{backup.ErrManifest, errcode.BACKUP001},
+		{fmt.Errorf("wrapped: %w", backup.ErrIntegrity), errcode.BACKUP001},
+		{fmt.Errorf("temporary storage failure"), errcode.WORK002},
+	} {
+		if got := verificationFailure(tc.err); !errors.Is(got, tc.want) {
+			t.Errorf("%v classified as %v, want %v", tc.err, got, tc.want)
+		}
 	}
 }

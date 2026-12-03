@@ -1,0 +1,629 @@
+//go:build linux && e2e && integration
+
+package e2e
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base32"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+const (
+	advisoryAccount = "rc-owner@example.test"
+	totpPeriod      = 30
+	tokenTTL        = 3600
+	// intakeWorker is the UID the GitHub intake socket admits; no peer connects in these cases.
+	intakeWorker = 21001
+)
+
+var (
+	aiScopes   = []string{"operations:read", "releases:read", "releases:write"}
+	aiToolsets = []string{"deploy", "read"}
+)
+
+// advisoryCase is one (advisory, suite, cell) binding of test/security/rc/cases.json. control is the legitimate
+// request the boundary must keep allowing; attack sends the advisory's request shapes and requires each refusal. The
+// harness then requires that no victim row, no attacking-organization row count and no installation identity changed,
+// and that no response or API log line carried a credential or planted secret.
+type advisoryCase struct {
+	id      string
+	control func(t *testing.T, h *advisoryHarness)
+	attack  func(t *testing.T, h *advisoryHarness)
+}
+
+type advisorySuite struct {
+	name  string
+	cell  string
+	cases []advisoryCase
+}
+
+// TestCriticalAdvisories reproduces the control-plane cell of the Critical advisories the RC ledger binds to the E2E
+// and CH suites. The attacker holds the strongest tenant principals: the installation owner's MFA session (an
+// organization admin), a project-scoped AI token and an inventory-reading PAT. The victim is a second organization of
+// the same installation with every resource kind an attack names. The API role runs in this process through the same
+// entry point as codename-server.
+func TestCriticalAdvisories(t *testing.T) {
+	h := newAdvisoryHarness(t)
+	for _, suite := range advisorySuites() {
+		t.Run(suite.name, func(t *testing.T) {
+			for _, advisory := range suite.cases {
+				t.Run(advisory.id, func(t *testing.T) {
+					t.Run(suite.cell, func(t *testing.T) { h.run(t, advisory) })
+				})
+			}
+		})
+	}
+}
+
+type advisoryHarness struct {
+	plane       *controlPlane
+	ready       controlPlaneReady
+	api         *managementClient
+	webhook     string
+	logs        *apiLogs
+	totp        *authenticator
+	subject     string
+	owner, ai   string
+	reader      string
+	own, victim tenantSeed
+	tables      []string
+	secrets     [][]byte
+	record      *advisoryRecord
+	sink        *os.File
+	// memo carries what a case's control created, such as a plan ID, to its attack.
+	memo map[string]string
+}
+
+func newAdvisoryHarness(t *testing.T) *advisoryHarness {
+	t.Helper()
+	dir := t.TempDir()
+	require(t, os.Chmod(dir, 0o700))
+	plane, ready := startControlPlane(t, t.Context(), dir)
+	h := &advisoryHarness{plane: plane, ready: ready}
+	h.secrets = append(h.secrets, []byte(ready.SetupToken))
+	h.api = newManagementClient(t, ready)
+	h.logs = &apiLogs{}
+	stop := runAPIRole(t, ready.Env, h.logs)
+	h.bootstrapOwner(t)
+	h.seed(t)
+	stop()
+	// The webhook route exists only when the API starts in the public profile, as the GitHub intake test seeds it.
+	_, err := plane.admin.Exec(plane.ctx, "UPDATE codename.installations SET access_profile='public', issuance_locked=false WHERE id=$1",
+		plane.installation.String())
+	require(t, err)
+	env := h.webhookEnvironment(t, dir)
+	runAPIRole(t, env, h.logs)
+	h.ai = h.issueToken(t, identity.TokenSpec{Kind: identity.TokenAI, Scope: h.scope(h.own.Project), Permissions: aiScopes,
+		Toolsets: aiToolsets, Risk: model.Risk("change"), IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		TTL: tokenTTL * time.Second}, map[string]any{"kind": "ai", "projectRef": h.own.Project, "scopes": aiScopes,
+		"toolsets": aiToolsets, "risk": "change", "ipAllowlist": []string{"127.0.0.0/8"}, "ttlSeconds": tokenTTL})
+	h.reader = h.issueToken(t, identity.TokenSpec{Kind: identity.TokenPAT, Scope: h.scope(""),
+		Permissions: []string{"inventory:read"}, TTL: tokenTTL * time.Second},
+		map[string]any{"kind": "pat", "scopes": []string{"inventory:read"}, "ttlSeconds": tokenTTL})
+	h.tables, err = plane.orgTables()
+	require(t, err)
+	if path := os.Getenv("CN_RC_OBSERVATIONS"); path != "" {
+		h.sink, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		require(t, err)
+		t.Cleanup(func() { require(t, h.sink.Close()) })
+	}
+	return h
+}
+
+func (h *advisoryHarness) webhookEnvironment(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	sockets := filepath.Join(dir, "intake")
+	require(t, os.Mkdir(sockets, 0o750))
+	require(t, os.Chmod(sockets, 0o2750))
+	reserved, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	require(t, err)
+	address := reserved.Addr().String()
+	require(t, reserved.Close())
+	h.webhook = "http://" + address
+	env := map[string]string{"CODENAME_WEBHOOK_ADDRESS": address, "CODENAME_GITHUB_WORKER_UID": strconv.Itoa(intakeWorker),
+		"CODENAME_GITHUB_INTAKE_SOCKET": filepath.Join(sockets, "github-intake.sock")}
+	for name, value := range h.ready.Env {
+		env[name] = value
+	}
+	return env
+}
+
+func (h *advisoryHarness) scope(project string) model.ScopeRef {
+	ref := model.ScopeRef{InstallationID: h.plane.installation}
+	ref.OrganizationID, _ = work.ParseID(h.own.Org)
+	ref.ProjectID, _ = work.ParseID(project)
+	return ref
+}
+
+// seed creates the attacking organization's resources under the owner and the victim organization.
+func (h *advisoryHarness) seed(t *testing.T) {
+	t.Helper()
+	p := h.plane
+	require(t, p.owner())
+	var session string
+	require(t, p.admin.QueryRow(p.ctx, `SELECT u.id::text, s.id::text FROM codename.users u JOIN codename.human_sessions s ON s.user_id=u.id
+WHERE u.account_name=$1 AND s.revoked_at IS NULL ORDER BY s.authenticated_at DESC LIMIT 1`, advisoryAccount).Scan(&h.subject, &session))
+	var err error
+	h.own, err = p.seedTenant(p.org, h.subject, session, "own", 1)
+	require(t, err)
+	h.victim, err = p.seedTenant("", "", "", "victim", 2)
+	require(t, err)
+	h.secrets = append(h.secrets, h.own.secrets()...)
+	h.secrets = append(h.secrets, h.victim.secrets()...)
+}
+
+// advisoryRecord is what one binding observed: each request and its answer, and the effect check.
+type advisoryRecord struct {
+	Test         string        `json:"test"`
+	Observations []observation `json:"observations"`
+	Unchanged    []string      `json:"unchanged"`
+	Failed       bool          `json:"failed"`
+}
+
+type observation struct {
+	Phase     string `json:"phase"`
+	Principal string `json:"principal"`
+	Request   string `json:"request"`
+	Method    string `json:"method"`
+	Status    int    `json:"status"`
+	Code      string `json:"code,omitempty"`
+}
+
+func (h *advisoryHarness) run(t *testing.T, advisory advisoryCase) {
+	h.record, h.memo = &advisoryRecord{Test: t.Name()}, map[string]string{}
+	defer func() {
+		h.record.Failed = t.Failed()
+		if h.sink != nil {
+			line, err := json.Marshal(h.record)
+			if err == nil {
+				_, err = h.sink.Write(append(line, '\n'))
+			}
+			if err != nil {
+				t.Errorf("observation record: %v", err)
+			}
+		}
+		h.record = nil
+	}()
+	if advisory.control != nil {
+		advisory.control(t, h)
+	}
+	before, err := h.plane.snapshot(h.tables, h.victim.Org, h.own.Org)
+	require(t, err)
+	phase := len(h.record.Observations)
+	advisory.attack(t, h)
+	for index := range h.record.Observations[phase:] {
+		h.record.Observations[phase+index].Phase = "attack"
+	}
+	after, err := h.plane.snapshot(h.tables, h.victim.Org, h.own.Org)
+	require(t, err)
+	if changed := before.changes(after); len(changed) > 0 {
+		t.Fatalf("refused requests changed state: %s", strings.Join(changed, ", "))
+	}
+	h.record.Unchanged = []string{"victim organization rows", "attacking organization row counts", "installation identities"}
+	t.Logf("effect: %d organization tables of the victim unchanged, attacking organization row counts unchanged, "+
+		"installation owners, users and memberships unchanged", len(h.tables))
+	logs := h.logs.text()
+	for _, value := range h.secrets {
+		if bytes.Contains(logs, value) {
+			t.Fatal("API log carries a credential or planted secret")
+		}
+	}
+	t.Logf("secrets: none of %d planted values and credentials in responses or the API log", len(h.secrets))
+}
+
+// actor sends requests as one principal and records each answer for the evidence.
+type actor struct {
+	h     *advisoryHarness
+	name  string
+	token string
+}
+
+func (h *advisoryHarness) as(name string) actor {
+	switch name {
+	case "owner":
+		return actor{h, name, h.owner}
+	case "ai":
+		return actor{h, name, h.ai}
+	case "reader":
+		return actor{h, name, h.reader}
+	}
+	return actor{h, name, ""}
+}
+
+// bearer is a caller presenting token, which is not a credential the API issued for that purpose.
+func (h *advisoryHarness) bearer(name, token string) actor { return actor{h, name, token} }
+
+// local sends a request over the bootstrap socket and records it like a management request.
+func (h *advisoryHarness) local(t *testing.T, label, method, path, token string, body any) apiReply {
+	t.Helper()
+	reply := h.api.bootstrap(t, method, path, token, body)
+	h.observe(t, "local", label, reply)
+	return reply
+}
+
+func (a actor) get(t *testing.T, label, path string) apiReply {
+	t.Helper()
+	return a.send(t, label, http.MethodGet, path, nil, nil)
+}
+
+// plan posts a plan request with a fresh Idempotency-Key.
+func (a actor) plan(t *testing.T, label, path string, body any) apiReply {
+	t.Helper()
+	return a.send(t, label, http.MethodPost, path, body, idempotent())
+}
+
+func (a actor) send(t *testing.T, label, method, path string, body any, headers map[string]string) apiReply {
+	t.Helper()
+	reply := a.h.api.call(t, method, path, a.token, body, headers)
+	a.h.observe(t, a.name, label, reply)
+	return reply
+}
+
+func (h *advisoryHarness) observe(t *testing.T, principal, label string, reply apiReply) {
+	t.Helper()
+	if h.record != nil {
+		h.record.Observations = append(h.record.Observations, observation{Phase: "control", Principal: principal, Request: label,
+			Method: reply.method, Status: reply.status, Code: reply.code})
+		t.Logf("%s: %s %s %s -> HTTP %d %s", principal, label, reply.method, reply.path, reply.status, reply.code)
+	}
+	for _, value := range h.secrets {
+		if bytes.Contains(reply.body, value) {
+			t.Fatalf("%s: response carries a credential or planted secret", label)
+		}
+	}
+}
+
+func idempotent() map[string]string {
+	return map[string]string{"Idempotency-Key": rand.Text()}
+}
+
+// refused requires the exact refusal: status and stable problem code. A mismatch fails the binding but the remaining
+// request shapes still run, so one run reports every answer that differs.
+func refused(t *testing.T, reply apiReply, status int, code string) {
+	t.Helper()
+	if reply.status != status || reply.code != code {
+		t.Errorf("%s %s: HTTP %d %s, want %d %s: %s", reply.method, reply.path, reply.status, reply.code, status, code, truncated(reply.body))
+	}
+}
+
+// hidden requires the answer for a resource the caller may not see: the same as for one that does not exist.
+func hidden(t *testing.T, reply apiReply) {
+	t.Helper()
+	refused(t, reply, http.StatusNotFound, "E-RES-001")
+}
+
+func allowed(t *testing.T, reply apiReply, status int) {
+	t.Helper()
+	if reply.status != status {
+		t.Errorf("%s %s: HTTP %d %s, want %d: %s", reply.method, reply.path, reply.status, reply.code, status, truncated(reply.body))
+	}
+}
+
+func truncated(body []byte) string {
+	if len(body) > 600 {
+		return string(body[:600]) + "…"
+	}
+	return string(body)
+}
+
+// apiLogs keeps the API role's structured log for the secret scan.
+type apiLogs struct {
+	mu   sync.Mutex
+	data bytes.Buffer
+}
+
+func (l *apiLogs) text() []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return bytes.Clone(l.data.Bytes())
+}
+
+func (l *apiLogs) Write(line []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.data.Write(line)
+}
+
+// runAPIRole runs bootstrap.Run with --role api in this process, the entry point of cmd/codename-server, and returns
+// once the role logged its started phase. stop cancels it and requires exit 0 after a stopped phase; cleanup stops it
+// if the test did not.
+func runAPIRole(t *testing.T, env map[string]string, logs *apiLogs) (stop func()) {
+	t.Helper()
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+	reader, writer := io.Pipe()
+	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
+	done := make(chan int, 1)
+	go func() {
+		code := bootstrap.Run(ctx, []string{"--role", "api"}, writer)
+		_ = writer.Close()
+		done <- code
+	}()
+	started, drained := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(drained)
+		var once sync.Once
+		scanner := bufio.NewScanner(reader)
+		scanner.Buffer(make([]byte, 64<<10), 1<<20)
+		for scanner.Scan() {
+			line := scanner.Bytes()
+			_, _ = logs.Write(append(bytes.Clone(line), '\n'))
+			var record struct{ Component, Phase string }
+			if json.Unmarshal(line, &record) == nil && record.Component == "api" && record.Phase == "started" {
+				once.Do(func() { close(started) })
+			}
+		}
+		_, _ = io.Copy(io.Discard, reader)
+	}()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			code := <-done
+			<-drained
+			if code != 0 || !bytes.Contains(logs.text(), []byte(`"phase":"stopped"`)) {
+				t.Errorf("API role did not stop cleanly (exit %d)", code)
+			}
+		})
+	}
+	t.Cleanup(stop)
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	select {
+	case <-started:
+	case code := <-done:
+		done <- code
+		t.Fatalf("API role exited %d before it started: %s", code, logs.text())
+	case <-timer.C:
+		t.Fatalf("API role did not log its started phase: %s", logs.text())
+	}
+	return stop
+}
+
+// managementClient calls the management API over HTTPS and the bootstrap API over its Unix socket.
+type managementClient struct {
+	origin string
+	remote *http.Client
+	local  *http.Client
+}
+
+type apiReply struct {
+	method, path string
+	status       int
+	body         []byte
+	code         string
+	requestID    string
+	etag         string
+}
+
+func newManagementClient(t *testing.T, ready controlPlaneReady) *managementClient {
+	t.Helper()
+	certificate, err := os.ReadFile(ready.CA)
+	require(t, err)
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(certificate) {
+		t.Fatal("management CA is not PEM")
+	}
+	// A request offered with 100-continue waits for the server's first answer before it sends its body.
+	remote := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, DisableKeepAlives: true,
+		ExpectContinueTimeout: 15 * time.Second}
+	dialer := net.Dialer{}
+	local := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "unix", ready.Socket)
+	}}
+	t.Cleanup(remote.CloseIdleConnections)
+	t.Cleanup(local.CloseIdleConnections)
+	redirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &managementClient{origin: ready.Origin,
+		remote: &http.Client{Transport: remote, Timeout: 20 * time.Second, CheckRedirect: redirect},
+		local:  &http.Client{Transport: local, Timeout: 20 * time.Second, CheckRedirect: redirect}}
+}
+
+func (c *managementClient) call(t *testing.T, method, path, token string, body any, headers map[string]string) apiReply {
+	t.Helper()
+	return c.send(t, c.remote, c.origin, method, path, token, body, headers)
+}
+
+func (c *managementClient) bootstrap(t *testing.T, method, path, token string, body any) apiReply {
+	t.Helper()
+	// The bootstrap listener accepts only its fixed Unix origin as Host.
+	return c.send(t, c.local, "http://unix.invalid", method, path, token, body, nil)
+}
+
+func (c *managementClient) send(t *testing.T, client *http.Client, base, method, path, token string, body any,
+	headers map[string]string) apiReply {
+	t.Helper()
+	var payload io.Reader
+	if raw, ok := body.([]byte); ok {
+		payload = bytes.NewReader(raw)
+	} else if body != nil {
+		encoded, err := json.Marshal(body)
+		require(t, err)
+		payload = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), method, base+path, payload)
+	require(t, err)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
+	response, err := client.Do(request)
+	require(t, err)
+	defer func() { _ = response.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	require(t, err)
+	reply := apiReply{method: method, path: path, status: response.StatusCode, body: data, requestID: response.Header.Get("X-Request-Id"),
+		etag: response.Header.Get("ETag")}
+	if response.StatusCode >= 400 {
+		var problem struct {
+			Code      string `json:"code"`
+			RequestID string `json:"requestId"`
+		}
+		if json.Unmarshal(data, &problem) == nil {
+			reply.code = problem.Code
+			if problem.RequestID != reply.requestID {
+				t.Fatalf("%s %s: problem requestId %q, header %q", method, path, problem.RequestID, reply.requestID)
+			}
+		}
+	}
+	return reply
+}
+
+// authenticator produces RFC 6238 codes the server accepts: a step within one of the current one, above the last
+// step used, with at least ten seconds of validity left.
+type authenticator struct {
+	key  []byte
+	last int64
+	// used is the last code the server accepted, kept for the replay case.
+	used string
+}
+
+func (a *authenticator) code(t *testing.T) string {
+	t.Helper()
+	now := time.Now().Unix()
+	step := max(a.last+1, now/totpPeriod-1)
+	if (step+2)*totpPeriod-now < 10 {
+		step++
+	}
+	// A step is accepted from (step-1)*30 on. Waiting for that instant follows the server's window, not a guessed delay.
+	if wait := time.Until(time.Unix((step-1)*totpPeriod, 0)); wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-t.Context().Done():
+			timer.Stop()
+			t.Fatal("context ended while waiting for a TOTP step")
+		}
+	}
+	a.last = step
+	var counter [8]byte
+	binary.BigEndian.PutUint64(counter[:], uint64(step))
+	mac := hmac.New(sha1.New, a.key)
+	mac.Write(counter[:])
+	sum := mac.Sum(nil)
+	offset := sum[len(sum)-1] & 15
+	a.used = fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[offset:])&0x7fffffff)%1000000)
+	return a.used
+}
+
+func decode(t *testing.T, reply apiReply, status int, what string, into any) {
+	t.Helper()
+	if reply.status != status {
+		t.Fatalf("%s: %s %s HTTP %d (%s), want %d: %s", what, reply.method, reply.path, reply.status, reply.code, status, truncated(reply.body))
+	}
+	if into != nil {
+		require(t, json.Unmarshal(reply.body, into))
+	}
+}
+
+// bootstrapOwner runs local approval over the bootstrap socket and logs in with MFA, as the CLI does.
+func (h *advisoryHarness) bootstrapOwner(t *testing.T) {
+	t.Helper()
+	password := rand.Text()
+	h.secrets = append(h.secrets, []byte(password))
+	decode(t, h.api.bootstrap(t, http.MethodGet, "/api/v1/bootstrap/status", "", nil), 200, "bootstrap status", nil)
+	var challenge struct {
+		ChallengeID string `json:"challengeId"`
+		TotpURI     string `json:"totpURI"`
+	}
+	decode(t, h.api.bootstrap(t, http.MethodPost, "/api/v1/bootstrap/begin", h.ready.SetupToken,
+		map[string]string{"account": advisoryAccount, "password": password}), 200, "bootstrap begin", &challenge)
+	uri, err := url.Parse(challenge.TotpURI)
+	require(t, err)
+	secret := uri.Query().Get("secret")
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	require(t, err)
+	h.secrets = append(h.secrets, []byte(secret))
+	h.totp = &authenticator{key: key}
+	var result struct {
+		RecoveryCodes []string `json:"recoveryCodes"`
+	}
+	decode(t, h.api.bootstrap(t, http.MethodPost, "/api/v1/bootstrap/complete", h.ready.SetupToken,
+		map[string]string{"challengeId": challenge.ChallengeID, "totp": h.totp.code(t)}), 200, "bootstrap complete", &result)
+	for _, code := range result.RecoveryCodes {
+		h.secrets = append(h.secrets, []byte(code))
+	}
+	var login struct {
+		ChallengeToken string `json:"challengeToken"`
+	}
+	decode(t, h.api.call(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"account": advisoryAccount, "password": password}, nil),
+		200, "login", &login)
+	var session struct {
+		SessionToken string `json:"sessionToken"`
+	}
+	decode(t, h.api.call(t, http.MethodPost, "/api/v1/auth/login/verify", "",
+		map[string]string{"challengeToken": login.ChallengeToken, "totp": h.totp.code(t)}, nil), 200, "login MFA", &session)
+	h.owner = session.SessionToken
+	h.secrets = append(h.secrets, []byte(login.ChallengeToken), []byte(session.SessionToken))
+}
+
+// issueToken issues a token with the owner's step-up proof bound to the exact token intent.
+func (h *advisoryHarness) issueToken(t *testing.T, spec identity.TokenSpec, body map[string]any) string {
+	t.Helper()
+	intent, err := identity.TokenIntent(spec)
+	require(t, err)
+	proof := h.stepUp(t, "createToken", spec.Scope.ProjectID, intent.Digest)
+	var issued struct {
+		Token string `json:"token"`
+	}
+	headers := idempotent()
+	headers["Codename-Step-Up"] = proof
+	decode(t, h.api.call(t, http.MethodPost, "/api/v1/organizations/"+h.own.Org+"/tokens", h.owner, body, headers), 201,
+		"token "+string(spec.Kind), &issued)
+	h.secrets = append(h.secrets, []byte(issued.Token))
+	return issued.Token
+}
+
+// stepUp returns a one-use proof for an operation with the given request digest.
+func (h *advisoryHarness) stepUp(t *testing.T, operation string, project work.ID, digest work.Digest) string {
+	t.Helper()
+	// The code comes first: waiting for the next TOTP window must not age the challenge.
+	code := h.totp.code(t)
+	request := map[string]string{"operation": operation, "orgRef": h.own.Org, "requestDigest": "sha256:" + digest.String()}
+	if project != (work.ID{}) {
+		request["projectRef"] = project.String()
+	}
+	var challenge struct {
+		ChallengeID string `json:"challengeId"`
+	}
+	decode(t, h.api.call(t, http.MethodPost, "/api/v1/auth/step-up/challenge", h.owner, request, nil), 200, "step-up challenge", &challenge)
+	var proof struct {
+		Proof string `json:"proof"`
+	}
+	decode(t, h.api.call(t, http.MethodPost, "/api/v1/auth/step-up/verify", h.owner,
+		map[string]string{"challengeId": challenge.ChallengeID, "totp": code}, nil), 200, "step-up verify", &proof)
+	h.secrets = append(h.secrets, []byte(proof.Proof))
+	return proof.Proof
+}

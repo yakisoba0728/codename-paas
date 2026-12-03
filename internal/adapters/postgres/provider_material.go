@@ -29,6 +29,7 @@ type ProviderMaterialBinding struct {
 	Previous   ports.ID               `json:"previous"`
 	ExpiresAt  time.Time              `json:"expiresAt"`
 	attempt    uint32
+	startedAt  time.Time
 	fenced     bool
 	recovery   bool
 }
@@ -51,12 +52,17 @@ func (i ProviderIntake) AcceptIssued(ctx context.Context, step ports.ApprovedSte
 	}
 	err = i.Store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, transaction ports.TenantTx) error {
 		tx := transaction.(*tenantTx)
-		approved, err := tx.approvedMaterial(ctx, step)
+		approved, err := tx.approvedMaterial(ctx, step, true)
 		if err != nil {
 			return err
 		}
 		if payload.Version != approved.Version || (approved.fenced && approved.attempt != step.Fence.Attempt) {
 			return errcode.SECRET001
+		}
+		if approved.Version.Purpose == "tailnet-join" && approved.attempt == step.Fence.Attempt {
+			if limit := approved.startedAt.Add(10 * time.Minute); limit.Before(approved.ExpiresAt) {
+				approved.ExpiresAt = limit
+			}
 		}
 		return tx.recordMaterial(ctx, step.Key, approved, payload, i.ActiveKey)
 	})
@@ -84,13 +90,15 @@ func (store *Store) readProviderMaterial(ctx context.Context, installation ports
 		return ports.ApprovedProviderMaterial{}, err
 	}
 	var result ports.ApprovedProviderMaterial
+	var send providerSendApproval
+	var recovering bool
 	mode := ports.ReadOnly
 	if begin {
 		mode = ports.ReadWrite
 	}
 	err = store.InTenantTx(ctx, scope, mode, func(ctx context.Context, transaction ports.TenantTx) error {
 		tx := transaction.(*tenantTx)
-		binding, err := tx.approvedMaterial(ctx, step)
+		binding, err := tx.approvedMaterial(ctx, step, begin)
 		if err != nil {
 			return err
 		}
@@ -104,14 +112,40 @@ func (store *Store) readProviderMaterial(ctx context.Context, installation ports
 			return materialRowError(err)
 		}
 		if !begin || result.Recorded {
+			result.AttemptStartedAt = binding.startedAt
 			return nil
 		}
-		return tx.beginMaterialAttempt(ctx, &result, binding.recovery)
+		recovering = binding.recovery
+		if err := tx.beginMaterialAttempt(ctx, &result, recovering); err != nil {
+			return err
+		}
+		return send.bind(ctx, tx.raw)
 	})
 	if err != nil {
 		return ports.ApprovedProviderMaterial{}, err
 	}
+	if begin && !result.Recorded {
+		result.CheckSend = store.materialSendCheck(send.committed(store), scope, result, recovering)
+	}
 	return result, nil
+}
+
+func (store *Store) materialSendCheck(check ports.ProviderSendCheck, scope ports.TenantScope,
+	material ports.ApprovedProviderMaterial, recovering bool,
+) ports.ProviderSendCheck {
+	return func(ctx context.Context) (time.Time, error) {
+		deadline, err := check(ctx)
+		var blocked ports.ProviderSendBlocked
+		if !errors.As(err, &blocked) || blocked.PreviouslySent {
+			return deadline, err
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackBudget)
+		defer cancel()
+		if err := store.closeUnsentMaterialAttempt(cleanup, scope, material, recovering); err != nil {
+			return time.Time{}, ports.ProviderSendBlocked{PreviouslySent: true}
+		}
+		return time.Time{}, blocked
+	}
 }
 
 func providerMaterialScope(installation ports.ID, step ports.ApprovedStepRef) (ports.TenantScope, error) {
@@ -129,7 +163,7 @@ func providerMaterialScope(installation ports.ID, step ports.ApprovedStepRef) (p
 	return scope, nil
 }
 
-func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedStepRef) (ProviderMaterialBinding, error) {
+func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedStepRef, lockOperation bool) (ProviderMaterialBinding, error) {
 	var binding ProviderMaterialBinding
 	key, fence := step.Key, step.Fence
 	install := postgresID(tx.session.scope.Ref().InstallationID)
@@ -143,7 +177,7 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 	var action string
 	var input []byte
 	query := providerPlanSQL
-	if tx.store.role == API {
+	if lockOperation {
 		query += " FOR UPDATE OF o"
 	}
 	err := tx.raw.QueryRow(ctx, query, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)),
@@ -162,9 +196,10 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 	if json.Unmarshal(input, &binding) != nil || !binding.matches(key, action) {
 		return binding, errcode.SECRET001
 	}
-	if binding.fenced && started.Valid && startedAttempt.Valid {
+	if started.Valid && startedAttempt.Valid {
 		binding.attempt = unsignedStepNumber(startedAttempt.Int32)
-		if binding.Version.Purpose == "tailnet-join" {
+		binding.startedAt = started.Time
+		if binding.fenced && binding.Version.Purpose == "tailnet-join" {
 			binding.ExpiresAt = started.Time.Add(10 * time.Minute)
 		}
 	}

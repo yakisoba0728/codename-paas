@@ -348,7 +348,7 @@ func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows R
 }
 
 func (s *Service) consumeFreshApplyEvidence(ctx context.Context, tx ports.TenantTx, rows Rows, input application) error {
-	if input.request.Confirmation != nil {
+	if input.request.Confirmation != nil || (input.requirement == policy.FreshMFA && input.request.ApprovalID != (work.ID{})) {
 		return errcode.APPROVAL002
 	}
 	intent, err := ApplyIntent(input.plan, input.meta, input.request.ApprovalID)
