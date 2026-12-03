@@ -103,19 +103,19 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return ctx.Err()
 		},
 	}
-	if config.LogIntake == nil {
-		if deps.LogGrants != nil {
-			return cpipc.ErrConfig
-		}
-		return loop.Run(ctx)
-	}
-	if deps.LogGrants == nil {
-		return cpipc.ErrConfig
-	}
 	return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
 }
 
 func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
+	if config.LogIntake == nil {
+		if grants != nil {
+			return cpipc.ErrConfig
+		}
+		return run(ctx)
+	}
+	if grants == nil {
+		return cpipc.ErrConfig
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	server, err := cpipc.StartLogIntake(ctx, *config.LogIntake, workerLogHandler(config.Installation, grants, store))
