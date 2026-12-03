@@ -2,14 +2,28 @@ package supply
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	domain "github.com/codename-dev/codename/internal/domain/supply"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
+
+func TestLookupRejectsUnsolicitedAndMismatched304(t *testing.T) {
+	for _, etag := range []string{"", `"accepted"`} {
+		lookup := GitHubLookup{Poll: func(context.Context, GitHubBranch, string) (PolledHead, error) {
+			return PolledHead{NotModified: true, ETag: `"other"`}, nil
+		}}
+		head, err := lookup.read(t.Context(), GitHubBranch{}, ports.GitHubLookupFence{ETag: etag, ExpiresAt: time.Now().Add(time.Minute)})
+		if !errors.Is(err, errcode.RUN002) || head != (PolledHead{}) {
+			t.Fatalf("lookup with ETag %q accepted unrelated 304: %+v, %v", etag, head, err)
+		}
+	}
+}
 
 type lookupIntake struct {
 	begin    func(context.Context, ports.GitHubLookupKey) (ports.GitHubLookupFence, error)

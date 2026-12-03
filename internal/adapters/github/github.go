@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/supply"
@@ -30,12 +31,14 @@ var (
 type scopedCall func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error)
 
 type Client struct {
-	send scopedCall
+	send       scopedCall
+	mu         sync.Mutex
+	pollTokens map[pollIdentity]pollToken
 }
 
 // New receives the scoped egress call from composition.
 func New(send scopedCall) *Client {
-	return &Client{send: send}
+	return &Client{send: send, pollTokens: make(map[pollIdentity]pollToken)}
 }
 
 type response struct {
@@ -116,13 +119,25 @@ func (c *Client) repository(ctx context.Context, repositoryID int64, token secre
 }
 
 func (c *Client) Poll(ctx context.Context, source Source, appJWT secretvalue.Value, etag string) (PollResult, error) {
-	if !validETag(etag) {
+	if !source.valid() || !validETag(etag) {
 		return PollResult{}, ErrInput
 	}
+	key := pollIdentity{source.InstallationID, source.RepositoryID}
+	if cached, ok := c.pollToken(key); ok {
+		defer cached.token.Destroy()
+		result, err := c.poll(ctx, source, cached.endpoint, cached.token, etag)
+		if err != nil {
+			c.evictPollToken(key, cached.expires)
+		}
+		return result, err
+	}
 	var result PollResult
-	err := c.withSource(ctx, source, appJWT, func(endpoint string, token secretvalue.Value) error {
+	err := c.withReadToken(ctx, source, appJWT, func(repo Repository, token secretvalue.Value, expires time.Time) error {
 		var err error
-		result, err = c.poll(ctx, source, endpoint, token, etag)
+		result, err = c.poll(ctx, source, repo.endpoint(), token, etag)
+		if err == nil {
+			c.cachePollToken(key, repo.endpoint(), token, expires)
+		}
 		return err
 	})
 	return result, err
@@ -142,6 +157,7 @@ func (c *Client) poll(ctx context.Context, source Source, endpoint string, token
 		return PollResult{}, err
 	}
 	if response.status == 304 && etag != "" {
+		defer clear(response.body)
 		return PollResult{ETag: etag, NotModified: true}, nil
 	}
 
