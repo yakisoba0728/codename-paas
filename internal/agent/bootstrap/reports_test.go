@@ -209,3 +209,42 @@ func TestEdgeRouteProbeReadsSelectedTraefik(t *testing.T) {
 		}
 	}
 }
+
+type candidateJournal struct {
+	reportJournal
+}
+
+func (j candidateJournal) CandidateWork(context.Context) ([]runtime.CandidateWork, error) {
+	return []runtime.CandidateWork{{Resource: j.ref, Applied: runtime.AppliedResource{Generation: j.ref.Generation,
+		OperationID: work.ID{4}, WorkDigest: work.Digest{5}}}}, nil
+}
+
+type candidateReporter struct {
+	runtime.RuntimeExecutor
+	seen runtime.CandidateObservation
+}
+
+func (e *candidateReporter) ObserveCandidate(context.Context, runtime.ResourceRef) (runtime.CandidateObservation, error) {
+	return e.seen, nil
+}
+
+func TestReadinessTransitionBetweenConnectorPollsResetsTheInterval(t *testing.T) {
+	ref := runtime.ResourceRef{ID: work.ID{3}, Generation: 2, Fence: 3}
+	executor := &candidateReporter{seen: runtime.CandidateObservation{Revision: work.ID{6}, Image: work.Digest{7},
+		Instance: work.Digest{8}, Ready: true, ObservedAt: time.Now()}}
+	source := runtimeReportSource{journal: candidateJournal{reportJournal{ref}}, executor: executor,
+		target: runtime.TargetRef{Kind: work.RuntimeKubernetes}}
+	reports := make(chan *workcodec.Observation, 3)
+	previous := source.collectCandidates(t.Context(), reports, nil)
+	executor.seen.Instance = work.Digest{9}
+	previous = source.collectCandidates(t.Context(), reports, previous)
+	source.collectCandidates(t.Context(), reports, previous)
+	if len(reports) != 3 {
+		t.Fatalf("reported %d of 3 observations", len(reports))
+	}
+	for i, want := range []bool{true, false, true} {
+		if got := (<-reports).Resources[0].GetReady(); got != want {
+			t.Fatalf("poll %d ready=%t, want %t", i, got, want)
+		}
+	}
+}

@@ -22,6 +22,16 @@ func ReadWorkloadEvidenceFrame(frame []byte) ([]byte, bool) {
 	return readRuntimeReportFrame(workloadEvidencePrefix, frame)
 }
 
+// IsConnectorCandidate identifies the existing revision work fields of a candidate
+// report without a Docker restart ordinal. Its caller must bind the peer role.
+func IsConnectorCandidate(report *Observation) bool {
+	if len(report.GetResources()) != 1 {
+		return false
+	}
+	item := report.Resources[0]
+	return item != nil && item.RestartOrdinal == nil && len(item.ImageDigest) == len(work.Digest{}) && item.RouteGeneration == nil
+}
+
 func ParseWorkloadEvidence(report *Observation, now time.Time) (runtime.WorkloadEvidence, error) {
 	result, err := readWorkloadEvidence(report)
 	if err != nil || result.ObservedAt.Before(now.Add(-30*time.Second)) || result.ObservedAt.After(now.Add(5*time.Second)) {
@@ -48,14 +58,16 @@ func readWorkloadEvidence(report *Observation) (runtime.WorkloadEvidence, error)
 		return runtime.WorkloadEvidence{}, ErrFrame
 	}
 	item, proof := report.Resources[0], report.GetReportProof()
+	connector := IsConnectorCandidate(report)
 	if proof == nil || proof.ReportSequence == 0 || proof.ReportSequence > math.MaxInt64 || proof.ReportSequence != report.Sequence ||
-		proof.JournalCounter == 0 || proof.JournalCounter > math.MaxInt64 || !workloadEvidenceReady(item, report.ObservedGeneration) {
+		proof.JournalCounter == 0 || proof.JournalCounter > math.MaxInt64 || !workloadEvidenceValid(item, report.ObservedGeneration, connector) {
 		return runtime.WorkloadEvidence{}, ErrFrame
 	}
 	result := runtime.WorkloadEvidence{
 		Step: work.StepNumber(item.GetAppliedStep()), WorkDigest: work.Digest(item.AppliedWorkDigest), ImageDigest: work.Digest(item.ImageDigest),
 		Generation: work.Generation(item.ResourceGeneration), Sequence: proof.ReportSequence, Counter: proof.JournalCounter,
 		RestartOrdinal: item.GetRestartOrdinal(), ObservedAt: report.GetObservedAt().AsTime(),
+		Connector: connector, Ready: item.Ready,
 	}
 	for field, data := range map[*work.ID]string{
 		&result.Agent: proof.AgentId, &result.Session: proof.SessionId, &result.Operation: item.AppliedOperationId,
@@ -70,6 +82,9 @@ func readWorkloadEvidence(report *Observation) (runtime.WorkloadEvidence, error)
 	if result.ImageDigest == (work.Digest{}) || result.WorkDigest == (work.Digest{}) {
 		return runtime.WorkloadEvidence{}, ErrFrame
 	}
+	if connector && item.PrivateUplink != "" {
+		return runtime.WorkloadEvidence{}, ErrFrame
+	}
 	if item.PrivateUplink != "" {
 		uplink, err := netip.ParseAddrPort(item.PrivateUplink)
 		if err != nil || uplink.String() != item.PrivateUplink {
@@ -80,12 +95,17 @@ func readWorkloadEvidence(report *Observation) (runtime.WorkloadEvidence, error)
 	return result, nil
 }
 
-func workloadEvidenceReady(item *agentv1.ResourceObservation, generation uint64) bool {
-	return item.GetReady() && item.GetDataReachable() && !item.GetOomKilled() && item.AppliedStep != nil &&
-		*item.AppliedStep <= math.MaxInt32 && item.RestartOrdinal != nil && *item.RestartOrdinal <= math.MaxInt64 &&
-		generation > 0 && generation <= math.MaxInt64 && item.ResourceGeneration == generation &&
-		len(item.AppliedWorkDigest) == len(work.Digest{}) && len(item.ImageDigest) == len(work.Digest{}) &&
-		slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_READY) &&
-		!slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_MISSING) &&
-		!slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_ISOLATION_DEGRADED)
+func workloadEvidenceValid(item *agentv1.ResourceObservation, generation uint64, connector bool) bool {
+	if item == nil || item.GetOomKilled() || item.AppliedStep == nil || *item.AppliedStep > math.MaxInt32 ||
+		generation == 0 || generation > math.MaxInt64 || item.ResourceGeneration != generation ||
+		len(item.AppliedWorkDigest) != len(work.Digest{}) || len(item.ImageDigest) != len(work.Digest{}) ||
+		slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_MISSING) ||
+		slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_ISOLATION_DEGRADED) {
+		return false
+	}
+	condition := slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_READY)
+	if connector {
+		return item.Ready == condition && item.DataReachable == item.Ready
+	}
+	return item.Ready && item.DataReachable && condition && item.RestartOrdinal != nil && *item.RestartOrdinal <= math.MaxInt64
 }
