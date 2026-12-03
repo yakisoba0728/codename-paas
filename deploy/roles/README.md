@@ -101,6 +101,15 @@ worker는 체크포인트 위치 행의 세대에 해당하는 `/etc/codename/ch
 주기마다 읽습니다. `checkpoint destination verify`로 끝 순번과 머리 digest를 확인하면 이전 세대
 파일을 지웁니다. 이전 저장소 자격의 폐기는 저장소 운영자가 처리합니다.
 
+운전 중 목적지를 옮길 때 `checkpoint destination set`에 `--recovery-key <Ed25519 seed 파일>`을
+지정합니다. 같은 위치에서 자격만 바꿀 때는 필요 없습니다. 이전 위치와 새 위치의 S3 자격은
+체크포인트 접두사 아래 `checkpoints/`와 `handover/`의 읽기·목록·조건부 쓰기를 허용해야 합니다.
+이전 위치에 닿지 않으면 `--force-unreachable-source --confirm "MOVE WITHOUT SOURCE"`와
+`--backup-run-options-file <root 소유 0400 JSON argv 파일>`이 필요합니다. argv에는 `backup run`의
+설정 인자들을 넣습니다. 새 위치를 커밋한 뒤 즉시 독립 암호화 백업을 만들고 아티팩트 digest를
+설치 감사에 기록합니다. 백업이 완료되기 전에 CP 호스트를 잃으면 이전 백업으로 새 위치를 찾지
+못할 수 있습니다.
+
 ### CP 복원 대상 확인
 
 로컬 root에서 `codename-server restore --from <아카이브 SHA-256> --recovery-kit <파일>
@@ -126,10 +135,19 @@ CONNECT를 부여합니다. 명령이 출력한 `databaseCredentials` 디렉터�
 `CODENAME_RECOVERY_DATABASE_DSN_FILE`을 설정합니다. 덤프 도구에는 `--dsn-file`과 `--passfile`에
 `backup.dsn`과 `backup.passfile`을 전달합니다. 자격을 인수한 뒤 이전 역할 파일을 폐기합니다.
 
-`codename-server restore status`로 대상과 전진 가능 여부를 확인합니다. 새 호스트에서는 먼저
-`codename-server checkpoint destination set`으로 체크포인트 자격을 등록합니다.
-`codename-server restore continue --recovery-kit <file> --checkpoint-head <순번:세대:digest>`로
-체크포인트를 재적용합니다. 끝 항목의 순번·세대·digest는 독립적으로 보존한 값을 입력합니다.
+`codename-server restore status`로 대상과 전진 가능 여부를 확인합니다. 새 호스트에서는 같은
+목적지의 자격을 `codename-server checkpoint destination set --recovery-kit <file>`로 등록할 수
+있습니다. `codename-server restore continue --recovery-kit <file>`는 백업 DB가 가리킨 위치부터
+서명된 인계를 따라 체크포인트를 재적용합니다. 독립적으로 보존한 끝 항목이 있으면
+`--checkpoint-head <순번:세대:digest>`로 추가 대조합니다.
+
+여러 목적지의 자격이 필요하면 `--checkpoint-destinations <root 소유 0400 JSON 파일>`과
+`--backup-credential-file <파일>`을 지정합니다. JSON 배열의 각 원소는 `installation`,
+`organization`, `endpoint`, `bucket`, `region`, `account`, `access_key_id`, `secret_key`,
+선택 항목 `session_token`을 담습니다. 백업에 기록된 위치에 닿지 않으면
+`--checkpoint-fallback <목적지 ID>`를 지정할 수 있습니다. 목적지 ID는 정규화한 HTTPS 엔드포인트,
+줄바꿈(LF), 버킷 이름을 순서대로 이은 SHA-256의 소문자 16진수입니다.
+
 노드·공급자 단계에서 `codename-server restore exclude <대상 참조> --reason <사유>`를 실행할 수
 있습니다. 각 단계에서 대기 대상이 사라지면 `codename-server restore continue`로 한 단계 전진합니다.
 
@@ -139,8 +157,8 @@ CONNECT를 부여합니다. 명령이 출력한 `databaseCredentials` 디렉터�
 `awaiting-unlock`에서는 새 세대 관리자 MFA 세션을 확인한 뒤 `codename-server restore unlock
 --recovery-key <Ed25519 seed>`를 실행합니다.
 
-체크포인트를 읽거나 검증할 수 없으면 복구가 `checkpoint-unavailable`에 머뭅니다. 독립적으로
-보존한 끝 항목이 없으면 `restore continue --recovery-kit <file>`로 이 상태를 기록합니다.
+체크포인트를 읽거나 검증할 수 없으면 복구가 `checkpoint-unavailable`에 머뭅니다. 검증 가능한
+체크포인트가 없으면 `restore continue --recovery-kit <file>` 실행에서 이 상태를 기록합니다.
 설치 소유 조직 관리자가 이 단계에서 다시 로그인하고 MFA를 완료한 후, 세션 자격을 root 소유
 `0400` 파일에 두고 실행합니다.
 

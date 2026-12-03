@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
-	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/jackc/pgx/v5"
 )
@@ -257,11 +256,4 @@ func loginInventory(logins []LoginReplacement, replacement bool) map[string]stri
 		}
 	}
 	return names
-}
-
-func bindRecoveryTransaction(ctx context.Context, tx pgx.Tx, installation work.ID) error {
-	if err := sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)); err != nil {
-		return databaseError("could not bind recovery installation", err)
-	}
-	return lockInstallationTrust(ctx, tx, installation)
 }

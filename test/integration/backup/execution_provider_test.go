@@ -254,5 +254,12 @@ func (r reportingProviderIntake) AcceptIssued(ctx context.Context, step ports.Ap
 	} else if err != nil {
 		r.t.Logf("provider ciphertext intake: %v", err)
 	}
+	if err == nil {
+		replayed, replayErr := r.next.AcceptIssued(ctx, step, material)
+		if replayErr != nil || replayed != version {
+			r.t.Errorf("retry after lost ciphertext acceptance response: version=%+v error=%v", replayed, replayErr)
+			return ports.SecretVersionRef{}, recovery.ErrRestore
+		}
+	}
 	return version, err
 }

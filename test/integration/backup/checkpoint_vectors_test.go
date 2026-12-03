@@ -16,7 +16,15 @@ func TestBlueprintCheckpointVectors(t *testing.T) {
 	var vectors struct {
 		Seed         string `json:"private_seed_hex"`
 		Installation work.ID
-		Entries      []struct {
+		Handover     struct {
+			Attempt              work.ID
+			Source, Destination  string
+			CredentialGeneration uint64 `json:"credential_generation"`
+			Sequence             uint64
+			HeadDigest           string `json:"head_digest"`
+			Signature            string `json:"ed25519"`
+		}
+		Entries []struct {
 			Sequence   uint64
 			Generation work.Generation
 			Kind       recovery.EventKind
@@ -32,7 +40,7 @@ func TestBlueprintCheckpointVectors(t *testing.T) {
 	must(t, json.Unmarshal(raw, &vectors))
 	seed, err := hex.DecodeString(vectors.Seed)
 	must(t, err)
-	if len(seed) != ed25519.SeedSize || len(vectors.Entries) != 10 {
+	if len(seed) != ed25519.SeedSize || len(vectors.Entries) != 11 {
 		t.Fatal("unexpected checkpoint vector dimensions")
 	}
 	key := ed25519.NewKeyFromSeed(seed)
@@ -50,5 +58,21 @@ func TestBlueprintCheckpointVectors(t *testing.T) {
 		head = entry.Head
 		entries = append(entries, entry)
 	}
-	must(t, recovery.VerifyChain(vectors.Installation, recovery.Head{}, head, entries, key.Public().(ed25519.PublicKey)))
+	public := key.Public().(ed25519.PublicKey)
+	must(t, recovery.VerifyChain(vectors.Installation, recovery.Head{}, head, entries, public))
+	vector := vectors.Handover
+	intent, err := recovery.SignHandover(recovery.Handover{Installation: vectors.Installation, Attempt: vector.Attempt,
+		Source: checkpointVectorDigest(t, vector.Source), Destination: checkpointVectorDigest(t, vector.Destination),
+		CredentialGeneration: vector.CredentialGeneration, Sequence: vector.Sequence, HeadDigest: checkpointVectorDigest(t, vector.HeadDigest)}, sign)
+	must(t, err)
+	if hex.EncodeToString(intent.Signature) != vector.Signature || !intent.Verify(vectors.Installation, intent.Source, public) {
+		t.Fatal("handover vector differs")
+	}
+}
+
+func checkpointVectorDigest(t *testing.T, encoded string) work.Digest {
+	t.Helper()
+	raw, err := hex.DecodeString(encoded)
+	must(t, err)
+	return work.Digest(raw)
 }

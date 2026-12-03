@@ -140,6 +140,13 @@ func (s *RecoveryStore) lock(ctx context.Context, installation work.ID, run func
 	})
 }
 
+func bindRecoveryTransaction(ctx context.Context, tx pgx.Tx, installation work.ID) error {
+	if err := sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)); err != nil {
+		return databaseError("could not bind recovery installation", err)
+	}
+	return lockInstallationTrust(ctx, tx, installation)
+}
+
 func lockInstallationTrust(ctx context.Context, tx pgx.Tx, installation work.ID) error {
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('codename.trust:' || $1::uuid::text, 0))`,
 		postgresID(installation))
@@ -170,6 +177,12 @@ func (tx *recoveryTx) ReapplyDenial(ctx context.Context, entry recovery.Checkpoi
 	if subject.Kind == recovery.SubjectSession {
 		if err := q.BindIdentitySubject(ctx, postgresID(subject.User)); err != nil {
 			return databaseError("could not bind revocation subject", err)
+		}
+	}
+	if subject.Kind == recovery.SubjectProvider {
+		ref := recovery.TargetRef{Kind: recovery.ProviderTarget, Organization: subject.Organization, ID: subject.ID}
+		if err := lockRecoveryTarget(ctx, tx.tx, entry.Installation, ref); err != nil {
+			return err
 		}
 	}
 	revoked, err := target.reapply(ctx, tx.tx, entry.At, postgresID(entry.Installation), args)
@@ -236,7 +249,7 @@ func recoveryRevocation(entry recovery.Checkpoint, subject recovery.SubjectKey) 
 	case recovery.SubjectProvider:
 		return revocationTarget{"provider_accounts", "org_id=$1 AND id=$2", ""},
 			[]any{org, postgresID(subject.ID)}
-	case recovery.SubjectInstallation:
+	case recovery.SubjectInstallation, recovery.SubjectDestination:
 		return revocationTarget{}, nil
 	default:
 		return revocationTarget{}, nil
@@ -348,10 +361,7 @@ func (store *Store) HoldHistoryRegression(ctx context.Context, evidence recovery
 	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		q := sqlgen.New(tx)
 		installation := postgresID(evidence.Installation)
-		if err := q.BindInstallation(ctx, installation); err != nil {
-			return databaseError("could not bind signer installation", err)
-		}
-		if err := lockInstallationTrust(ctx, tx, evidence.Installation); err != nil {
+		if err := bindRecoveryTransaction(ctx, tx, evidence.Installation); err != nil {
 			return err
 		}
 		locked, err := tx.Exec(ctx, `UPDATE installations SET issuance_locked=true, issuance_lock_reason='cp-history-regressed'

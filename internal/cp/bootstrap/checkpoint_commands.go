@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/user"
 	"strconv"
-	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -31,7 +30,9 @@ import (
 const checkpointUsage = "usage: codename-server checkpoint destination set|verify [flags] | checkpoint export"
 
 type checkpointCommand struct {
-	verb, backupFile, endpoint, bucket, organization string
+	verb, backupFile, endpoint, bucket, organization   string
+	moveKey, kit, forcedConfirmation, backupRunOptions string
+	force                                              bool
 }
 
 func runCheckpointCommand(ctx context.Context, args []string, input io.Reader, output io.Writer) int {
@@ -62,11 +63,12 @@ func runCheckpointCommand(ctx context.Context, args []string, input io.Reader, o
 	run := checkpointLocal{
 		Store: store, Installation: installation, Path: local.CheckpointPath, WorkerUID: uid, Egress: egress.New(),
 	}
-	if command.verb == "set" {
-		err = run.set(ctx, command, input)
-	} else {
-		err = run.verify(ctx, command, output)
-	}
+	err = store.WithCheckpointDestination(ctx, installation, func(ctx context.Context) error {
+		if command.verb == "set" {
+			return run.set(ctx, command, input)
+		}
+		return run.verify(ctx, command, output)
+	})
 	if err != nil {
 		return reportCheckpointError(output, err)
 	}
@@ -88,6 +90,11 @@ func parseCheckpointCommand(args []string) (checkpointCommand, error) {
 		flags.StringVar(&command.endpoint, "endpoint", "", "checkpoint object storage origin")
 		flags.StringVar(&command.bucket, "bucket", "", "checkpoint bucket")
 		flags.StringVar(&command.organization, "organization", "", "installation owner organization")
+		flags.StringVar(&command.moveKey, "recovery-key", "", "local Ed25519 recovery signing seed for a destination transfer")
+		flags.StringVar(&command.kit, "recovery-kit", "", "local recovery kit while registering a restored destination")
+		flags.BoolVar(&command.force, "force-unreachable-source", false, "move a destination whose former store cannot be reached")
+		flags.StringVar(&command.forcedConfirmation, "confirm", "", "explicit forced-transfer confirmation")
+		flags.StringVar(&command.backupRunOptions, "backup-run-options-file", "", "local 0400 JSON argv for an immediate approved backup")
 	}
 	if err := flags.Parse(args[2:]); err != nil || flags.NArg() != 0 || command.backupFile == "" {
 		return checkpointCommand{}, errUsage
@@ -154,20 +161,7 @@ func (r checkpointLocal) set(ctx context.Context, command checkpointCommand, inp
 	if err := local.PrepareCheckpointDirectory(r.Path); err != nil {
 		return err
 	}
-	location := recovery.CheckpointLocation{
-		Organization: credential.Organization, Endpoint: credential.Endpoint, Bucket: credential.Bucket,
-		CredentialGeneration: previous.CredentialGeneration + 1,
-	}
-	path := local.CheckpointCredentialPath(r.Path, location.CredentialGeneration)
-	if err := local.ReplaceCheckpointCredential(path, r.WorkerUID, raw, func() error {
-		return r.verifyCandidate(ctx, credential, previous, command.backupFile)
-	}); err != nil {
-		return err
-	}
-	location.VerifiedAt = time.Now().UTC()
-	// The old file remains readable through a failed or ambiguous database commit.
-	return r.Store.SaveCheckpointLocation(ctx, r.Installation, location, previous.CredentialGeneration,
-		checkpointFingerprint(credential.checkpointCredentials))
+	return r.setDestination(ctx, command, previous, credential, raw)
 }
 
 func (r checkpointLocal) verifyCandidate(ctx context.Context, credential checkpointCredentialFile, previous recovery.CheckpointLocation, backupFile string) error {
@@ -182,26 +176,29 @@ func (r checkpointLocal) verifyCandidate(ctx context.Context, credential checkpo
 	if err := remote.VerifyCheckpointWrites(ctx); err != nil {
 		return err
 	}
-	if credential.Endpoint == previous.Endpoint && credential.Bucket == previous.Bucket {
+	current, currentErr := checkpointDestinationID(previous.Endpoint, previous.Bucket)
+	candidate, candidateErr := checkpointDestinationID(credential.Endpoint, credential.Bucket)
+	if currentErr == nil && candidateErr == nil && current == candidate {
 		return nil
 	}
-	return r.copyCheckpointChain(ctx, remote)
+	_, err = r.copyCheckpointChain(ctx, remote)
+	return err
 }
 
-func (r checkpointLocal) copyCheckpointChain(ctx context.Context, remote *backup.S3) error {
+func (r checkpointLocal) copyCheckpointChain(ctx context.Context, remote *backup.S3) (recovery.Head, error) {
 	var base recovery.Head
 	for {
 		batch, err := r.Store.ReadCheckpointBatch(ctx, r.Installation, base.Sequence)
 		if err != nil {
-			return err
+			return base, err
 		}
 		if len(batch.Entries) == 0 {
-			return r.verifyEnd(ctx, remote, io.Discard)
+			return base, r.verifyCheckpointEnd(ctx, remote, base, io.Discard)
 		}
 		head := batch.Entries[len(batch.Entries)-1].Head
 		base, err = recovery.Replicate(ctx, recovery.CheckpointReplica(remote), r.Installation, base, head, batch.Entries, batch.Key)
 		if err != nil {
-			return err
+			return base, err
 		}
 	}
 }
@@ -297,6 +294,10 @@ func (r checkpointLocal) verifyEnd(ctx context.Context, remote *backup.S3, outpu
 	if err != nil {
 		return err
 	}
+	return r.verifyCheckpointEnd(ctx, remote, head, output)
+}
+
+func (r checkpointLocal) verifyCheckpointEnd(ctx context.Context, remote *backup.S3, head recovery.Head, output io.Writer) error {
 	end, err := remote.CheckpointEnd(ctx)
 	if err != nil {
 		return err
@@ -313,7 +314,7 @@ func (r checkpointLocal) verifyEnd(ctx context.Context, remote *backup.S3, outpu
 		return err
 	}
 	batch, err := r.Store.ReadCheckpointBatch(ctx, r.Installation, end-1)
-	if err != nil || len(batch.Entries) != 1 || batch.Entries[0].Head != head {
+	if err != nil || len(batch.Entries) == 0 || batch.Entries[0].Head != head {
 		return errors.Join(recovery.ErrCheckpoint, err)
 	}
 	expected, err := json.Marshal(batch.Entries[0])

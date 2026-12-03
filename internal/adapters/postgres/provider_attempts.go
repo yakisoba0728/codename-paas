@@ -2,12 +2,13 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
 
+	"encoding/json"
 	"github.com/codename-dev/codename/internal/domain/recovery"
+
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
@@ -19,7 +20,7 @@ import (
 
 const providerAttemptType = "example.codename.provider-material.attempt-started"
 
-func (tx *tenantTx) beginMaterialAttempt(ctx context.Context, material *ports.ApprovedProviderMaterial, recovering bool) error {
+func (tx *tenantTx) beginMaterialAttempt(ctx context.Context, material *ports.ApprovedProviderMaterial) error {
 	key, fence := material.Step.Key, material.Step.Fence
 	step, err := tx.queries.LockStep(ctx, stepParams(key))
 	if err != nil || step.TargetID.Valid || step.AgentID.Valid || !sameLease(step, fence) {
@@ -42,26 +43,15 @@ func (tx *tenantTx) beginMaterialAttempt(ctx context.Context, material *ports.Ap
 	if !now.Before(material.ExpiresAt) {
 		return errcode.SECRET001
 	}
-	return tx.recordMaterialAttempt(ctx, material, now, recovering)
-}
-
-func (tx *tenantTx) recordMaterialAttempt(ctx context.Context, material *ports.ApprovedProviderMaterial, now time.Time, recovering bool) error {
-	key, fence := material.Step.Key, material.Step.Fence
-	var account *string
-	if recovering {
-		reference := work.ID(material.Account).String()
-		account = &reference
-	}
 	eventID, err := (id.Random{}).New()
 	if err != nil {
 		return err
 	}
 	_, err = tx.raw.Exec(ctx, `INSERT INTO domain_events (org_id,id,event_type,source,occurred_at,payload)
 		VALUES ($1,$2,$3,'worker',$4,jsonb_build_object('operation',$5::text,'trustGeneration',$6::text,
-			'step',$7::text,'version',$8::text,'attempt',$9::integer) ||
-		jsonb_strip_nulls(jsonb_build_object('recoveryAccount',$10::text,'secret',$11::text)))`, tx.org(), postgresID(eventID),
+			'step',$7::text,'version',$8::text,'attempt',$9::integer))`, tx.org(), postgresID(eventID),
 		providerAttemptType, now, work.ID(key.OperationID).String(), strconv.FormatUint(uint64(key.TrustGeneration), 10), strconv.FormatUint(uint64(key.Step), 10),
-		material.Version.VersionID.String(), signedStepNumber(fence.Attempt), account, material.Version.SecretID.String())
+		material.Version.VersionID.String(), signedStepNumber(fence.Attempt))
 	if err != nil {
 		return databaseError("could not record provider material attempt start", err)
 	}
@@ -118,7 +108,7 @@ func (store *Store) HoldProviderRetry(ctx context.Context, fence ports.LeaseFenc
 func (store *Store) AcquireProviderStep(ctx context.Context, key ports.StepKey) (ports.LeaseFence, error) {
 	var fence ports.LeaseFence
 	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
-		state, _, err := store.lockProviderOperation(ctx, tx, q, key, false)
+		state, _, err := store.lockProviderOperation(ctx, tx, q, key)
 		if err != nil {
 			return err
 		}
@@ -160,9 +150,9 @@ func resumeProviderStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) error
 }
 
 func (store *Store) lockProviderOperation(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries,
-	key ports.StepKey, settling bool) (sqlgen.LockStepOperationRow, bool, error) {
+	key ports.StepKey) (sqlgen.LockStepOperationRow, bool, error) {
 	state, err := store.loadStepOperation(ctx, q, key)
-	if err != nil || !state.WritesLocked && !settling {
+	if err != nil || !state.WritesLocked {
 		return state, false, err
 	}
 	var action string
@@ -170,10 +160,7 @@ func (store *Store) lockProviderOperation(ctx context.Context, tx pgx.Tx, q *sql
 	err = tx.QueryRow(ctx, recoveryProviderLeaseSQL, postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)),
 		postgresID(store.installation), key.TrustGeneration).Scan(&action, &input)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if state.WritesLocked {
-			return state, false, ErrWritesLocked
-		}
-		return state, false, nil
+		return state, false, ErrWritesLocked
 	}
 	if err != nil {
 		return state, false, databaseError("could not load recovery provider lease", err)
@@ -183,10 +170,10 @@ func (store *Store) lockProviderOperation(ctx context.Context, tx pgx.Tx, q *sql
 		return state, false, ErrWritesLocked
 	}
 	job := recoveryProviderJob(store.installation, key.TrustGeneration, key.OrganizationID, binding.Account)
-	if settling {
-		return state, true, checkRecordedRecoveryMaterial(ctx, tx, job, binding.Version)
+	if err := checkRecoveryJob(ctx, tx, job); err != nil {
+		return state, false, err
 	}
-	return state, true, checkRecoveryJob(ctx, tx, job)
+	return state, true, nil
 }
 
 const recoveryProviderLeaseSQL = `SELECT o.action,p.typed_input->'providerMaterial' FROM operations o
@@ -206,7 +193,7 @@ func (store *Store) CompleteProviderStep(ctx context.Context, fence ports.LeaseF
 
 func (store *Store) completeProviderStep(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, fence ports.LeaseFence,
 	receipt ports.StepReceipt) error {
-	state, recoveryJob, err := store.lockProviderOperation(ctx, tx, q, fence.Key, receipt.Result.Outcome == runtime.OutcomeObserved)
+	state, recoveryJob, err := store.lockProviderOperation(ctx, tx, q, fence.Key)
 	if err != nil {
 		return err
 	}
@@ -219,23 +206,6 @@ func (store *Store) completeProviderStep(ctx context.Context, tx pgx.Tx, q *sqlg
 	}
 	if recoveryJob && !cancelling && receipt.Result.Outcome == runtime.OutcomeObserved {
 		return settleStep(ctx, q, fence.Key, sqlgen.OperationPhaseSucceeded, "")
-	}
-	return nil
-}
-
-// A committed intake can be settled after the operator advances the phase. No
-// provider call is authorized by this read, and excluded targets cannot use it.
-func checkRecordedRecoveryMaterial(ctx context.Context, tx pgx.Tx, job recovery.Job, version ports.SecretVersionRef) error {
-	var allowed bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM recovery_targets t JOIN recovery_states r ON r.installation_id=t.installation_id
-		JOIN secret_versions v ON v.org_id=t.org_id WHERE t.installation_id=$1 AND t.target_kind='provider'
-		AND t.org_id=$2 AND t.target_id=$3 AND t.excluded_at IS NULL AND r.trust_generation=$4
-		AND r.stage IN ('awaiting-providers','awaiting-unlock','unlocked')
-		AND v.secret_id=$5 AND v.id=$6 AND v.purpose=$7 AND v.revoked_at IS NULL)`,
-		postgresID(job.Installation), postgresID(job.Target.Organization), postgresID(job.Target.ID), job.Generation,
-		postgresID(version.SecretID), postgresID(version.VersionID), version.Purpose).Scan(&allowed)
-	if err != nil || !allowed {
-		return errors.Join(recovery.ErrRestore, err)
 	}
 	return nil
 }

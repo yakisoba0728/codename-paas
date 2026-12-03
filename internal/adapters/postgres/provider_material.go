@@ -103,7 +103,7 @@ func (store *Store) readProviderMaterial(ctx context.Context, installation ports
 		if !begin || result.Recorded {
 			return nil
 		}
-		return tx.beginMaterialAttempt(ctx, &result, binding.recovery)
+		return tx.beginMaterialAttempt(ctx, &result)
 	})
 	if err != nil {
 		return ports.ApprovedProviderMaterial{}, err
@@ -161,6 +161,11 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 	if action == string(recovery.ReissueProvider) {
 		binding.recovery = true
 		job := recoveryProviderJob(install.Bytes, key.TrustGeneration, key.OrganizationID, binding.Account)
+		if tx.store.role == API {
+			if err := lockRecoveryTarget(ctx, tx.raw, job.Installation, job.Target); err != nil {
+				return binding, err
+			}
+		}
 		if err := checkRecoveryJob(ctx, tx.raw, job); err != nil {
 			return binding, errors.Join(errcode.SECRET001, err)
 		}
