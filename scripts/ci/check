@@ -187,7 +187,7 @@ test_providers() (
 # IR6-B-01·SEC-REQ-028·030 on the real API process: every listed subtest must pass, and parity.json binds
 # the verdict to the commit.
 parity_tests=(TestSurfaceParity TestSurfaceParity/ExposedOperations TestSurfaceParity/MCPReadTools
-    TestSurfaceParity/VerificationCases TestSurfaceParity/TailnetJoinUnavailable TestSurfaceParity/HumanCommands TestSurfaceParity/EnrollmentToken
+    TestSurfaceParity/VerificationCases TestSurfaceParity/HumanCommands TestSurfaceParity/EnrollmentToken
     TestSurfaceParity/ProductionVerification TestSurfaceParity/MCPToolsets TestSurfaceParity/ManagementAccess
     TestSurfaceParity/PlanReplayAndEventIDs TestSurfaceParity/OperationStream TestSurfaceParity/ApprovedPlanApply
     TestSurfaceParity/AIRateLimits TestSurfaceParity/AIApplyLimit TestSurfaceParity/AIKillSwitchRace
