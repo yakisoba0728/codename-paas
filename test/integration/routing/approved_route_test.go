@@ -1,0 +1,182 @@
+//go:build integration
+
+package routing_test
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/signing"
+	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	"github.com/codename-dev/codename/internal/cp/gateway"
+	"github.com/codename-dev/codename/internal/domain/routing"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/codename-dev/codename/internal/transport/egress"
+	"github.com/codename-dev/codename/internal/workcodec"
+	"github.com/moby/moby/client"
+)
+
+const goodRoutePort = 18080
+const badRoutePort = 18081
+
+func TestApprovedRouteRiverDinDPebble(t *testing.T) {
+	l := openLab(t)
+	bridge := l.network("approved", true)
+	backend := l.startDinDRouteBackend(bridge)
+	keys := routeCertificates(t)
+	db := openRouteDatabase(t, keys, backend)
+	dns, issuer := l.startACMEAuthorities(bridge)
+	edge, storage := l.startACMETraefik(bridge)
+	dns.addAddress(acmeHost, l.ip(edge))
+	gatewayAddress := db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{})
+	listener, stop, err := egress.LabForwardLoopback(t.Context(), net.JoinHostPort(l.ip(edge), "8443"))
+	check(t, err)
+	t.Cleanup(func() { check(t, stop()) })
+	l.startEdgeAgent(gatewayAddress, listener, storage, keys, l.issuerPEM)
+
+	challenge := db.challenge(backend)
+	l.proveApprovedTXT(bridge, dns, challenge)
+	created := db.applyRoute(1, backend, goodRoutePort, challenge, false)
+	db.waitRoute(created, "Succeeded", 1)
+	transport := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS12, RootCAs: issuer, ServerName: acmeHost,
+	}}
+	t.Cleanup(transport.CloseIdleConnections)
+	probe := acmeProbe{&http.Client{Transport: transport, Timeout: 2 * time.Second}, listener}
+	before := sampleApprovedRoute(t, probe)
+	t.Logf("TXT 소유 증명, River 서명 작업, 에이전트 mTLS, Pebble HTTPS 확인, 세대=1 일련번호=%x", before.cert.SerialNumber)
+
+	failed := db.applyRoute(2, backend, badRoutePort, routing.DNSChallenge{}, false)
+	db.waitRoute(failed, "Failed", 1)
+	after := sampleApprovedRoute(t, probe)
+	if before.route.Revision != after.route.Revision || before.body != after.body || before.cert.SerialNumber.Cmp(after.cert.SerialNumber) != 0 {
+		t.Fatalf("실패한 작업 뒤 이전 라우트가 복구되지 않았습니다. 이전=%+v 이후=%+v", before.route, after.route)
+	}
+	t.Log("DinD 개정의 백엔드 실패를 확인했고 PostgreSQL 관측 세대와 기존 HTTPS 응답을 유지했습니다.")
+
+	deleted := db.applyRoute(3, "", 0, routing.DNSChallenge{}, true)
+	db.waitDeleted(deleted)
+	removed, err := probe.read(t.Context(), acmeHost)
+	check(t, err)
+	if removed.route.StatusCode != http.StatusNotFound || removed.route.Revision != "" {
+		t.Fatalf("삭제 뒤 공개 경로 응답=%+v", removed.route)
+	}
+	db.verifyFinalizationReplay(deleted)
+	t.Log("서명된 제거 완료 후 API가 라우트와 호스트 예약을 한 거래에서 지웠고, 다른 세대의 마무리를 거부했습니다.")
+}
+
+func sampleApprovedRoute(t *testing.T, probe acmeProbe) acmeSample {
+	t.Helper()
+	sample, err := probe.read(t.Context(), acmeHost)
+	check(t, err)
+	check(t, sample.cert.VerifyHostname(acmeHost))
+	if sample.route.StatusCode != http.StatusOK || sample.route.Revision == "" || sample.body != "approved DinD revision" {
+		t.Fatalf("공개 응답=%+v 본문=%q", sample.route, sample.body)
+	}
+	return sample
+}
+
+func (l *lab) startDinDRouteBackend(bridge string) string {
+	l.t.Helper()
+	_, nodes := testkit.DinDWithOptions(l.t, testkit.DinDOptions{Prefix: "cn-r5edge-"})
+	node := nodes[0]
+	_, err := l.bridge.NetworkConnect(l.t.Context(), bridge, client.NetworkConnectOptions{Container: node.Name})
+	check(l.t, err)
+	l.t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := l.bridge.NetworkDisconnect(ctx, bridge, client.NetworkDisconnectOptions{Container: node.Name})
+		check(l.t, err)
+	})
+	info, err := l.bridge.ContainerInspect(l.t.Context(), node.Name, client.ContainerInspectOptions{})
+	check(l.t, err)
+	address := info.Container.NetworkSettings.Networks[bridge].IPAddress.String()
+	_, err = node.Docker(l.t.Context(), "run", "-d", "--name", "cn-r5edge-approved", "-p", address+":18080:8080", node.ImageID,
+		"sh", "-ec", "mkdir /www; printf 'approved DinD revision' >/www/index.html; exec httpd -f -p 8080 -h /www")
+	check(l.t, err)
+	_, err = node.Docker(l.t.Context(), "run", "-d", "--name", "cn-r5edge-failed", "-p", address+":18081:8080", node.ImageID, "false")
+	check(l.t, err)
+	return address
+}
+
+func (l *lab) proveApprovedTXT(bridge string, authoritative challengeDNS, challenge routing.DNSChallenge) {
+	l.t.Helper()
+	recursive := l.container("ownership-dns", bridge, os.Getenv("CN_R5B_CHALLENGE_DNS"),
+		[]string{"-defaultIPv4=", "-defaultIPv6=", "-http01=", "-https01=", "-tlsalpn01="}, nil)
+	public := challengeDNS{l, net.JoinHostPort(l.ip(recursive), "8055"), &http.Client{Timeout: 2 * time.Second}}
+	host, token := challenge.Record()
+	fields := map[string]any{"host": host + ".", "value": token}
+	authoritative.call("set-txt", fields)
+	public.call("set-txt", fields)
+	authorityHost, _, err := net.SplitHostPort(authoritative.address)
+	check(l.t, err)
+	publicHost, _, err := net.SplitHostPort(public.address)
+	check(l.t, err)
+	observer := routing.ObserveTXT(egress.LabDNS(net.JoinHostPort(authorityHost, "8053")), egress.LabDNS(net.JoinHostPort(publicHost, "8053")))
+	proof, err := challenge.Verify(l.t.Context(), observer, time.Now())
+	check(l.t, err)
+	if proof.Route != routeID(edgeRoute) || proof.Host != acmeHost {
+		l.t.Fatal("권위 DNS와 별도 재귀 응답의 TXT가 승인 라우트에 결속되지 않았습니다.")
+	}
+}
+
+func (db *routeDatabase) startRouteControl(keys routePKI, network bootstrap.RouteNetworkRuntime) string {
+	t := db.t
+	t.Helper()
+	run, cancel := context.WithCancel(db.ctx)
+	t.Cleanup(cancel)
+	control := &routeControl{db: db, keys: keys}
+	relay := &gateway.EdgeRelay{Relay: control}
+	signStore, err := postgres.Open(run, db.roles["signer"], postgres.Signer, 3)
+	check(t, err)
+	t.Cleanup(signStore.Close)
+	key, err := signing.NewEd25519(keys.work.Seed())
+	check(t, err)
+	apiStore, err := postgres.Open(run, db.roles["api"], postgres.API, 3)
+	check(t, err)
+	t.Cleanup(apiStore.Close)
+	edgeSigner := bootstrap.EdgeSigner{Store: signStore, Installation: routeID(edgeInstall), Key: key}
+	service, err := bootstrap.StartGateway(run, bootstrap.GatewayConfig{
+		DatabaseDSN: db.roles["gateway"], Installation: routeID(edgeInstall), ListenAddress: "127.0.0.1:0",
+		TLS: keys.server, ClientCA: keys.pool,
+		Compatibility: agentwire.Compatibility{Version: "0.3.0", MinProtocol: 1, Protocol: 1, JournalSchema: 1,
+			Capabilities: []string{workcodec.EdgeRouteCapability}},
+		Actions: map[work.ActionKind]agentwire.ActionRequirement{work.ActionApplyRoute: workcodec.EdgeRouteRequirement()},
+	}, bootstrap.GatewayDependencies{Authority: control, Relay: relay})
+	check(t, err)
+	results := make(chan error, 1)
+	go func() {
+		results <- bootstrap.RunWorker(run, bootstrap.WorkerConfig{
+			DatabaseDSN: db.roles["worker"], Installation: routeID(edgeInstall), Principal: ports.SubjectID(routeID(edgeWorker)),
+			LeaseTTL: 3 * time.Minute, ScanInterval: 100 * time.Millisecond,
+		}, bootstrap.WorkerDependencies{
+			Signer: edgeSigner, EdgeRoutes: relay.Publish, RouteNetwork: network, Verifier: bootstrap.EdgeReceiptVerifier{Sessions: control.verifySession},
+			FinalizeRoute: func(ctx context.Context, ref ports.RouteCompletion) error {
+				return apiStore.FinalizeRoute(ctx, routeID(edgeInstall), ref)
+			},
+			Dispatch: func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler {
+				return func(context.Context, ports.DispatchNotice) error { return errcode.RES001 }
+			},
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-results; !errors.Is(err, context.Canceled) {
+			check(t, err)
+		}
+		check(t, service.Wait())
+	})
+	return service.Address
+}

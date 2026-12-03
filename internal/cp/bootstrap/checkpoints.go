@@ -121,7 +121,10 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
 		return 1
 	}
 	replication := checkpointReplication(run, store, installation, output)
-	if err := serveAPI(run, cancel, replication.Run, inspection); err != nil {
+	serve := func(ctx context.Context) error {
+		return runConfiguredWorker(ctx, installation, file, replication.Run)
+	}
+	if err := serveAPI(run, cancel, serve, inspection); err != nil {
 		return checkpointWorkerError(output)
 	}
 	return 0
