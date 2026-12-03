@@ -207,8 +207,9 @@ func DinD(t testing.TB) (context.Context, []DinDNode) {
 }
 
 var (
-	dindPrefix = regexp.MustCompile(`^(cn-[a-z0-9][a-z0-9-]{0,15}|cdn-it-[a-z0-9][a-z0-9-]{0,30})-$`)
-	dindRunID  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,15}$`)
+	dindPrefix  = regexp.MustCompile(`^(cn-[a-z0-9][a-z0-9-]{0,15}|cdn-it-[a-z0-9][a-z0-9-]{0,30})-$`)
+	dindRunID   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,15}$`)
+	dindImageID = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 )
 
 // DinDRunPrefix incorporates the caller's run ID without sharing resources across runs.
@@ -240,8 +241,7 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 	if err != nil {
 		t.Fatal(err)
 	}
-	imageID, err := lab.saveBusybox(archive)
-	if err != nil {
+	if err := lab.saveBusybox(archive); err != nil {
 		t.Fatal(err)
 	}
 	nodes := make([]DinDNode, 0, 3)
@@ -253,7 +253,7 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 				t.Fatal(err)
 			}
 		}
-		node, err := lab.dindNode(i, imageID, archive, socketDir)
+		node, err := lab.dindNode(i, archive, socketDir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -262,7 +262,7 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 	return run.ctx, nodes
 }
 
-func (lab dockerRun) dindNode(index int, imageID, archive, socketDir string) (DinDNode, error) {
+func (lab dockerRun) dindNode(index int, archive, socketDir string) (DinDNode, error) {
 	name := fmt.Sprintf("%s-node-%d", lab.name, index)
 	networkName := name + "-net"
 	if _, err := lab.client.NetworkCreate(lab.ctx, networkName, client.NetworkCreateOptions{
@@ -299,39 +299,51 @@ func (lab dockerRun) dindNode(index int, imageID, archive, socketDir string) (Di
 	if err != nil {
 		return DinDNode{}, err
 	}
-	dind := DinDNode{node: node, host: lab, socket: socket, Name: name, ImageID: imageID}
+	dind := DinDNode{node: node, host: lab, socket: socket, Name: name}
 	if err := waitReady(lab.ctx, func(ctx context.Context) error {
 		_, err := dind.Docker(ctx, "info", "--format", "{{.ID}}")
 		return err
 	}); err != nil {
 		return DinDNode{}, err
 	}
-	_, err = dind.Docker(lab.ctx, "load", "--input", archivePath)
-	return dind, err
+	if _, err := dind.Docker(lab.ctx, "load", "--input", archivePath); err != nil {
+		return DinDNode{}, err
+	}
+	// Classic and containerd image stores can assign different IDs to the same archive.
+	// This daemon has no other images and cannot pull from a registry.
+	imageID, err := dind.Docker(lab.ctx, "image", "ls", "--quiet", "--no-trunc")
+	if err != nil {
+		return DinDNode{}, err
+	}
+	if !dindImageID.MatchString(imageID) {
+		return DinDNode{}, errors.New("expected one full image ID in the fresh DinD daemon")
+	}
+	dind.ImageID = imageID
+	return dind, nil
 }
 
-func (lab dockerRun) saveBusybox(path string) (string, error) {
+func (lab dockerRun) saveBusybox(path string) error {
 	image, err := lab.client.ImageInspect(lab.ctx, OCIImage)
 	if err != nil {
 		if err := lab.provider.PullImage(lab.ctx, OCIImage); err != nil {
-			return "", err
+			return err
 		}
 		image, err = lab.client.ImageInspect(lab.ctx, OCIImage)
 		if err != nil {
-			return "", err
+			return err
 		}
 	}
 	stream, err := lab.client.ImageSave(lab.ctx, []string{image.ID})
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer func() { _ = stream.Close() }()
 	archive, err := io.ReadAll(io.LimitReader(stream, maxArchive+1))
 	if err != nil {
-		return "", err
+		return err
 	}
 	if len(archive) > maxArchive {
-		return "", errors.New("OCI fixture exceeded archive budget")
+		return errors.New("OCI fixture exceeded archive budget")
 	}
-	return image.ID, os.WriteFile(path, archive, 0o600)
+	return os.WriteFile(path, archive, 0o600)
 }
