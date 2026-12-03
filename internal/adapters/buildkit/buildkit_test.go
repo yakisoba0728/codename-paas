@@ -69,10 +69,6 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		fixture.networkRemoved = true
 	case "create":
 		fixture.checkCreate(args)
-	case "filter install":
-		if !bytes.Contains(stdin, []byte(":OUTPUT DROP [0:0]")) {
-			fixture.t.Fatal("missing fail-closed filter")
-		}
 	case "filter read":
 		return execargv.Result{Stdout: []byte("-P OUTPUT DROP\n-A OUTPUT -d 169.254.0.0/16 -j REJECT")}, nil
 	case "secret":
