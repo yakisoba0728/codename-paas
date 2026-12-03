@@ -14,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/cp/worker/supply"
 	"github.com/codename-dev/codename/internal/domain/operations"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
@@ -31,19 +32,23 @@ type WorkerConfig struct {
 }
 
 type WorkerDependencies struct {
-	Verifier        operations.ReceiptVerifier
-	Dispatch        func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
-	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
-	GitHub          *supply.Webhooks
-	GitHubPolling   *GitHubPolling
-	RegistryGC      *rollout.ImageGC
-	RegistryDeleter *registry.Deleter
-	Deployments     DeploymentResolver
+	Verifier         operations.ReceiptVerifier
+	Dispatch         func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
+	ResolveProvider  func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
+	GitHub           *supply.Webhooks
+	GitHubPolling    *GitHubPolling
+	RegistryGC       *rollout.ImageGC
+	RegistryDeleter  *registry.Deleter
+	Deployments      DeploymentResolver
+	DeploymentIssuer DeploymentIssuer
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
 	if deps.Verifier == nil || deps.Dispatch == nil || config.ScanInterval <= 0 {
 		return errors.New("worker requires receipt verification, dispatch and a positive scan interval")
+	}
+	if (deps.Deployments == nil) != (deps.DeploymentIssuer == nil) {
+		return errcode.REQ006
 	}
 	principal, err := model.NewSubject(config.Principal, model.SubjectSystem)
 	if err != nil {
@@ -72,7 +77,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	if deps.Deployments != nil {
-		handle = DeploymentDispatch(store, principal, signer, deps.Deployments, handle)
+		handle = DeploymentDispatch(store, principal, deps.Deployments, deps.DeploymentIssuer, handle)
 	}
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
 	loop := worker.Worker{
