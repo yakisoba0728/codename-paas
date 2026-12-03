@@ -23,14 +23,6 @@ func Decode(data []byte, dst proto.Message) error {
 	if dst == nil || !dst.ProtoReflect().IsValid() {
 		return ErrNonCanonical
 	}
-	if proto.Size(dst) == 0 {
-		// Resetting restores an empty destination, so it can be decoded in place without a copy.
-		err := decodeInto(data, dst)
-		if err != nil {
-			proto.Reset(dst)
-		}
-		return err
-	}
 	candidate := dst.ProtoReflect().New().Interface()
 	if err := decodeInto(data, candidate); err != nil {
 		return err
@@ -40,6 +32,7 @@ func Decode(data []byte, dst proto.Message) error {
 	return nil
 }
 
+// decodeInto leaves message partly decoded on failure, so callers pass a new message they drop on error.
 func decodeInto(data []byte, message proto.Message) error {
 	if err := proto.Unmarshal(data, message); err != nil {
 		return ErrNonCanonical

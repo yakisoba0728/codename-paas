@@ -51,7 +51,7 @@ type RenewalProof struct {
 
 func DecodeRenewalProof(raw []byte) (RenewalProof, error) {
 	message := new(agentv1.CertificateRenewal)
-	if err := Decode(raw, message); err != nil {
+	if err := decodeInto(raw, message); err != nil {
 		return RenewalProof{}, err
 	}
 	proof, err := signerReportProof(message, message.ReportProof)
@@ -72,7 +72,7 @@ type WorkReceiptProof struct {
 
 func DecodeWorkReceiptProof(raw []byte) (WorkReceiptProof, error) {
 	message := new(agentv1.WorkReceipt)
-	if err := Decode(raw, message); err != nil {
+	if err := decodeInto(raw, message); err != nil {
 		return WorkReceiptProof{}, err
 	}
 	digest, ok := signerDigest(message.WorkDigest)
@@ -140,7 +140,7 @@ type JournalReport struct {
 
 func DecodeJournalReport(raw []byte) (JournalReport, error) {
 	message := new(agentv1.JournalProof)
-	if err := Decode(raw, message); err != nil {
+	if err := decodeInto(raw, message); err != nil {
 		return JournalReport{}, err
 	}
 	digest, validDigest := signerDigest(message.JournalDigest)
@@ -244,7 +244,7 @@ func signerHelloFloor(message *agentv1.HelloResult) (CommittedFloor, error) {
 
 func DecodeHelloCheckpoint(raw []byte) (HelloCheckpoint, error) {
 	message := new(agentv1.HelloResult)
-	if err := Decode(raw, message); err != nil {
+	if err := decodeInto(raw, message); err != nil {
 		return HelloCheckpoint{}, err
 	}
 	challenge, ok := signerDigest(message.SessionChallenge)

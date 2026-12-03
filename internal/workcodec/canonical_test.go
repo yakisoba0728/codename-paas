@@ -195,3 +195,21 @@ func TestDecodeFailureLeavesEmptyDestinationEmpty(t *testing.T) {
 		}
 	}
 }
+
+// proto.Size cannot see a zero-length buffer, so a rejected decode must not touch the destination at all.
+func TestDecodeFailureLeavesDestinationUntouched(t *testing.T) {
+	for _, wire := range [][]byte{
+		{0xa2, 1, 1, 0x42, 0x0a}, // signature, then a truncated field
+		{0x98, 0x06, 0x01},       // unknown field 99
+		{0x40, 1, 0x30, 1},       // role before target_kind
+	} {
+		signature := make([]byte, 0, 64)
+		dst := &agentv1.SignedEnvelope{Signature: signature}
+		if err := Decode(wire, dst); !errors.Is(err, ErrNonCanonical) {
+			t.Fatalf("wire %x: %v", wire, err)
+		}
+		if proto.Size(dst) != 0 || cap(dst.Signature) != cap(signature) || &dst.Signature[:1][0] != &signature[:1][0] {
+			t.Fatalf("wire %x: rejected decode replaced the destination signature buffer", wire)
+		}
+	}
+}
