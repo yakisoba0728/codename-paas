@@ -25,7 +25,7 @@ func TestLeaseRejectsEachMismatchedSessionBinding(t *testing.T) {
 			s, _, _, _, _ := fakeSession()
 			now := time.Now()
 			cp := &workcodec.HelloResult{AgentId: reportID, SessionId: sessionID, TrustGeneration: 2, EnrollmentGeneration: 3, PolicyGeneration: 4}
-			l := live{Session: s, cp: cp, time: establish(now, now, now)}
+			l := live{Session: s, cp: cp, writable: true, time: establish(now, now, now)}
 			lease := testLease(cp, &workcodec.Heartbeat{Sequence: 5})
 			lease.IssuedAt, lease.ExpiresAt = workcodec.Timestamp(now), workcodec.Timestamp(now.Add(20*time.Second))
 			var want error

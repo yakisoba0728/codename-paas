@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -63,9 +64,9 @@ func TestExecutionCancellationRecordsRejectionBeforeRuntime(t *testing.T) {
 		return runtime.VerifiedEnvelope{}, nil
 	}}
 	var publications int
-	err := e.Run(ctx, w, h, cp, "key", func(context.Context) error {
+	err := e.Run(ctx, w, h, cp, "key", func(context.Context) (time.Time, error) {
 		cancel()
-		return nil
+		return time.Now().Add(time.Minute), nil
 	}, func(*workcodec.Receipt) error {
 		publications++
 		return nil
