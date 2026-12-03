@@ -258,7 +258,7 @@ func checkWarnings(t *testing.T, c *client.ClientWithResponses, f *fixture) {
 	// Exercise the token union and operation-bound headers on the generated client.
 	confirm := `{"kind":"confirmation","environmentRef":"` + organizationID + `","risk":"sensitive","maxChanges":1}`
 	issued, err := c.CreateTokenWithBodyWithResponse(ctx, fixtureID, &client.CreateTokenParams{
-		IdempotencyKey: "stable_request_001", CodenameStepUp: strings.Repeat("d", 43),
+		IdempotencyKey: "stable_request_001", CodenameStepUp: "cdn_step_" + strings.Repeat("d", 43),
 	}, "application/json", strings.NewReader(confirm), edit("Authorization", "Bearer session"))
 	if err != nil || issued.JSON201 == nil || issued.JSON201.PublicExposure != f.public ||
 		issued.HTTPResponse.Header.Get("Cache-Control") != "no-store" {
@@ -341,7 +341,7 @@ func TestIR1C01RejectsBeforeEffects(t *testing.T) {
 		{name: "hidden Unix status", method: "GET", path: "/api/v1/bootstrap/status", code: errcode.RES001},
 		{name: "hidden Unix begin", method: "POST", path: "/api/v1/bootstrap/begin", body: "{broken", code: errcode.RES001},
 		{name: "hidden Unix complete", method: "POST", path: "/api/v1/bootstrap/complete", body: "{broken", code: errcode.RES001},
-		{name: "hidden generated operation", method: "POST", path: "/api/v1/auth/reauth", body: "{broken", code: errcode.RES001},
+		{name: "hidden generated operation", method: "POST", path: "/api/v1/approvals/batch/approve", body: "{broken", code: errcode.RES001},
 		{name: "hidden webhook", method: "POST", path: "/api/v1/hooks/github/" + organizationID, body: "{broken", code: errcode.RES001},
 		{name: "wrong method", method: "POST", path: "/api/v1/access", code: errcode.RES001},
 		{name: "hidden management on Unix", method: "GET", path: "/api/v1/access", unix: true, code: errcode.RES001},

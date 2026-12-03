@@ -30,6 +30,8 @@ func TestPostgresMigrations(t *testing.T) {
 	require(t, err)
 	dsns := provision(t, ctx, admin, adminDSN)
 	checkRoundTrip(t, ctx, admin, root, dsns["migrator"])
+	t.Run("APIProcess", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns) })
+	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)
 	checkAdapter(t, ctx, dsns)
@@ -84,7 +86,7 @@ func checkRoundTrip(t *testing.T, ctx context.Context, admin *pgx.Conn, root, mi
 		FROM pg_class JOIN pg_namespace ON pg_namespace.oid = relnamespace
 		WHERE nspname = 'codename' AND relkind = 'r'`
 	var counts [3][2]int
-	for i, step := range []string{"up", "down", "up"} {
+	for i, step := range []string{"up", "reset", "up"} {
 		run(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", filepath.Join(root, "db/migrations"),
 			"-table", "codename_migrations.goose_db_version", "-timeout", "30s", step)
 		require(t, admin.QueryRow(ctx, catalog).Scan(&counts[i][0], &counts[i][1]))
@@ -121,7 +123,8 @@ func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string) {
 	}
 	data, err := json.Marshal(roleDSNs)
 	require(t, err)
-	config := filepath.Join(t.TempDir(), "roles.json")
+	work := t.TempDir()
+	config := filepath.Join(work, "roles.json")
 	require(t, os.WriteFile(config, data, 0600))
 	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), "-test.v",
 		"-test.coverprofile="+os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture="+config)
