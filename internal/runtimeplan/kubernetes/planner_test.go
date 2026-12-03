@@ -17,6 +17,7 @@ func TestPlacementProfiles(t *testing.T) {
 		configure func(*runtime.ResolvedPlacement, *runtime.Observation)
 		wantErr   error
 		code      string
+		field     string
 	}{
 		{name: "gateway", profile: runtime.ProfileGateway},
 		{name: "ingress", profile: runtime.ProfileIngress},
@@ -30,6 +31,16 @@ func TestPlacementProfiles(t *testing.T) {
 			p.Kubernetes.SingleWriter = true
 			*o = runtime.Observation{}
 		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
+		{name: "fixed exclusive volume on ingress", profile: runtime.ProfileIngress,
+			configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
+				p.Kubernetes.FixedNode = "node"
+				p.Kubernetes.ExclusiveVolume = true
+				p.Kubernetes.SingleWriter = true
+				p.Kubernetes.Replicas = 1
+			}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001), field: "F-PLC-009"},
+		{name: "unsupported runtime capability", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
+			o.Kubernetes.Capabilities.Unsupported = true
+		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001), field: "runtime"},
 		{name: "unknown profile", profile: "unknown", wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
 		{name: "unverified", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
 			o.Kubernetes.Capabilities.Diagnostics = runtime.Diagnostics{{Code: "unverified", Field: "psa"}}
@@ -73,6 +84,9 @@ func TestPlacementProfiles(t *testing.T) {
 			diagnostics := p.Validate(placement, capabilities)
 			if tt.wantErr != nil {
 				assertRejected(t, result, diagnostics, tt.code)
+				if tt.field != "" && diagnostics[0].Field != tt.field {
+					t.Fatalf("diagnostic field = %q, want %q", diagnostics[0].Field, tt.field)
+				}
 				return
 			}
 			if len(diagnostics) != 0 {
