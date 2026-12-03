@@ -89,6 +89,16 @@ func ParseResourceObservation(report *Observation, now time.Time) (runtime.Resou
 		}
 		*field = id
 	}
+	if item.RouteGeneration != nil {
+		operation, err := work.ParseID(item.AppliedOperationId)
+		if err != nil || operation == (work.ID{}) || item.AppliedStep == nil || item.GetAppliedStep() > math.MaxInt32 ||
+			len(item.AppliedWorkDigest) != len(work.Digest{}) || work.Digest(item.AppliedWorkDigest) == (work.Digest{}) ||
+			item.GetRouteGeneration() != item.ResourceGeneration || result.Revision != (work.ID{}) || item.RouteAddressEvidence != nil {
+			return runtime.ResourceReport{}, ErrFrame
+		}
+		result.Route = &runtime.AppliedResource{OperationID: operation, Step: work.StepNumber(item.GetAppliedStep()),
+			Generation: result.Generation, WorkDigest: work.Digest(item.AppliedWorkDigest)}
+	}
 	return result, nil
 }
 
@@ -103,7 +113,7 @@ func ResourceObservationDigest(report *Observation) (work.Digest, error) {
 	return sha256.Sum256(data), nil
 }
 
-// SignedResourceObservation is the stored form of a connector report: the projection callers
+// SignedResourceObservation is the stored form of a node report: the projection callers
 // search, and the signing input and signature the signer verifies before it trusts the projection.
 func SignedResourceObservation(report *Observation) (runtime.SignedResourceReport, error) {
 	input, err := SigningInput(report)

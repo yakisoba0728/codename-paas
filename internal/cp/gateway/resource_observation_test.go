@@ -155,19 +155,69 @@ func TestGatewayReportsInboxFailureForResourceObservation(t *testing.T) {
 	}
 }
 
-func TestGatewayRoutesOnlyConnectorResourceObservations(t *testing.T) {
+func newEdgeObservationFixture(t *testing.T) inventoryFixture {
+	t.Helper()
 	f := newConnectorFixture(t)
-	now := time.Now()
-	report := f.resourceObservation(t, work.ID{1}, work.ID{2}, now, 1)
-	inbox, relay := new(resourceObservationInbox), new(observationRelay)
-	g := Gateway{Authority: inventoryAuthority{}, Inbox: inbox, Relay: relay}
-	if err := g.handleFrame(t.Context(), f.stream, f.session, report, nil); err != nil || len(inbox.resources) != 1 || relay.observed != 0 {
-		t.Fatalf("connector observation: err = %v, queued = %v, relayed = %d", err, inbox.resources, relay.observed)
-	}
 	f.session.peer.Identity.Roles = []agentwire.AgentRole{agentwire.EdgeRole}
 	f.session.peer.Identity.TargetKind = agentwire.ServerTarget
-	if err := g.handleFrame(t.Context(), f.stream, f.session, report, nil); err == nil || len(inbox.resources) != 1 || relay.observed != 1 {
-		t.Fatalf("edge observation: err = %v, queued = %v, relayed = %d", err, inbox.resources, relay.observed)
+	return f
+}
+
+func (f inventoryFixture) edgeObservation(t *testing.T, id work.ID, at time.Time, sequence uint64) *agentwire.Observation {
+	t.Helper()
+	report := f.resourceObservation(t, id, work.ID{}, at, sequence)
+	item := report.Resources[0]
+	item.RouteGeneration = new(item.ResourceGeneration)
+	digest := work.Digest{1}
+	item.AppliedWorkDigest = digest[:]
+	f.signObservation(t, report)
+	return report
+}
+
+func TestGatewayKeepsEdgeSessionAfterResourceObservation(t *testing.T) {
+	f := newEdgeObservationFixture(t)
+	now := time.Now()
+	f.stream.AgentReceiver = &inventoryReceiver{reports: []*agentwire.Observation{
+		f.edgeObservation(t, work.ID{1}, now, 1),
+		f.resourceObservation(t, work.ID{2}, work.ID{3}, now, 2),
+		f.edgeObservation(t, work.ID{3}, now, 3),
+	}}
+	inbox, relay := new(resourceObservationInbox), new(observationRelay)
+	g := Gateway{Authority: inventoryAuthority{}, Inbox: inbox, Relay: relay}
+	if err := g.relay(t.Context(), f.stream, f.session); err != nil {
+		t.Fatalf("edge session ended after a resource observation: %v", err)
+	}
+	if len(inbox.resources) != 2 || inbox.resources[0] != (work.ID{1}) || inbox.resources[1] != (work.ID{3}) ||
+		inbox.other != 0 || relay.observed != 0 {
+		t.Fatalf("queued resources = %v, other frames = %d, relayed = %d", inbox.resources, inbox.other, relay.observed)
+	}
+}
+
+func TestGatewayRejectsForgedOrUnboundEdgeObservation(t *testing.T) {
+	for name, corrupt := range map[string]func(*testing.T, *agentwire.Observation, inventoryFixture){
+		"signature": func(_ *testing.T, report *agentwire.Observation, _ inventoryFixture) {
+			report.ReportProof.Signature[0] ^= 1
+		},
+		"agent": func(t *testing.T, report *agentwire.Observation, f inventoryFixture) {
+			report.ReportProof.AgentId = (work.ID{9}).String()
+			f.signObservation(t, report)
+		},
+		"session": func(t *testing.T, report *agentwire.Observation, f inventoryFixture) {
+			report.ReportProof.SessionId = (work.ID{9}).String()
+			f.signObservation(t, report)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newEdgeObservationFixture(t)
+			report := f.edgeObservation(t, work.ID{1}, time.Now(), 1)
+			corrupt(t, report, f)
+			inbox := new(resourceObservationInbox)
+			g := Gateway{Authority: inventoryAuthority{}, Inbox: inbox}
+			err := g.handleFrame(t.Context(), f.stream, f.session, report, nil)
+			if errorText(err) != agentwire.Denied().Error() || len(inbox.resources) != 0 || inbox.other != 0 {
+				t.Fatalf("invalid observation reached the inbox: error=%v, resources=%v", err, inbox.resources)
+			}
+		})
 	}
 }
 

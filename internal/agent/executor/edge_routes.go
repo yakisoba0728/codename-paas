@@ -3,11 +3,11 @@ package executor
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 type EdgeRenderer interface {
@@ -37,14 +37,21 @@ func (e EdgeRoutes) Observe(ctx context.Context, target runtime.TargetRef, resou
 		return runtime.Observation{}, err
 	}
 	renderer := e.Renderer
-	if renderer == nil {
-		renderer = e.Tunnel
+	if e.Tunnel != nil {
+		known, err := e.Tunnel.LastKnownRoute(ctx, resource.ID)
+		if err != nil {
+			return runtime.Observation{}, err
+		}
+		if known.Resource == resource || renderer == nil {
+			renderer = e.Tunnel
+		}
 	}
 	seen, err := renderer.Observe(ctx, resource)
 	if err != nil {
 		return runtime.Observation{}, err
 	}
-	return runtime.Observation{Resource: resource, Target: target, Ready: !seen.ReadyAt.IsZero(), ObservedAt: seen.ReadyAt}, nil
+	return runtime.Observation{Resource: seen.Resource, Target: target, Edge: &seen,
+		Ready: !seen.ReadyAt.IsZero(), ObservedAt: time.Now().UTC()}, nil
 }
 
 func (e EdgeRoutes) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
@@ -52,7 +59,7 @@ func (e EdgeRoutes) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope
 	if err != nil {
 		return runtime.Receipt{}, err
 	}
-	route, ok := envelope.Action().(workcodec.EdgeRouteAction)
+	route, ok := envelope.Action().(work.EdgeRouteAction)
 	if !ok {
 		return runtime.Receipt{}, errcode.AGENT003
 	}
@@ -93,7 +100,7 @@ func publishEdgePath(ctx context.Context, envelope runtime.VerifiedEnvelope, int
 	return renderer.Apply(ctx, envelope, prepared)
 }
 
-func withdrawEdgePath(ctx context.Context, envelope runtime.VerifiedEnvelope, route workcodec.EdgeRouteAction,
+func withdrawEdgePath(ctx context.Context, envelope runtime.VerifiedEnvelope, route work.EdgeRouteAction,
 	renderer, other EdgeRenderer) (runtime.RouteReceipt, error) {
 	if envelope.Key().Step == 3 || envelope.Key().Step == 4 {
 		if err := requireHealthyAlternate(ctx, other, route.Resource(), envelope.Key().Step == 3); err != nil {

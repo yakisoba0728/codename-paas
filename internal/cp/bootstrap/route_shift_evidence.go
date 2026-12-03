@@ -88,7 +88,7 @@ func approvedRouteSet(ctx context.Context, tx *postgres.SigningStepTx, e postgre
 	if err != nil {
 		return nil, err
 	}
-	if uint32(len(shifts)) != e.Routes || (len(shifts) != 0) != e.HasShift {
+	if uint64(len(shifts)) != uint64(e.Routes) || (len(shifts) != 0) != e.HasShift {
 		return nil, trust.ErrDenied
 	}
 	return shifts, nil
