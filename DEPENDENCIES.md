@@ -17,10 +17,12 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 | `github.com/spf13/cobra` | `v1.10.2` | spf13 | CLI 명령 트리·도움말·플래그. 계획·인가 판단은 API가 하고 CLI는 표면만 맡는다. | Apache-2.0 |
 | `github.com/testcontainers/testcontainers-go` | `v0.45.0` | Testcontainers | 통합 시험에서 이미지·컨테이너 프로비저닝을 공유한다. 개별 Docker CLI 설정을 대체한다. | MIT |
 | `go.yaml.in/yaml/v3` | `v3.0.6` | YAML 프로젝트 | YAML 계약·픽스처 파싱. JSON 사전 변환 단계를 줄인다. | MIT / Apache-2.0 |
+| `golang.org/x/crypto` | `v0.59.0` | Go 프로젝트 | Argon2id 암호 해시. 표준 라이브러리에 없는 KDF만 쓰고 나머지 암호는 표준 라이브러리를 우선한다. | BSD-3-Clause |
 | `google.golang.org/protobuf` | `v1.36.12` | Go Protobuf | 에이전트 생성 타입·리플렉션·정규 인코딩. 수작업 프로토콜 타입을 피한다. | BSD-3-Clause |
 | `k8s.io/api` | `v0.37.3` | Kubernetes | Kubernetes 리소스 타입. 수동 JSON 선언을 대체한다. | Apache-2.0 |
 | `k8s.io/apimachinery` | `v0.37.3` | Kubernetes | 메타데이터·UID·오류·직렬화. 런타임의 API 공통 규칙을 재사용한다. | Apache-2.0 |
 | `k8s.io/client-go` | `v0.37.3` | Kubernetes | 제한된 자격 및 타입 기반 리소스 왕복. 제품에서 kubectl 호출을 피한다. | Apache-2.0 |
+| `modernc.org/sqlite` | `v1.64.0` | modernc | 노드 로컬 저널·스풀의 cgo 없는 SQLite. 에이전트 정적 빌드를 유지한다. | BSD-3-Clause |
 | `sigs.k8s.io/gateway-api` | `v1.7.0` | Kubernetes SIG Network | HTTPRoute·Gateway 타입과 적용 입력. 수동 비정형 객체를 피한다. | Apache-2.0 |
 
 전이 모듈의 해결 버전과 체크섬은 `go.mod`와 `go.sum`이 기록한다. 실제 제품에서 사용하는 범위와 라이선스는 바이너리별 SBOM으로 판정하고, 통합 시험 전용 라이브러리의 합류는 배포 의존 경계에서 검사한다. Go 도구와 Redocly는 개발 도구 BOM에 속한다.
