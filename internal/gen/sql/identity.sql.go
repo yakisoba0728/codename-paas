@@ -360,15 +360,20 @@ func (q *Queries) FindStepUpProof(ctx context.Context, proofMac interface{}) (Fi
 }
 
 const identityInstallation = `-- name: IdentityInstallation :one
-SELECT access_profile, isolation_profile, management_origin, bootstrapped_at
+SELECT access_profile, isolation_profile, management_origin, bootstrapped_at,
+    restore_locked, upgrade_failed_locked,
+    (issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS history_regressed
 FROM installations WHERE id = $1
 `
 
 type IdentityInstallationRow struct {
-	AccessProfile    string
-	IsolationProfile string
-	ManagementOrigin string
-	BootstrappedAt   pgtype.Timestamptz
+	AccessProfile       string
+	IsolationProfile    string
+	ManagementOrigin    string
+	BootstrappedAt      pgtype.Timestamptz
+	RestoreLocked       bool
+	UpgradeFailedLocked bool
+	HistoryRegressed    bool
 }
 
 func (q *Queries) IdentityInstallation(ctx context.Context, id pgtype.UUID) (IdentityInstallationRow, error) {
@@ -379,6 +384,9 @@ func (q *Queries) IdentityInstallation(ctx context.Context, id pgtype.UUID) (Ide
 		&i.IsolationProfile,
 		&i.ManagementOrigin,
 		&i.BootstrappedAt,
+		&i.RestoreLocked,
+		&i.UpgradeFailedLocked,
+		&i.HistoryRegressed,
 	)
 	return i, err
 }

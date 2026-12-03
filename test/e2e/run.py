@@ -225,6 +225,9 @@ class Suite:
 
 
 COMPONENTS = (
+    ("upgrade-rehearsal", ("TestUPF09", "TestUPF10", "TestUPF11"),
+     ("./internal/platform/update", "./internal/cp/local/upgrade")),
+    ("upgrade-queue-dind", ("TestUPINV06UpgradeRetainsAcceptedWork",), ("./test/integration/queue",)),
     ("postgres", ("TestPostgres_Bundle",), ("./internal/testkit",)),
     ("identity", ("TestBootstrapLocalOneUseAndAuditRollback", "TestSessionRotationExpiryAndRecoveryRevocation",
                   "TestStepUpConcurrentVerificationAndUse", "TestTokenRevocationRequiresBoundMFAAndAudits",

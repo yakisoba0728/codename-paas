@@ -12068,6 +12068,18 @@ components:
           type: boolean
         upgradeFailureLocked:
           type: boolean
+        writeLockReason:
+          type: string
+          enum:
+          - cp-history-regressed
+          - restore
+          - upgrade-failed
+        availableVersion:
+          type: string
+          maxLength: 100
+        minSafeVersion:
+          type: string
+          maxLength: 100
     OnboardingStatus:
       type: object
       additionalProperties: false

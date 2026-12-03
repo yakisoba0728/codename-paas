@@ -80,6 +80,9 @@ func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, opt
 			return databaseError("could not bind installation scope", err)
 		}
 		if store.role == API && options.AccessMode == pgx.ReadWrite {
+			if err := requireUpgradeWrites(ctx, queries, scope.Ref().InstallationID); err != nil {
+				return err
+			}
 			// Serialize organization mutations before taking identity or resource row locks.
 			if err := queries.LockPlanKey(ctx, "api-tenant/"+scope.Ref().OrganizationID.String()); err != nil {
 				return databaseError("could not lock tenant mutations", err)

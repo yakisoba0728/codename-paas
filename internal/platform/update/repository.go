@@ -17,7 +17,6 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/codename-dev/codename/internal/ports"
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 	"github.com/theupdateframework/go-tuf/v2/metadata/config"
 	"github.com/theupdateframework/go-tuf/v2/metadata/updater"
@@ -34,7 +33,7 @@ const (
 var ErrPolicy = errors.New("release update policy rejected the candidate")
 
 type Transport interface {
-	GetRelease(context.Context, ports.ApprovedDestination, string, int64) (ports.BoundedResponse, error)
+	GetRelease(context.Context, string, int64) (int, []byte, error)
 }
 
 // Config comes from the local installation. Each component has its own StateDir.
@@ -70,6 +69,7 @@ type Release struct {
 	OS              string    `json:"os"`
 	Arch            string    `json:"arch"`
 	PublishedAt     time.Time `json:"publishedAt"`
+	ObservedSince   time.Time `json:"observedSince"`
 	CompatibleUntil time.Time `json:"compatibleUntil"`
 }
 
@@ -95,10 +95,6 @@ func (r Repository) Open(ctx context.Context) (*View, error) {
 	if err != nil || r.transport == nil || r.signature == nil {
 		return nil, errors.Join(ErrPolicy, err)
 	}
-	destination, err := ports.ApproveDestination(r.policy.Repository)
-	if err != nil {
-		return nil, err
-	}
 	metadataURL, err := url.JoinPath(r.policy.Repository, "metadata")
 	if err != nil {
 		return nil, err
@@ -112,8 +108,11 @@ func (r Repository) Open(ctx context.Context) (*View, error) {
 		return nil, err
 	}
 	store := metadataStore(r.policy.StateDir)
+	if err := store.bind(r.policy); err != nil {
+		return nil, err
+	}
 	cfg.MetadataStore = store
-	cfg.Fetcher = releaseFetcher{r.transport, destination}
+	cfg.Fetcher = releaseFetcher{r.transport}
 	client, err := updater.NewContext(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -164,6 +163,11 @@ func (v *View) Latest() Release { return v.latest }
 
 func (v *View) ExpiresAt() time.Time { return v.expiresAt }
 
+func (v *View) CanRevert() bool {
+	now := time.Now()
+	return now.Before(v.expiresAt) && now.Before(v.latest.CompatibleUntil)
+}
+
 func ValidVersion(version string) bool {
 	return len(version) <= 100 && semver.IsValid(version) && semver.Canonical(version) == version
 }
@@ -186,7 +190,8 @@ func (v *View) validRelease(r Release) bool {
 	c := v.repo.policy
 	return ValidVersion(r.Version) && ValidVersion(r.MinSafeVersion) && CompareVersion(r.Version, r.MinSafeVersion) >= 0 &&
 		r.Channel == c.Channel && r.Component == c.Component && r.OS == runtime.GOOS && r.Arch == runtime.GOARCH &&
-		!r.PublishedAt.IsZero() && !r.PublishedAt.After(time.Now()) && r.CompatibleUntil.After(r.PublishedAt)
+		!r.PublishedAt.IsZero() && !r.ObservedSince.IsZero() && r.PublishedAt.Sub(r.ObservedSince) >= 48*time.Hour &&
+		!r.PublishedAt.After(time.Now()) && r.CompatibleUntil.After(r.PublishedAt)
 }
 
 func boundedTarget(target *metadata.TargetFiles, limit int64) bool {
@@ -265,7 +270,6 @@ func (v *View) download(ctx context.Context, target, bundle *metadata.TargetFile
 
 type releaseFetcher struct {
 	Transport
-	destination ports.ApprovedDestination
 }
 
 func (f releaseFetcher) DownloadFile(string, int64, time.Duration) ([]byte, error) {
@@ -273,15 +277,15 @@ func (f releaseFetcher) DownloadFile(string, int64, time.Duration) ([]byte, erro
 }
 
 func (f releaseFetcher) DownloadFileContext(ctx context.Context, raw string, limit int64) ([]byte, error) {
-	response, err := f.GetRelease(ctx, f.destination, raw, limit)
+	status, payload, err := f.GetRelease(ctx, raw, limit)
 	if err != nil {
 		return nil, err
 	}
-	if response.Status != 200 {
-		return nil, &metadata.ErrDownloadHTTP{StatusCode: response.Status, URL: raw}
+	if status != 200 {
+		return nil, &metadata.ErrDownloadHTTP{StatusCode: status, URL: raw}
 	}
-	if int64(len(response.Body)) > limit {
+	if int64(len(payload)) > limit {
 		return nil, ErrPolicy
 	}
-	return response.Body, nil
+	return payload, nil
 }

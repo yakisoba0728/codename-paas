@@ -29,7 +29,12 @@ func Lock(directory string) (func(), error) {
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || !validate.OwnedByRootOrUser(info) {
 		return nil, ErrPolicy
 	}
-	lock, err := os.OpenFile(filepath.Join(directory, "lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	lock, err := root.OpenFile("lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -217,4 +222,23 @@ func (s metadataStore) acceptRelease(latest Release) error {
 		return err
 	}
 	return WriteFile(name, raw, 0600)
+}
+
+func (s metadataStore) bind(cfg Config) error {
+	name := filepath.Join(string(s), "repository-binding.json")
+	expected, err := json.Marshal([]string{cfg.Repository, cfg.RootSHA256, cfg.Channel, cfg.Component})
+	if err != nil {
+		return err
+	}
+	old, err := ReadFile(name, 16<<10)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return WriteFile(name, expected, 0600)
+	case err != nil:
+		return err
+	case string(expected) != string(old):
+		return ErrPolicy
+	default:
+		return nil
+	}
 }

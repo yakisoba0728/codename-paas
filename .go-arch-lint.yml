@@ -88,6 +88,8 @@ components:
     - internal/platform/secretvalue
     - internal/platform/validate
     - internal/platform/work
+  release-transport:
+    in: internal/transport/release
   release-update:
     in: internal/platform/update
   exec:
@@ -355,6 +357,7 @@ deps:
     - cli-wiring
   cp-wiring:
     mayDependOn:
+    - release-transport
     - release-update
     - cp-rest
     - cp-gateway
@@ -462,9 +465,11 @@ deps:
     - domain-trust
     - cp-signer
     - workcodec
+  release-transport:
+    mayDependOn:
+    - release-update
   release-update:
     mayDependOn:
-    - ports
     - exec
     canUse:
     - tuf
@@ -485,6 +490,9 @@ deps:
     - tuf
   agent-wiring:
     mayDependOn:
+    - release-transport
+    - release-update
+    - exec
     - network
     - data-probe
     - agent-session
@@ -513,6 +521,7 @@ deps:
     - workcodec
   agent-executor:
     mayDependOn:
+    - release-update
     - runtime-ports
     - agent-executor
     - workcodec
@@ -727,6 +736,9 @@ deps:
     - runtime-ports
   integration:
     mayDependOn:
+    - cp-local
+    - release-update
+    - testkit
     - cp-ipc
     - cp-worker
     - runtime-conformance

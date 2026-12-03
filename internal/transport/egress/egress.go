@@ -48,19 +48,7 @@ func New() *Client {
 
 // Do revalidates every redirect and opens each connection to a validated address.
 func (client *Client) Do(ctx context.Context, destination ApprovedDestination, input BoundedRequest) (BoundedResponse, error) {
-	return client.do(ctx, destination, input, maxBody, callTimeout)
-}
-
-// GetRelease fetches a bounded release file from the installation-pinned repository.
-func (client *Client) GetRelease(ctx context.Context, destination ApprovedDestination, raw string, limit int64) (BoundedResponse, error) {
-	if limit <= 0 || limit > 256<<20 {
-		return BoundedResponse{}, ErrRequest
-	}
-	return client.do(ctx, destination, BoundedRequest{Method: http.MethodGet, URL: raw}, limit, 2*time.Minute)
-}
-
-func (client *Client) do(ctx context.Context, destination ApprovedDestination, input BoundedRequest, limit int64, timeout time.Duration) (BoundedResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	request, err := newRequest(ctx, destination, input)
 	if err != nil {
@@ -87,7 +75,7 @@ func (client *Client) do(ctx context.Context, destination ApprovedDestination, i
 		return BoundedResponse{}, transportError(err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	return readResponse(response, limit)
+	return readResponse(response)
 }
 
 // RequestForSigning validates the request authority before building a signature.
@@ -164,15 +152,15 @@ func transportError(err error) error {
 	return errcode.New(errcode.PROVIDER002, err)
 }
 
-func readResponse(response *http.Response, limit int64) (BoundedResponse, error) {
-	if response.ContentLength > limit {
+func readResponse(response *http.Response) (BoundedResponse, error) {
+	if response.ContentLength > maxBody {
 		return BoundedResponse{}, errcode.New(errcode.PROVIDER002, ErrResponseSize)
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxBody+1))
 	if err != nil {
 		return BoundedResponse{}, transportError(err)
 	}
-	if int64(len(data)) > limit {
+	if len(data) > maxBody {
 		return BoundedResponse{}, errcode.New(errcode.PROVIDER002, ErrResponseSize)
 	}
 	return BoundedResponse{Status: response.StatusCode, Header: response.Header, Body: data}, nil

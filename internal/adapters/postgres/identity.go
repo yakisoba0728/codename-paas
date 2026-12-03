@@ -104,6 +104,9 @@ type InstallationAccess struct {
 	Ready                bool
 	AdminMFA             bool
 	DREvidenceConfigured bool
+	RestoreLocked        bool
+	UpgradeFailureLocked bool
+	HistoryRegressed     bool
 }
 
 func (s *IdentityStore) Access(ctx context.Context) (access InstallationAccess, err error) {
@@ -113,7 +116,8 @@ func (s *IdentityStore) Access(ctx context.Context) (access InstallationAccess, 
 			return databaseError("could not read installation configuration", err)
 		}
 		access = InstallationAccess{Profile: state.AccessProfile, Isolation: state.IsolationProfile,
-			Origin: state.ManagementOrigin, Ready: state.BootstrappedAt.Valid}
+			Origin: state.ManagementOrigin, Ready: state.BootstrappedAt.Valid, RestoreLocked: state.RestoreLocked,
+			UpgradeFailureLocked: state.UpgradeFailedLocked, HistoryRegressed: state.HistoryRegressed}
 		access.DREvidenceConfigured, err = rows.q.CheckpointEvidenceConfigured(ctx, postgresID(s.installation))
 		if err != nil {
 			return databaseError("could not read checkpoint verification status", err)

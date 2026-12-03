@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codename-dev/codename/internal/ports"
 	"github.com/sigstore/sigstore/pkg/signature"
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 )
@@ -69,16 +68,16 @@ type fixture struct {
 
 type fileLookup map[string][]byte
 
-func (f fileLookup) GetRelease(_ context.Context, scope ports.ApprovedDestination, raw string, _ int64) (ports.BoundedResponse, error) {
-	u, err := scope.ResolveURL(raw)
+func (f fileLookup) GetRelease(_ context.Context, raw string, _ int64) (int, []byte, error) {
+	u, err := url.Parse(raw)
 	if err != nil {
-		return ports.BoundedResponse{}, err
+		return 0, nil, err
 	}
 	data, ok := f[u.Path]
 	if !ok {
-		return ports.BoundedResponse{Status: 404}, nil
+		return 404, nil, nil
 	}
-	return ports.BoundedResponse{Status: 200, Body: data}, nil
+	return 200, data, nil
 }
 
 func newFixture(t *testing.T, component string) fixture {
@@ -89,7 +88,7 @@ func newFixture(t *testing.T, component string) fixture {
 		root:     []signingKey{generate(t), generate(t), generate(t)},
 		target:   []signingKey{generate(t), generate(t), generate(t)},
 		snapshot: generate(t), timestamp: generate(t),
-		release: Release{"v1.1.0", "v1.0.0", "stable", component, runtime.GOOS, runtime.GOARCH, now.Add(-72 * time.Hour), now.Add(24 * time.Hour)},
+		release: Release{"v1.1.0", "v1.0.0", "stable", component, runtime.GOOS, runtime.GOARCH, now.Add(-72 * time.Hour), now.Add(-120 * time.Hour), now.Add(24 * time.Hour)},
 	}
 }
 
@@ -266,7 +265,10 @@ func TestMetadataRollbackAndFreeze(t *testing.T) {
 			expired.expiry = time.Now().Add(-time.Second)
 			switch scenario {
 			case "version":
-				f.publish(t, 1, f.targets(t, 1, f.target[0]))
+				ts := metadata.Timestamp(f.expiry)
+				ts.Signed.Version = 1
+				ts.Signed.Meta["snapshot.json"] = link(2, f.lookup["/release/metadata/snapshot.json"])
+				f.lookup["/release/metadata/timestamp.json"] = signed(t, ts, f.timestamp)
 			case "expired-root":
 				f.lookup["/release/metadata/2.root.json"] = expired.rootDoc(t, 2, f.root, f.target, f.root[:2]...)
 			case "expired-timestamp":
@@ -290,5 +292,20 @@ func TestMetadataRollbackAndFreeze(t *testing.T) {
 				t.Fatal("invalid metadata accepted")
 			}
 		})
+	}
+}
+
+func TestUPF10CandidateObservation(t *testing.T) {
+	f := newFixture(t, Server)
+	f.release.ObservedSince = f.release.PublishedAt.Add(-48*time.Hour + time.Nanosecond)
+	f.publish(t, 1, f.targets(t, 1, f.target[0]))
+	repo := f.repository(t, acceptSignature)
+	if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("candidate without 48 hours of prepublication observation: %v", err)
+	}
+	f.release.ObservedSince = f.release.ObservedSince.Add(-time.Nanosecond)
+	f.publish(t, 2, f.targets(t, 2, f.target[0]))
+	if _, err := repo.Open(t.Context()); err != nil {
+		t.Fatalf("candidate was rejected after 48 hours of observation: %v", err)
 	}
 }

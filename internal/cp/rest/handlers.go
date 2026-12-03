@@ -25,6 +25,11 @@ type AccessState struct {
 	AdminMFAConfigured    bool
 	LoginRateLimitEnabled bool
 	DREvidenceConfigured  bool
+	RestoreLocked         bool
+	UpgradeFailureLocked  bool
+	HistoryRegressed      bool
+	AvailableVersion      string
+	MinSafeVersion        string
 }
 
 type Dependencies struct {
@@ -61,7 +66,7 @@ type strictServer struct {
 var _ server.StrictServerInterface = (*strictServer)(nil)
 
 func (s *strictServer) accessStatus(state AccessState) server.AccessStatus {
-	return server.AccessStatus{
+	status := server.AccessStatus{
 		ManagementOrigin:         s.config.ManagementOrigin,
 		AccessProfile:            server.AccessStatusAccessProfile(s.config.AccessProfile),
 		PublicExposure:           s.config.AccessProfile == "public",
@@ -72,6 +77,28 @@ func (s *strictServer) accessStatus(state AccessState) server.AccessStatus {
 		AdminMfaConfigured:       state.AdminMFAConfigured,
 		LoginRateLimitEnabled:    state.LoginRateLimitEnabled,
 		DrEvidenceConfigured:     new(state.DREvidenceConfigured),
+		RestoreLocked:            new(state.RestoreLocked),
+		UpgradeFailureLocked:     new(state.UpgradeFailureLocked),
+	}
+	if reason := state.writeLockReason(); reason != "" {
+		status.WriteLockReason = new(server.AccessStatusWriteLockReason(reason))
+	}
+	if state.AvailableVersion != "" {
+		status.AvailableVersion, status.MinSafeVersion = new(state.AvailableVersion), new(state.MinSafeVersion)
+	}
+	return status
+}
+
+func (s AccessState) writeLockReason() string {
+	switch {
+	case s.HistoryRegressed:
+		return "cp-history-regressed"
+	case s.RestoreLocked:
+		return "restore"
+	case s.UpgradeFailureLocked:
+		return "upgrade-failed"
+	default:
+		return ""
 	}
 }
 
