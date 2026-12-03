@@ -42,14 +42,14 @@ MUTATIONS = {
     ),
     "cloudflare-retry-after": (
         "internal/adapters/cloudflare/client.go",
-        'retryAfter: retryAfter(textproto.MIMEHeader(response.Header).Get("Retry-After"))',
-        'retryAfter: retryAfter(textproto.MIMEHeader(response.Header).Get("X-Ignored"))',
+        'retryAfter: egress.RetryAfter(response)',
+        'retryAfter: egress.RetryAfter(egress.BoundedResponse{})',
         "TestCloudflareRetriesAndRetryAfter",
     ),
     "tailscale-retry-after": (
         "internal/adapters/tailscale/client.go",
-        'retryAfter: retryAfter(textproto.MIMEHeader(response.Header).Get("Retry-After"))',
-        'retryAfter: retryAfter(textproto.MIMEHeader(response.Header).Get("X-Ignored"))',
+        'retryAfter: egress.RetryAfter(response)',
+        'retryAfter: egress.RetryAfter(egress.BoundedResponse{})',
         "TestTailscaleRetriesAndRetryAfter",
     ),
     "tailnet-outcome": (

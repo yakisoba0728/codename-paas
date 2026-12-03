@@ -94,7 +94,6 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 		})
 		return providerCallResult(approved, err)
 	}
-	return nil
 }
 
 func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.ID, binding cloudflare.TunnelBinding) providers.Effect {
