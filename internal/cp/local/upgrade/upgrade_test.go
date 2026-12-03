@@ -918,6 +918,21 @@ func TestUPF11TerminalTransaction(t *testing.T) {
 	}
 }
 
+// R6DRO-001: an interrupted start whose transaction PostgreSQL no longer
+// knows is dropped without a terminal event, and the run names it.
+func TestUPF11ForgottenStart(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	state.crash = func(p string, j Journal) bool { return p == "save" && j.Attempt.BeginXact != 0 }
+	if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+		t.Fatal("the crash point was not reached")
+	}
+	state.xacts[state.journal().Attempt.BeginXact] = TransactionForgotten
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrInterrupted) || !errors.Is(err, ErrForgotten) ||
+		state.journal().Attempt != (Attempt{}) || len(state.events) != 0 {
+		t.Fatalf("forgotten start: %v %v", err, state.trail())
+	}
+}
+
 // requireRunsWait checks that an open fence transaction ends a manual run and
 // that the timer skips the round without an audit.
 func requireRunsWait(t *testing.T, run Coordinator, release releaseStub, state *trial) {
