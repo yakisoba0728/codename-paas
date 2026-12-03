@@ -305,11 +305,11 @@ INSERT INTO trigger_observations (org_id,id,source_id,source_ref,transition_no,o
     VALUES (:'A',gen_random_uuid(),:'SOURCE','refs/heads/main',2,repeat('b',40),now());
 UPDATE trigger_observation_heads SET lookup_expires_at=clock_timestamp()+interval '30 seconds' WHERE lookup_fence_no=1;
 SELECT qa4.expect_rows('TRG-7 현재 펜스의 다른 SHA를 전이 2로 기록',
-    $$UPDATE trigger_observation_heads SET head_sha=repeat('b',40),transition_no=2,etag='"B"',lookup_expires_at=NULL
+    $$UPDATE trigger_observation_heads SET head_sha=repeat('b',40),transition_no=2,accepted_etag='"B"',lookup_expires_at=NULL
       WHERE lookup_fence_no=1 AND lookup_expires_at>clock_timestamp() AND transition_no=1 RETURNING transition_no$$, 1);
 UPDATE trigger_observation_heads SET lookup_fence_no=2,lookup_expires_at=clock_timestamp()+interval '30 seconds' WHERE lookup_fence_no=1;
 SELECT qa4.expect_rows('TRG-8 같은 SHA의 200에서 접수한 ETag 갱신',
-    $$UPDATE trigger_observation_heads SET etag='"B refreshed"',lookup_expires_at=NULL
+    $$UPDATE trigger_observation_heads SET accepted_etag='"B refreshed"',lookup_expires_at=NULL
       WHERE lookup_fence_no=2 AND lookup_expires_at>clock_timestamp() AND head_sha=repeat('b',40) AND transition_no=2 RETURNING transition_no$$, 1);
 UPDATE trigger_observation_heads SET lookup_fence_no=3,lookup_expires_at=clock_timestamp()+interval '30 seconds' WHERE lookup_fence_no=2;
 SELECT qa4.expect_rows('TRG-9 이미 지난 펜스가 head를 바꾸지 못함',
@@ -318,7 +318,7 @@ SELECT qa4.expect_rows('TRG-9 이미 지난 펜스가 head를 바꾸지 못함',
 INSERT INTO trigger_observations (org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
     VALUES (:'A',gen_random_uuid(),:'SOURCE','refs/heads/main',3,repeat('a',40),now());
 SELECT qa4.expect_rows('TRG-10 첫 SHA로 돌아와도 새 전이 3을 기록',
-    $$UPDATE trigger_observation_heads SET head_sha=repeat('a',40),transition_no=3,etag='"A again"',lookup_expires_at=NULL
+    $$UPDATE trigger_observation_heads SET head_sha=repeat('a',40),transition_no=3,accepted_etag='"A again"',lookup_expires_at=NULL
       WHERE lookup_fence_no=3 AND lookup_expires_at>clock_timestamp() AND transition_no=2 RETURNING transition_no$$, 1);
 SELECT qa4.expect_rows('TRG-11 A→B→A의 세 번 관측을 보존',
     $$SELECT FROM (SELECT array_agg(left(observed_sha,1) ORDER BY transition_no) AS heads
