@@ -44,8 +44,7 @@ func TestApprovedRouteNetworkWork(t *testing.T) {
 	keys := routeCertificates(t)
 	db := openRouteDatabase(t, keys, "10.12.0.2")
 	paths := &networkPaths{}
-	cf := newRouteCloudflareMock(t)
-	cf.db = db
+	cf := newRouteCloudflareMock(db)
 	db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{Paths: paths, OpenDNS: cf.open})
 	db.seedCloudflareRoute()
 	wanted := []ports.RouteDNSRecord{{Type: "CNAME", Value: cfRemote + ".cfargotunnel.com", Proxy: true, TTL: 1}}
@@ -72,7 +71,7 @@ func TestApprovedRouteNetworkWork(t *testing.T) {
 func TestApprovedRouteManagedToManualDNS(t *testing.T) {
 	keys := routeCertificates(t)
 	db := openRouteDatabase(t, keys, "10.12.0.2")
-	cf := newRouteCloudflareMock(t)
+	cf := newRouteCloudflareMock(db)
 	db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{OpenDNS: cf.open})
 	db.seedCloudflareRoute()
 	op := db.applyManualDNSPlan()
@@ -243,11 +242,11 @@ type routeCloudflareMock struct {
 	batches int
 }
 
-func newRouteCloudflareMock(t *testing.T) *routeCloudflareMock {
-	t.Helper()
+func newRouteCloudflareMock(db *routeDatabase) *routeCloudflareMock {
+	db.t.Helper()
 	marker, err := providers.DNSOwnerMarker(routeID(edgeInstall), routeID(edgeRoute))
-	check(t, err)
-	return &routeCloudflareMock{records: []map[string]any{{
+	check(db.t, err)
+	return &routeCloudflareMock{db: db, records: []map[string]any{{
 		"id": cfOldRecord, "type": "A", "name": acmeHost, "content": "1.1.1.1", "ttl": 2, "comment": marker, "proxied": false,
 	}}}
 }
