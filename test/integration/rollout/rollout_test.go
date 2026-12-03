@@ -1,0 +1,343 @@
+//go:build integration
+
+package rollout_test
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	adapter "github.com/codename-dev/codename/internal/adapters/docker"
+	"github.com/codename-dev/codename/internal/domain/releases"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	planner "github.com/codename-dev/codename/internal/runtimeplan/docker"
+	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/client"
+)
+
+var installationID = work.ID{1}
+var orgID = work.ID{2}
+var placementID = work.ID{5}
+
+type node struct {
+	lab      testkit.DinDNode
+	engine   *client.Client
+	executor runtime.RuntimeExecutor
+	target   releases.Target
+}
+
+type endpoint struct {
+	node    node
+	replica runtime.DockerReplica
+}
+
+type edge struct {
+	mu       sync.RWMutex
+	backends [2]endpoint
+	sequence atomic.Uint64
+}
+
+func (e *edge) shift(index int, candidate endpoint) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.backends[index] = candidate
+}
+
+func (e *edge) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	backend := e.backends[e.sequence.Add(1)%uint64(len(e.backends))]
+	body, err := backend.get(request.Context(), "/")
+	if err != nil {
+		http.Error(writer, "backend unavailable", http.StatusBadGateway)
+		return
+	}
+	_, _ = io.WriteString(writer, body)
+}
+
+func TestDinDRollout(t *testing.T) {
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r4b-", UnixSocket: true})
+	nodes := make([]node, 2)
+	for i := range nodes {
+		engine := must(labs[i].NewClient())
+		t.Cleanup(func() { check(t, engine.Close()) })
+		ref := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{10, byte(i)}, AgentID: work.ID{11, byte(i)}}
+		target := releases.Target{Ref: ref, HostID: work.ID{12, byte(i)}, ResourceID: work.ID{13, byte(i)}}
+		nodes[i] = node{lab: labs[i], engine: engine, executor: must(adapter.New(engine, installationID, ref)), target: target}
+	}
+	stable, update, failing := image(t, ctx, nodes, 1), image(t, ctx, nodes, 2), image(t, ctx, nodes, 3)
+	if stable.Digest == update.Digest || update.Digest == failing.Digest || stable.Digest == failing.Digest {
+		t.Fatal("세 OCI 아티팩트의 digest가 서로 달라야 함")
+	}
+	var state releases.State
+	var proxy edge
+	drive(t, ctx, &state, &proxy, nodes, releasePlan(nodes, 1, stable))
+	assertServing(t, ctx, &proxy, stable)
+	server := httptest.NewServer(&proxy)
+	defer server.Close()
+	stopLoad, stats := beginLoad(ctx, server.Client(), server.URL)
+	defer stopLoad()
+	for i := range 10 {
+		desired := update
+		if i%2 == 1 {
+			desired = stable
+		}
+		drive(t, ctx, &state, &proxy, nodes, releasePlan(nodes, byte(i+2), desired))
+		if state.Run.Status != releases.Successful {
+			t.Fatalf("정상 롤아웃 %d 상태: %+v", i+1, state.Run)
+		}
+	}
+	drive(t, ctx, &state, &proxy, nodes, releasePlan(nodes, 12, failing))
+	if state.Run.Status != releases.PartiallyApplied || !state.Mixed() {
+		t.Fatalf("부분 실패 상태: %+v", state.Run)
+	}
+	assertServing(t, ctx, &proxy, failing, stable)
+	prior, ok := state.Placements[placementID].DefaultRollback()
+	if !ok || prior != stable || !state.ProtectsDigest(stable.Digest) {
+		t.Fatalf("롤백 리비전 불일치: %+v", prior)
+	}
+	rollback := releasePlan(nodes, 13, prior)
+	rollback.Rollback = true
+	started := time.Now()
+	drive(t, ctx, &state, &proxy, nodes, rollback)
+	assertServing(t, ctx, &proxy, stable)
+	elapsed := time.Since(started)
+	stopLoad()
+	if elapsed > time.Minute {
+		t.Fatalf("이전 digest 안정 응답까지의 시간이 60초를 초과함: %s", elapsed)
+	}
+	if state.Run.Status != releases.Successful || state.Mixed() || stats.requests.Load() < 20 || stats.failed.Load() != 0 {
+		t.Fatalf("롤백/응답 실패: 상태=%v 요청=%d 오류=%d", state.Run.Status, stats.requests.Load(), stats.failed.Load())
+	}
+	t.Logf("정상 교체 10회, 20 RPS 프로브 %d건 오류 0, 롤백 %s", stats.requests.Load(), elapsed)
+}
+
+func releasePlan(nodes []node, number byte, desired releases.Revision) releases.Plan {
+	return releases.Plan{
+		OperationID: work.ID{number}, Generation: work.Generation(number), Fence: work.ResourceFence(number),
+		Deployments: []releases.Deployment{{PlacementID: placementID, Revision: desired,
+			Targets: []releases.Target{nodes[0].target, nodes[1].target}}},
+	}
+}
+
+func drive(t *testing.T, ctx context.Context, state *releases.State, proxy *edge, nodes []node, plan releases.Plan) {
+	t.Helper()
+	check(t, state.Start(plan))
+	for {
+		command, available, err := state.Next(plan.OperationID)
+		check(t, err)
+		if !available {
+			return
+		}
+		index := int(command.Token.Target.TargetID[1])
+		effect := runPhase(t, ctx, proxy, nodes[index], index, command)
+		check(t, state.Record(releases.Result{Token: command.Token, Effect: effect, ObservedAt: time.Now()}))
+	}
+}
+
+func runPhase(t *testing.T, ctx context.Context, proxy *edge, n node, index int, cmd releases.Command) releases.Effect {
+	t.Helper()
+	switch cmd.Token.Phase {
+	case releases.Prepare:
+		apply(t, ctx, n, cmd, cmd.Desired, runtime.DockerEnsure)
+	case releases.Verify:
+		candidate := find(t, ctx, n, cmd)
+		awaitHTTP(t, ctx, candidate, cmd.Desired)
+		if index == 1 && cmd.Desired.ID == (work.ID{3}) {
+			if _, err := candidate.get(ctx, "/missing-health-check"); err == nil || !strings.Contains(err.Error(), "404") {
+				t.Fatalf("명시적 HTTP readiness 실패가 관측되지 않음: %v", err)
+			}
+			return releases.Failed
+		}
+	case releases.Shift:
+		proxy.shift(index, find(t, ctx, n, cmd))
+	case releases.Drain:
+		retireOtherRevisions(t, ctx, n, cmd)
+	}
+	return releases.Succeeded
+}
+
+func apply(t *testing.T, ctx context.Context, n node, cmd releases.Command, revision releases.Revision, operation runtime.DockerOperation) {
+	t.Helper()
+	in := runtime.ResolvedPlacement{
+		Target: cmd.Token.Target, Resource: cmd.Token.Resource, ApplicationID: work.ID{4},
+		RevisionID: revision.ID, ImageDigest: revision.Digest,
+		Docker: &runtime.DockerPlacement{
+			InstallationID: installationID, OrganizationID: orgID, EnvironmentID: work.ID{3},
+			Operation: operation, Repository: repository, Port: 8080, Replicas: 1,
+		},
+	}
+	observed := must(n.executor.Observe(ctx, in.Target, in.Resource))
+	actions := must((planner.Planner{}).Plan(in, observed)).Actions
+	envelope := must(runtime.BindVerifiedEnvelope(work.WorkKey{
+		InstallationID: installationID, OrganizationID: orgID, OperationID: cmd.Token.OperationID,
+		Step: cmd.Token.Sequence, TargetID: cmd.Token.Target.TargetID,
+	}, in.Target, actions[0], revision.Digest))
+	receipt := must(n.executor.Apply(ctx, envelope))
+	if receipt.Outcome != runtime.OutcomeObserved || receipt.Resource != in.Resource {
+		t.Fatalf("Docker 적용 결과: %+v", receipt)
+	}
+}
+
+func retireOtherRevisions(t *testing.T, ctx context.Context, n node, cmd releases.Command) {
+	t.Helper()
+	observed := must(n.executor.Observe(ctx, n.target.Ref, cmd.Token.Resource))
+	for _, item := range observed.Docker {
+		if item.RevisionID != cmd.Desired.ID {
+			apply(t, ctx, n, cmd, releases.Revision{ID: item.RevisionID, Digest: item.ImageDigest}, runtime.DockerRetire)
+		}
+	}
+	observed = must(n.executor.Observe(ctx, n.target.Ref, cmd.Token.Resource))
+	if len(observed.Docker) != 1 || observed.Docker[0].RevisionID != cmd.Desired.ID || !observed.Docker[0].Running {
+		t.Fatalf("drain 이후 실제 복제본: %+v", observed.Docker)
+	}
+}
+
+func find(t *testing.T, ctx context.Context, n node, cmd releases.Command) endpoint {
+	t.Helper()
+	observed := must(n.executor.Observe(ctx, n.target.Ref, cmd.Token.Resource))
+	for _, item := range observed.Docker {
+		if item.Running && item.RevisionID == cmd.Desired.ID && item.ImageDigest == cmd.Desired.Digest {
+			if cmd.Previous != cmd.Desired && item.Resource != cmd.Token.Resource {
+				t.Fatalf("관측된 리비전의 세대·펜스 불일치: %+v", item)
+			}
+			return endpoint{node: n, replica: item}
+		}
+	}
+	t.Fatalf("후보 복제본이 실제로 실행되지 않음: %+v", observed.Docker)
+	return endpoint{}
+}
+
+func awaitHTTP(t *testing.T, ctx context.Context, target endpoint, revision releases.Revision) {
+	t.Helper()
+	ref, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	wait := time.NewTicker(30 * time.Millisecond)
+	defer wait.Stop()
+	for {
+		got, err := target.get(ref, "/")
+		if err == nil && got == revisionBody(revision.ID) {
+			return
+		}
+		select {
+		case <-ref.Done():
+			t.Fatalf("후보 readiness 시간 초과: %q, %v", got, err)
+		case <-wait.C:
+		}
+	}
+}
+
+func revisionBody(id work.ID) string { return "cn-r4b-" + strconv.Itoa(int(id[0])) + "\n" }
+
+func (e endpoint) get(ctx context.Context, path string) (string, error) {
+	name := "cn-app-" + e.replica.Resource.ID.String() + "-" + e.replica.RevisionID.String()
+	address := net.JoinHostPort(e.replica.Address, strconv.Itoa(int(e.replica.Port)))
+	engine := e.node.engine
+	exec, err := engine.ExecCreate(ctx, name, client.ExecCreateOptions{
+		Cmd:          []string{"/bin/busybox", "wget", "-T", "2", "-qO-", "http://" + address + path},
+		AttachStdout: true, AttachStderr: true,
+	})
+	if err != nil {
+		return "", err
+	}
+	stream, err := engine.ExecAttach(ctx, exec.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return "", err
+	}
+	defer stream.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := stream.Conn.SetDeadline(deadline); err != nil {
+			return "", err
+		}
+	}
+	var body, diagnostics bytes.Buffer
+	if _, err := stdcopy.StdCopy(&body, &diagnostics, io.LimitReader(stream.Reader, 1024)); err != nil {
+		return "", err
+	}
+	status, err := engine.ExecInspect(ctx, exec.ID, client.ExecInspectOptions{})
+	if err != nil {
+		return "", err
+	}
+	if status.ExitCode != 0 {
+		return "", fmt.Errorf("wget 종료 상태 %d: %s", status.ExitCode, diagnostics.String())
+	}
+	return body.String(), nil
+}
+
+func assertServing(t *testing.T, ctx context.Context, proxy *edge, revisions ...releases.Revision) {
+	t.Helper()
+	for i, backend := range proxy.backends {
+		want := revisions[min(i, len(revisions)-1)]
+		if got := must(backend.get(ctx, "/")); got != revisionBody(want.ID) {
+			t.Fatalf("백엔드 %d 응답: %q", i, got)
+		}
+	}
+}
+
+type loadStats struct {
+	requests atomic.Uint64
+	failed   atomic.Uint64
+}
+
+func beginLoad(ctx context.Context, client *http.Client, url string) (func(), *loadStats) {
+	var stats loadStats
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(time.Second / 20)
+		defer ticker.Stop()
+		defer close(done)
+		var group sync.WaitGroup
+		defer group.Wait()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				group.Go(func() {
+					stats.requests.Add(1)
+					if err := request(ctx, client, url); err != nil {
+						stats.failed.Add(1)
+					}
+				})
+			}
+		}
+	}()
+	return sync.OnceFunc(func() { close(stop); <-done }), &stats
+}
+
+func request(ctx context.Context, client *http.Client, url string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 128))
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusOK || (string(body) != "cn-r4b-1\n" && string(body) != "cn-r4b-2\n" && string(body) != "cn-r4b-3\n") {
+		return fmt.Errorf("운영 경로 응답 %d: %q", response.StatusCode, body)
+	}
+	return nil
+}

@@ -1,0 +1,145 @@
+// Package rollout coordinates a persisted rollout through approved and observed steps.
+package rollout
+
+import (
+	"context"
+	"slices"
+
+	"github.com/codename-dev/codename/internal/domain/placement"
+	"github.com/codename-dev/codename/internal/domain/releases"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+type Application struct {
+	Scope model.TenantScope
+	ID    work.ID
+}
+
+// Approval loads immutable authorized inputs, including membership, revision provenance,
+// secret usability and rollback policy, and checks current execution authority.
+type Approval interface {
+	Resolve(context.Context, Application, model.OperationID) (releases.Plan, error)
+}
+
+// Store serializes updates for the scoped application, committing only on nil.
+type Store interface {
+	Update(context.Context, Application, func(*releases.State) error) error
+}
+
+// Dispatch persists one delivery per full work token and rejects stale resource stamps.
+// The consumer rechecks authorization and verifies data-plane readiness and drain before reporting.
+type Dispatch interface {
+	Submit(context.Context, Application, releases.Command) error
+}
+
+type Worker struct {
+	Approval Approval
+	Store    Store
+	Dispatch Dispatch
+}
+
+func (w Worker) Start(ctx context.Context, app Application, operation model.OperationID) error {
+	if !validApplication(app) || operation == (model.OperationID{}) {
+		return errcode.RUN002
+	}
+	plan, err := w.Approval.Resolve(ctx, app, operation)
+	if err != nil {
+		return err
+	}
+	if plan.OperationID != work.ID(operation) {
+		return errcode.WORK001
+	}
+	return w.Store.Update(ctx, app, func(state *releases.State) error {
+		return state.Start(plan)
+	})
+}
+
+func (w Worker) Advance(ctx context.Context, app Application, operation model.OperationID) (bool, error) {
+	if !validApplication(app) {
+		return false, errcode.RUN002
+	}
+	var command releases.Command
+	var submit bool
+	err := w.Store.Update(ctx, app, func(state *releases.State) error {
+		var err error
+		command, submit, err = state.Next(work.ID(operation))
+		return err
+	})
+	if err != nil || !submit {
+		return false, err
+	}
+	if err := w.Dispatch.Submit(ctx, app, command); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Record is called with evidence accepted by the report verifier. Unknown work stays
+// held until a fresh observation of the same command establishes its effect.
+func (w Worker) Record(ctx context.Context, app Application, result releases.Result) error {
+	if !validApplication(app) {
+		return errcode.RUN002
+	}
+	return w.Store.Update(ctx, app, func(state *releases.State) error {
+		return state.Record(result)
+	})
+}
+
+func validApplication(app Application) bool {
+	return app.Scope.Kind() == work.ScopeEnvironment && app.ID != (work.ID{})
+}
+
+// Reservations locks group capacity, active slots and claim ownership in one transaction.
+// Same-operation retries return the committed plan. A conflicting operation changes the snapshot.
+type Reservations interface {
+	Reserve(context.Context, model.TenantScope, model.OperationID, work.ID,
+		func(placement.Snapshot) (placement.Plan, error)) (placement.Plan, error)
+}
+
+func Reserve(ctx context.Context, store Reservations, scope model.TenantScope, operation model.OperationID,
+	request placement.Request, approved placement.Plan) (placement.Plan, error) {
+	if scope.Kind() != work.ScopeEnvironment || operation == (model.OperationID{}) || request.PlacementID == (work.ID{}) {
+		return placement.Plan{}, errcode.RUN002
+	}
+	return store.Reserve(ctx, scope, operation, request.PlacementID, func(snapshot placement.Snapshot) (placement.Plan, error) {
+		current, err := placement.Resolve(request, snapshot)
+		if err != nil {
+			return placement.Plan{}, err
+		}
+		if !current.Equal(approved) {
+			return placement.Plan{}, errcode.RES002
+		}
+		return current, nil
+	})
+}
+
+type ImageReferences struct {
+	Releases []releases.State
+	InUse    []work.Digest
+}
+
+// ImageStore holds the digest against new reservations and pulls through deletion,
+// and returns an error when a complete authoritative reference snapshot is unavailable.
+type ImageStore interface {
+	WithDigest(context.Context, work.Digest, func(context.Context, ImageReferences) error) error
+}
+
+type ImageDeleter interface {
+	Delete(context.Context, work.Digest) error
+}
+
+func DeleteUnusedImage(ctx context.Context, store ImageStore, deleter ImageDeleter, digest work.Digest) error {
+	if digest == (work.Digest{}) {
+		return errcode.RUN002
+	}
+	return store.WithDigest(ctx, digest, func(ctx context.Context, refs ImageReferences) error {
+		if slices.Contains(refs.InUse, digest) || slices.ContainsFunc(refs.Releases, func(state releases.State) bool {
+			return state.ProtectsDigest(digest)
+		}) {
+			return errcode.RES002
+		}
+		return deleter.Delete(ctx, digest)
+	})
+}
