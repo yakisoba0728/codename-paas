@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-
-	"github.com/codename-dev/codename/internal/platform/log"
 )
 
 const usage = "usage: codename-server --role api|gateway|worker|signer"
@@ -59,8 +57,7 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		return runRouteSignerRole(ctx, output)
 	}
 
-	log.WaitForShutdown(ctx, output, role)
-	return 0
+	return runGatewayRole(ctx, output)
 }
 
 func configuration(args []string, uid, effectiveUID int) (string, error) {

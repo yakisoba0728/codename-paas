@@ -27,6 +27,7 @@ const (
 
 type Peer struct {
 	Identity    *agentwire.Hello
+	Leaf        []byte
 	Fingerprint [32]byte
 	ExpiresAt   time.Time
 	// Replaces identifies the old certificate only after a successful, approved renewal.
@@ -47,16 +48,14 @@ type Authority interface {
 	Authenticate(context.Context, *x509.Certificate) (Peer, error)
 	Checkpoint(context.Context, Peer, *agentwire.Hello, uint32, []string) (*agentwire.HelloResult, error)
 	Confirm(context.Context, Peer, *agentwire.HelloResult, *agentwire.JournalProof) (agentwire.ObservationMode, error)
-	Check(context.Context, Peer) error
-	Lease(context.Context, Peer, *agentwire.HelloResult, uint64) (*agentwire.SessionLease, error)
+	Check(context.Context, Peer, string) error
+	Lease(context.Context, Peer, *agentwire.HelloResult, *agentwire.Heartbeat) (*agentwire.SessionLease, error)
+	AwaitAck(context.Context, Peer, Scope, uint64) (*agentwire.ReceiptAck, error)
 }
 
 type Relay interface {
 	Work(context.Context, Scope) <-chan *agentwire.SignedEnvelope
-	// AwaitAck supplies only a signer-issued ACK for a worker-verified, committed report.
-	AwaitAck(context.Context, Scope, uint64) (*agentwire.ReceiptAck, error)
 	Observe(context.Context, Scope, *agentwire.Observation) error
-	VerifyHeartbeat(context.Context, Scope, *agentwire.Heartbeat) error
 }
 
 type Renewal interface {
@@ -73,9 +72,13 @@ type Gateway struct {
 	Compatibility agentwire.Compatibility
 	Actions       map[work.ActionKind]agentwire.ActionRequirement
 	mu            sync.Mutex
-	active        map[string]*connection
-	quarantined   map[string]bool
+	active        map[peerScope]*connection
+	quarantined   map[peerScope]bool
 }
+
+type peerScope struct{ organization, agent string }
+
+func (p Peer) scope() peerScope { return peerScope{p.Identity.OrgId, p.Identity.AgentId} }
 
 type connection struct {
 	ctx        context.Context
@@ -126,7 +129,8 @@ func (g *Gateway) authenticate(ctx context.Context, cert *x509.Certificate) (Pee
 	return peer, nil
 }
 
-func sameIdentity(a, b *agentwire.Hello) bool {
+// SameIdentity compares the certificate-bound scope and approved roles.
+func SameIdentity(a, b *agentwire.Hello) bool {
 	return a.InstallationId == b.InstallationId && a.OrgId == b.OrgId &&
 		a.AgentId == b.AgentId && a.TargetId == b.TargetId && a.TargetKind == b.TargetKind &&
 		a.TrustGeneration == b.TrustGeneration && a.EnrollmentGeneration == b.EnrollmentGeneration &&
@@ -137,9 +141,9 @@ func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelF
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.active == nil {
-		g.active, g.quarantined = make(map[string]*connection), make(map[string]bool)
+		g.active, g.quarantined = make(map[peerScope]*connection), make(map[peerScope]bool)
 	}
-	key := peer.Identity.AgentId
+	key := peer.scope()
 	if g.quarantined[key] {
 		return nil, agentwire.Denied()
 	}
@@ -147,7 +151,7 @@ func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelF
 	current := &connection{ctx: ctx, peer: peer, cancel: cancel}
 	if old != nil && old.ctx.Err() == nil {
 		if old.previous != nil || peer.Fingerprint == old.peer.Fingerprint ||
-			peer.Replaces != old.peer.Fingerprint || !sameIdentity(peer.Identity, old.peer.Identity) {
+			peer.Replaces != old.peer.Fingerprint || !SameIdentity(peer.Identity, old.peer.Identity) {
 			g.quarantined[key] = true
 			old.cancel()
 			if old.previous != nil {
@@ -164,7 +168,7 @@ func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelF
 func (g *Gateway) release(conn *connection) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	key := conn.peer.Identity.AgentId
+	key := conn.peer.scope()
 	if g.active[key] != conn {
 		return
 	}
