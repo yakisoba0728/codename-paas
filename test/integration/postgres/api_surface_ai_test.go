@@ -442,14 +442,14 @@ func (s *surfaces) aiExecutionAfterDisable(t *testing.T) {
 	for i := range 3 {
 		pl := s.approvedProject(t, token, fmt.Sprintf("active-budget-%d", i))
 		operation = s.apply(t, pl, token, "", nil, 202)
-	}
-	// Make the successful inline operations available as queued fixtures for the worker,
-	// while preserving the accepted plan, principal and trust bindings.
-	result, err := s.admin.Exec(s.ctx, `UPDATE codename.operations SET phase='Queued',finished_at=NULL
+		// Requeue each inline success as a worker fixture that keeps the accepted plan, principal and trust
+		// bindings. The next apply then meets i+1 active operations: two are admitted, three are not.
+		result, err := s.admin.Exec(s.ctx, `UPDATE codename.operations SET phase='Queued',finished_at=NULL
 WHERE org_id=$1 AND actor_id=$2`, s.orgID(), principal)
-	require(t, err)
-	if result.RowsAffected() != 3 {
-		t.Fatalf("활성 작업 시드 %d건", result.RowsAffected())
+		require(t, err)
+		if result.RowsAffected() != int64(i+1) {
+			t.Fatalf("활성 작업 시드 %d건", result.RowsAffected())
+		}
 	}
 	fourth := s.approvedProject(t, token, "active-budget-fourth")
 	s.requireApplyLimit(t, token, fourth)
