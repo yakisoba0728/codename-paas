@@ -24,9 +24,8 @@ func (l *live) renewCertificate(ctx context.Context, request Renewal) error {
 	if err != nil {
 		return err
 	}
-	l.sequence++
 	frame := workcodec.Clone(request.Request)
-	frame.ReportProof = l.reportProof(head.Counter, l.sequence)
+	frame.ReportProof = l.reportProof(head.Counter, l.sequence.Add(1))
 	l.writable = false
 	if err := l.sendReport(ctx, frame, frame.ReportProof); err != nil {
 		return err
