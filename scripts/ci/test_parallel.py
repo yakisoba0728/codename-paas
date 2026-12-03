@@ -83,6 +83,8 @@ class ParallelTest(unittest.TestCase):
             "postgres": ("adapter", "api", "integration"),
             "postgres-labs": ("backup", "queue", "restore", "routing"),
             "postgres-r2": ("r2",),
+            "product-runbuild": ("runbuild",),
+            "product-runtime-e2e": ("cp",),
         }
         jobs = [job for job in CI["definitions"]("pr", 0) if job["id"] in expected]
         self.assertEqual({job["id"] for job in jobs}, set(expected))
@@ -107,24 +109,33 @@ class ParallelTest(unittest.TestCase):
             backup = results["postgres-labs"] / "postgres-backup-coverage.out"
             routing = results["postgres-labs"] / "postgres-routing-coverage.out"
             r2 = results["postgres-r2"] / "postgres-r2-coverage.out"
-            adapter.write_text(f"mode: atomic\n{src}:1.1,2.1 3 1\n{src}:3.1,4.1 1 0\n")
-            backup.write_text(f"mode: atomic\n{src}:5.1,6.1 1 0\n")
+            runbuild = results["product-runbuild"] / "postgres-runbuild-coverage.out"
+            cp = results["product-runtime-e2e"] / "postgres-cp-coverage.out"
+            adapter.write_text(f"mode: atomic\n{src}:1.1,2.1 5 1\n{src}:3.1,4.1 1 0\n")
+            backup.write_text(f"mode: atomic\n{src}:5.1,6.1 2 0\n")
             route_profile = f"mode: atomic\n{gateway}:1.1,2.1 1 1\n{signer}:1.1,2.1 1 1\n"
             routing.write_text(route_profile)
             r2.write_text(f"mode: atomic\n{src}:3.1,4.1 1 1\n")
+            runbuild.write_text(f"mode: atomic\n{src}:7.1,8.1 1 1\n")
+            cp.write_text(f"mode: atomic\n{src}:9.1,10.1 1 1\n")
             reference = {"jobs": jobs}
             coverage = CI["verify_postgres_coverage"](reference, results, destination)
             self.assertEqual(coverage.read_text().splitlines(), [
-                "mode: atomic", f"{src}:1.1,2.1 3 1", f"{src}:3.1,4.1 1 1", f"{src}:5.1,6.1 1 0",
+                "mode: atomic", f"{src}:1.1,2.1 5 1", f"{src}:3.1,4.1 1 1", f"{src}:5.1,6.1 2 0",
+                f"{src}:7.1,8.1 1 1", f"{src}:9.1,10.1 1 1",
                 f"{gateway}:1.1,2.1 1 1", f"{signer}:1.1,2.1 1 1",
             ])
             routing.write_text(f"mode: atomic\n{gateway}:1.1,2.1 1 1\n")
             with self.assertRaises(subprocess.CalledProcessError):
                 CI["verify_postgres_coverage"](reference, results, destination)
             routing.write_text(route_profile)
-            r2.write_text(f"mode: atomic\n{src}:3.1,4.1 1 0\n")
-            with self.assertRaises(subprocess.CalledProcessError):
-                CI["verify_postgres_coverage"](reference, results, destination)
+            for profile in (r2, runbuild, cp):
+                with self.subTest(profile=profile.name):
+                    measured = profile.read_text()
+                    profile.write_text(measured.removesuffix("1\n") + "0\n")
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        CI["verify_postgres_coverage"](reference, results, destination)
+                    profile.write_text(measured)
             backup.unlink()
             with self.assertRaises(FileNotFoundError):
                 CI["verify_postgres_coverage"](reference, results, destination)
