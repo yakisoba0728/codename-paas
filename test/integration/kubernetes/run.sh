@@ -98,6 +98,7 @@ if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
   platform=$(kubectl get "node/$name" -o jsonpath='{.status.nodeInfo.operatingSystem}/{.status.nodeInfo.architecture}')
   import_flags=(--local --platform "$platform" --snapshotter "$snapshotter")
   if [[ "$snapshotter" == overlayfs ]]; then import_flags+=(--no-unpack); fi
+  if [[ ${CN_PERF_K3S:-} == 1 ]]; then import_flags+=(--digests); fi
   for archive in "${files[@]}"; do
     docker exec -i "$id" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
       images import "${import_flags[@]}" - < "$archive"

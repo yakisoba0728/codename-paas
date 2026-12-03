@@ -13,6 +13,7 @@ import uuid
 from performance import nearest_rank
 from process import check, output
 from revision_image import image_pins
+from runtime_observation import observe
 
 PROFILES = ("standard", "evaluation")
 METADATA = ("os_image_digest", "vcpus", "memory_mib", "network", "image_cache", "dns_preparation")
@@ -104,7 +105,7 @@ class HTTPSProbe:
             connection.close()
 
 
-def approved(probe, deployment):
+def approved(probe, deployment, instances):
     if probe.get("status") != 200:
         return False
     if deployment.get("fixture") is False:
@@ -114,7 +115,7 @@ def approved(probe, deployment):
         and image_pins().get(probe.get("build")) == deployment.get("digest")
         and probe.get("marker") == deployment.get("marker")
         and isinstance(probe.get("instance"), str)
-        and probe["instance"] in deployment["runtime_instances"]
+        and probe["instance"] in instances
     )
 
 
@@ -130,8 +131,11 @@ def first_deploy_samples(driver, result):
             first = observer.request()
             elapsed = time.monotonic() - start
             probes.append(dict(first, seconds=elapsed))
-            if approved(first, deployment):
-                sample["deployment"] = {key: value for key, value in deployment.items() if key not in {"url", "ca_file"}}
+            if first.get("status") == 200:
+                instances = observe(deployment) if deployment["fixture"] else set()
+                check(approved(first, deployment, instances), "첫 외부 HTTPS가 승인 배포와 불일치")
+                sample["deployment"] = {key: deployment[key] for key in ("fixture", "revision_id")}
+                sample["runtime_instances"] = sorted(instances)
                 return elapsed
             time.sleep(0.5)
         raise RuntimeError("15분 안에 목표 리비전의 외부 HTTPS 성공을 관측하지 못함")
@@ -145,7 +149,8 @@ def cp_outage(driver, result):
         prepare(argv, result)
         deployment = call(argv, "prepare-outage")
         observer = HTTPSProbe(deployment)
-        check(deployment.get("fixture") is True and approved(observer.request(), deployment),
+        instances = observe(deployment)
+        check(deployment.get("fixture") is True and approved(observer.request(), deployment, instances),
               "장애 전 참조 앱의 외부 HTTPS 실패")
         down = call(argv, "stop-cp")
         check(down.get("management_unavailable") is True and down.get("new_writes_unavailable") is True,
@@ -160,7 +165,8 @@ def cp_outage(driver, result):
         verified = call(argv, "verify-cp-stopped")
         check(verified.get("management_unavailable") is True and verified.get("new_writes_unavailable") is True,
               "30분 장애가 유지되지 않음")
-        failures = sum(not approved(sample, deployment) for sample in samples)
+        check(observe(deployment) == instances, "CP 장애 시험 중 앱 인스턴스 변경")
+        failures = sum(not approved(sample, deployment, instances) for sample in samples)
         result.update(duration_s=samples[-1]["elapsed_s"], availability=1 - failures / len(samples), errors=failures, limit=0.999)
         check(result["duration_s"] >= 1800 and result["availability"] >= 0.999, "CP 장애 중 가용성 기준 미달")
     finally:

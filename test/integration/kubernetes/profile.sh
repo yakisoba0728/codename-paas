@@ -224,6 +224,10 @@ for ((attempt=0; attempt<100; attempt++)); do
   sleep .05
 done
 [[ -n "$port" ]]
+if [[ ${CN_PERF_K3S:-} == 1 ]]; then
+  python3 -E -B test/e2e/k3s_revision.py "$profile" "$ns" "$edge_ns" "$port" "$tmp/ca.pem"
+  exit
+fi
 coverage_flags=()
 if [[ -n ${R3B_COVERPROFILE:-} ]]; then
   coverage_flags=(-coverpkg=./internal/adapters/kubernetes -coverprofile="$R3B_COVERPROFILE")

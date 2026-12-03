@@ -126,10 +126,15 @@ def local_port(container, port):
 
 
 class EdgeHTTPS(HTTPSConnection):
+    def __init__(self, host, port, *, timeout, context, server_name=HOST):
+        super().__init__(host, port, timeout=timeout, context=context)
+        self.tls = context
+        self.server_name = server_name
+
     def connect(self):
         with_socket = socket.create_connection((self.host, self.port), self.timeout)
         try:
-            self.sock = self._context.wrap_socket(with_socket, server_hostname=HOST)
+            self.sock = self.tls.wrap_socket(with_socket, server_hostname=self.server_name)
         except OSError:
             with_socket.close()
             raise

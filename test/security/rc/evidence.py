@@ -42,13 +42,19 @@ def read_inventory():
     return rows
 
 
+def required_bindings(row):
+    suites = row["suites"].split("·")
+    cells = [part.strip() for part in re.split(r"·|,", row["required_cells"])]
+    return {(suite, cell) for suite in suites for cell in cells}
+
+
 def test_binding(row, candidate):
-    suites = set(row["suites"].split("·"))
+    required = required_bindings(row)
     require(isinstance(candidate, list), "시험 등록은 배열이어야 함")
     indexed = {}
     for case in candidate:
         key = (case["suite"], case["cell"])
-        require(key[0] in suites and key[1] and key not in indexed, f"잘못된 시험 등록 {key}")
+        require(key in required and key not in indexed, f"잘못된 시험 등록 {key}")
         require(case["required_scope"] == row["required_cells"], f"설계의 필수 범위 불일치 {key}")
         require(re.fullmatch(r"Test\w+(?:/[^/]+)*", case["test"]) and case["package"].startswith("github.com/codename-dev/codename/"),
                 f"실행할 Go 시험 이름 또는 패키지 누락 {key}")
@@ -102,8 +108,7 @@ def main(evidence, strict=False):
         cases = test_binding(row, registry.get(advisory, []))
         if not cases:
             missing.append(advisory)
-        required_suites = set(row["suites"].split("·"))
-        unbound = sorted(required_suites - {suite for suite, _ in cases})
+        unbound = sorted(required_bindings(row) - cases.keys())
         outcomes = []
         for key, case in sorted(cases.items()):
             execution = indexed.pop((advisory, *key), None)
@@ -112,7 +117,7 @@ def main(evidence, strict=False):
         success = not unbound and all(case["result"]["status"] == "passed" for case in outcomes)
         if not success:
             incomplete.append(advisory)
-        row.update(cases=outcomes, unbound_suites=unbound, status="passed" if success else "unverified")
+        row.update(cases=outcomes, unbound_cases=unbound, status="passed" if success else "unverified")
 
     require(not indexed, f"등록되지 않은 시험 실행 {sorted(indexed)}")
     report = {

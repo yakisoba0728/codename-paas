@@ -14,3 +14,29 @@ API 프로세스 시험은 기존 PostgreSQL 게이트를 재사용해 로컬 �
 VM 설치 드라이버는 격리 인프라 러너 관리자가 제공하는 실행 파일의 절대 경로다. 고정 argv는 `<실행 ID> <standard|evaluation> <prepare|install-and-verify|cleanup>`이다. `prepare`는 실행 ID 전용 새 VM을 준비한 뒤 `{"fresh_vm":true}`를 반환한다. `install-and-verify`는 설치 명령을 실행하고 실제 첫 관리자 세션과 공개 관리 포트를 확인한 뒤 `{"first_admin_session":true,"public_management_ports":0}`을 반환한다. `cleanup`은 부분 준비 실패 뒤에도 그 실행 ID의 리소스를 정리하고 `{"removed":true}`를 반환한다. 준비·정리 시간을 제외하고 프로필별 10건의 nearest-rank p90을 잰다. 시험 실행 ID와 요약 증거만 아카이브한다.
 
 `dist/ci/run.*/`에는 시나리오 상태·커밋·정리 결과, Go 시험 이벤트, 라우트의 세대와 응답 리비전, 20 RPS 원시 요청, 장애 주입과 연속 20개 정상 응답, 설치 사전 검사와 선택 VM 설치 측정치를 남긴다. 로컬 Traefik 측정은 외부 HTTPS 출시 SLO의 일부인 라우트 적용과 관측을 다룬다. CP 작업과 Docker 배치의 준비·드레인은 기존 DinD 롤아웃 시험으로 실행한다. RC 권고 원장의 상태는 권고별 필수 지원 셀의 후보 증거가 있어야 합격으로 판정할 수 있다.
+
+### 성능 타깃
+
+| 타깃 | 관측 및 합격선 |
+|---|---|
+| `make test-perf-edge` | Traefik HTTPS에서 20 RPS·전환 10회·오류 0. 라우트 게시부터 이전 응답이 끝날 때까지와 드레인 종료 시각을 기록한다. 명시적 라우트 복귀 10회 p95 ≤ 60초, 실제 Traefik 백엔드 제외 ≤ 15초, 정상 응답 ≤ 30초 |
+| `make test-perf-dind` | 독립 DinD 두 노드에서 배치·전환·드레인 10회, 20 RPS 오류 0, 이전 정상 digest 복귀 ≤ 60초 |
+| `make test-perf-cp` | 빈 PostgreSQL에 이관한 뒤 실제 관리자 세션을 확인한다. CP 네 프로세스의 동시 유휴 RSS를 300ms 간격으로 5회 측정하며 합계 최고값이 200 MiB 이하여야 한다. 현재 gateway·signer 진입점은 라이프사이클만 실행한다 |
+| `make test-perf-queue` | 내구 PostgreSQL 큐의 접수 유실·효과 중복 0 (QR-02) |
+| `make test-perf-revocation` | 작업·스트림 폐기 회귀 및 열린 스트림 60초 이내 차단 (QR-14 일부) |
+| `make test-perf-k3s-gateway` / `make test-perf-k3s-ingress` | 기존 일회용 클러스터에 핀 이미지 적재. HTTPS 응답의 인스턴스를 Service 소유 EndpointSlice와 Deployment가 소유한 준비 Pod의 실제 digest로 검증 |
+| `make nightly-perf-onboarding` | 새 참조 VM에서 프로필별 10회, 설치 p90 ≤ 300초, 첫 외부 HTTPS 배포 p90 ≤ 900초 |
+| `make nightly-perf-outage` | CP 업무·관리 중단 상태에서 외부 HTTPS 30분, 기존 앱 가용성 ≥ 99.9% |
+
+빌드 ID별 OCI manifest digest는 `tools/versions.lock`의 `fixture-image`에 고정한다.
+`python3 -B test/e2e/revision_image.py <기존 출력 디렉터리>`로 빌드하면 고정 도구 체인과 정규 OCI 아카이브를 사용하고 digest 불일치 시 중단한다.
+앱은 빌드 ID, `FIXTURE_MARKER`, 호스트 이름을 응답 헤더로 돌려준다. 배포 기록의 리비전 ID와 이미지는 하네스가 비교한다.
+연속 정상 응답 조건은 50ms 간격의 정상 HTTPS 응답 20개다. 시간을 처음 정상 응답과 확정 시점으로 나누어 남긴다.
+
+야간 VM 드라이버의 `prepare`에는 `os_image_digest`, `vcpus`, `memory_mib`, `network`, `image_cache`, `dns_preparation` 필드가 필요하다. 표준 및 평가 프로필을 각각 준비한다.
+`guide-and-deploy`는 가이드 준비부터 레지스트리·DNS·GitHub App 연결 및 배포까지 실행한다. `prepare-outage`는 기존 공개 앱을 준비한다.
+두 명령은 독립 관측용 `url`, 선택 `ca_file`, `revision_id`, `fixture`를 반환한다.
+참조 앱은 `build`, `marker`, `digest`, `runtime`과 함께 Docker의 실행 라벨 `run_id` 및 `container_ids`, 또는 Kubernetes의 `kubeconfig`, `namespace`, `service`, `deployment`, `deployment_uid`를 반환한다.
+표지가 없는 평가자 앱은 `fixture: false`와 `active_revision`을 반환한다. `active_revision`은 제품에서 확인한 뒤 기록한다.
+`stop-cp`와 `verify-cp-stopped`는 관리 연결과 신규 쓰기의 중단을 별도로 관측해 `management_unavailable`과 `new_writes_unavailable`을 반환한다.
+게이트 JSON과 원시 이벤트는 `CI_EVIDENCE_ROOT`의 실행별 디렉터리에 보존한다.

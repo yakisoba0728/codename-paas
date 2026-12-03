@@ -12,6 +12,7 @@ import tempfile
 
 from performance import run as edge_load
 from process import check, output
+from revision_image import build
 from run import Suite, command, interrupt, write
 from vm import cp_outage, first_deploy_samples, install_samples
 
@@ -39,12 +40,21 @@ def measure(profile, suite, result):
         shutil.copyfile(goose, installed)
         installed.chmod(0o700)
         suite.env["CN_TEST_GOOSE"] = str(installed)
-        for name, tests, package in (
-            ("rss", ("TestPerformanceOnboarding",), "./test/integration/postgres"),
-            ("queue", ("TestDispatcherConformance",), "./test/integration/queue"),
-            ("revocation", ("TestRevocationAfterAcceptance", "TestIdleRevocationClosesStream"), "./test/integration/agent"),
-        ):
-            result[name] = go_report(suite, name, tests, package)
+        result.update(go_report(suite, "rss", ("TestPerformanceOnboarding",), "./test/integration/postgres"))
+    elif profile == "queue":
+        result.update(go_report(suite, "queue", ("TestDispatcherConformance",), "./test/integration/queue"))
+    elif profile == "revocation":
+        result.update(go_report(suite, "revocation", ("TestRevocationAfterAcceptance", "TestIdleRevocationClosesStream"),
+                                "./test/integration/agent"))
+    elif profile in ("k3s-gateway", "k3s-ingress"):
+        assets = suite.box("images")
+        build(assets)
+        env = dict(suite.env, CODENAME_K3S_IMAGE_ARCHIVE_DIR=str(assets), CN_PERF_K3S="1")
+        log = suite.evidence / "k3s.log"
+        result["log"] = log.name
+        check(command(["test/integration/kubernetes/run.sh", "isolated", profile.removeprefix("k3s-")],
+                      env, log, timeout=300) == 0, "일회용 k3s 픽스처 관측 실패")
+        result["probe"] = next(json.loads(line) for line in log.read_text().splitlines() if line.startswith('{"profile":'))
     elif profile == "onboarding":
         driver = os.getenv("CODENAME_E2E_VM_INSTALL_DRIVER")
         check(driver, "새 참조 VM을 제공할 CODENAME_E2E_VM_INSTALL_DRIVER가 필요")
