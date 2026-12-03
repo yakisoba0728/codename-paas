@@ -161,6 +161,11 @@ func (c sessionConfig) session(client *agentwire.Client, j *journal.Journal, rt 
 		}
 		return nil
 	}
+	binder := executor.DockerRevisionBinder{
+		Target:       work.TargetRef{Kind: work.RuntimeDocker, TargetID: c.TargetID, AgentID: c.AgentID},
+		Installation: c.InstallationID, LegacyApplicationResource: true,
+		Verify: verify,
+	}
 	return session.Session{
 		Client: client, Journal: j, KeyID: hex.EncodeToString(keyID[:]), Verify: verify,
 		Sign: func(_ context.Context, body []byte) ([]byte, error) { return ed25519.Sign(key, body), nil },
@@ -171,14 +176,17 @@ func (c sessionConfig) session(client *agentwire.Client, j *journal.Journal, rt 
 		},
 		Compatibility: workcodec.DockerCompatibility(), Actions: workcodec.DockerActions(),
 		Executor: executor.Executor{Journal: j, Runtime: rt, Bind: func(ctx context.Context, envelope *workcodec.SignedEnvelope) (runtime.VerifiedEnvelope, error) {
-			body, err := workcodec.SigningInput(envelope)
-			if err != nil {
-				return runtime.VerifiedEnvelope{}, err
+			if revision := envelope.GetInput().GetEnsureRevision(); revision != nil && !supportedDockerRevision(revision) {
+				return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
 			}
-			if err := verify(ctx, envelope.KeyId, body, envelope.Signature); err != nil {
-				return runtime.VerifiedEnvelope{}, err
-			}
-			return bindDockerRevision(envelope)
+			return binder.Bind(ctx, envelope)
 		}},
 	}
+}
+
+func supportedDockerRevision(revision *workcodec.DockerRevision) bool {
+	settings := revision.GetSettings()
+	ports := revision.GetPorts()
+	return revision.GetSlot() != 0 && len(ports) == 1 && ports[0].GetProtocol() == "tcp" &&
+		(settings == nil || workcodec.Equal(settings, &workcodec.WorkloadSettings{}))
 }
