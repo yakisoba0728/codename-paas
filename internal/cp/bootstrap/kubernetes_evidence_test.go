@@ -741,6 +741,7 @@ func TestConnectorRetirementNeedsOwnShift(t *testing.T) {
 	for name, works := range map[string][]connectorWork{
 		"no shift by this operation": {bound, prepared},
 		"the shift failed":           {bound, prepared, failed},
+		"no serving verification":    {bound, prepared, shifted},
 		"nothing was replaced":       {prepared, firstBinding},
 		"the selector moved on": {bound, prepared, shifted,
 			{operation: restartEvidenceID(0x30), step: 2, stage: runtime.KubernetesShift, revision: first, expected: second, phase: completed}},
