@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Runquill의 일회용 러너에서 참조 버전의 실습 환경을 준비한다.
+set -euo pipefail
+umask 022
+
+ir=${1:?회차를 지정하세요.}
+shift
+[[ ${RUNNER_ENVIRONMENT:-} == self-hosted && ${GITHUB_ACTIONS:-} == true ]]
+tmp=$(mktemp -d "${RUNNER_TEMP:?}/cn-runquill.XXXXXXXX")
+mkdir "$tmp/bin"
+export PATH="$tmp/bin:$PATH"
+sudo_cmd=()
+if (( EUID != 0 )); then sudo_cmd=(sudo -n); fi
+dockerd_pid=
+socket_bound=
+k3s_id=
+kubeconfig=/etc/rancher/k3s/k3s.yaml
+installed_config=
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    set +e
+    if [[ -n $k3s_id ]]; then docker rm -fv "$k3s_id" >/dev/null || rc=1; fi
+    if [[ -n $installed_config ]]; then "${sudo_cmd[@]}" rm -f -- "$kubeconfig" || rc=1; fi
+    if [[ -n $socket_bound ]]; then
+        "${sudo_cmd[@]}" umount /var/run/docker.sock || rc=1
+    fi
+    if [[ -n $dockerd_pid ]]; then
+        "${sudo_cmd[@]}" kill -TERM "$dockerd_pid" || rc=1
+        wait "$dockerd_launcher" || rc=1
+    fi
+    "${sudo_cmd[@]}" rm -rf -- "$tmp" || rc=1
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+download() {
+    local url=$1 hash=$2 destination=$3
+    curl --fail --silent --show-error --location --retry 3 "$url" -o "$destination"
+    printf '%s  %s\n' "$hash" "$destination" | sha256sum --check
+}
+
+docker_version=$(awk -F '|' '$1=="reference" && $2=="docker" {print $3}' tools/versions.lock)
+actual=$(docker version --format '{{.Server.Version}}')
+printf 'Runquill Docker %s, 실습 참조 버전 %s\n' "$actual" "$docker_version"
+if [[ $actual != "$docker_version" ]]; then
+    # Runquill의 데몬은 유지하고 실습용 소켓과 데이터 디렉터리를 따로 사용한다.
+    arch=$(uname -m)
+    hash=$(awk -F '|' -v arch="$arch" '$1=="runner-download" && $2=="docker-" arch {print $4}' tools/versions.lock)
+    download "https://download.docker.com/linux/static/stable/$arch/docker-$docker_version.tgz" "$hash" "$tmp/docker.tgz"
+    tar -xzf "$tmp/docker.tgz" --strip-components=1 -C "$tmp/bin"
+    "${sudo_cmd[@]}" env PATH="$PATH" "$tmp/bin/dockerd" \
+        --host="unix://$tmp/docker.sock" --pidfile="$tmp/dockerd.pid" \
+        --exec-root="$tmp/exec" --data-root="$tmp/data" --storage-driver=vfs \
+        --bridge=cn-runquill0 --bip=172.30.0.1/24 --default-address-pool=base=10.128.0.0/9,size=24 \
+        > "$tmp/dockerd.log" 2>&1 &
+    dockerd_launcher=$!
+    for ((attempt=0; attempt<60; attempt++)); do
+        if [[ -r $tmp/dockerd.pid ]]; then dockerd_pid=$(cat "$tmp/dockerd.pid"); fi
+        if timeout 2s docker --host="unix://$tmp/docker.sock" info >/dev/null 2>&1; then break; fi
+        if ! kill -0 "$dockerd_launcher" 2>/dev/null; then break; fi
+        sleep 1
+    done
+    if [[ -z $dockerd_pid ]] || ! timeout 2s docker --host="unix://$tmp/docker.sock" info >/dev/null; then
+        tail -80 "$tmp/dockerd.log" >&2
+        exit 1
+    fi
+    "${sudo_cmd[@]}" mount --bind "$tmp/docker.sock" /var/run/docker.sock
+    socket_bound=1
+fi
+
+if [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
+    k3s_image=$(awk -F '|' '$1=="image" && $2=="k3s" {print $3 "@" $4}' tools/versions.lock)
+    k3s_id=$(docker create --privileged --name "cn-runquill-k3s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+        -p 127.0.0.1::6443 "$k3s_image" server \
+        --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller)
+    docker cp -L "$k3s_id:/bin/k3s" "$tmp/bin/kubectl"
+    docker start "$k3s_id" >/dev/null
+    listen=$(docker port "$k3s_id" 6443/tcp)
+    config="$tmp/kubeconfig"
+    for ((attempt=0; attempt<120; attempt++)); do
+        if docker exec "$k3s_id" cat "$kubeconfig" > "$config" 2>/dev/null; then
+            sed -i "s|https://127.0.0.1:6443|https://$listen|" "$config"
+            if kubectl --kubeconfig="$config" --request-timeout=3s get --raw=/readyz >/dev/null 2>&1; then break; fi
+        fi
+        sleep 1
+    done
+    if (( attempt == 120 )); then
+        docker logs --tail 80 "$k3s_id" >&2
+        exit 1
+    fi
+    "${sudo_cmd[@]}" install -d "$(dirname -- "$kubeconfig")"
+    "${sudo_cmd[@]}" install -m 0600 -o "$(id -u)" -- "$config" "$kubeconfig"
+    installed_config=1
+fi
+export KUBECONFIG=$kubeconfig
+kubectl wait node --all --for=condition=Ready --timeout=90s
+python3 -I scripts/ci/live-labs.py --preflight docker k3s
+
+if (( ir >= 3 )); then
+    case $(uname -m) in
+        x86_64) arch=amd64 ;;
+        aarch64) arch=arm64 ;;
+        *) printf '지원하지 않는 러너 아키텍처입니다.\n' >&2; exit 2 ;;
+    esac
+    IFS='|' read -r helm_version hash < <(awk -F '|' -v arch="$arch" \
+        '$1=="runner-download" && $2=="helm-" arch {print $3 "|" $4}' tools/versions.lock)
+    download "https://get.helm.sh/helm-$helm_version-linux-$arch.tar.gz" "$hash" "$tmp/helm.tgz"
+    tar -xzf "$tmp/helm.tgz" --strip-components=1 -C "$tmp/bin" "linux-$arch/helm"
+    helm version --short
+    jq --version
+    rg --version
+    curl --version
+    openssl version
+    if [[ -n $k3s_id ]]; then
+        IFS='|' read -r gateway_version hash < <(awk -F '|' \
+            '$1=="runner-download" && $2=="host-gateway-api" {print $3 "|" $4}' tools/versions.lock)
+        download "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gateway_version/standard-install.yaml" \
+            "$hash" "$tmp/gateway.yaml"
+        kubectl create -f "$tmp/gateway.yaml"
+        kubectl wait --for=condition=Established --timeout=90s -f "$tmp/gateway.yaml"
+    fi
+fi
+
+"$@"

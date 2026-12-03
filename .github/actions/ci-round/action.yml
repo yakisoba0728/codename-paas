@@ -34,11 +34,9 @@ runs:
       env:
         CI_IR: ${{ inputs.ir }}
     - shell: bash
-      run: scripts/ci/runner-prereqs "$CI_IR"
-      env:
-        CI_IR: ${{ steps.round.outputs.ir }}
+      run: scripts/ci/runner-prereqs
     - shell: bash
-      run: make ci-round IR="$CI_IR"
+      run: scripts/ci/runner-labs "$CI_IR" make ci-round IR="$CI_IR"
       env:
         CI_IR: ${{ steps.round.outputs.ir }}
         CI_BASE: ${{ inputs.base }}
