@@ -181,11 +181,11 @@ func (s *session) applyActionProof(ctx context.Context, cmd *cobra.Command, api 
 	if explicitProof {
 		return "", issue(errcode.CLI001, "arguments", "")
 	}
-	var approval string
+	// The server refuses an approval reference on an apply that step-up confirms.
 	if body.ApprovalRef != nil {
-		approval = body.ApprovalRef.String()
+		return "", issue(errcode.CLI001, "invalid", "--approval-ref")
 	}
-	digest, err := requestproof.ApplyDigest(plan.Status.Digest, approval)
+	digest, err := requestproof.ApplyDigest(plan.Status.Digest)
 	if err != nil {
 		return "", err
 	}

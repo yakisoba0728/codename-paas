@@ -35,12 +35,8 @@ type ApplyResult struct {
 	denial    error
 }
 
-func ApplyIntent(plan model.ChangePlan, metadata Metadata, approval work.ID) (ports.ActionIntent, error) {
-	var approvalRef string
-	if approval != (work.ID{}) {
-		approvalRef = approval.String()
-	}
-	digest, err := requestproof.ApplyDigest("sha256:"+plan.Digest.String(), approvalRef)
+func ApplyIntent(plan model.ChangePlan, metadata Metadata) (ports.ActionIntent, error) {
+	digest, err := requestproof.ApplyDigest("sha256:" + plan.Digest.String())
 	// If-Match in the digest already binds the reviewed generations and fence.
 	target := ports.ScopedResource{Scope: metadata.Resource.Scope, Resource: work.ResourceRef{ID: metadata.Resource.Resource.ID}}
 	return ports.ActionIntent{Action: applyAction, Resource: target, Digest: digest}, err
@@ -305,7 +301,7 @@ func (s *Service) consumeApplyMFA(ctx context.Context, tx ports.TenantTx, input 
 	if input.request.Confirmation != nil || input.request.ApprovalID != (work.ID{}) {
 		return errcode.APPROVAL002
 	}
-	intent, err := ApplyIntent(input.plan, input.meta, work.ID{})
+	intent, err := ApplyIntent(input.plan, input.meta)
 	if err != nil {
 		return err
 	}

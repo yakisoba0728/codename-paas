@@ -145,7 +145,7 @@ func (f *apiFixture) checkHeldRetry(t *testing.T, admin *pgx.Conn, ctx context.C
 			metadata, err = rows.Metadata(ctx, plan.ID)
 			return err
 		}))
-		intent, err := plans.ApplyIntent(plan, metadata, work.ID{})
+		intent, err := plans.ApplyIntent(plan, metadata)
 		require(t, err)
 		clock.now = time.Unix(step*30, 0)
 		return f.proveIntent(t, ctx, auth, session, intent, step)

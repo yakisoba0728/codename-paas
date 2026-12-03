@@ -36,7 +36,7 @@ func TestIR4C01EscalationHoldsUntilFreshHumanMFA(t *testing.T) {
 	requireError(t, err, errcode.AUTH003)
 	f.assertStep(t, op, false)
 
-	oldIntent, err := plans.ApplyIntent(first, f.repo.state.meta[first.ID], work.ID{})
+	oldIntent, err := plans.ApplyIntent(first, f.repo.state.meta[first.ID])
 	requireError(t, err, nil)
 	f.repo.state.proofs[oldIntent] = true
 	f.repo.state.heldEvidence[0]++
@@ -49,7 +49,7 @@ func TestIR4C01EscalationHoldsUntilFreshHumanMFA(t *testing.T) {
 	apply.Session = ports.HumanSession{Subject: f.human.Subject().ID()}
 	_, err = f.service.Apply(t.Context(), apply)
 	requireError(t, err, errcode.AUTH003)
-	intent, err := plans.ApplyIntent(current, f.repo.state.meta[current.ID], work.ID{})
+	intent, err := plans.ApplyIntent(current, f.repo.state.meta[current.ID])
 	requireError(t, err, nil)
 	f.repo.state.proofs[intent] = true
 	_, err = f.service.Apply(t.Context(), apply)
@@ -128,7 +128,7 @@ func TestIR4C01RetryRejectsSensitiveProofAfterEscalation(t *testing.T) {
 	if before.Risk != model.RiskSensitive {
 		t.Fatalf("initial retry risk = %s", before.Risk)
 	}
-	oldProof, err := plans.ApplyIntent(before, f.repo.state.meta[before.ID], work.ID{})
+	oldProof, err := plans.ApplyIntent(before, f.repo.state.meta[before.ID])
 	requireError(t, err, nil)
 	f.repo.state.proofs[oldProof] = true
 	f.repo.state.liveStep.MayLoseData = true
@@ -150,7 +150,7 @@ func TestIR4C01RetryRejectsSensitiveProofAfterEscalation(t *testing.T) {
 	if len(f.repo.state.outbox) != 1 || !f.repo.state.proofs[oldProof] {
 		t.Fatal("rejected retry produced work or consumed the sensitive proof")
 	}
-	newProof, err := plans.ApplyIntent(after, f.repo.state.meta[after.ID], work.ID{})
+	newProof, err := plans.ApplyIntent(after, f.repo.state.meta[after.ID])
 	requireError(t, err, nil)
 	f.repo.state.proofs[newProof] = true
 	_, err = f.service.Apply(t.Context(), apply)

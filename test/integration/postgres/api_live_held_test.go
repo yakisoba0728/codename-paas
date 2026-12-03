@@ -189,7 +189,7 @@ func (f *apiFixture) proveHeldResolution(t *testing.T, ctx context.Context, back
 		if err != nil {
 			return err
 		}
-		intent, err = plans.ApplyIntent(plan, metadata, work.ID{})
+		intent, err = plans.ApplyIntent(plan, metadata)
 		return err
 	}))
 	clock.now = time.Unix((f.step+14)*30, 0)

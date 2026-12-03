@@ -20,7 +20,7 @@ func (f *apiFixture) applyHumanPlan(t *testing.T, admin *pgx.Conn, scope model.S
 	if plan.Status == nil || plan.Status.Phase != server.ChangePlanStatusPhaseReady || len(plan.Status.RequiredApprovals) != 0 {
 		t.Fatalf("human plan was not ready for step-up: %+v", plan.Status)
 	}
-	digest, err := requestproof.ApplyDigest(plan.Status.Digest, "")
+	digest, err := requestproof.ApplyDigest(plan.Status.Digest)
 	require(t, err)
 	intent := ports.ActionIntent{Action: "applyChangePlan", Digest: digest, Resource: ports.ScopedResource{
 		Scope: scope, Resource: work.ResourceRef{ID: work.ID(plan.Spec.SubjectRef.Uid)},

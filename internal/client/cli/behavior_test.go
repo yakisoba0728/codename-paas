@@ -115,3 +115,23 @@ func TestStepUpFileIsRemovedAfterRead(t *testing.T) {
 		t.Fatalf("proof file still present: %v", err)
 	}
 }
+
+// R6ABV-006: the server refuses an approval reference on an apply confirmed by step-up, so the pair is
+// refused before a code is read or a proof is requested.
+func TestApplyStepUpRefusesApprovalRef(t *testing.T) {
+	root := New(t.Context(), Options{Stdin: unreadableInput{t: t}})
+	cmd, _, err := root.Find([]string{"plan", "apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Flags().Set("totp-stdin", "true"); err != nil {
+		t.Fatal(err)
+	}
+	plan := client.ChangePlan{Status: &client.ChangePlanStatus{Digest: "sha256:" + strings.Repeat("a", 64),
+		Conditions: []client.Condition{{Type: "ApplyStepUpRequired", Status: "True"}}}}
+	approval := client.UID{1}
+	s := session{}
+	if _, err := s.applyActionProof(t.Context(), cmd, nil, plan, client.ApplyInput{ApprovalRef: &approval}, nil); !errors.Is(err, errcode.CLI001) {
+		t.Fatalf("step-up apply with an approval reference returned %v", err)
+	}
+}

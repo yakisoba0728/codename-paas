@@ -19,12 +19,11 @@ func Digest(body []byte) (work.Digest, error) {
 	return sha256.Sum256(canonical), nil
 }
 
-// ApplyDigest binds the reviewed plan digest and the optional approval reference.
-func ApplyDigest(planDigest, approvalRef string) (work.Digest, error) {
+// ApplyDigest binds the reviewed plan digest.
+func ApplyDigest(planDigest string) (work.Digest, error) {
 	body, err := json.Marshal(struct {
-		PlanDigest  string `json:"planDigest"`
-		ApprovalRef string `json:"approvalRef,omitempty"`
-	}{planDigest, approvalRef})
+		PlanDigest string `json:"planDigest"`
+	}{planDigest})
 	if err != nil {
 		return work.Digest{}, err
 	}

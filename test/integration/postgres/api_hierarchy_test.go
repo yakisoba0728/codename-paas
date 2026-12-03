@@ -305,7 +305,7 @@ func (h *hierarchyFixture) applyProof(t *testing.T, view server.ChangePlan, ref 
 	require(t, err)
 	intent, err := plans.ApplyIntent(model.ChangePlan{ID: model.PlanID(view.Metadata.Uid), Digest: digest}, plans.Metadata{
 		Resource: ports.ScopedResource{Scope: ref, Resource: work.ResourceRef{ID: target}},
-	}, work.ID{})
+	})
 	require(t, err)
 	return h.prove(t, intent)
 }

@@ -361,7 +361,7 @@ func (f fleetFixture) checkRemoval(t *testing.T, org string, id work.ID) {
 	require(t, err)
 	intent, err := plans.ApplyIntent(model.ChangePlan{Action: model.PlanServerRemove, ID: model.PlanID(plan.Metadata.Uid), Digest: digest}, plans.Metadata{
 		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: id, Generation: 2}},
-	}, work.ID{})
+	})
 	require(t, err)
 	apply := applyTag(plan)
 	applyPath := "/api/v1/change-plans/" + plan.Metadata.Uid.String() + "/apply"
