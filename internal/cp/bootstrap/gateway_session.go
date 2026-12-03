@@ -12,8 +12,12 @@ import (
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
+type agentSessionCaller interface {
+	Call(context.Context, cpipc.SessionVerb, cpipc.AgentRequest) ([]byte, error)
+}
+
 type gatewaySessions struct {
-	client       *cpipc.SessionClient
+	client       agentSessionCaller
 	installation work.ID
 }
 
@@ -165,7 +169,7 @@ func agentScopeRequest(scope gateway.Scope) cpipc.AgentRequest {
 	return cpipc.AgentRequest{Org: org, Agent: agent, Session: session}
 }
 
-func sessionCall[T agentwire.Message](ctx context.Context, client *cpipc.SessionClient, verb cpipc.SessionVerb,
+func sessionCall[T agentwire.Message](ctx context.Context, client agentSessionCaller, verb cpipc.SessionVerb,
 	req cpipc.AgentRequest, input agentwire.Message, output T) (T, error) {
 	var zero T
 	body, err := agentwire.Encode(input)

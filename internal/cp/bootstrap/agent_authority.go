@@ -374,8 +374,8 @@ func (a agentAuthorityTx) ack(ctx context.Context, req cpipc.AgentRequest) ([]by
 		return nil, err
 	}
 	if req.Sequence == state.Counter+1 {
-		if receipt.GetVerifiedGitBuild() != nil {
-			if err := a.recordVerifiedBuild(ctx, row, receipt); err != nil {
+		if slices.Equal(a.row.RoleNames, []string{"builder"}) && (receipt.ReceiptPhase == agentwire.Completed || receipt.ReceiptPhase == agentwire.Rejected) {
+			if err := a.recordBuilderTerminal(ctx, row, receipt); err != nil {
 				return nil, err
 			}
 		}
@@ -485,12 +485,12 @@ func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, er
 	if session == (work.ID{}) || state.Session != session {
 		return nil, cpipc.ErrDenied
 	}
-	if slices.Equal(a.row.RoleNames, []string{"builder"}) {
-		return a.pendingBuilderWork(ctx)
-	}
 	step, err := a.tx.PendingWork(ctx, a.row)
 	if err != nil {
 		return nil, err
+	}
+	if evidence := step.PendingBuildEvidence(); evidence != nil {
+		return a.pendingBuilderWork(*evidence)
 	}
 	if a.isConnector() {
 		return a.connectorWork(ctx, step)

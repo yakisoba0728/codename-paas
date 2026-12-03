@@ -41,14 +41,19 @@ func StartSigner(ctx context.Context, config SignerConfig, evidence signer.WorkS
 			return nil, err
 		}
 	}
-	service, err := signer.New(evidence, key, clock.Real{})
+	approval, err := newApprovedSigner(evidence, key)
 	if err != nil {
 		return nil, err
 	}
-	return cpipc.StartWorkSigner(ctx, config.Socket, approvedSigner{service}.SignApprovedStep, nil, config.connectors)
+	return cpipc.StartWorkSigner(ctx, config.Socket, approval.SignApprovedStep, nil, config.connectors)
 }
 
 type approvedSigner struct{ service *signer.Service }
+
+func newApprovedSigner(evidence signer.WorkStore, key signer.SigningKey) (approvedSigner, error) {
+	service, err := signer.New(evidence, key, clock.Real{})
+	return approvedSigner{service: service}, err
+}
 
 func (s approvedSigner) SignApprovedStep(ctx context.Context, ref ports.ApprovedStepRef) (ports.SignedEnvelope, error) {
 	result, err := s.service.SignApprovedStep(ctx, ref)

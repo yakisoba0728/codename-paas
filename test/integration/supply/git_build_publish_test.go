@@ -191,7 +191,7 @@ func buildGitHubTransport(t *testing.T, commit string) githubread.Call {
 	}
 	return bindMock(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		key := req.URL.Path
-		want := "Bearer install.fixture"
+		want := "Bearer ghs_fixture"
 		if key == "/app/installations/12/access_tokens" {
 			want = "Bearer jwt.fixture"
 		}
@@ -203,8 +203,10 @@ func buildGitHubTransport(t *testing.T, commit string) githubread.Call {
 		switch key {
 		case "/app/installations/12/access_tokens":
 			w.WriteHeader(http.StatusCreated)
-			writeGitFixture(t, w, map[string]any{"token": "install.fixture", "expires_at": time.Now().Add(time.Minute),
+			writeGitFixture(t, w, map[string]any{"token": "ghs_fixture", "expires_at": time.Now().Add(time.Minute),
 				"permissions": map[string]string{"contents": "read"}})
+		case "/installation/token":
+			w.WriteHeader(http.StatusNoContent)
 		case "/installation/repositories":
 			writeGitFixture(t, w, map[string]any{"total_count": 1, "repositories": []map[string]any{
 				{"id": 34, "full_name": "example/approved", "default_branch": "main"},

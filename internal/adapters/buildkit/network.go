@@ -86,6 +86,7 @@ func (session *buildSession) startNetwork(ctx context.Context) (networkFilters, 
 		"--opt=com.docker.network.bridge.enable_icc=false", "--opt=com.docker.network.bridge.name="+session.bridge(), "--label", "codename.build="+session.name, name); err != nil {
 		return networkFilters{}, err
 	}
+	session.networkCreated = true
 	if _, err := session.docker(ctx, nil, "run", "--detach", "--name", name, "--label", "codename.build="+session.name,
 		"--pull=never", "--network="+name, "--dns="+session.builder.dns, "--dns-search=.",
 		"--sysctl=net.ipv6.conf.all.disable_ipv6=1", "--cap-drop=ALL", "--cap-add=NET_ADMIN",

@@ -98,3 +98,14 @@ type RunBuildInput = workcodec.RunBuildInput
 
 var EncodeRunBuild = workcodec.EncodeRunBuild
 var RecordVerifiedBuild = workcodec.RecordVerifiedBuild
+
+type BuildDeliveryInput = workcodec.BuildDeliveryInput
+
+func EncodeBuildDelivery(input BuildDeliveryInput) ([]byte, error) {
+	return workcodec.EncodeBuildDelivery(input)
+}
+
+func BuildDeliveryBinding(key work.WorkKey, agent work.ID, generation work.Generation,
+	keyID work.Digest, secret, version work.ID, purpose string) ([]byte, error) {
+	return workcodec.BuildDeliveryBinding(key, agent, generation, keyID, secret, version, purpose)
+}

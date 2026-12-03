@@ -62,6 +62,7 @@ type SupplyJob struct {
 	Ref         SupplyWorkRef
 	Scope       model.ScopeRef
 	Application ID
+	Artifact    ID
 	Source      DeploymentSource
 	// Present when the signer already verified the build. Delivery replay
 	// goes directly to revision intake in that case.

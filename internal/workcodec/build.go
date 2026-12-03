@@ -1,11 +1,12 @@
 package workcodec
 
 import (
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
-	"github.com/codename-dev/codename/internal/platform/work"
 	"maps"
 	"slices"
 	"strings"
+
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 const (
@@ -161,4 +162,23 @@ func EncodeRunBuild(in RunBuildInput) ([]byte, error) {
 			Purpose: "build", Delivery: agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE})
 	}
 	return Canonical(&agentv1.WorkInput{Action: &agentv1.WorkInput_RunBuild{RunBuild: build}})
+}
+
+type BuildDeliveryInput struct {
+	Artifact, Secret, Version work.ID
+	Key, Purpose              string
+	KeyID                     work.Digest
+	Sealed                    []byte
+}
+
+func EncodeBuildDelivery(in BuildDeliveryInput) ([]byte, error) {
+	if !validBuildMaterial(in.Purpose, in.Key) || in.Artifact == (work.ID{}) || in.Secret == (work.ID{}) ||
+		in.Version == (work.ID{}) || in.KeyID == (work.Digest{}) || len(in.Sealed) == 0 || len(in.Sealed) > 128<<10 {
+		return nil, ErrWorkDenied
+	}
+	return Canonical(&agentv1.WorkInput{Action: &agentv1.WorkInput_DeliverSecret{DeliverSecret: &agentv1.DeliverSecret{
+		DestinationRef: "build:" + in.Artifact.String(), SecretId: in.Secret.String(), DeliveryKeyId: in.KeyID[:],
+		SealedValue: in.Sealed, Secret: &agentv1.SecretVersionRef{Key: in.Key, VersionId: in.Version.String(),
+			Purpose: in.Purpose, Delivery: agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE},
+	}}})
 }

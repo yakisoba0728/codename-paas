@@ -45,6 +45,7 @@ type SigningStepTx struct {
 	tx           pgx.Tx
 	installation ports.ID
 	key          ports.StepKey
+	builder      *PendingBuildEvidence
 }
 
 func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, key ports.StepKey, run func(*SigningStepTx) error) error {

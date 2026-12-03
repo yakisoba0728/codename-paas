@@ -39,12 +39,19 @@ func bindBuilderMaterial(s runtimeSessionConfig, cfg RuntimeConfig, components *
 		return errcode.AGENT001
 	}
 	vault := &buildMaterialVault{node: node, sets: make(map[buildMaterialScope]map[string]*heldBuildMaterial)}
-	effect := agentBuildEffect{github: githubread.New(egress.Scoped(egress.New(), false)), host: components.builder, vault: vault}
+	send := cfg.builderOutbound
+	if send == nil {
+		send = egress.Scoped(egress.New(), false)
+	}
+	effect := agentBuildEffect{github: githubread.New(send), host: components.builder, vault: vault, send: send}
 	components.Executor = builderWork{build: effect.execute, admit: func(context.Context) error { return nil }, vault: vault}
 	return nil
 }
 
+type buildOutbound = func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error)
+
 type agentBuildEffect struct {
+	send   buildOutbound
 	github *githubread.Reader
 	host   *buildkit.Builder
 	vault  *buildMaterialVault
@@ -67,7 +74,7 @@ func (e agentBuildEffect) execute(ctx context.Context, envelope runtime.Verified
 	if err := e.host.CheckAdmission(ctx); err != nil {
 		return runtime.Receipt{}, err
 	}
-	digest, err := source.Run(ctx, e.github, e.host, egress.Scoped(egress.New(), false))
+	digest, err := source.Run(ctx, e.github, e.host, e.send)
 	if err != nil {
 		return runtime.Receipt{}, err
 	}
