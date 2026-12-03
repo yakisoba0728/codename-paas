@@ -4,6 +4,7 @@ package bootstrap
 
 import (
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -58,7 +59,7 @@ func TestBackupVerificationClassifiesIntegritySeparatelyFromTransientFailure(t *
 		{fmt.Errorf("wrapped: %w", backup.ErrIntegrity), errcode.BACKUP001},
 		{fmt.Errorf("temporary storage failure"), errcode.WORK002},
 	} {
-		if got := verificationFailure(tc.err); got != tc.want {
+		if got := verificationFailure(tc.err); !errors.Is(got, tc.want) {
 			t.Errorf("%v classified as %v, want %v", tc.err, got, tc.want)
 		}
 	}
