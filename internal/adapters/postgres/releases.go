@@ -167,7 +167,7 @@ func operationView(actor ports.Principal, operation ports.OperationID, install, 
 		return ports.ReleaseOperation{}, errcode.RES001
 	}
 	result := ports.ReleaseOperation{
-		Scope: scope, Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, Release: row.ReleaseID.Bytes, CreatedAt: row.CreatedAt.Time,
+		Scope: scope, Subject: presentedSupplySubject(model.Action(row.Action), row.SubjectID.Bytes, org), SubjectKind: row.SubjectKind, Release: row.ReleaseID.Bytes, CreatedAt: row.CreatedAt.Time,
 		Operation: model.Operation{
 			ID: operation, PlanID: row.PlanID.Bytes, Scope: ref, Action: model.Action(row.Action), Generation: 1,
 			Status: model.PhaseChange{Phase: model.OperationPhase(row.OPhase), Reason: model.OperationReason(row.Reason.String)},
@@ -248,6 +248,7 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 			Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
 			Operation: row.OperationID.Bytes, Release: row.ReleaseID.Bytes, Approval: row.ApprovalID.Bytes,
 		}
+		output.Subject = presentedSupplySubject(plan.Action, output.Subject, plan.Scope.OrganizationID)
 		output.Differences, err = presentPlanDiff(plan.Action, row.SanitizedDiff)
 		return err
 	})
@@ -256,6 +257,12 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 
 func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRecord, error) {
 	switch {
+	case ports.IsSupplyPlan(action):
+		var differences []ports.PlanDifferenceRecord
+		if json.Unmarshal(raw, &differences) != nil || len(differences) != 1 {
+			return nil, errcode.PLATFORM001
+		}
+		return differences, nil
 	case hierarchySubject(action) != "" || model.FleetPlan(action) || IsBackupConfiguration(action):
 		var differences []ports.PlanDifferenceRecord
 		if err := json.Unmarshal(raw, &differences); err != nil {

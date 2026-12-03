@@ -53,6 +53,7 @@ type tenantTx struct {
 	fleetReview        *fleetReview
 	backupConfigBase   *work.Generation
 	backupConfigDiff   *ports.PlanDifferenceRecord
+	supplyDiff         *ports.PlanDifferenceRecord
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)

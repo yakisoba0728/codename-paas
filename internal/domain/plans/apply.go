@@ -173,7 +173,11 @@ func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows R
 	if plan.Digest != input.match {
 		return errcode.PLAN001
 	}
-	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, metadata.Input)
+	typedInput := metadata.Input
+	if plan.Phase == model.PlanApplied && ports.IsSupplyPlan(plan.Action) {
+		typedInput = nil
+	}
+	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, typedInput)
 	if err != nil {
 		return err
 	}

@@ -127,12 +127,16 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	}
 	diff := make([]server.PlanDifference, 0, len(display.Differences))
 	for _, value := range display.Differences {
+		blockSource := source
+		if ports.IsSupplyPlan(plan.Action) {
+			blockSource = value.Component
+		}
 		path := "/" + value.Component
 		if value.Reference != (work.ID{}) {
 			path += "/" + value.Reference.String()
 		}
 		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change),
-			Before: reviewedValue(source, value.Before), After: reviewedValue(source, value.After)})
+			Before: reviewedValue(blockSource, value.Before), After: reviewedValue(blockSource, value.After)})
 	}
 	approvals := []server.ApprovalRequirement{}
 	if plan.Phase == model.PlanAwaitingApproval {

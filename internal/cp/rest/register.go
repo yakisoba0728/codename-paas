@@ -90,6 +90,8 @@ func (d Dependencies) exposes(op operation) bool {
 		return d.BackupResources != nil
 	case isBackupConfiguration(op.id):
 		return d.PlanOperations != nil && d.BackupResources != nil
+	case isSupplyOperation(op.id):
+		return !missingSupply(op.id, d)
 	case fleetPolicy(op.id, op.policy):
 		return d.exposesFleet(op.id)
 	case isApprovalOperation(op.id):
@@ -169,7 +171,7 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
 			policy == "credentials" || policy == "login-proof" ||
 			policy == "human-mfa" || backupExposurePolicy(entry.id, policy) || isReleasePolicy(policy) || isPlanPolicy(policy) || fleetPolicy(entry.id, policy) ||
-			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || isHierarchyOperation(entry.id, policy)) {
+			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || isHierarchyOperation(entry.id, policy) || supplyPolicy(entry.id, policy)) {
 			return nil
 		}
 	case webhook:

@@ -138,7 +138,7 @@ func (tx *tenantTx) SetPhase(ctx context.Context, id ports.OperationID, fence po
 
 func acceptedPlanPhase(op model.Operation) bool {
 	rule, _ := policy.Lookup(op.Action)
-	if rule.CompletesOnApply {
+	if rule.CompletesOnApply || ports.IsSupplyPlan(op.Action) {
 		return op.Status.Phase == model.OperationSucceeded
 	}
 	return op.Status.Phase == model.OperationQueued ||

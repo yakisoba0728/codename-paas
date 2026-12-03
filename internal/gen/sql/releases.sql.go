@@ -52,7 +52,8 @@ WHERE o.org_id = $1 AND o.id = $2 AND tenant.installation_id = $3
     AND (o.release_id IS NOT NULL OR o.action IN ('planResolveHeldOperation', 'planAppRestart', 'planProjectCreate',
         'planEnvironmentCreate', 'planEnvironmentAIPolicy', 'planAppDelete', 'planAppScale', 'planOperationCancel',
         'planServerAdd', 'planServerEdit', 'planServerRemove', 'planClusterConnect', 'planPlacementGroupSet',
-        'planBackupDestination', 'planBackupPolicySet'))
+        'planBackupDestination', 'planBackupPolicySet',
+        'planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planArtifactSubmit', 'planSecretSet', 'planSecretBind', 'planSecretRevoke'))
 `
 
 type ReadReleaseOperationParams struct {

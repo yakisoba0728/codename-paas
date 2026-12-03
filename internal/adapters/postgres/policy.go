@@ -77,6 +77,7 @@ func (r *planRows) Boundary(ctx context.Context, principal ports.Principal, acti
 	if action == "planOperationCancel" && value.Application != (work.ID{}) && value.Application == access.Target {
 		boundary.Access.Target = resource.Resource.ID
 	}
+	r.supplyDiff = value.SupplyDiff
 	boundary.Resource, boundary.Policy.Risk = value.Resource, value.Risk
 	boundary.Irreversible, boundary.Changes, boundary.DiffDigest = value.Irreversible, value.Changes, value.DiffDigest
 	return boundary, nil

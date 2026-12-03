@@ -53,6 +53,7 @@ type Dependencies struct {
 	VerifyProviderAccount     func(context.Context, ports.Principal, server.VerifyProviderAccountRequestObject) (server.Verification, error)
 	BackupResources           *BackupResources
 	BackupDestinationVerifier ports.BackupDestinationVerifier
+	Supply                    *SupplyDependencies
 }
 
 func (d Dependencies) validate() error {

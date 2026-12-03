@@ -25,16 +25,19 @@ import (
 )
 
 type ReleaseDependencies struct {
-	Store           *postgres.Store
-	Identity        *postgres.IdentityStore
-	Installation    work.ID
-	CursorKey       work.Digest
-	PlanKey         secretvalue.Value
-	StepUp          ports.StepUpAuthenticator
-	Confirmation    plans.Confirmation
-	Held            deploy.HeldRows
-	GitHubIntake    cpipc.Endpoint
-	GitHubPrincipal ports.SubjectID
+	Store                  *postgres.Store
+	Identity               *postgres.IdentityStore
+	Installation           work.ID
+	CursorKey              work.Digest
+	PlanKey                secretvalue.Value
+	StepUp                 ports.StepUpAuthenticator
+	Confirmation           plans.Confirmation
+	Held                   deploy.HeldRows
+	GitHubIntake           cpipc.Endpoint
+	GitHubPrincipal        ports.SubjectID
+	SecretStage            func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error
+	InspectRegistry        func(context.Context, postgres.ArtifactRegistry, work.Digest) ([]string, error)
+	InspectPrivateRegistry cpipc.RegistryInspector
 }
 
 func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies, releases ReleaseDependencies) (*API, error) {
@@ -45,7 +48,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	hierarchy := postgres.HierarchyActions{}
 	fleet := postgres.FleetPlans{}
 	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy}
-	backing := postgres.NewPlanStore(releases.Identity, registry.evaluate)
+	backing := postgres.NewPlanStore(releases.Identity, supplyEvaluator(registry.evaluate))
 	registry.backup.Plans = backing
 	held := releases.Held
 	if held == nil {
@@ -75,6 +78,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	deps.BackupResources = &rest.BackupResources{
 		Reader: postgres.BackupStore{Plans: backing}, Installation: releases.Installation, CursorKey: releases.CursorKey,
 	}
+	deps.Supply = supplyDependencies(backing, releases)
 	if config.WebhookAddress != "" {
 		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
 			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)
@@ -147,12 +151,15 @@ func (r *releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, a
 }
 
 func (r *releasePlanRegistry) CompletesInTransaction(action model.Action) bool {
-	return model.FleetPlan(action) || r.HierarchyActions.CompletesInTransaction(action)
+	return model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(action)
 }
 
 func (r *releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
 	if postgres.IsBackupConfiguration(action) {
 		return r.backup.Apply, true
+	}
+	if ports.IsSupplyPlan(action) {
+		return postgres.ApplySupplyPlan, true
 	}
 	if model.FleetPlan(action) {
 		return r.fleet.Apply, true

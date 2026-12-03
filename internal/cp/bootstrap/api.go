@@ -294,7 +294,16 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err != nil {
 		return err
 	}
+	stageMAC, err := deriveAPIKey(key, "secret-stage-mac")
+	if err != nil {
+		return err
+	}
 	key.Destroy()
+	stageSecret, err := configuredSupplySealer(store, stageMAC)
+	clear(stageMAC[:])
+	if err != nil {
+		return err
+	}
 	planSecret := secretvalue.New(planKey[:])
 	clear(planKey[:])
 	defer planSecret.Destroy()
@@ -334,16 +343,17 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
-	deps.BackupDestinationVerifier, err = configuredBackupProbe()
-	if err != nil {
-		return err
-	}
-	server, err := StartReleaseAPI(ctx, config, deps, ReleaseDependencies{
+	releaseDeps := ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
+		SecretStage:     stageSecret,
 		GitHubIntake:    cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
 		GitHubPrincipal: model.SubjectID(env.installation),
-	})
+	}
+	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
+		return err
+	}
+	server, err := StartReleaseAPI(ctx, config, deps, releaseDeps)
 	if err != nil {
 		return err
 	}
@@ -354,6 +364,16 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})
 	return nil
+}
+
+func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) error {
+	var err error
+	deps.BackupDestinationVerifier, err = configuredBackupProbe()
+	if err != nil {
+		return err
+	}
+	releases.InspectPrivateRegistry, err = configuredRegistryInspector()
+	return err
 }
 
 func readAPISecret(path string, limit int64) ([]byte, error) {

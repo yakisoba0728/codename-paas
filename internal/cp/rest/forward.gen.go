@@ -91,6 +91,23 @@ var exposedOperations = map[string]exposure{
 	"PlanBackupDestination":    {management, "planBackupDestination"},
 	"PlanBackupPolicySet":      {management, "planBackupPolicySet"},
 	"VerifyBackupDestination":  {management, "verifyBackupDestination"},
+	"GetBuildPool":             {management, "getBuildPool"},
+	"ListBuildPool":            {management, "listBuildPool"},
+	"GetArtifact":              {management, "getArtifact"},
+	"ListArtifact":             {management, "listArtifact"},
+	"GetRegistry":              {management, "getRegistry"},
+	"ListRegistry":             {management, "listRegistry"},
+	"GetSource":                {management, "getSource"},
+	"ListSource":               {management, "listSource"},
+	"GetSecret":                {management, "getSecret"},
+	"ListSecrets":              {management, "listSecrets"},
+	"PlanBuildPoolSet":         {management, "planBuildPoolSet"},
+	"PlanArtifactSubmit":       {management, "planArtifactSubmit"},
+	"PlanRegistrySet":          {management, "planRegistrySet"},
+	"PlanSourceConnect":        {management, "planSourceConnect"},
+	"PlanSecretSet":            {management, "planSecretSet"},
+	"PlanSecretBind":           {management, "planSecretBind"},
+	"PlanSecretRevoke":         {management, "planSecretRevoke"},
 	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
 	"BootstrapBegin":           {unix, "bootstrapBegin"},
 	"BootstrapComplete":        {unix, "bootstrapComplete"},
@@ -342,6 +359,57 @@ func (s *strictServer) PlanBackupPolicySet(ctx context.Context, request server.P
 }
 func (s *strictServer) VerifyBackupDestination(ctx context.Context, request server.VerifyBackupDestinationRequestObject) (server.VerifyBackupDestinationResponseObject, error) {
 	return s.verifyBackupDestination(ctx, request)
+}
+func (s *strictServer) GetBuildPool(ctx context.Context, request server.GetBuildPoolRequestObject) (server.GetBuildPoolResponseObject, error) {
+	return s.getBuildPool(ctx, request)
+}
+func (s *strictServer) ListBuildPool(ctx context.Context, request server.ListBuildPoolRequestObject) (server.ListBuildPoolResponseObject, error) {
+	return s.listBuildPool(ctx, request)
+}
+func (s *strictServer) GetArtifact(ctx context.Context, request server.GetArtifactRequestObject) (server.GetArtifactResponseObject, error) {
+	return s.getArtifact(ctx, request)
+}
+func (s *strictServer) ListArtifact(ctx context.Context, request server.ListArtifactRequestObject) (server.ListArtifactResponseObject, error) {
+	return s.listArtifact(ctx, request)
+}
+func (s *strictServer) GetRegistry(ctx context.Context, request server.GetRegistryRequestObject) (server.GetRegistryResponseObject, error) {
+	return s.getRegistry(ctx, request)
+}
+func (s *strictServer) ListRegistry(ctx context.Context, request server.ListRegistryRequestObject) (server.ListRegistryResponseObject, error) {
+	return s.listRegistry(ctx, request)
+}
+func (s *strictServer) GetSource(ctx context.Context, request server.GetSourceRequestObject) (server.GetSourceResponseObject, error) {
+	return s.getSource(ctx, request)
+}
+func (s *strictServer) ListSource(ctx context.Context, request server.ListSourceRequestObject) (server.ListSourceResponseObject, error) {
+	return s.listSource(ctx, request)
+}
+func (s *strictServer) GetSecret(ctx context.Context, request server.GetSecretRequestObject) (server.GetSecretResponseObject, error) {
+	return s.getSecret(ctx, request)
+}
+func (s *strictServer) ListSecrets(ctx context.Context, request server.ListSecretsRequestObject) (server.ListSecretsResponseObject, error) {
+	return s.listSecrets(ctx, request)
+}
+func (s *strictServer) PlanBuildPoolSet(ctx context.Context, request server.PlanBuildPoolSetRequestObject) (server.PlanBuildPoolSetResponseObject, error) {
+	return s.planBuildPoolSet(ctx, request)
+}
+func (s *strictServer) PlanArtifactSubmit(ctx context.Context, request server.PlanArtifactSubmitRequestObject) (server.PlanArtifactSubmitResponseObject, error) {
+	return s.planArtifactSubmit(ctx, request)
+}
+func (s *strictServer) PlanRegistrySet(ctx context.Context, request server.PlanRegistrySetRequestObject) (server.PlanRegistrySetResponseObject, error) {
+	return s.planRegistrySet(ctx, request)
+}
+func (s *strictServer) PlanSourceConnect(ctx context.Context, request server.PlanSourceConnectRequestObject) (server.PlanSourceConnectResponseObject, error) {
+	return s.planSourceConnect(ctx, request)
+}
+func (s *strictServer) PlanSecretSet(ctx context.Context, request server.PlanSecretSetRequestObject) (server.PlanSecretSetResponseObject, error) {
+	return s.planSecretSet(ctx, request)
+}
+func (s *strictServer) PlanSecretBind(ctx context.Context, request server.PlanSecretBindRequestObject) (server.PlanSecretBindResponseObject, error) {
+	return s.planSecretBind(ctx, request)
+}
+func (s *strictServer) PlanSecretRevoke(ctx context.Context, request server.PlanSecretRevokeRequestObject) (server.PlanSecretRevokeResponseObject, error) {
+	return s.planSecretRevoke(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

@@ -34,6 +34,7 @@ type PlanEvaluation struct {
 	Irreversible    bool
 	Changes         []plans.ChangeUnit
 	DiffDigest      work.Digest
+	SupplyDiff      *ports.PlanDifferenceRecord
 }
 
 func NewPlanStore(identity *IdentityStore, evaluate PlanEvaluator) *PlanStore {
@@ -163,6 +164,9 @@ func (r *planRows) planPresentation(ctx context.Context, plan model.ChangePlan) 
 		}
 		data, err := json.Marshal([]ports.PlanDifferenceRecord{*r.backupConfigDiff})
 		return data, "Organization", "instant", err
+	case r.supplyDiff != nil:
+		data, err := json.Marshal([]ports.PlanDifferenceRecord{*r.supplyDiff})
+		return data, supplySubjectKind(plan.Action), "instant", err
 	case r.fleetReview != nil:
 		if err := r.fleetReview.check(); err != nil {
 			return nil, "", "", err
