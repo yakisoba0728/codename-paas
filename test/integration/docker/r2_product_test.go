@@ -275,7 +275,7 @@ func (f *r2Fixture) startRoles() {
 	f.startRolesWithWorker(nil, nil)
 }
 
-func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
+func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string, apiOptions ...string) {
 	f.t.Helper()
 	signerUID, group := os.Geteuid(), os.Getegid()
 	if signerUID == 0 {
@@ -326,13 +326,13 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
 		strconv.Itoa(apiUID), "/lab/identity.key")
 	f.sql("UPDATE installations SET management_origin=$1 WHERE id=$2", "http://"+f.api, r2Installation)
-	f.startRole("api", apiUID, group, nil,
+	f.startRole("api", apiUID, group, nil, append([]string{
 		"--tmpfs", fmt.Sprintf("/bootstrap:mode=0700,uid=%d,gid=%d", apiUID, apiUID),
-		"-v", f.root+"/identity.key:/identity.key:ro", "-v", f.root+"/enrollment-lookup:/lookup",
-		"-e", "CODENAME_ENROLLMENT_LOOKUP_SOCKET=/lookup/enrollment.sock", "-e", "CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID="+strconv.Itoa(signerUID),
-		"-e", "CODENAME_INSTALLATION_ID="+r2Installation, "-e", "CODENAME_DATABASE_DSN_FILE=/database",
+		"-v", f.root + "/identity.key:/identity.key:ro", "-v", f.root + "/enrollment-lookup:/lookup",
+		"-e", "CODENAME_ENROLLMENT_LOOKUP_SOCKET=/lookup/enrollment.sock", "-e", "CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID=" + strconv.Itoa(signerUID),
+		"-e", "CODENAME_INSTALLATION_ID=" + r2Installation, "-e", "CODENAME_DATABASE_DSN_FILE=/database",
 		"-e", "CODENAME_IDENTITY_KEY_FILE=/identity.key", "-e", "CODENAME_BOOTSTRAP_SOCKET=/bootstrap/local.sock",
-		"-e", "CODENAME_MANAGEMENT_ADDRESS="+f.api)
+		"-e", "CODENAME_MANAGEMENT_ADDRESS=" + f.api}, apiOptions...)...)
 	f.wait("management API", func() bool {
 		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
 		defer cancel()

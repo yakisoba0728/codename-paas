@@ -1,0 +1,166 @@
+{{- $agent := .Values.agent | default dict -}}
+{{- if $agent.enabled -}}
+{{- if ne .Values.profile "gateway" -}}{{- fail "the connector deployment requires the gateway profile" -}}{{- end -}}
+{{- $name := printf "%s-agent" .Release.Name -}}
+{{- $guard := printf "%s-%s" .Release.Namespace $name -}}
+{{- $image := required "agent.image is required" $agent.image -}}
+{{- if not (regexMatch "@sha256:[a-f0-9]{64}$" $image) -}}
+{{- fail "agent.image must be pinned by digest" -}}
+{{- end -}}
+{{- $gateway := required "agent.gateway is required" $agent.gateway -}}
+{{- $installation := required "agent.installation is required" $agent.installation -}}
+{{- $target := required "agent.target is required" $agent.target -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+data:
+  session.json: |-
+    {{ dict "Role" "cluster-connector" "InstallationID" $installation "OrganizationID" (required "agent.organization is required" $agent.organization) "TargetID" $target "TrustGeneration" (required "agent.trustGeneration is required" $agent.trustGeneration | int) "SigningKeyID" (required "agent.signingKeyID is required" $agent.signingKeyID) "SigningPublicKey" (required "agent.signingPublicKey is required" $agent.signingPublicKey) "CA" "/trust/ca.pem" "CAFingerprint" (required "agent.caFingerprint is required" $agent.caFingerprint | trimPrefix "sha256:") "EnrollmentAddress" (required "agent.enrollmentAddress is required" $agent.enrollmentAddress) "Identity" "/state/agent/node.key" "Certificate" "/state/agent/node.pem" "Journal" "/state/agent/journal.db" "ReturnDirectory" "/state/agent" | toJson }}
+  runtime.json: |-
+    {{- $access := dict "server" "https://kubernetes.default.svc" "caFile" "/kubernetes/ca.crt" "tokenFile" "/kubernetes/token" }}
+    {{- $routing := dict "Namespace" .Release.Namespace "WorkloadServiceAccount" .Values.workloadServiceAccount "Profile" .Values.profile "Class" .Values.className "Controller" (required "agent.controller is required" $agent.controller) "gatewayName" .Values.gatewayName "gatewayNamespace" (default .Release.Namespace .Values.gatewayNamespace) "gatewayListener" (required "agent.gatewayListener is required" $agent.gatewayListener) "listener" $agent.gatewayListener "TLSSecret" (required "agent.tlsSecret is required" $agent.tlsSecret) }}
+    {{ dict "role" "cluster-connector" "runtime" "kubernetes" "installationId" $installation "targetId" $target "enrollmentFile" "/state/agent/session.json" "kubernetes" (dict "serviceAccount" $access "routing" $routing) | toJson }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: enroll
+          image: {{ $image | quote }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              if [ -f /enrollment-token ]; then
+                exec /codename-agent enroll --bootstrap-config /configuration/session.json < /enrollment-token
+              fi
+              exec /codename-agent enroll --bootstrap-config /configuration/session.json < /dev/null
+          securityContext: &containerSecurity
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: CODENAME_AGENT_SESSION_CONFIG
+              value: /state/agent/session.json
+          volumeMounts:
+            - name: configuration
+              mountPath: /configuration
+              readOnly: true
+            - name: trust
+              mountPath: /trust
+              readOnly: true
+            - name: state
+              mountPath: /state
+            {{- if $agent.enrollmentSecret }}
+            - name: enrollment-token
+              mountPath: /enrollment-token
+              subPath: token
+              readOnly: true
+            {{- end }}
+      containers:
+        - name: connector
+          image: {{ $image | quote }}
+          command: ["/codename-agent"]
+          args: ["--gateway", {{ $gateway | quote }}]
+          securityContext: *containerSecurity
+          env:
+            - name: CODENAME_AGENT_RUNTIME_CONFIG_JSON
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ $name }}
+                  key: runtime.json
+          volumeMounts:
+            - name: trust
+              mountPath: /trust
+              readOnly: true
+            - name: state
+              mountPath: /state
+            - name: kubernetes
+              mountPath: /kubernetes
+              readOnly: true
+      volumes:
+        - name: configuration
+          configMap:
+            name: {{ $name }}
+        - name: trust
+          configMap:
+            name: {{ required "agent.caConfigMap is required" $agent.caConfigMap | quote }}
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ required "agent.stateClaim is required" $agent.stateClaim | quote }}
+        - name: kubernetes
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+        {{- if $agent.enrollmentSecret }}
+        - name: enrollment-token
+          secret:
+            secretName: {{ $agent.enrollmentSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: token
+                path: token
+        {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $guard }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["deployments"]
+  matchConditions:
+    - name: connector
+      expression: 'request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}"'
+  validations:
+    - expression: 'request.name != "{{ $name }}" && (object == null || object.metadata.name != "{{ $name }}")'
+      message: 커넥터는 자기 Deployment를 변경할 수 없습니다.
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $guard }}
+spec:
+  policyName: {{ $guard }}
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+{{- end }}

@@ -107,24 +107,8 @@ func unverified(c *runtime.CapabilitySet, field string) {
 }
 
 func (e *Executor) checkEvidence(ctx context.Context, c *runtime.CapabilitySet) {
-	var evidence Evidence
-	if e.config.Evidence != nil {
-		evidence = e.config.Evidence(ctx, e.config.Target)
-	}
-	for _, check := range []struct {
-		field string
-		ok    bool
-	}{
-		{"evidence_expiry", evidence.ExpiresAt.After(time.Now())},
-		{"network_policy", evidence.NetworkPolicyEnforced},
-		{"secrets_encryption", evidence.SecretsEncrypted},
-		{"restricted_rbac", evidence.RestrictedRBAC},
-		{"cert_manager", evidence.CertificateReady},
-		{"ingress_controller", e.config.Profile != runtime.ProfileIngress || evidence.IngressControllerReady},
-	} {
-		if !check.ok {
-			unverified(c, check.field)
-		}
+	for _, field := range e.evidence(ctx).unproved(e.config.Profile, time.Now()) {
+		unverified(c, field)
 	}
 }
 

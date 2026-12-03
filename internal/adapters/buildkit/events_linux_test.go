@@ -117,6 +117,11 @@ func TestBuilderIgnoresOnlyItsHostFirewallHelperAttachment(t *testing.T) {
 	if dockerReloadEvent(attached, helpers) {
 		t.Fatal("자기 필터 조회가 재검증을 다시 트리거함")
 	}
+	attached.Actor.Attributes["name"] = "build-network"
+	if !dockerReloadEvent(attached, helpers) {
+		t.Fatal("the helper's non-host network event was discarded")
+	}
+	attached.Actor.Attributes["name"] = "host"
 	attached.Actor.Attributes["container"] = "different-container"
 	if !dockerReloadEvent(attached, helpers) {
 		t.Fatal("다른 컨테이너의 호스트 네트워크 이벤트 유실")

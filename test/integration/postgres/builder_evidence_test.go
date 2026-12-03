@@ -32,6 +32,9 @@ func TestBuilderSignerEvidenceReadsUseRestrictedGrants(t *testing.T) {
 			t.Fatalf("서명된 빌더 작업이 없는 경우: %v", err)
 		}
 		receipt := postgres.CommittedNodeReceipt{Operation: newFixtureID(t), Step: 1, Sequence: 1}
+		if _, err := tx.BuilderExecutionExpiry(ctx, receipt); !errors.Is(err, postgres.ErrNotFound) {
+			t.Fatalf("검증된 빌더 작업이 없는 리스 조회: %v", err)
+		}
 		if _, err := tx.SignedBuildIntent(ctx, receipt); !errors.Is(err, postgres.ErrNotFound) {
 			t.Fatalf("서명된 빌드 근거가 없는 경우: %v", err)
 		}

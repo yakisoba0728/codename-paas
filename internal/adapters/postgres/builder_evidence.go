@@ -122,3 +122,26 @@ type PendingBuildEvidence struct {
 }
 
 func (tx *SigningStepTx) PendingBuildEvidence() *PendingBuildEvidence { return tx.builder }
+
+func (tx *AgentTx) BuilderExecutionExpiry(ctx context.Context, receipt CommittedNodeReceipt) (time.Time, error) {
+	var expiry time.Time
+	err := tx.tx.QueryRow(ctx, `
+SELECT step.lease_expires_at
+FROM step_signing_intents intent
+JOIN operation_steps step USING (org_id,operation_id,step_no,attempt,lease_fence)
+JOIN operations op ON (op.org_id,op.id)=(intent.org_id,intent.operation_id)
+JOIN organizations org ON org.id=op.org_id
+JOIN environments env ON (env.org_id,env.id,env.project_id)=(op.org_id,op.environment_id,op.project_id)
+JOIN resource_fences fence ON (fence.org_id,fence.target_id,fence.resource_id)
+                            =(intent.org_id,intent.target_id,intent.resource_id)
+WHERE intent.org_id=$1 AND intent.operation_id=$2 AND intent.step_no=$3 AND intent.sequence_no=$4
+  AND intent.agent_id=$5 AND intent.role='builder' AND step.completed_at IS NULL
+  AND (fence.resource_generation,fence.fence_token,fence.work_digest)
+      =(intent.resource_generation,intent.resource_fence,intent.work_digest)
+  AND step.lease_expires_at > statement_timestamp() AND op.cancel_requested_at IS NULL
+  AND op.phase IN ('Queued','Resolve','Build','Publish')
+  AND intent.trust_generation=op.trust_generation AND intent.policy_generation=greatest(org.policy_generation,env.policy_generation)`,
+		postgresID(tx.scope.Org), postgresID(receipt.Operation), signedStepNumber(receipt.Step),
+		signedStepGeneration(receipt.Sequence), postgresID(tx.scope.Agent)).Scan(&expiry)
+	return expiry, rowError("could not renew verified builder work", err)
+}

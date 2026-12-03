@@ -32,3 +32,11 @@ func TestBuilderDetectsNetfilterChangesAndLostCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestKernelNetfilterTruncationInvalidatesCoverage(t *testing.T) {
+	const msgTrunc = 0x20 // Linux MSG_TRUNC.
+	notify := func() { t.Error("truncated packet triggered a successful reload") }
+	if err := netfilterPacket(msgTrunc, nil, notify); !errors.Is(err, errNetfilterOverrun) {
+		t.Fatalf("truncated kernel packet = %v", err)
+	}
+}

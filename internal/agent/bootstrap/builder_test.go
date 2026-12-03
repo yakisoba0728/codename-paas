@@ -2,9 +2,12 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
+	"io"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/buildkit"
@@ -72,7 +75,8 @@ func TestBuilderMapsAdmissionAndExecutionReceipts(t *testing.T) {
 		{"input unsupported", nil, buildkit.ErrInput, runtime.OutcomeRejected, errcode.RUN001},
 		{"cleanup failure", nil, errors.Join(buildkit.ErrCleanup, buildkit.ErrBuild), runtime.OutcomeObserved, errcode.RUN002},
 		{"solve timeout", nil, errors.Join(buildkit.ErrBuild, context.DeadlineExceeded), runtime.OutcomeObserved, errcode.RUN001},
-		{"checkout timeout", nil, context.DeadlineExceeded, runtime.OutcomeObserved, errcode.RUN002},
+		{"publish timeout", nil, context.DeadlineExceeded, runtime.OutcomeObserved, errcode.RUN002},
+		{"checkout timeout", nil, errors.Join(buildkit.ErrBeforeSession, context.DeadlineExceeded), runtime.OutcomeRejected, errcode.RUN002},
 		{"bad export", nil, buildkit.ErrArchive, runtime.OutcomeObserved, errcode.RUN001},
 		{"unexpected", nil, errors.New("unexpected"), runtime.OutcomeObserved, errcode.PLATFORM001},
 	} {
@@ -89,6 +93,72 @@ func TestBuilderMapsAdmissionAndExecutionReceipts(t *testing.T) {
 			got, err := runner.Apply(t.Context(), envelope)
 			if err != nil || got.Outcome != test.outcome || got.Code != string(test.code) || got.Resource != resource {
 				t.Fatalf("영수증 불일치: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestBuilderStopsWhenStartupRecoveryFails(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host, err := buildkit.New(buildkit.Config{DockerPath: "/usr/bin/false", SocketPath: "/fixture.sock", ArtifactDir: dir, Managed: true,
+		Egress: buildkit.EgressConfig{DNS: netip.MustParseAddr("1.1.1.1"), Protected: []netip.Prefix{netip.MustParsePrefix("203.0.113.1/32")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (RuntimeComponents{builder: host}).runBuilder(t.Context(), "https://fixture.invalid", io.Discard); !errors.Is(err, buildkit.ErrIsolationHeld) {
+		t.Fatalf("startup recovery did not hold the builder: %v", err)
+	}
+}
+
+func TestBuilderSessionDisablesOrdinaryRuntimeReports(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := pinFixture(t, public, private, public)
+	session.Organization, session.EnrollmentGeneration, session.TrustGeneration = work.ID{1}, 1, 1
+	session.KeyID, session.Version = "fixture-agent", "0.1.0"
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "sealing.key")
+	raw := []byte("AGE-SECRET-KEY-1QQQSYQCYQ5RQWZQFPG9SCRGWPUGPZYSNZS23V9CCRYDPK8QARC0SWRYDWG")
+	defer clear(raw)
+	if err := os.WriteFile(secret, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := RuntimeConfig{Role: work.RoleBuilder, Installation: work.ID{2}, DockerSocket: "/fixture.sock", JournalPath: filepath.Join(dir, "journal.db"),
+		Target:  work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{3}, AgentID: work.ID{4}},
+		Builder: &BuilderRuntimeConfig{SealingKeyFile: secret, SealingPublicKey: "8f40c5adb68f25624ae5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f"}}
+	components, err := session.bind(t.Context(), config, RuntimeComponents{Executor: builderWork{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := components.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if components.session.reports.executor != nil || components.session.reports.journal != nil {
+		t.Fatal("registered builder enabled workload observations")
+	}
+}
+
+func TestBuilderRequiresSessionInItsOwnRegistration(t *testing.T) {
+	const registration = `{"role":"builder","runtime":"docker","installationId":"00000000-0000-4000-8000-000000000001",
+"targetId":"00000000-0000-4000-8000-000000000002","agentId":"00000000-0000-4000-8000-000000000003",
+"dockerSocket":"/fixture.sock","journalPath":"/fixture.db","builder":{}`
+	for _, name := range []string{"missing", sessionConfigEnv, edgeSessionConfigEnv} {
+		t.Run(name, func(t *testing.T) {
+			body := registration
+			if name != "missing" {
+				body += `,"session":{"organizationId":"00000000-0000-4000-8000-000000000004"}`
+				t.Setenv(name, "{}")
+			}
+			t.Setenv(runtimeConfigEnv, body+"}")
+			if _, err := openConfiguredRuntime(t.Context()); !errors.Is(err, errcode.AGENT001) {
+				t.Fatalf("invalid builder registration accepted: %v", err)
 			}
 		})
 	}

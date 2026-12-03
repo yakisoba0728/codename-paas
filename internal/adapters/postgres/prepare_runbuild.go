@@ -185,21 +185,27 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'builder',$8,1,$9,$10,$11,$12,$13,$14,$15,$16,$17,$
 	return databaseError("could not record build work proposal", err)
 }
 
-func (tx *tenantTx) finishBuildReceipt(ctx context.Context, key ports.StepKey, fence ports.LeaseFence, receipt ports.StepReceipt) (bool, error) {
+func (tx *tenantTx) builderReceiptAction(ctx context.Context, key ports.StepKey, attempt uint32) (string, error) {
 	if _, _, _, ok := work.BuildStepPosition(key.Step); !ok {
-		return false, nil
+		return "", nil
 	}
 	var action string
 	err := tx.raw.QueryRow(ctx, `
 SELECT i.authorized_action FROM signed_envelopes e JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
 WHERE e.org_id=$1 AND e.operation_id=$2 AND e.step_no=$3 AND i.attempt=$4 AND i.role='builder'`,
-		postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step)), signedStepNumber(fence.Attempt)).Scan(&action)
+		postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step)), signedStepNumber(attempt)).Scan(&action)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return "", nil
 	}
-	if err != nil {
-		return true, databaseError("could not read builder receipt action", err)
+	return action, databaseError("could not read builder receipt action", err)
+}
+
+func (tx *tenantTx) finishBuildReceipt(ctx context.Context, key ports.StepKey, fence ports.LeaseFence, receipt ports.StepReceipt) (bool, error) {
+	action, err := tx.builderReceiptAction(ctx, key, fence.Attempt)
+	if err != nil || action == "" {
+		return false, err
 	}
+
 	code := receipt.Result.Code
 	completed := receipt.Result.Outcome == runtime.OutcomeObserved
 	if err := clearStepLease(ctx, tx.queries, fence, completed); err != nil {

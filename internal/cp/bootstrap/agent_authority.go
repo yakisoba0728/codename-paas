@@ -329,10 +329,14 @@ func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]
 	if state.Session != req.Session || state.Counter != h.ReportProof.JournalCounter {
 		return nil, cpipc.ErrDenied
 	}
+	expiry, err := a.leaseExpiry(ctx, state.Counter)
+	if err != nil {
+		return nil, err
+	}
 	lease := &agentwire.SessionLease{
 		AgentId: a.scope.Agent.String(), SessionId: req.Session.String(), Sequence: h.Sequence, PolicyGeneration: a.row.Policy,
 		TrustGeneration: a.row.Trust, EnrollmentGeneration: a.row.Enrollment, IssuedAt: agentwire.Timestamp(a.now),
-		ExpiresAt: agentwire.Timestamp(a.expiry(25 * time.Second)), KeyId: a.key.ID,
+		ExpiresAt: agentwire.Timestamp(expiry), KeyId: a.key.ID,
 	}
 	if !a.isEdge() {
 		if err := a.tx.RecordWorkloadLease(ctx, req.Session, lease.ExpiresAt.AsTime()); err != nil {

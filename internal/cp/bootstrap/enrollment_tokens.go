@@ -10,6 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
@@ -21,8 +22,11 @@ func configuredEnrollmentIssuer() (rest.EnrollmentTokenIssuer, error) {
 		return issue, nil
 	}
 	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.Port() != "7444" ||
-		parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" ||
+		parsed.User != nil || parsed.Path != "" || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return issue, errAPIConfiguration
+	}
+	if _, err := validate.Port(parsed.Port()); err != nil {
 		return issue, errAPIConfiguration
 	}
 	key, err := readAPISecret(keyFile, 32)
