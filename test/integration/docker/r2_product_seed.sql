@@ -22,6 +22,8 @@ VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-00000000
 UPDATE codename.change_plans SET phase='Applied',typed_input='{"baseGeneration":1,"placementRefs":["00000000-0000-4000-8000-0000000000e4"],"oci":{"digest":"sha256:IMG_HEX","registryRef":"00000000-0000-4000-8000-0000000000e1"}}';
 INSERT INTO codename.operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,scope_kind,authority,authority_ref,trust_generation,policy_generation)
 SELECT org_id,'00000000-0000-4000-8000-0000000000f1',project_id,environment_id,id,plan_digest,actor_id,subject_kind,subject_id,action,'environment','managed','00000000-0000-4000-8000-0000000000df',1,1 FROM codename.change_plans;
+INSERT INTO codename.operation_index (id,org_id)
+SELECT id,org_id FROM codename.operations;
 INSERT INTO codename.operation_authorizations (org_id,operation_id,policy_generation,subject_id,authorized_by,plan_digest,authority,principal_user_id,principal_session_id)
 SELECT org_id,id,1,subject_id,actor_id,plan_digest,'managed',actor_id,'00000000-0000-4000-8000-0000000000df' FROM codename.operations;
 INSERT INTO codename.revisions (org_id,project_id,environment_id,application_id,id,spec_digest,immutable_spec,origin_operation_id,origin_plan_id)
