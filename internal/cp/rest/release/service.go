@@ -118,8 +118,8 @@ func (s *Service) cursorMAC(action model.Action, query ports.ReleaseQuery, data 
 
 func (s *Service) encodeCursor(action model.Action, query ports.ReleaseQuery, id work.ID, created time.Time) *string {
 	data := make([]byte, 0, cursorSize)
-	data = binary.BigEndian.AppendUint64(data, uint64(query.AsOf.UnixMicro()))
-	data = binary.BigEndian.AppendUint64(data, uint64(created.UnixMicro()))
+	// The fixed-width signed pair has the same wire representation as two uint64 values.
+	data, _ = binary.Append(data, binary.BigEndian, [2]int64{query.AsOf.UnixMicro(), created.UnixMicro()})
 	data = append(data, id[:]...)
 	data = append(data, s.cursorMAC(action, query, data)...)
 	return new(base64.RawURLEncoding.EncodeToString(data))

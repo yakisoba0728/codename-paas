@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
@@ -111,31 +112,15 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		return errcode.REQ006
 	}
 	inputDigest := sha256.Sum256(meta.Input)
-	diff, impact, kindName := []byte("[]"), "instant", "resource"
-	if len(r.stagedReview.Review.Steps) != 0 {
-		var err error
-		diff, err = json.Marshal([]storedDeployment{r.stagedReview})
-		if err != nil {
-			return err
-		}
-		impact, kindName = "rolling", "Application"
-		if plan.Risk == model.RiskDestructive {
-			impact = "data"
-		}
-	}
-	if r.stagedHeld != nil {
-		var err error
-		diff, err = json.Marshal([]deploymentHold{*r.stagedHeld})
-		if err != nil {
-			return err
-		}
-		kindName = "Operation"
+	diff, impact, kindName, err := r.planDiff(plan)
+	if err != nil {
+		return err
 	}
 	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
 		return errcode.PLAN003
 	}
 	planID := postgresID(work.ID(plan.ID))
-	err := r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
+	err = r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
 		OrgID: r.org(), ID: planID, ProjectID: postgresID(plan.Scope.ProjectID), EnvironmentID: postgresID(plan.Scope.EnvironmentID),
 		ActorID: postgresID(work.ID(plan.Subject)), ActorKind: actor, Action: string(plan.Action), SubjectKind: kindName, SanitizedDiff: diff, Impact: impact,
 		SubjectID: postgresID(meta.Resource.Resource.ID), InputDigest: inputDigest[:], DiffDigest: meta.DiffDigest[:],
@@ -156,6 +141,30 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 	}
 	r.pendingPlan = model.ChangePlan{}
 	return nil
+}
+
+func (r *planRows) planDiff(plan model.ChangePlan) ([]byte, string, string, error) {
+	switch {
+	case plan.Action == deploy.RestartAction:
+		impact := "rolling"
+		if r.restartReview.Risk == model.RiskChange {
+			impact = "disruptive"
+		}
+		diff, err := json.Marshal([]deploy.RestartReview{r.restartReview})
+		return diff, impact, "Application", err
+	case len(r.stagedReview.Review.Steps) != 0:
+		impact := "rolling"
+		if plan.Risk == model.RiskDestructive {
+			impact = "data"
+		}
+		diff, err := json.Marshal([]storedDeployment{r.stagedReview})
+		return diff, impact, "Application", err
+	case r.stagedHeld != nil:
+		diff, err := json.Marshal([]deploymentHold{*r.stagedHeld})
+		return diff, "instant", "Operation", err
+	default:
+		return []byte("[]"), "instant", "resource", nil
+	}
 }
 
 func planActor(credential policy.Credential) (string, policy.Credential, model.SubjectKind) {

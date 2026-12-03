@@ -21,10 +21,16 @@ import (
 )
 
 type resourceFence struct {
-	Applied  runtime.AppliedResource
-	Resource work.ResourceRef
-	Owner    map[string]string
-	Retired  []work.ID
+	Applied          runtime.AppliedResource
+	Resource         work.ResourceRef
+	Owner            map[string]string
+	Retired          []work.ID
+	RetiredInstances []revisionInstance
+}
+
+type revisionInstance struct {
+	Revision work.ID
+	Ordinal  uint64
 }
 
 func stateDirectory(socket string) (string, error) {
@@ -122,6 +128,7 @@ func (e *Executor) recordFence(root *os.Root, input runtime.ResolvedPlacement) e
 		return err
 	}
 	next := input.Resource
+	instance := revisionInstance{input.RevisionID, input.RestartOrdinal}
 	expected := resourceLabels(input)
 	if stamp.Resource.ID != (work.ID{}) && !labelsMatch(stamp.Owner, expected) {
 		return conflict()
@@ -131,7 +138,8 @@ func (e *Executor) recordFence(root *os.Root, input runtime.ResolvedPlacement) e
 	}
 	if stamp.Resource != next {
 		stamp = resourceFence{Resource: next, Owner: expected, Applied: stamp.Applied}
-	} else if slices.Contains(stamp.Retired, input.RevisionID) {
+	} else if slices.Contains(stamp.RetiredInstances, instance) ||
+		(instance.Ordinal == 0 && slices.Contains(stamp.Retired, instance.Revision)) {
 		if input.Docker.Operation == runtime.DockerEnsure {
 			return errcode.AGENT003
 		}
@@ -140,7 +148,7 @@ func (e *Executor) recordFence(root *os.Root, input runtime.ResolvedPlacement) e
 		return nil
 	}
 	if input.Docker.Operation == runtime.DockerRetire {
-		stamp.Retired = append(stamp.Retired, input.RevisionID)
+		stamp.RetiredInstances = append(stamp.RetiredInstances, instance)
 	}
 	if err := writeFence(root, e.fencePath(next.ID), stamp); err != nil {
 		return errcode.WORK002
@@ -173,15 +181,15 @@ func (e *Executor) recordApplied(root *os.Root, input runtime.ResolvedPlacement,
 	if err != nil {
 		return err
 	}
-	revision := record.Applied.RevisionID
+	revision, ordinal := record.Applied.RevisionID, record.Applied.RestartOrdinal
 	if input.Docker.Operation == runtime.DockerEnsure {
-		revision = input.RevisionID
-	} else if revision == input.RevisionID {
-		revision = work.ID{}
+		revision, ordinal = input.RevisionID, input.RestartOrdinal
+	} else if revision == input.RevisionID && ordinal == input.RestartOrdinal {
+		revision, ordinal = work.ID{}, 0
 	}
 	key := envelope.Key()
 	applied := runtime.AppliedResource{
-		Generation: input.Resource.Generation, RevisionID: revision,
+		Generation: input.Resource.Generation, RevisionID: revision, RestartOrdinal: ordinal,
 		OperationID: key.OperationID, Step: key.Step, WorkDigest: envelope.Digest(),
 	}
 	if record.Applied == applied {

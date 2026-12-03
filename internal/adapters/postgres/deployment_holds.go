@@ -117,6 +117,9 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 	if row.Action != string(deploy.Action) {
 		return deploy.StepBoundary{}, errcode.RES001
 	}
+	if row.AcceptedPolicy <= 0 || row.CurrentPolicy <= 0 {
+		return deploy.StepBoundary{}, errcode.PLATFORM001
+	}
 	var reviews []storedDeployment
 	if json.Unmarshal(row.SanitizedDiff, &reviews) != nil || len(reviews) != 1 {
 		return deploy.StepBoundary{}, errcode.PLATFORM001

@@ -162,3 +162,6 @@ WHERE a.org_id = sqlc.arg(org_id) AND o.installation_id = sqlc.arg(installation_
     AND (sqlc.narg(before_time)::timestamptz IS NULL OR
         (p.created_at, a.id) < (sqlc.narg(before_time), sqlc.narg(before_id)::uuid))
 ORDER BY p.created_at DESC, a.id DESC LIMIT sqlc.arg(page_limit);
+
+-- name: OwnApprovalOrganizations :many
+SELECT org_id FROM memberships WHERE user_id = $1 AND role = 'admin' AND revoked_at IS NULL ORDER BY org_id;

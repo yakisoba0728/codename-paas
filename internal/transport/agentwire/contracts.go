@@ -75,3 +75,7 @@ const EnvironmentScope = work.ScopeEnvironment
 
 var PrepareDockerRevision = workcodec.PrepareDockerRevision
 var PrepareSignerEnvelope = workcodec.PrepareSignerEnvelope
+
+func AllowsRestartInput(w *SignedEnvelope, capabilities []string) bool {
+	return workcodec.AllowsRestartInput(w, capabilities)
+}

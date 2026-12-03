@@ -1,12 +1,14 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -182,4 +184,48 @@ func (store *Store) LiveDockerStep(ctx context.Context, key ports.StepKey) (port
 		return nil
 	})
 	return result, err
+}
+
+// ProposeDockerStep binds a previously approved step lease to its immutable input.
+func (store *Store) ProposeDockerStep(ctx context.Context, ref ports.ApprovedStepRef, scope model.ScopeRef,
+	input func(DockerStep) ([]byte, work.Digest, error)) error {
+	key, fence := ref.Key, ref.Fence
+	if key != fence.Key || key.Step != 0 || fence.Attempt != 1 || key.OrganizationID != scope.OrganizationID ||
+		scope.InstallationID != store.installation {
+		return errcode.WORK001
+	}
+	return store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
+		if _, err := store.lockOperation(ctx, q, key); err != nil {
+			return err
+		}
+		step, err := store.lockStep(ctx, q, key)
+		if err != nil {
+			return err
+		}
+		if !step.LeaseLive || step.CompletedAt.Valid || !step.LeaseHolder.Valid || step.LeaseHolder.Bytes != key.HolderID ||
+			unsignedStepNumber(step.Attempt) != fence.Attempt || unsignedCounter(step.LeaseFence) != uint64(fence.Token) ||
+			!step.LeaseExpiresAt.Time.Equal(fence.ExpiresAt) || !bytes.Equal(step.WorkDigest, fence.WorkDigest[:]) {
+			return ErrFenceLost
+		}
+		source, err := loadDockerStep(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if source.Agent != step.AgentID.Bytes || source.Target != step.TargetID.Bytes ||
+			(scope.ProjectID != (work.ID{}) && scope.ProjectID != source.Project) ||
+			(scope.EnvironmentID != (work.ID{}) && scope.EnvironmentID != source.Environment) {
+			return errcode.WORK001
+		}
+		raw, digest, err := input(source)
+		if err != nil {
+			return err
+		}
+		if digest != fence.WorkDigest {
+			return errcode.WORK001
+		}
+		if step.IntentExists {
+			return nil
+		}
+		return store.insertDockerIntent(ctx, tx, fence, source, raw)
+	})
 }

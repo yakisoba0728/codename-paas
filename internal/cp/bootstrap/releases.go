@@ -46,7 +46,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	if held == nil {
 		held = postgres.DeploymentHolds{}
 	}
-	stores := deploy.Store{Deployments: deployments, Held: held, Plans: plans.Store(backing)}
+	stores := deploy.Store{Deployments: deployments, Restarts: deployments, Held: held, Plans: plans.Store(backing)}
 	log := audit.New(audit.Writer(releases.Identity), func(action model.Action) bool {
 		_, known := policy.Lookup(action)
 		return known
@@ -69,13 +69,14 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	if err != nil {
 		return nil, err
 	}
-	if config.WebhookAddress == "" {
+	deps.PlanAppRestart = deps.Releases.PlanAppRestart
+	if config.WebhookAddress == "" && releases.GitHubIntake == (cpipc.Endpoint{}) {
 		return StartAPI(ctx, config, deps)
 	}
-	return startReleaseWebhookAPI(ctx, config, deps, releases)
+	return startReleaseWithGitHubIntake(ctx, config, deps, releases)
 }
 
-func startReleaseWebhookAPI(ctx context.Context, config APIConfig, deps APIDependencies, releases ReleaseDependencies) (*API, error) {
+func startReleaseWithGitHubIntake(ctx context.Context, config APIConfig, deps APIDependencies, releases ReleaseDependencies) (*API, error) {
 	actor, err := model.NewSubject(releases.GitHubPrincipal, model.SubjectSystem)
 	if err != nil {
 		return nil, err

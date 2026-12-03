@@ -23,9 +23,13 @@ func TestKubernetesProgressKeepsRetirementSeparateFromDrain(t *testing.T) {
 		{releases.Retire, releases.Failed, "Failed"},
 	} {
 		progress.Phase, progress.Effect = step.phase, step.effect
-		if got := targetPhase(progress); got != step.want {
+		if got := targetPhase(progress, false); got != step.want {
 			t.Errorf("phase %v, effect %v: got %s, want %s", step.phase, step.effect, got, step.want)
 		}
+	}
+	progress.Phase, progress.Effect = releases.Prepare, releases.Succeeded
+	if got := targetPhase(progress, true); got != "Ready" {
+		t.Fatalf("completed Kubernetes restart = %s", got)
 	}
 	if got := operationPhase(0); got != model.OperationQueued {
 		t.Fatalf("operation without progress: %s", got)

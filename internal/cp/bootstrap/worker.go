@@ -7,6 +7,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/adapters/registry"
 	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/cp/worker/providers"
@@ -34,18 +35,24 @@ type WorkerConfig struct {
 }
 
 type WorkerDependencies struct {
-	Verifier        operations.ReceiptVerifier
-	LogGrants       LogGrantResolver
-	Dispatch        func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
-	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
-	GitHub          *supply.Webhooks
-	RegistryGC      *rollout.ImageGC
-	Deployments     DeploymentResolver
+	Verifier         operations.ReceiptVerifier
+	LogGrants        LogGrantResolver
+	Dispatch         func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
+	ResolveProvider  func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
+	GitHub           *supply.Webhooks
+	GitHubPolling    *GitHubPolling
+	RegistryGC       *rollout.ImageGC
+	RegistryDeleter  *registry.Deleter
+	Deployments      DeploymentResolver
+	DeploymentIssuer DeploymentIssuer
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
 	if deps.Dispatch == nil || config.ScanInterval <= 0 {
 		return errors.New("worker requires dispatch and a positive scan interval")
+	}
+	if deps.Deployments == nil && deps.DeploymentIssuer != nil {
+		return errcode.REQ006
 	}
 	principal, err := model.NewSubject(config.Principal, model.SubjectSystem)
 	if err != nil {
@@ -61,21 +68,10 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	}
 	defer store.Close()
 	riverConfig := queue.RiverConfig{}
-	if deps.GitHub != nil {
-		hooks := *deps.GitHub
-		intake, err := cpipc.NewGitHubIntakeClient(config.GitHubIntake)
-		if err != nil {
-			return err
-		}
-		hooks.Admit = intake.Admit
-		riverConfig.RetainWebhooks = store.RetainGitHubDeliveries
-		riverConfig.ProcessWebhooks = func(ctx context.Context) error {
-			return store.ProcessGitHubBatches(ctx, postgres.VerifyGitHubDelivery(hooks.Verify))
-		}
+	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
+		return err
 	}
-	if deps.RegistryGC != nil {
-		riverConfig.CollectRegistryImages = deps.RegistryGC.Run
-	}
+	riverConfig.CollectRegistryImages = registryCollection(deps.RegistryGC, deps.RegistryDeleter)
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
 	if err != nil {
 		return err
@@ -85,7 +81,11 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	if deps.Deployments != nil {
-		handle = DeploymentDispatch(store, principal, signer, deps.Deployments, handle)
+		issuer := deps.DeploymentIssuer
+		if issuer == nil {
+			issuer = NewDeploymentIssuer(store, signer, config.Installation)
+		}
+		handle = DeploymentDispatch(store, principal, deps.Deployments, issuer, handle)
 	}
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
 	if deps.Verifier == nil {
@@ -190,8 +190,10 @@ func dockerDispatch(installation, holder work.ID) func(ports.StepLeases, cpipc.S
 			if err != nil {
 				return err
 			}
-			_, err = signer.SignApprovedStep(ctx, ports.ApprovedStepRef{Key: key, Fence: fence})
-			return err
+			return NewDeploymentIssuer(store, signer, installation).IssueDeploymentStep(ctx, ApprovedDeploymentStep{
+				Reference: ports.ApprovedStepRef{Key: key, Fence: fence},
+				Scope:     model.ScopeRef{InstallationID: installation, OrganizationID: key.OrganizationID},
+			})
 		}
 	}
 }
@@ -214,4 +216,15 @@ func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.Dock
 		ResourceID: s.Application, Role: work.RoleWorkload, Scope: work.ScopeEnvironment, Input: input,
 	})
 	return raw, env.WorkDigest, err
+}
+
+func registryCollection(gc *rollout.ImageGC, deleter *registry.Deleter) func(context.Context) error {
+	if gc == nil {
+		return nil
+	}
+	collector := *gc
+	if deleter != nil {
+		collector.Registry = *deleter
+	}
+	return collector.Run
 }

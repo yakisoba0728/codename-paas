@@ -26,9 +26,14 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/jackc/pgx/v5"
 )
+
+type heldIssuer func(context.Context, bootstrap.ApprovedDeploymentStep) error
+
+func (fn heldIssuer) IssueDeploymentStep(ctx context.Context, approved bootstrap.ApprovedDeploymentStep) error {
+	return fn(ctx, approved)
+}
 
 func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn, ctx context.Context, backend *postgres.IdentityStore,
 	auth *identity.Service, scope model.TenantScope, session ports.HumanSession, clock *testClock, app, revision work.ID, application, token string) {
@@ -49,7 +54,7 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 	system, err := model.NewSubject(model.SubjectID(newFixtureID(t)), model.SubjectSystem)
 	require(t, err)
 	var executed int
-	dispatch := bootstrap.DeploymentDispatch(worker, system, nil, func(_ context.Context, notice ports.DispatchNotice, _ cpipc.StepSigner) (*bootstrap.DeploymentEffect, error) {
+	dispatch := bootstrap.DeploymentDispatch(worker, system, func(_ context.Context, notice ports.DispatchNotice) (*bootstrap.DeploymentEffect, error) {
 		return &bootstrap.DeploymentEffect{Scope: ref, Stage: deploy.Shift, Retry: notice.OperationID != originalID, Digest: work.Digest{55},
 			Evaluate: func(ctx context.Context, _ ports.TenantTx, approved deploy.RatedStep) (deploy.Step, deploy.Vector, deploy.Vector, error) {
 				var stateful bool
@@ -59,13 +64,18 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 				current.MayLoseData = stateful
 				return current, deploy.Vector{}, deploy.Vector{}, err
 			},
-			Execute: func(ctx context.Context, step ports.ApprovedStepRef) error {
-				executed++
-				return worker.Complete(ctx, step.Fence, ports.StepReceipt{WorkDigest: step.Fence.WorkDigest,
-					Result: runtime.Receipt{Outcome: runtime.OutcomeObserved}})
-			},
 		}, nil
-	}, nil)
+	}, heldIssuer(func(ctx context.Context, approved bootstrap.ApprovedDeploymentStep) error {
+		executed++
+		step := approved.Reference
+		deadline, bounded := ctx.Deadline()
+		if approved.Stage != deploy.Shift || approved.Scope != ref || step.Key.OperationID == originalID ||
+			!bounded || deadline.After(step.Fence.ExpiresAt) {
+			t.Fatalf("issuer received an unapproved or unbounded deployment step: %+v", approved)
+		}
+		return worker.Complete(ctx, step.Fence, ports.StepReceipt{WorkDigest: step.Fence.WorkDigest,
+			Result: runtime.Receipt{Outcome: runtime.OutcomeObserved}})
+	}), nil)
 	notice := func(op model.OperationID) ports.DispatchNotice {
 		return ports.DispatchNotice{DispatchRef: ports.DispatchRef{OrganizationID: ref.OrganizationID}, OperationID: op, Step: 1, TrustGeneration: 1}
 	}

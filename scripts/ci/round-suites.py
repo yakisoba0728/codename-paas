@@ -34,7 +34,7 @@ IMAGES = {
                      "cert-manager-webhook", "cert-manager-cainjector", "cert-manager-startupapicheck"),
     "docker": ("traefik", "busybox"),
     "uid-probe": ("postgres",),
-    "buildkit": ("buildkit", "busybox"),
+    "buildkit": ("buildkit", "busybox", "docker", "registry"),
 }
 GO_TEST = ("go", "test", "-tags=integration", "-race", "-count=1", "-timeout=7m", "-json")
 ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError)

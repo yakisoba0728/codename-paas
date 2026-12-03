@@ -2420,6 +2420,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: app deploy
+        flow: plan-apply
         aliases:
         - deploy
       x-codename-mcp:
@@ -2498,10 +2499,11 @@ paths:
     - $ref: '#/components/parameters/AppId'
     post:
       operationId: planAppRestart
-      summary: 현재 Revision의 재시작을 계획한다.
+      summary: 현재 리비전의 인스턴스 교체를 계획한다.
       x-stability: alpha
       x-codename-cli:
         command: app restart
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: app_restart
@@ -2514,6 +2516,8 @@ paths:
       security:
       - HumanBearer: []
       - AutomationBearer: []
+      description: 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은
+        change다.
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
       - $ref: '#/components/parameters/AcceptLanguage'
@@ -3258,6 +3262,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: operation resolve-held
+        flow: plan-apply
       x-codename-mcp:
         exposure: excluded
         reason: 사람의 복구 판단과 적용 확인
@@ -3267,8 +3272,8 @@ paths:
       x-codename-policy: human-mfa
       security:
       - HumanBearer: []
-      description: 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만
-        사용한다.
+      description: 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은
+        공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
       - $ref: '#/components/parameters/AcceptLanguage'
@@ -3718,6 +3723,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: approval approve-batch
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람의 동작별 새 MFA
@@ -6933,6 +6939,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         excludedReason: 외부 공급자가 전송하는 서명 웹훅
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 서명 검증이 있는 GitHub App 전용 수신 작업
@@ -6944,8 +6951,8 @@ paths:
       x-codename-policy: github-signed-trigger
       security:
       - GitHubWebhookSignature: []
-      description: 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이
-        최종 근거다.
+      description: 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인
+        참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
       parameters:
       - $ref: '#/components/parameters/GitHubEvent'
       - $ref: '#/components/parameters/GitHubDelivery'

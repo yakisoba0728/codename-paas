@@ -19,27 +19,45 @@ type DeploymentEffect struct {
 	Digest        work.Digest
 	Target, Agent work.ID
 	Evaluate      postgres.DeploymentStepEvaluation
-	Execute       func(context.Context, ports.ApprovedStepRef) error
 }
 
-type DeploymentResolver func(context.Context, ports.DispatchNotice, cpipc.StepSigner) (*DeploymentEffect, error)
+type DeploymentResolver func(context.Context, ports.DispatchNotice) (*DeploymentEffect, error)
 
-func DeploymentDispatch(store *postgres.Store, principal ports.Principal, signer cpipc.StepSigner,
-	resolve DeploymentResolver, next ports.DispatchHandler) ports.DispatchHandler {
+type ApprovedDeploymentStep struct {
+	Reference ports.ApprovedStepRef
+	Scope     model.ScopeRef
+	Stage     deploy.Stage
+}
+
+// DeploymentIssuer hands an approved, leased step to the runtime issuance path.
+// The issuer persists the intent and obtains an independent signature before delivery.
+type DeploymentIssuer interface {
+	IssueDeploymentStep(context.Context, ApprovedDeploymentStep) error
+}
+
+func DeploymentDispatch(store *postgres.Store, principal ports.Principal, resolve DeploymentResolver,
+	issuer DeploymentIssuer, next ports.DispatchHandler) ports.DispatchHandler {
 	return func(ctx context.Context, notice ports.DispatchNotice) error {
-		effect, err := resolve(ctx, notice, signer)
+		if store == nil || resolve == nil || issuer == nil {
+			return errcode.REQ006
+		}
+		effect, err := resolve(ctx, notice)
 		if err != nil {
 			return err
 		}
 		if effect == nil {
+			if next == nil {
+				return errcode.RUN001
+			}
 			return next(ctx, notice)
 		}
-		return executeDeployment(ctx, store, principal, notice, effect)
+		return issueDeployment(ctx, store, principal, notice, effect, issuer)
 	}
 }
 
-func executeDeployment(ctx context.Context, store *postgres.Store, principal ports.Principal, notice ports.DispatchNotice, effect *DeploymentEffect) error {
-	if notice.OrganizationID != effect.Scope.OrganizationID || effect.Execute == nil || effect.Evaluate == nil {
+func issueDeployment(ctx context.Context, store *postgres.Store, principal ports.Principal, notice ports.DispatchNotice,
+	effect *DeploymentEffect, issuer DeploymentIssuer) error {
+	if notice.OrganizationID != effect.Scope.OrganizationID || effect.Evaluate == nil {
 		return errcode.REQ006
 	}
 	scope, err := model.NewTenantScope(principal, work.ScopeEnvironment, effect.Scope)
@@ -67,5 +85,33 @@ func executeDeployment(ctx context.Context, store *postgres.Store, principal por
 	}
 	bounded, cancel := context.WithDeadline(ctx, fence.ExpiresAt)
 	defer cancel()
-	return effect.Execute(bounded, ports.ApprovedStepRef{Key: key, Fence: fence})
+	return issuer.IssueDeploymentStep(bounded, ApprovedDeploymentStep{
+		Reference: ports.ApprovedStepRef{Key: key, Fence: fence}, Scope: effect.Scope, Stage: effect.Stage,
+	})
+}
+
+type productDeploymentIssuer struct {
+	store        *postgres.Store
+	signer       cpipc.StepSigner
+	installation work.ID
+}
+
+// NewDeploymentIssuer uses the product worker's lease and the independent signer.
+// Delivery and receipt verification are driven by the signed envelope and inbox.
+func NewDeploymentIssuer(store *postgres.Store, signer cpipc.StepSigner, installation work.ID) DeploymentIssuer {
+	return productDeploymentIssuer{store, signer, installation}
+}
+
+func (i productDeploymentIssuer) IssueDeploymentStep(ctx context.Context, step ApprovedDeploymentStep) error {
+	ref := step.Reference
+	if i.store == nil || i.signer == nil || step.Scope.InstallationID != i.installation {
+		return errcode.REQ006
+	}
+	if err := i.store.ProposeDockerStep(ctx, ref, step.Scope, func(source postgres.DockerStep) ([]byte, work.Digest, error) {
+		return prepareDockerInput(i.installation, ref.Key, source)
+	}); err != nil {
+		return err
+	}
+	_, err := i.signer.SignApprovedStep(ctx, ref)
+	return err
 }

@@ -26,6 +26,7 @@ var exposedOperations = map[string]exposure{
 	"GetRelease":               {management, "getRelease"},
 	"ListRevision":             {management, "listRevision"},
 	"GetRevision":              {management, "getRevision"},
+	"PlanAppRestart":           {management, "planAppRestart"},
 	"PlanAppDeploy":            {management, "planAppDeploy"},
 	"PlanReleaseRollback":      {management, "planReleaseRollback"},
 	"PlanResolveHeldOperation": {management, "planResolveHeldOperation"},
@@ -34,10 +35,12 @@ var exposedOperations = map[string]exposure{
 	"ListApproval":             {management, "listApproval"},
 	"GetApproval":              {management, "getApproval"},
 	"ApproveApproval":          {management, "approveApproval"},
+	"ApproveApprovalBatch":     {management, "approveApprovalBatch"},
 	"DenyApproval":             {management, "denyApproval"},
 	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
 	"BootstrapBegin":           {unix, "bootstrapBegin"},
 	"BootstrapComplete":        {unix, "bootstrapComplete"},
+	"ReceiveGitHubWebhook":     {webhook, "receiveGitHubWebhook"},
 }
 
 func (s *strictServer) GetAccess(ctx context.Context, request server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {
@@ -91,6 +94,9 @@ func (s *strictServer) ListRevision(ctx context.Context, request server.ListRevi
 func (s *strictServer) GetRevision(ctx context.Context, request server.GetRevisionRequestObject) (server.GetRevisionResponseObject, error) {
 	return s.getRevision(ctx, request)
 }
+func (s *strictServer) PlanAppRestart(ctx context.Context, request server.PlanAppRestartRequestObject) (server.PlanAppRestartResponseObject, error) {
+	return s.planAppRestart(ctx, request)
+}
 func (s *strictServer) PlanAppDeploy(ctx context.Context, request server.PlanAppDeployRequestObject) (server.PlanAppDeployResponseObject, error) {
 	return s.planAppDeploy(ctx, request)
 }
@@ -114,6 +120,9 @@ func (s *strictServer) GetApproval(ctx context.Context, request server.GetApprov
 }
 func (s *strictServer) ApproveApproval(ctx context.Context, request server.ApproveApprovalRequestObject) (server.ApproveApprovalResponseObject, error) {
 	return s.approveApproval(ctx, request)
+}
+func (s *strictServer) ApproveApprovalBatch(ctx context.Context, request server.ApproveApprovalBatchRequestObject) (server.ApproveApprovalBatchResponseObject, error) {
+	return s.approveApprovalBatch(ctx, request)
 }
 func (s *strictServer) DenyApproval(ctx context.Context, request server.DenyApprovalRequestObject) (server.DenyApprovalResponseObject, error) {
 	return s.denyApproval(ctx, request)

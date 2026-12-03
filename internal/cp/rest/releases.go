@@ -5,6 +5,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/cp/rest/release"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 func (s *strictServer) listRelease(ctx context.Context, req server.ListReleaseRequestObject) (server.ListReleaseResponseObject, error) {
@@ -69,4 +70,19 @@ func (s *strictServer) denyApproval(ctx context.Context, req server.DenyApproval
 
 func (s *strictServer) planResolveHeldOperation(ctx context.Context, req server.PlanResolveHeldOperationRequestObject) (server.PlanResolveHeldOperationResponseObject, error) {
 	return s.deps.PlanOperations.PlanHeldResolution(ctx, Principal(ctx), req)
+}
+
+func (s *strictServer) approveApprovalBatch(ctx context.Context, req server.ApproveApprovalBatchRequestObject) (server.ApproveApprovalBatchResponseObject, error) {
+	requested := make([]release.BatchApprovalItem, 0, len(req.Body.Items))
+	for _, item := range req.Body.Items {
+		digest, err := requestDigest(item.PlanDigest)
+		if err != nil {
+			return nil, err
+		}
+		requested = append(requested, release.BatchApprovalItem{ID: work.ID(item.ApprovalId), Digest: digest})
+	}
+	proof := secretString(new(stepUpPrefix + req.Params.CodenameStepUp))
+	defer proof.Destroy()
+	items, err := s.deps.Releases.ApprovalBatch(ctx, s.deps.PlanOperations, Principal(ctx), authSession(ctx).session, proof, req.Params.IdempotencyKey, requested)
+	return server.ApproveApprovalBatch200JSONResponse{Items: items}, hideDenied(err)
 }

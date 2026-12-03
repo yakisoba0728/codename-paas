@@ -7,8 +7,8 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 
-	domain "github.com/codename-dev/codename/internal/domain/supply"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -26,6 +26,7 @@ func TestVerifiedWebhookUsesLiveHeadAndSkipsDuplicates(t *testing.T) {
 			Signature: "sha256=" + hex.EncodeToString(mac.Sum(nil))},
 	}
 	var calls, reads int
+	started := time.Now().UTC()
 	worker := Webhooks{
 		Secret: func(_ context.Context, gotOrg, gotSecret ports.ID) (secretvalue.Value, error) {
 			if gotOrg != org || gotSecret != secret {
@@ -33,16 +34,17 @@ func TestVerifiedWebhookUsesLiveHeadAndSkipsDuplicates(t *testing.T) {
 			}
 			return secretvalue.New(key), nil
 		},
-		Head: func(_ context.Context, hook domain.GitHubHook) (string, error) {
+		Head: func(_ context.Context, branch GitHubBranch) (PolledHead, error) {
 			reads++
-			if hook.RepositoryID != 7 || hook.Ref != "refs/heads/main" {
+			if branch.Organization != org || branch.Hook.RepositoryID != 7 || branch.Hook.Ref != "refs/heads/main" {
 				t.Fatal("검증된 출처의 승인 참조가 바뀜")
 			}
-			return actual, nil
+			return PolledHead{Commit: actual, LookupStartedAt: started}, nil
 		},
 		Admit: func(_ context.Context, got ports.GitHubHeadObservation) error {
 			calls++
-			if got.Revision.Commit != actual || got.Organization != org || got.Revision.Source != ports.SourceConnectionRef(source) {
+			if got.Revision.Commit != actual || got.Organization != org || got.Revision.Source != ports.SourceConnectionRef(source) ||
+				!got.LookupStartedAt.Equal(started) {
 				t.Fatal("웹훅 힌트를 승인하거나 범위를 바꿈")
 			}
 			return nil

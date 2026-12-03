@@ -92,6 +92,10 @@ func (e Executor) execute(ctx context.Context, v runtime.VerifiedEnvelope, w *wo
 }
 
 func recordResult(result *workcodec.Receipt, report runtime.Receipt, err error) {
+	if report.Outcome == runtime.OutcomeRejected && report.Code != "" {
+		result.ReceiptPhase, result.Code = workcodec.Rejected, report.Code
+		return
+	}
 	if err != nil || report.Outcome != runtime.OutcomeObserved {
 		result.ReceiptPhase, result.Code = workcodec.ResultUnknown, "result-unknown"
 		return
