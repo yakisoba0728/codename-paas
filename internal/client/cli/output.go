@@ -335,13 +335,6 @@ func (s *session) writeValue(value any, guard protector) error {
 	return nil
 }
 
-func blockYAML(node *yaml.Node) {
-	node.Style &^= yaml.FlowStyle
-	for _, child := range node.Content {
-		blockYAML(child)
-	}
-}
-
 func (s *session) table(data []byte) error {
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(data))
