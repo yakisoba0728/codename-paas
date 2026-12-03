@@ -96,11 +96,21 @@ func (c Challenge) matches(expected Challenge) bool {
 		c.CertificateFingerprint == expected.CertificateFingerprint && c.PreviousSealingKeyID == expected.PreviousSealingKeyID
 }
 
+func (c Challenge) isCurrentReplacement(node trust.Identity, mode workcodec.SealMode, key work.Digest) bool {
+	return c.Consumed && !node.Current.Revoked && c.Replacement.ChallengeID == c.ID && c.Replacement.KeyID == key && node.SealingKeyID == key &&
+		c.Mode == mode && c.Scope.Matches(existingChallenge(node, mode).Scope) &&
+		c.AgentID == node.AgentID && c.IdentityKey == node.PublicKey
+}
+
 func (r *Registry) verifySeal(ctx context.Context, tx RegistrationTx, expected Challenge, id work.ID, proof SealProof, now time.Time) (trust.Seal, error) {
 	challenge, err := readChallenge(ctx, tx, id)
 	if err != nil {
 		return trust.Seal{}, err
 	}
+	return r.verifyLiveSeal(challenge, expected, proof, now)
+}
+
+func (r *Registry) verifyLiveSeal(challenge, expected Challenge, proof SealProof, now time.Time) (trust.Seal, error) {
 	if challenge.Consumed || !now.Before(challenge.ExpiresAt) || !challenge.matches(expected) {
 		return trust.Seal{}, trust.ErrDenied
 	}

@@ -81,6 +81,24 @@ func TestR2VRotationResultLossReplayGetsSameKey(t *testing.T) {
 	requireDenied(t, err)
 }
 
+func TestRotationRequiresAnUnusedKey(t *testing.T) {
+	f := newRegistryFixture(t)
+	_, peer := f.issue(t)
+	rotate(t, f, newSeal(t))
+
+	slot := identifier(84)
+	approveRotation(f, f.seal, slot)
+	generation := f.input.Scope.TrustGeneration
+	challenge, err := f.registry.BeginRotation(t.Context(), peer, generation, slot)
+	requireNoError(t, err)
+	proof := proveSeal(t, f.binding(challenge, rotationMode), f.identity, f.seal)
+	_, err = f.registry.RotateSeal(t.Context(), peer, generation, challenge.ID, proof)
+	requireDenied(t, err)
+	if f.store.state.rotationApproval.Consumed || f.store.state.node.SealingKeyID == proof.KeyID {
+		t.Fatal("a retired seal was restored or its approval consumed")
+	}
+}
+
 func TestR2VRotationWithoutOperatorApprovalDenied(t *testing.T) {
 	f := newRegistryFixture(t)
 	_, peer := f.issue(t)

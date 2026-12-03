@@ -212,17 +212,8 @@ func (r *Registry) completeReturn(ctx context.Context, tx RegistrationTx, node t
 	return r.issue(ctx, tx, node, &seal, &result, now)
 }
 
-func (c Challenge) isCurrentReplacement(node trust.Identity, mode workcodec.SealMode, key work.Digest) bool {
-	return c.Consumed && c.Replacement.ChallengeID == c.ID && c.Replacement.KeyID == key && node.SealingKeyID == key &&
-		c.Mode == mode && c.Scope.Matches(existingChallenge(node, mode).Scope) &&
-		c.AgentID == node.AgentID && c.IdentityKey == node.PublicKey
-}
-
 func (r *Registry) checkReplacement(ctx context.Context, tx RegistrationTx, challenge, expected Challenge, proof SealProof, now time.Time) (trust.Seal, error) {
-	if challenge.Consumed || !now.Before(challenge.ExpiresAt) || !challenge.matches(expected) {
-		return trust.Seal{}, trust.ErrDenied
-	}
-	seal, err := r.verifySealProof(challenge, proof)
+	seal, err := r.verifyLiveSeal(challenge, expected, proof, now)
 	if err != nil {
 		return trust.Seal{}, err
 	}
