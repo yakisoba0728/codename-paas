@@ -102,7 +102,7 @@ func seedReleaseProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, ref 
 		args  []any
 	}{
 		{`INSERT INTO codename.change_plans (org_id,project_id,environment_id,id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
-VALUES ($1,$2,$3,$4,$5,'human','planAppDeploy','Application',$6,sha256('origin'),sha256('origin'),sha256('origin'),'{}','[]',1,1,1,'change','drain',1,'Applied', now()+interval '1 hour')`, []any{org, project, env, plan, actor, application}},
+VALUES ($1,$2,$3,$4,$5,'human','planAppDeploy','Application',$6,sha256('origin'),sha256('origin'),sha256('origin'),'{}','[]',1,1,1,'change','rolling',1,'Applied', now()+interval '1 hour')`, []any{org, project, env, plan, actor, application}},
 		{`INSERT INTO codename.operations (org_id,project_id,environment_id,id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,scope_kind,authority,authority_ref,trust_generation,policy_generation,phase)
 VALUES ($1,$2,$3,$4,$5,sha256('origin'),$6,'Application',$7,'planAppDeploy','environment','managed',$6,1,1,'Queued')`, []any{org, project, env, operation, plan, actor, application}},
 		{`INSERT INTO codename.operation_authorizations (org_id,operation_id,policy_generation,subject_id,authorized_by,plan_digest,authority,principal_user_id,principal_session_id)

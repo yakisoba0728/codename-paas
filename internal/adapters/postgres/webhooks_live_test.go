@@ -17,6 +17,13 @@ import (
 
 func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store, scope model.TenantScope, app work.ID) {
 	t.Helper()
+	_, recovery := openFixture(t, Recovery)
+	setFixtureIssuance(t, ctx, recovery, false)
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		setFixtureIssuance(t, cleanup, recovery, true)
+	})
 	source, hook := seedWebhookSource(t, ctx, api, scope, app)
 	ref := scope.Ref()
 	head := ports.GitHubHeadObservation{
