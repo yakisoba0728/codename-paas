@@ -119,13 +119,12 @@ func newTransport(dest *url.URL, ca []byte) (*http.Transport, error) {
 		MaxResponseHeaderBytes: 32 << 10,
 	}
 	if dest.Scheme == "unix" {
-		dialer := &net.Dialer{Timeout: 5 * time.Second}
 		if ca != nil {
 			return nil, ErrCA
 		}
 		socket := dest.Path
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "unix", socket)
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", socket)
 		}
 		*dest = url.URL{Scheme: "http", Host: "unix.invalid"}
 		return transport, nil

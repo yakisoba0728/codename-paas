@@ -181,6 +181,17 @@ func Start(path string, args []string) (int, uintptr, error) { return syscall.St
         r"net\.Dial'?.*\(forbidigo\)", r"tls\.Dial'?.*\(forbidigo\)",
         r"plainDialer\.DialContext.*\(forbidigo\)", r"secureDialer\.DialContext.*\(forbidigo\)",
     ))
+    typed_dialer = """package cloudflare
+import ("context"; "net")
+type embedded struct { net.Dialer }
+func Connect(ctx context.Context, dialer *net.Dialer, address *net.TCPAddr) (net.Conn, error) {
+    return dialer.DialTCP(ctx, "tcp", nil, address)
+}
+var Packet = net.ListenMulticastUDP
+"""
+    lint_case(root / "연결_타입_메서드", {package_source: typed_dialer},
+              (r"net\.Dialer.*\(forbidigo\)", r"dialer\.DialTCP.*\(forbidigo\)",
+               r"net\.ListenMulticastUDP.*\(forbidigo\)"), only="forbidigo")
     approved_dialers = """package egress
 import ("context"; "net"; "crypto/tls")
 func Connect(ctx context.Context, address string) (net.Conn, error) {
@@ -190,17 +201,22 @@ func Connect(ctx context.Context, address string) (net.Conn, error) {
 """
     lint_case(root / "허가_전송", {"internal/transport/egress/fixture.go": approved_dialers})
     management_dialer = """package management
-import ("context"; "net"; "net/http")
+import ("context"; "net"; "net/http"; "time")
 func Transport(socket string) *http.Transport {
-    dialer := net.Dialer{}
     return &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-        return dialer.DialContext(ctx, "unix", socket)
+        return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", socket)
     }}
 }
 """
-    lint_case(root / "허가_관리_전송", {"internal/client/rest/fixture.go": management_dialer})
+    lint_case(root / "허가_관리_전송", {"internal/client/rest/client.go": management_dialer})
     lint_case(root / "관리_전송_경계", {"internal/client/bootstrap/fixture.go": management_dialer},
-              (r"net/http.*\(depguard\)", r"dialer\.DialContext.*\(forbidigo\)"))
+              (r"net/http.*\(depguard\)", r"net\.Dialer.*\(forbidigo\)", r"DialContext.*\(forbidigo\)"))
+    lint_case(root / "관리_전송_경계_다른_파일", {"internal/client/rest/request.go": management_dialer},
+              (r"net\.Dialer.*\(forbidigo\)", r"DialContext.*\(forbidigo\)"))
+    system_import = 'package testkit\nimport _ "syscall"\n'
+    lint_case(root / "시스템_경계_정확한_경로", {"internal/testkit/live.go": system_import}, only="depguard")
+    lint_case(root / "시스템_경계_중첩_경로", {"internal/nested/internal/testkit/live.go": system_import},
+              (r"syscall.*\(depguard\)",), only="depguard")
     lint_case(root / "직접_프로세스", {"internal/adapters/docker/fixture.go": process}, (
         r"os\.StartProcess.*\(forbidigo\)", r"syscall\.Exec.*\(forbidigo\)",
         r"syscall\.ForkExec.*\(forbidigo\)", r"syscall\.StartProcess.*\(forbidigo\)",
