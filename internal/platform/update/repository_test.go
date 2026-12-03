@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -358,7 +359,7 @@ func NewSignedTransitionFixture(t *testing.T) (Repository, func(bool)) {
 		t.Fatal(err)
 	}
 	verifier := func(_ context.Context, artifact, bundle string) error {
-		raw, err := ReadFile(artifact, 4096)
+		raw, err := ReadFile(artifact, maxArtifact)
 		if err != nil {
 			return err
 		}
@@ -369,6 +370,7 @@ func NewSignedTransitionFixture(t *testing.T) (Repository, func(bool)) {
 		return nil
 	}
 	repo := f.repository(t, verifier)
+	priorArtifact, nextArtifact := signedTransitionArtifacts(t, prior.Version, candidate.Version)
 	return repo, func(upgrade bool) {
 		t.Helper()
 		doc := metadata.Targets(f.expiry)
@@ -389,12 +391,37 @@ func NewSignedTransitionFixture(t *testing.T) (Repository, func(bool)) {
 				Hashes: digestFor(data), Custom: new(json.RawMessage(custom))}
 			f.lookup["/release/targets/"+name] = data
 		}
-		for _, release := range []Release{prior, latest} {
-			payload := []byte("upgrade artifact " + release.Version)
-			add(release.Version, release, payload)
-			add(release.Version+".sigstore.json", release, ed25519.Sign(private, payload))
+		add(prior.Version, prior, priorArtifact)
+		add(prior.Version+".sigstore.json", prior, ed25519.Sign(private, priorArtifact))
+		latestArtifact := priorArtifact
+		if upgrade {
+			add(latest.Version, latest, nextArtifact)
+			add(latest.Version+".sigstore.json", latest, ed25519.Sign(private, nextArtifact))
+			latestArtifact = nextArtifact
 		}
-		add("latest", latest, []byte("upgrade artifact "+latest.Version))
+		add("latest", latest, latestArtifact)
 		f.publish(t, doc.Signed.Version, signed(t, doc, f.target...))
 	}
+}
+
+func signedTransitionArtifacts(t *testing.T, prior, candidate string) ([]byte, []byte) {
+	t.Helper()
+	priorPath, candidatePath := os.Getenv("CN_PERF_SIGNED_PRIOR"), os.Getenv("CN_PERF_SIGNED_CANDIDATE")
+	if priorPath == "" && candidatePath == "" {
+		return []byte("upgrade artifact " + prior), []byte("upgrade artifact " + candidate)
+	}
+	first, err := ReadFile(priorPath, maxArtifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ReadFile(candidatePath, maxArtifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, after := sha256.Sum256(first), sha256.Sum256(second)
+	if before == after {
+		t.Fatal("prior and candidate release digests must differ")
+	}
+	t.Logf("PERF_SIGNED_ARTIFACTS prior_sha256=%x candidate_sha256=%x", before, after)
+	return first, second
 }

@@ -42,7 +42,7 @@ func (h *transitionHost) Activate(raw []byte) error {
 }
 
 func (h *transitionHost) ActiveDigest() ([sha256.Size]byte, error) {
-	raw, err := update.ReadFile(h.file, 4096)
+	raw, err := update.ReadFile(h.file, 256<<20)
 	return sha256.Sum256(raw), err
 }
 
