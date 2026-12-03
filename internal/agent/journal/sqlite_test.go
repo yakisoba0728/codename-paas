@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -191,9 +190,8 @@ func TestLastAppliedExcludesFailedAndPendingReleases(t *testing.T) {
 	resource, err := work.ParseID(resourceID)
 	check(t, err)
 	first := envelope()
-	first.Input = &agentv1.WorkInput{Action: &agentv1.WorkInput_EnsureRevision{
-		EnsureRevision: &agentv1.EnsureRevision{RevisionId: secondID},
-	}}
+	first.Input, err = workcodec.DecodeEnvelopeInput(append([]byte{0x0a, 0x26, 0x1a, 0x24}, secondID...))
+	check(t, err)
 	r, _, err := j.Accept(ctx, first, "key")
 	check(t, err)
 	applied, err := j.LastApplied(ctx, resource)
@@ -224,9 +222,8 @@ func TestLastAppliedExcludesFailedAndPendingReleases(t *testing.T) {
 	retire := workcodec.Clone(next)
 	retire.Step, retire.Sequence, retire.ResourceGeneration, retire.ResourceFence = 3, 3, 3, 3
 	retire.WorkDigest[0]++
-	retire.Input = &agentv1.WorkInput{Action: &agentv1.WorkInput_RetireRevision{
-		RetireRevision: &agentv1.RetireRevision{RevisionId: secondID},
-	}}
+	retire.Input, err = workcodec.DecodeEnvelopeInput(append([]byte{0x1a, 0x26, 0x1a, 0x24}, secondID...))
+	check(t, err)
 	r, _, err = j.Accept(ctx, retire, "key")
 	check(t, err)
 	r.ReceiptPhase = workcodec.Completed

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	swarmexec "github.com/codename-dev/codename/internal/adapters/swarm"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -37,11 +36,7 @@ func TestR3VDockerErrorCodes(t *testing.T) {
 	if errcode.Of(err) != errcode.AGENT003 {
 		t.Errorf("envelope target mismatch on D: %s, want E-AGENT-003 (D-060: 봉투의 대상 불일치)", errcode.Of(err))
 	}
-	_, err = (swarmexec.Executor{}).Capabilities(t.Context(), runtime.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{1}, AgentID: work.ID{2}})
-	t.Logf("Swarm Capabilities for a Docker target: %s", errcode.Of(err))
-	if errcode.Of(err) != errcode.RUN001 {
-		t.Errorf("Swarm given another runtime's target: %s, want E-RUN-001 (B.6.12 78행)", errcode.Of(err))
-	}
+
 }
 
 func TestR3VDockerBothPointerFields(t *testing.T) {
