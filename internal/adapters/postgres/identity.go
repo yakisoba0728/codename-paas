@@ -277,7 +277,7 @@ func (r *identityRows) UpdateUser(ctx context.Context, user identity.User) error
 			return err
 		}
 		current, lookup := r.User(ctx, user.ID)
-		if lookup != nil || !narrows(current, user) {
+		if lookup != nil || !recordsTOTPStep(current, user) {
 			return errors.Join(err, lookup)
 		}
 	}
@@ -288,12 +288,13 @@ func (r *identityRows) UpdateUser(ctx context.Context, user identity.User) error
 	}))
 }
 
-// narrows reports whether next only records a used TOTP step, revokes earlier
-// credentials or disables the account, which the upgrade write hold allows.
-func narrows(current, next identity.User) bool {
+// recordsTOTPStep reports whether next only raises the last used TOTP step,
+// the replay record that step-up verification keeps writing under the
+// upgrade write hold (R6DRO-013).
+func recordsTOTPStep(current, next identity.User) bool {
 	return next.ID == current.ID && next.Account == current.Account && next.PasswordPHC == current.PasswordPHC &&
-		bytes.Equal(next.TOTPCiphertext, current.TOTPCiphertext) && (next.Disabled || !current.Disabled) &&
-		next.CredentialGeneration >= current.CredentialGeneration && next.LastTOTPStep >= current.LastTOTPStep
+		bytes.Equal(next.TOTPCiphertext, current.TOTPCiphertext) && next.Disabled == current.Disabled &&
+		next.CredentialGeneration == current.CredentialGeneration && next.LastTOTPStep > current.LastTOTPStep
 }
 
 func (r *identityRows) ReplaceBootstrapToken(ctx context.Context, token identity.BootstrapToken) error {

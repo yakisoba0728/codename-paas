@@ -103,4 +103,7 @@ type StepUp struct {
 	ExpiresAt      time.Time
 	ProofMAC       work.Digest
 	ProofExpiresAt time.Time
+	// Revocation marks a challenge bound to a revocation, which a failed
+	// upgrade's write hold still lets start (UP-F-11, R6DRO-013).
+	Revocation bool
 }

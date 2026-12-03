@@ -20,9 +20,9 @@ import (
 
 var errRollback = errors.New("roll back the probe")
 
-// UP-F-11 (R6DV-010): while a failed upgrade holds installation writes, the
-// API keeps only the writes that narrow access. Every identity row method is
-// either a read or listed here, and each write is called under the hold.
+// UP-F-11 (R6DV-010, R6DRO-013): while a failed upgrade holds installation
+// writes, the API keeps only the writes that narrow access. Every identity row
+// method is either a read or listed here, and each write is called under the hold.
 func TestUPF11WriteHoldAllowlist(t *testing.T) {
 	ctx, api := openFixture(t, API)
 	_, recovery := openFixture(t, Recovery)
@@ -61,12 +61,24 @@ func TestUPF11WriteHoldAllowlist(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			user.LastTOTPStep, user.CredentialGeneration, user.Disabled = user.LastTOTPStep+1, user.CredentialGeneration+1, true
+			user.LastTOTPStep++
 			if err := r.UpdateUser(ctx, user); err != nil {
-				return fmt.Errorf("narrowing update: %w", err)
+				return fmt.Errorf("recording a used TOTP step: %v", err)
 			}
-			user.PasswordPHC += "-changed"
-			return r.UpdateUser(ctx, user)
+			user.LastTOTPStep++
+			var refusal error
+			for field, change := range map[string]func(*identity.User){
+				"credential generation": func(u *identity.User) { u.CredentialGeneration++ },
+				"disabled":              func(u *identity.User) { u.Disabled = true },
+				"password":              func(u *identity.User) { u.PasswordPHC += "-changed" },
+			} {
+				changed := user
+				change(&changed)
+				if refusal = r.UpdateUser(ctx, changed); !errors.Is(refusal, ErrUpgradeFence) {
+					return fmt.Errorf("TOTP step with a %s change: %v", field, refusal)
+				}
+			}
+			return refusal
 		}},
 		"ReplaceBootstrapToken": {true, false, Recovery, func(r *identityRows) error { return r.ReplaceBootstrapToken(ctx, identity.BootstrapToken{}) }},
 		"ConsumeBootstrapToken": {true, false, API, func(r *identityRows) error {
@@ -85,8 +97,11 @@ func TestUPF11WriteHoldAllowlist(t *testing.T) {
 			return err
 		}},
 		"UpdateSession": {false, false, API, func(r *identityRows) error { return r.UpdateSession(ctx, identity.Session{Revoked: true}) }},
-		"InsertStepUp":  {false, false, API, func(r *identityRows) error { return r.InsertStepUp(ctx, identity.StepUp{}) }},
-		"VerifyStepUp":  {false, false, API, func(r *identityRows) error { return r.VerifyStepUp(ctx, identity.StepUp{}) }},
+		"InsertStepUp":  {true, false, API, func(r *identityRows) error { return r.InsertStepUp(ctx, identity.StepUp{}) }},
+		"InsertStepUp/revocation": {false, false, API, func(r *identityRows) error {
+			return r.InsertStepUp(ctx, identity.StepUp{Revocation: true})
+		}},
+		"VerifyStepUp": {false, false, API, func(r *identityRows) error { return r.VerifyStepUp(ctx, identity.StepUp{}) }},
 		"ConsumeStepUp": {false, true, API, func(r *identityRows) error {
 			_, err := r.ConsumeStepUp(ctx, model.ChallengeID{}, work.ID{}, now)
 			return err

@@ -424,16 +424,30 @@ func (f *apiFixture) checkCredentialRevocation(t *testing.T, admin *pgx.Conn, ct
 	clock.now = time.Unix((f.step+5)*30, 0)
 	intent, err := identity.RevokeTokenIntent(human.Ref(), token.ID)
 	require(t, err)
-	var challenge server.StepUpChallenge
-	f.call(t, false, "POST", "/api/v1/auth/step-up/challenge", sessionToken, map[string]any{
+	revocation := map[string]any{
 		"operation": "revokeToken", "orgRef": human.Ref().OrganizationID, "targetRef": token.ID,
 		"requestDigest": "sha256:" + intent.Digest.String(),
-	}, 200, &challenge)
+	}
+	var challenge, replay server.StepUpChallenge
+	f.call(t, false, "POST", "/api/v1/auth/step-up/challenge", sessionToken, revocation, 200, &challenge)
 	evidence := secretvalue.New([]byte(f.code(f.step + 5)))
 	defer evidence.Destroy()
 	proof, err := auth.Verify(ctx, session, model.ChallengeID(challenge.ChallengeId), evidence)
 	require(t, err)
 	defer proof.Destroy()
+	// R6DRO-013: verification under the hold still records the used TOTP
+	// step, and only a revocation starts a step-up.
+	f.call(t, false, "POST", "/api/v1/auth/step-up/challenge", sessionToken, revocation, 200, &replay)
+	_, err = auth.Verify(ctx, session, model.ChallengeID(replay.ChallengeId), evidence)
+	expectCode(t, err, errcode.AUTH003)
+	other := f.send(f.ctx, false, "POST", "/api/v1/auth/step-up/challenge", sessionToken, map[string]any{
+		"operation": "createToken", "orgRef": human.Ref().OrganizationID, "requestDigest": "sha256:" + intent.Digest.String(),
+	}, nil)
+	require(t, other.err)
+	var refusal struct{ Code string }
+	if other.status != 503 || json.Unmarshal(other.body, &refusal) != nil || refusal.Code != string(errcode.PLATFORM002) {
+		t.Fatalf("step-up for token issuance under the upgrade write hold: HTTP %d (%s)", other.status, refusal.Code)
+	}
 	var header string
 	require(t, proof.Reveal(func(raw []byte) error {
 		header = strings.TrimPrefix(string(raw), "cdn_step_")
