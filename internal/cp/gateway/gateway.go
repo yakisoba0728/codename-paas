@@ -167,8 +167,9 @@ func (g *Gateway) release(conn *connection) {
 	if g.active[key] != conn {
 		return
 	}
-	if conn.previous != nil {
-		conn.previous.cancel()
+	if conn.previous != nil && conn.previous.ctx.Err() == nil {
+		g.active[key] = conn.previous
+		return
 	}
 	delete(g.active, key)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -77,7 +78,9 @@ func stop(ctx context.Context, server *http.Server) error {
 }
 
 func httpServer(ctx context.Context, handler http.Handler) *http.Server {
-	return &http.Server{
+	var mu sync.Mutex
+	pending := make(map[net.Conn]struct{})
+	server := &http.Server{
 		Handler:           handler,
 		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 		ReadHeaderTimeout: 5 * time.Second,
@@ -85,5 +88,28 @@ func httpServer(ctx context.Context, handler http.Handler) *http.Server {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,
+		ConnState: func(conn net.Conn, state http.ConnState) {
+			mu.Lock()
+			defer mu.Unlock()
+			if state != http.StateNew {
+				delete(pending, conn)
+				return
+			}
+			if pending == nil {
+				_ = conn.Close()
+				return
+			}
+			pending[conn] = struct{}{}
+		},
 	}
+	// A connection that has yet to send its first request can outlast the shutdown deadline.
+	server.RegisterOnShutdown(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for conn := range pending {
+			_ = conn.Close()
+		}
+		pending = nil
+	})
+	return server
 }
