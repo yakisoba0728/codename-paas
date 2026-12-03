@@ -24,7 +24,7 @@ import (
 
 func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx context.Context, backend *postgres.IdentityStore,
 	auth *identity.Service, scope model.TenantScope, session ports.HumanSession, clock *testClock,
-	app, healthy work.ID, appPath, token string) {
+	app, healthy work.ID, appPath, token string, approver *planApprover) {
 	t.Helper()
 	ref := scope.Ref()
 	var placement string
@@ -59,7 +59,7 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 				t.Fatal("effect ran before held resolution approval")
 			}
 			step := max(f.step+15+int64(3*i), clock.now.Unix()/30+1)
-			child := f.approveHeldExecution(t, ctx, backend, auth, scope, session, clock, original, resolution, token, step)
+			child := f.approveHeldExecution(t, ctx, backend, auth, scope, session, clock, original, resolution, token, step, approver)
 			require(t, dispatch(ctx, notice(model.OperationID(child.Metadata.Uid))))
 			f.assertResolvedHeld(t, token, original, child, resolution, issued, appPath, healthy, placement)
 			if resolution == deploy.Skip {
@@ -106,7 +106,7 @@ func heldExecutionDispatch(worker *postgres.Store, system ports.Principal, ref m
 
 func (f *apiFixture) approveHeldExecution(t *testing.T, ctx context.Context, backend *postgres.IdentityStore, auth *identity.Service,
 	scope model.TenantScope, session ports.HumanSession, clock *testClock, original model.OperationID,
-	resolution deploy.Resolution, token string, step int64) server.Operation {
+	resolution deploy.Resolution, token string, step int64, approver *planApprover) server.Operation {
 	t.Helper()
 	var plan server.ChangePlan
 	operationPath := "/api/v1/operations/" + work.ID(original).String()
@@ -123,9 +123,9 @@ func (f *apiFixture) approveHeldExecution(t *testing.T, ctx context.Context, bac
 	beforeApproval := f.proveHeldResolutionApply(t, ctx, backend, auth, scope, session, clock, planID, approval, step)
 	defer beforeApproval.Destroy()
 	f.callHeaders(t, false, "POST", applyPath, token, body, heldProofHeaders(t, plan, beforeApproval), 403, nil)
-	f.approveHeldPlan(t, ctx, auth, scope, session, clock, plan, approval, token, step+1)
+	f.approveHeldPlan(t, auth, scope, clock, plan, approval, approver)
 	f.callHeaders(t, false, "POST", applyPath, token, body, applyTag(plan), 403, nil)
-	proof := f.proveHeldResolutionApply(t, ctx, backend, auth, scope, session, clock, planID, approval, step+2)
+	proof := f.proveHeldResolutionApply(t, ctx, backend, auth, scope, session, clock, planID, approval, clock.now.Unix()/30+1)
 	defer proof.Destroy()
 	headers := heldProofHeaders(t, plan, proof)
 	var child server.Operation
@@ -147,8 +147,8 @@ func (f *apiFixture) heldApprovalID(t *testing.T, scope model.TenantScope, planI
 	return work.ID{}
 }
 
-func (f *apiFixture) approveHeldPlan(t *testing.T, ctx context.Context, auth *identity.Service, scope model.TenantScope,
-	session ports.HumanSession, clock *testClock, plan server.ChangePlan, approval work.ID, token string, step int64) {
+func (f *apiFixture) approveHeldPlan(t *testing.T, auth *identity.Service, scope model.TenantScope,
+	clock *testClock, plan server.ChangePlan, approval work.ID, approver *planApprover) {
 	t.Helper()
 	org := "/api/v1/organizations/" + scope.Ref().OrganizationID.String()
 	planID := model.PlanID(plan.Metadata.Uid)
@@ -156,11 +156,9 @@ func (f *apiFixture) approveHeldPlan(t *testing.T, ctx context.Context, auth *id
 	require(t, err)
 	intent, err := plans.ApprovalIntent(scope.Ref(), []plans.ApprovalItem{{ID: approval, PlanID: planID, Digest: digest}}, false)
 	require(t, err)
-	clock.now = time.Unix(step*30, 0)
-	proof := f.proveIntent(t, ctx, auth, session, intent, step)
-	defer proof.Destroy()
-	headers := heldProofHeaders(t, plan, proof)
-	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", token,
+	headers := applyTag(plan)
+	headers["Codename-Step-Up"] = approver.prove(t, auth, clock, intent)
+	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", approver.token,
 		server.ApprovalDecision{}, headers, 200, nil)
 }
 

@@ -265,7 +265,7 @@ func (f fleetFixture) checkPlans(t *testing.T, ids fleetIDs, org string) (work.I
 	f.callHeaders(t, false, "POST", org+"/servers/"+newFixtureID(t).String()+"/edit/plan", f.human, edit,
 		map[string]string{"Idempotency-Key": rand.Text()}, 404, nil)
 	cluster := f.planAndApply(t, org+"/clusters/connect/plan", server.ClusterPlan{Name: "fleet-cluster", Namespace: "fleet",
-		GatewayName: "public-gw", GatewayNamespace: "gateway", ProjectRef: server.UID(ids.project), EnvironmentRef: server.UID(ids.environment),
+		GatewayName: "public-gw", GatewayNamespace: "gateway", GatewayListener: "websecure", ProjectRef: server.UID(ids.project), EnvironmentRef: server.UID(ids.environment),
 		Spec: server.ClusterSpec{Runtime: "kubernetes", Distribution: "k3s"}})
 	group := server.PlacementGroupPlan{Name: "fleet-added-group", Spec: server.PlacementGroupSpec{Runtime: "docker",
 		TargetRefs: []server.TargetRef{{Kind: "Server", Uid: server.UID(added)}}}}

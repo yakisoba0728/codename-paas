@@ -145,10 +145,10 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 		fleetFixture{apiFixture: f, admin: admin, ctx: ctx, backend: backend, auth: auth, scope: human,
 			session: session, clock: clock, human: sessionToken, pat: apiToken.Token, otherOrg: otherOrg, gatewayDSN: dsns["gateway"]}.run(t)
 	})
+	approver := addPlanApprover(t, f, admin, installation, keyData)
+	approver.login(t, f, time.Now().Unix()/30)
+	approver.bind(t, f.ctx, backend, auth)
 	if f.migratorDSN != "" {
-		approver := addPlanApprover(t, f, admin, installation, keyData)
-		approver.login(t, f, time.Now().Unix()/30)
-		approver.bind(t, f.ctx, backend, auth)
 		t.Run("BackupConfiguration", func(t *testing.T) {
 			f.checkBackupConfiguration(t, admin, ctx, auth, human.Ref(), approver, clock, sessionToken, apiToken.Token)
 		})
@@ -159,7 +159,7 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	t.Run("EdgeApproval", func(t *testing.T) {
 		f.checkNotificationApproval(t, ctx, backend, auth, human, session, sessionToken, clock)
 	})
-	t.Run("HeldSkipAndRollback", heldExecution)
+	t.Run("HeldSkipAndRollback", func(t *testing.T) { heldExecution(t, approver) })
 	t.Run("SourceIntake", func(t *testing.T) {
 		f.checkSupplyIntake(t, ctx, admin, store, backend, auth, human, key)
 	})

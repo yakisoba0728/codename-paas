@@ -25,7 +25,7 @@ import (
 )
 
 func (f *apiFixture) checkReleaseProcess(t *testing.T, admin *pgx.Conn, ctx context.Context, backend *postgres.IdentityStore,
-	auth *identity.Service, human model.TenantScope, session ports.HumanSession, humanToken string, clock *testClock) func(*testing.T) {
+	auth *identity.Service, human model.TenantScope, session ports.HumanSession, humanToken string, clock *testClock) func(*testing.T, *planApprover) {
 	t.Helper()
 	ref := human.Ref()
 	var app work.ID
@@ -132,8 +132,8 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 		f.measureRollbackAcceptance(t, admin, ref, app, revision, application, humanToken)
 	}
 	t.Log("HTTP process: deployment plan, If-Match, human approval, apply replay, mixed release history and placement rollback verified")
-	return func(t *testing.T) {
-		f.checkHeldExecution(t, admin, ctx, backend, auth, scope, session, clock, app, revision, application, humanToken)
+	return func(t *testing.T, approver *planApprover) {
+		f.checkHeldExecution(t, admin, ctx, backend, auth, scope, session, clock, app, revision, application, humanToken, approver)
 	}
 }
 
