@@ -318,11 +318,12 @@ JOIN signed_envelopes AS signed USING (org_id, operation_id, step_no, sequence_n
 JOIN operation_steps AS s ON (s.org_id, s.operation_id, s.step_no) = (intent.org_id, intent.operation_id, intent.step_no)
 WHERE intent.org_id = $1 AND intent.agent_id = $2 AND intent.target_id = $3
   AND intent.trust_generation = $4 AND intent.enrollment_generation = $5
-  AND (intent.role='workload' OR EXISTS (
+  AND intent.role::text = ANY($6::text[])
+  AND (intent.role IN ('workload', 'cluster-connector') OR (intent.role='edge' AND EXISTS (
       SELECT FROM approved_docker_route_shifts approved
       WHERE (approved.org_id,approved.operation_id,approved.route_id,approved.route_generation)
           =(intent.org_id,intent.operation_id,intent.resource_id,intent.resource_generation)
-  ))
+  )))
   AND s.completed_at IS NULL AND s.attempt = intent.attempt AND s.lease_fence = intent.lease_fence
   AND s.lease_expires_at > statement_timestamp() AND intent.expires_at > statement_timestamp()
   AND NOT EXISTS (
@@ -331,7 +332,7 @@ WHERE intent.org_id = $1 AND intent.agent_id = $2 AND intent.target_id = $3
       (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no)
   )
 ORDER BY signed.signed_at, intent.operation_id, intent.step_no LIMIT 1`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent),
-		postgresID(identity.Target), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment)).Scan(&operation, &step)
+		postgresID(identity.Target), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment), identity.RoleNames).Scan(&operation, &step)
 	if err != nil {
 		return nil, rowError("could not read pending work", err)
 	}
