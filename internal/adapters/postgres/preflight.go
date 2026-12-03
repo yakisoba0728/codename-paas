@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,7 +15,7 @@ var (
 	ErrExternalPrimary    = errors.New("installation requires a writable PostgreSQL 18 server")
 	ErrRestoreRole        = errors.New("DB owner or DBA must grant restore login SET membership in codename_migrator")
 	ErrRestorePreparation = errors.New("database permission preparation requires the target database owner or a superuser")
-	ErrRestoreACL         = errors.New("DB owner or DBA must grant CREATE to codename_migrator, revoke PUBLIC CONNECT and TEMP, and remove CREATE on schema public")
+	ErrRestoreACL         = errors.New("DB owner or DBA must correct the effective restore database privileges")
 	ErrBackupRole         = errors.New("installation administrator cannot create the BYPASSRLS backup role")
 )
 
@@ -85,19 +86,28 @@ func checkPreparedRestore(ctx context.Context, conn *pgx.Conn) error {
 	if err := checkRestoreMembership(ctx, conn); err != nil {
 		return err
 	}
-	var valid bool
-	err := conn.QueryRow(ctx, `SELECT has_database_privilege('codename_migrator', d.oid, 'CREATE')
-		AND NOT EXISTS (SELECT FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba)))
-			WHERE grantee=0 AND privilege_type IN ('CONNECT','TEMPORARY'))
-		AND NOT has_schema_privilege('codename_migrator', 'public', 'CREATE')
-		AND NOT EXISTS (SELECT FROM pg_namespace n, aclexplode(n.nspacl) a
+	var migratorCreate, publicTemporary, publicConnect, schemaCreate bool
+	err := conn.QueryRow(ctx, `SELECT has_database_privilege('codename_migrator', d.oid, 'CREATE'),
+		EXISTS (SELECT FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba)))
+			WHERE grantee=0 AND privilege_type='TEMPORARY'),
+		EXISTS (SELECT FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba)))
+			WHERE grantee=0 AND privilege_type='CONNECT'),
+		has_schema_privilege('codename_migrator', 'public', 'CREATE')
+		OR EXISTS (SELECT FROM pg_namespace n, aclexplode(n.nspacl) a
 			WHERE n.nspname='public' AND a.grantee=0 AND a.privilege_type='CREATE')
-		FROM pg_database d WHERE d.datname=current_database()`).Scan(&valid)
+		FROM pg_database d WHERE d.datname=current_database()`).Scan(&migratorCreate, &publicTemporary, &publicConnect, &schemaCreate)
 	if err != nil {
 		return databaseError("could not verify effective restore database permissions", err)
 	}
-	if !valid {
-		return ErrRestoreACL
+	switch {
+	case !migratorCreate:
+		return fmt.Errorf("%w: codename_migrator lacks CREATE on the target database", ErrRestoreACL)
+	case publicTemporary:
+		return fmt.Errorf("%w: PUBLIC can create temporary objects", ErrRestoreACL)
+	case publicConnect:
+		return fmt.Errorf("%w: PUBLIC still has CONNECT", ErrRestoreACL)
+	case schemaCreate:
+		return fmt.Errorf("%w: CREATE is available on schema public", ErrRestoreACL)
 	}
 	if _, err := conn.Exec(ctx, "SET ROLE codename_migrator"); err != nil {
 		return ErrRestoreRole

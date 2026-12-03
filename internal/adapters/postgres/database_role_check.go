@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -68,7 +69,7 @@ func checkPreparedDatabaseConnect(ctx context.Context, db databaseCatalog) error
 		return databaseError("could not verify PUBLIC database CONNECT", err)
 	}
 	if !private {
-		return ErrRestoreACL
+		return fmt.Errorf("%w: PUBLIC still has CONNECT", ErrRestoreACL)
 	}
 	return nil
 }
