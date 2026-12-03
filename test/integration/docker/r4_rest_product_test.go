@@ -87,15 +87,18 @@ WHERE r.id=$1`, &specMatch, revision.String())
 		!strings.Contains(workloads[0].Image, image.String()) || workloads[0].State != container.StateRunning {
 		t.Fatalf("first REST deployment: assignments=%d specMatch=%t workloads=%v", assigned, specMatch, workloads)
 	}
-	api.assertUnsupportedShifts(image)
+	api.assertR4RoutePlanning(intake, key, image)
 	stop()
 	api.assertNoReachableSlot(intake, key, image)
 }
 
-func (a r4REST) assertUnsupportedShifts(image work.Digest) {
+func (a r4REST) assertR4RoutePlanning(intake postgres.SupplyIntake, key ed25519.PrivateKey, image work.Digest) {
 	f := a.f
 	f.t.Helper()
-	app := a.declareApplication("r4-rest-routes", 0)
+	app := a.declareApplication("r4-rest-routes", 0, []r2Config{
+		{"name": "http", "port": 8080, "protocol": "http"},
+		{"name": "admin", "port": 8081, "protocol": "http"},
+	})
 	appID := work.ID(app.Metadata.Uid).String()
 	path := r4RESTEnv + "/applications/" + appID
 	digest := "sha256:" + image.String()
@@ -103,44 +106,49 @@ func (a r4REST) assertUnsupportedShifts(image work.Digest) {
 		"baseGeneration": app.Metadata.Generation, "digest": digest, "registryRef": "00000000-0000-4000-8000-0000000000e1",
 	}))
 	request := r2Config{"baseGeneration": app.Metadata.Generation, "oci": r2Config{"digest": digest}}
-	f.sql("INSERT INTO servers (org_id,id,name,roles,network_provider) VALUES ($1,$2,'r4-edge','{edge}','byo')", r2Org, r4EdgeServer)
-	f.sql("UPDATE placement_groups SET edge_server_id=$1 WHERE name='group-a'", r4EdgeServer)
-	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
-	a.plan(path+"/releases/plan", request)
-	reject := func(reason string) {
+	const group = "00000000-0000-4000-8000-0000000000e3"
+	reject := func(path string, input r2Config, reason string) {
 		f.t.Helper()
 		var problem server.Problem
-		a.call(http.MethodPost, path+"/releases/plan", request, "", http.StatusUnprocessableEntity, &problem)
+		a.call(http.MethodPost, path, input, "", http.StatusUnprocessableEntity, &problem)
 		if problem.Code != "E-RUN-002" {
 			f.t.Fatalf("%s planning produced problem %s", reason, problem.Code)
 		}
 	}
-	const second = "00000000-0000-4000-8000-000000000085"
-	f.seedR4EdgeRoute(appID, second, "r4-second.example.test")
-	reject("multiple routes on one placement")
-	f.sql(`WITH reservation AS (DELETE FROM host_reservations WHERE route_id=$1)
-DELETE FROM routes WHERE id=$1`, second)
-	f.sql(`WITH credential AS (
-    INSERT INTO secret_refs(org_id,id,secret_key,delivery_mode) VALUES ($1,gen_random_uuid(),'R4_PROVIDER','file')
-    RETURNING org_id,id
-), version AS (
-    INSERT INTO secret_versions(org_id,secret_id,id,version_no,purpose)
-    SELECT org_id,id,gen_random_uuid(),1,'provider-cloudflare' FROM credential RETURNING org_id,id
-), account AS (
-    INSERT INTO provider_accounts(org_id,id,name,provider_type,provider_account_id,credential_version_id)
-    SELECT org_id,gen_random_uuid(),'r4-fixture','cloudflare','fixture',id FROM version RETURNING org_id,id
-), tunnel AS (
-    INSERT INTO tunnels(org_id,id,group_id,account_id,phase)
-    SELECT r.org_id,gen_random_uuid(),r.selected_group_id,a.id,'Pending'
-    FROM routes r JOIN account a USING (org_id) WHERE r.id=$2 RETURNING org_id,id,account_id
-)
-UPDATE routes r SET exposure_mode='tunnel', tunnel_id=t.id, account_id=t.account_id
-FROM tunnel t WHERE r.org_id=t.org_id AND r.id=$2`, r2Org, r4EdgeRoute)
-	reject("tunnel exposure")
+	routePlan := r2Config{"name": "r4-product", "baseGeneration": 0, "spec": r2Config{
+		"host": r4EdgeHost, "applicationRef": appID, "service": "web", "port": "http",
+		"exposure": r2Config{"mode": "edge"}, "dns": r2Config{"mode": "manual"},
+		"routing": r2Config{"mode": "single", "groupRefs": []string{group}},
+	}}
+	reject(r4RESTEnv+"/routes/plan", routePlan, "Docker group without an edge server")
+	f.sql("INSERT INTO servers (org_id,id,name,roles,network_provider) VALUES ($1,$2,'r4-edge','{edge}','byo')", r2Org, r4EdgeServer)
+	f.sql("INSERT INTO targets (org_id,id,runtime,server_id) VALUES ($1,$2,'docker',$3)", r2Org, r4EdgeTarget, r4EdgeServer)
+	f.sql("UPDATE placement_groups SET edge_server_id=$1 WHERE id=$2", r4EdgeServer, group)
+	f.sql("INSERT INTO placement_group_targets(org_id,group_id,target_id,runtime) VALUES ($1,$2,$3,'docker')", r2Org, group, r4EdgeTarget)
+	a.plan(r4RESTEnv+"/routes/plan", routePlan)
+	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
+	f.seedR4EdgeRoute(appID, r4AliasRoute, r4AliasHost)
+	f.sql("UPDATE routes SET port_name='admin' WHERE id=$1", r4AliasRoute)
+	reject(path+"/releases/plan", request, "routes on different backend ports")
+	f.sql("UPDATE routes SET port_name='http' WHERE id=$1", r4AliasRoute)
+	a.plan(path+"/releases/plan", request)
+	f.seedR4Tunnel(r4EdgeRoute)
+	reject(path+"/releases/plan", request, "unconnected tunnel")
 	var unchanged bool
 	f.query("SELECT route_generation=1 AND observed_generation=0 FROM routes WHERE id=$1", &unchanged, r4EdgeRoute)
 	if !unchanged {
 		f.t.Fatal("rejected plans changed the route")
+	}
+	f.connectR4Tunnel(r4EdgeRoute)
+	operation := a.apply(a.plan(path+"/releases/plan", request))
+	a.finalizeOCI(operation, intake, key, image)
+	var approved string
+	f.query(`SELECT string_agg(profile || ':' || logical_step_no || ':' || extra_step_no, ',' ORDER BY route_ordinal)
+FROM approved_docker_route_shifts WHERE operation_id=$1 AND route_generation=2
+  AND (profile='edge' OR tunnel_id=(SELECT tunnel_id FROM routes WHERE id=$2))`,
+		&approved, work.ID(operation.Metadata.Uid).String(), r4EdgeRoute)
+	if approved != "tunnel:2:5,edge:2:6" {
+		f.t.Fatalf("approved mixed route order and signed steps: %q", approved)
 	}
 }
 
@@ -254,13 +262,17 @@ func (f *r2Fixture) seedR4RESTSession(key []byte, installation work.ID) string {
 	return "cdn_session_" + base64.RawURLEncoding.EncodeToString(raw[:])
 }
 
-func (a r4REST) declareApplication(name string, minReady int) server.Application {
+func (a r4REST) declareApplication(name string, minReady int, ports ...[]r2Config) server.Application {
 	t := a.f.t
 	t.Helper()
+	servicePorts := []r2Config{{"name": "http", "port": 8080, "protocol": "http"}}
+	if len(ports) != 0 {
+		servicePorts = ports[0]
+	}
 	spec := r2Config{
 		"source": r2Config{"image": fixtureRepo + ":fixture"},
 		"services": r2Config{"web": r2Config{"type": "web", "availability": "replicated",
-			"ports": []r2Config{{"name": "http", "port": 8080, "protocol": "http"}}}},
+			"ports": servicePorts}},
 		"placements": []r2Config{{"name": "primary", "service": "web", "replicas": 1,
 			"groupRef": "00000000-0000-4000-8000-0000000000e3",
 			"rollout":  r2Config{"minReadySeconds": minReady, "drainTimeout": r4DrainSeconds}}},
@@ -290,6 +302,11 @@ func (a r4REST) deploy(app server.Application, intake postgres.SupplyIntake, key
 	}))
 	request := r2Config{"baseGeneration": app.Metadata.Generation, "oci": r2Config{"digest": "sha256:" + image.String()}}
 	op := a.apply(a.plan(path+"/releases/plan", request))
+	return op, a.finalizeOCI(op, intake, key, image)
+}
+
+func (a r4REST) finalizeOCI(op server.Operation, intake postgres.SupplyIntake, key ed25519.PrivateKey, image work.Digest) work.ID {
+	a.f.t.Helper()
 	ref := ports.SupplyWorkRef{Organization: r2ID(r2Org), Operation: model.OperationID(op.Metadata.Uid), TrustGeneration: 1}
 	job := must(intake.Load(a.f.ctx, ref))
 	if job == nil || job.Ready || job.Source.Image != image {
@@ -297,8 +314,7 @@ func (a r4REST) deploy(app server.Application, intake postgres.SupplyIntake, key
 	}
 	proof := ports.OCIApproval{Platforms: []string{"linux/amd64"}}
 	proof.Signature = ed25519.Sign(key, must(attestation.OCIApprovalMessage(*job, proof.Platforms)))
-	revision := must(intake.Finalize(a.f.ctx, ports.SupplyResult{Ref: ref, OCI: &proof}))
-	return op, revision
+	return must(intake.Finalize(a.f.ctx, ports.SupplyResult{Ref: ref, OCI: &proof}))
 }
 
 func (a r4REST) plan(path string, input r2Config) server.ChangePlan {
