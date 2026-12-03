@@ -53,7 +53,12 @@ func (s metadataStore) filename(role string) string {
 }
 
 func (s metadataStore) Load(_ context.Context, role string) ([]byte, error) {
-	return os.ReadFile(s.filename(role)) // #nosec G304 -- Private state directory and a hashed role name.
+	root, err := os.OpenRoot(string(s))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(filepath.Base(s.filename(role)))
 }
 
 func (s metadataStore) Persist(_ context.Context, role string, data []byte) error {
@@ -127,7 +132,12 @@ func WriteFile(name string, data []byte, mode os.FileMode) error {
 	if err := os.Rename(file.Name(), name); err != nil {
 		return err
 	}
-	parent, err := os.Open(dir) // #nosec G304 -- Sync the directory containing the locally configured file.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	parent, err := root.Open(".")
 	if err != nil {
 		return err
 	}

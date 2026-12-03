@@ -46,7 +46,12 @@ func (p KeylessPolicy) verifier() (SignatureVerifier, error) {
 
 // ReadFile reads a bounded local installation file with safe ownership and mode.
 func ReadFile(name string, limit int64) ([]byte, error) {
-	file, err := os.Open(name) // #nosec G304 -- Paths are supplied by trusted local configuration.
+	root, err := os.OpenRoot(filepath.Dir(name))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.Base(name))
 	if err != nil {
 		return nil, err
 	}
