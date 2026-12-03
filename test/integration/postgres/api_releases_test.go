@@ -13,6 +13,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/releases"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -97,15 +98,75 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 		t.Fatal("queued release did not preserve the common revision and both placements")
 	}
 	f.call(t, false, "GET", application+"/releases", humanToken, nil, 200, &server.ReleasePage{})
+	f.checkMixedProjection(t, admin, ref, app, revision, work.ID(first.Metadata.Uid), application, humanToken)
 	f.checkReleaseRollback(t, admin, ref, app, revision, application, humanToken)
 	t.Log("HTTP process: deployment plan, If-Match, human approval, apply replay, mixed release history and placement rollback verified")
+}
+
+func (f *apiFixture) checkMixedProjection(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app, revision, operation work.ID, application, bearer string) {
+	t.Helper()
+	store, err := postgres.OpenWorker(f.ctx, f.workerDSN, ref.InstallationID, 3, postgres.DefaultLeaseTTL)
+	require(t, err)
+	defer store.Close()
+	actor, err := model.NewSubject(model.SubjectID(newFixtureID(t)), model.SubjectSystem)
+	require(t, err)
+	scope, err := model.NewTenantScope(actor, work.ScopeEnvironment, ref)
+	require(t, err)
+	targets, err := admin.Query(f.ctx, `SELECT p.id::text, g.runtime::text, t.id::text, a.id::text, COALESCE(t.server_id,t.cluster_id)::text
+FROM codename.placements p JOIN codename.placement_groups g ON p.org_id=g.org_id AND p.group_id=g.id
+JOIN codename.placement_group_targets m ON g.org_id=m.org_id AND g.id=m.group_id
+JOIN codename.targets t ON m.org_id=t.org_id AND m.target_id=t.id
+JOIN codename.agents a ON t.org_id=a.org_id AND t.id=a.target_id
+WHERE p.org_id=$1 AND p.application_id=$2 ORDER BY g.runtime`, ref.OrganizationID.String(), app.String())
+	require(t, err)
+	defer targets.Close()
+	plan := releases.Plan{OperationID: operation, Generation: 2, Fence: 2}
+	for targets.Next() {
+		var placement, id, agent, host work.ID
+		var kind string
+		require(t, targets.Scan((*stringID)(&placement), &kind, (*stringID)(&id), (*stringID)(&agent), (*stringID)(&host)))
+		runtime := work.RuntimeDocker
+		if kind == "kubernetes" {
+			runtime = work.RuntimeKubernetes
+		}
+		plan.Deployments = append(plan.Deployments, releases.Deployment{PlacementID: placement,
+			Revision: releases.Revision{ID: revision, Digest: work.Digest{1}}, Targets: []releases.Target{{
+				Ref: work.TargetRef{Kind: runtime, TargetID: id, AgentID: agent}, ResourceID: newFixtureID(t), HostID: host,
+			}},
+		})
+	}
+	require(t, targets.Err())
+	require(t, store.UpdateRollout(f.ctx, scope, app, func(state *releases.State) error { return state.Start(plan) }))
+	for i := range 5 {
+		var command releases.Command
+		require(t, store.UpdateRollout(f.ctx, scope, app, func(state *releases.State) error {
+			var err error
+			command, _, err = state.Next(operation)
+			return err
+		}))
+		effect := releases.Succeeded
+		if i == 4 {
+			effect = releases.Failed
+		}
+		require(t, store.UpdateRollout(f.ctx, scope, app, func(state *releases.State) error {
+			return state.Record(releases.Result{Token: command.Token, Effect: effect, ObservedAt: time.Now()})
+		}))
+	}
+	var observed server.Release
+	f.call(t, false, "GET", application+"/releases/"+operation.String(), bearer, nil, 200, &observed)
+	if observed.Status == nil || observed.Status.Phase != server.ReleaseStatusPhaseMixed ||
+		observed.Status.Targets == nil || len(*observed.Status.Targets) != 2 {
+		t.Fatal("mixed release did not expose both observed target outcomes")
+	}
 }
 
 func (f *apiFixture) checkReleaseRollback(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app, revision work.ID, application, token string) {
 	t.Helper()
 	query := `INSERT INTO codename.release_placement_states (org_id,project_id,environment_id,application_id,placement_id,last_healthy_revision_id)
 SELECT org_id,project_id,environment_id,application_id,id,$3 FROM codename.placements
-WHERE org_id=$1 AND application_id=$2 AND name='default' RETURNING placement_id::text`
+WHERE org_id=$1 AND application_id=$2 AND name='default'
+ON CONFLICT (org_id,placement_id) DO UPDATE SET last_healthy_revision_id=EXCLUDED.last_healthy_revision_id
+RETURNING placement_id::text`
 	var placement work.ID
 	require(t, admin.QueryRow(f.ctx, query, ref.OrganizationID.String(), app.String(), revision.String()).Scan((*stringID)(&placement)))
 	path := application + "/releases/rollback/plan"
