@@ -133,7 +133,7 @@ func (s *surfaces) cliSession(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		options := s.cliOptions(token, strings.NewReader(input), &stdout, &stderr)
 		options.Contexts = surfaceSessionContext{cli.SavedContext{Name: "fixture", CredentialRef: "session", Server: strings.Replace(s.origin, "http:", "https:", 1)}}
-		options.SaveSession = func(_ context.Context, _ cli.SavedContext, value secretvalue.Value) error {
+		options.SaveSession = func(_ context.Context, _ cli.SavedContext, _ cli.Connection, value secretvalue.Value) error {
 			return value.Reveal(func(raw []byte) error { token = string(raw); return nil })
 		}
 		args = append(args, "-o", "json")
