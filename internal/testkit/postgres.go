@@ -16,6 +16,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 )
 
@@ -30,26 +31,46 @@ func Postgres(t testing.TB) (context.Context, string) {
 // PostgresWithTimeout starts the same fixture with a configurable observation window.
 func PostgresWithTimeout(t testing.TB, timeout time.Duration) (context.Context, string) {
 	t.Helper()
+	ctx, dsn, _, _ := startPostgres(t, timeout)
+	return ctx, dsn
+}
+
+// PostgresWithPID supplies the owned container's host PID before sampling.
+func PostgresWithPID(t testing.TB, timeout time.Duration) (context.Context, string, int) {
+	t.Helper()
+	ctx, dsn, lab, node := startPostgres(t, timeout)
+	inspected, err := lab.client.ContainerInspect(ctx, node.GetContainerID(), client.ContainerInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspected.Container.State == nil || inspected.Container.State.Pid <= 0 {
+		t.Fatal("PostgreSQL fixture has no running host PID")
+	}
+	return ctx, dsn, inspected.Container.State.Pid
+}
+
+func startPostgres(t testing.TB, timeout time.Duration) (context.Context, string, dockerRun, testcontainers.Container) {
+	t.Helper()
 	run := newLiveRunWithTimeout(t, "CODENAME_TEST_POSTGRES", timeout)
 	lab, err := newDockerRun(run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dsn, err := lab.postgres()
+	dsn, node, err := lab.postgres()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return run.ctx, dsn
+	return run.ctx, dsn, lab, node
 }
 
-func (lab dockerRun) postgres() (string, error) {
+func (lab dockerRun) postgres() (string, testcontainers.Container, error) {
 	port, err := network.ParsePort("5432/tcp")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	volume, err := lab.volume(lab.name + "-postgres-data")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	password := rand.Text()
 	node, err := lab.start(testcontainers.ContainerRequest{
@@ -62,15 +83,15 @@ func (lab dockerRun) postgres() (string, error) {
 		},
 	})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	ports, err := node.Ports(lab.ctx)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	bindings := ports[port]
 	if len(bindings) != 1 || bindings[0].HostIP.String() != "127.0.0.1" || bindings[0].HostPort == "" {
-		return "", errors.New("PostgreSQL must have a loopback port binding")
+		return "", nil, errors.New("PostgreSQL must have a loopback port binding")
 	}
 	dsn := (&url.URL{
 		Scheme: "postgres", Host: net.JoinHostPort("127.0.0.1", bindings[0].HostPort),
@@ -84,5 +105,5 @@ func (lab dockerRun) postgres() (string, error) {
 		}
 		return connection.Close(ctx)
 	})
-	return dsn, err
+	return dsn, node, err
 }

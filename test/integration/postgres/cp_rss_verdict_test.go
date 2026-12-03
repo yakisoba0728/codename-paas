@@ -2,7 +2,10 @@
 
 package postgres_test
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestQR11RSSVerdict(t *testing.T) {
 	atLimit := [3]cpRSSPeak{
@@ -47,5 +50,45 @@ func TestQR11WindowPeaksUseObservedTotals(t *testing.T) {
 	want := cpRSSPeak{totalKiB: 190 * 1024, apiKiB: 55 * 1024, postgresKiB: 250 * 1024}
 	if peak != want {
 		t.Fatalf("peak=%+v, want %+v", peak, want)
+	}
+}
+
+func TestQR11ForbiddenActivitiesInvalidateOnlyInsideWindows(t *testing.T) {
+	start := time.Now()
+	windows := []cpWindow{
+		{start, start.Add(3 * time.Second)},
+		{start.Add(7 * time.Second), start.Add(209 * time.Second)},
+	}
+	for _, activity := range []cpActivity{
+		cpRequest, cpConnection, cpProfiler, cpForcedGC, cpMemoryReturn,
+		cpTestHook, cpCadenceChange, cpGOGCChange, cpMemoryLimitChange, cpSlotOverrun,
+	} {
+		t.Run(string(activity), func(t *testing.T) {
+			audit := &cpAudit{}
+			audit.record(activity, start.Add(-time.Second))
+			audit.record(activity, start.Add(4*time.Second))
+			audit.record(activity, start.Add(210*time.Second))
+			if violations := audit.violations(windows...); len(violations) != 0 {
+				t.Fatalf("outside windows: %v", violations)
+			}
+			audit.record(activity, windows[0].begin)
+			audit.record(activity, windows[1].end)
+			if violations := audit.violations(windows...); len(violations) != 2 {
+				t.Fatalf("want two violations at window boundaries, got %v", violations)
+			}
+		})
+	}
+}
+
+func TestQR11PostgresRSSExcludesOtherProcessTrees(t *testing.T) {
+	rows := map[int]cpProcRow{
+		2: {name: "postgres", parent: 1, rssKiB: 100},
+		3: {name: "postgres", parent: 2, rssKiB: 50},
+		4: {name: "postgres", parent: 3, rssKiB: 25},
+		5: {name: "unrelated", parent: 2, rssKiB: 800},
+		6: {name: "postgres", parent: 1, rssKiB: 400},
+	}
+	if got := cpPostgresRSS(rows, 2); got != 175 {
+		t.Fatalf("PostgreSQL fixture VmRSS = %d KiB, want 175", got)
 	}
 }

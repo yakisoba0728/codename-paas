@@ -127,6 +127,25 @@ class PerformanceTest(unittest.TestCase):
                 self.assertEqual(report["observations"].get("lower_bound_exceeded", False),
                                  reason == "rss_lower_bound_exceeded")
 
+    def test_cp_forbidden_activity_invalidates_even_a_passing_attempt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def observe(_profile, _suite, result):
+                result["invalid_activities"] = [{"activity": "harness_request", "at": "during-window"}]
+                result["failed_qr"] = {"QR-11": "rss_lower_bound_exceeded"}
+
+            suite = SimpleNamespace(run_id="test", docker_residue=lambda: {"containers": 0})
+            with (patch.dict(os.environ, CI_EVIDENCE_ROOT=folder),
+                  patch("run_performance.signal.signal"),
+                  patch("run_performance.checkout", return_value=("candidate", False)),
+                  patch("run_performance.load_sample", return_value={"load": [0, 0, 0]}),
+                  patch("run_performance.Suite", return_value=suite),
+                  patch("run_performance.measure", side_effect=observe)):
+                self.assertEqual(main("cp"), 1)
+            report = json.loads(next(Path(folder).glob("perf-cp-*/performance.json")).read_text())
+            self.assertEqual(report["status"], "invalid")
+            self.assertEqual(report["qr"], {"QR-11": "unmeasured"})
+            self.assertNotIn("first_failure", report)
+
     def test_diagnostic_profiles_never_grant_release(self):
         for verdicts in PROFILES.values():
             self.assertNotIn("release", verdicts.values())

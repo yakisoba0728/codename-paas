@@ -21,7 +21,7 @@ VM 설치 드라이버는 격리 인프라 러너 관리자가 제공하는 실�
 |---|---|
 | `make test-perf-edge` | Traefik HTTPS에서 20 RPS·전환 10회·오류 0. 라우트 게시부터 이전 응답이 끝날 때까지와 드레인 종료 시각을 기록한다. 명시적 라우트 복귀 10회 p95 ≤ 60초, 실제 Traefik 백엔드 제외 ≤ 15초, 정상 응답 ≤ 30초 |
 | `make test-perf-dind` | 독립 DinD 두 노드에서 배치·전환·드레인 10회, 20 RPS 오류 0, 이전 정상 digest 복귀 ≤ 60초 |
-| `make test-perf-cp` | A는 역할 준비 뒤 2초, B·C는 초기 관리자 설정과 로그인 1회에 이은 `GET /api/v1/access`의 마지막 응답 뒤 10초·200초에 시작한다. 각 창에서 300ms 간격으로 5회 잰다. 창별 최고 CP VmRSS 합 ≤ 200 MiB, PostgreSQL VmRSS 합 ≤ 256 MiB, B−A API VmRSS 최고값 차이 ≤ 16 MiB를 확인한다. CP 일부 합만으로 한도를 넘겨도 하한 초과로 실패한다. Pss와 역할별 값, 마지막 응답부터 C 종료까지의 GC 횟수는 기록한다. 최종 운영 빌드 판정은 IR-2 D가 맡는다. |
+| `make test-perf-cp` | A는 역할 준비 후 2초, B·C는 사용 묶음의 마지막 응답 후 10초·200초에 시작한다. 각 구간에서 같은 300ms 칸의 역할별 프로세스 VmRSS를 합한 표본 5개 중 최고를 판정한다. PostgreSQL의 모든 postgres PID도 같은 칸에서 별도 합산한다. CP ≤ 200 MiB, PostgreSQL ≤ 256 MiB, B−A API 증가 ≤ 16 MiB를 검사한다. 부분 합 한도 초과도 실패다. |
 | `make test-perf-queue` | 디스패처 구성요소 적합성. QR-02의 접수 ID·실제 리소스 대조는 별도로 수행한다 |
 | `make test-perf-revocation` | 작업·스트림 폐기 회귀 및 열린 스트림 60초 이내 차단 (QR-14 일부) |
 | `make test-perf-k3s-gateway` / `make test-perf-k3s-ingress` | 기존 일회용 클러스터에 핀 이미지 적재. HTTPS 응답의 인스턴스를 Service 소유 EndpointSlice와 Deployment가 소유한 준비 Pod의 실제 digest로 검증 |
@@ -50,3 +50,5 @@ VM 관리 상태 관측에는 신뢰 가능한 `url`, 선택적 `ca_file`, 실�
 성능 결과는 `component`(랩 구성요소 통과), `lab`(진단 기준 충족), `vm-candidate`(후보 VM 관측), `failed`(적격 실행에서 단언 실패), `unmeasured`(미측정)를 구분한다. 준비 실패는 실행 상태와 원인에 별도로 기록한다. 출시 판정은 동일 SHA 서명 아티팩트 digest와 VM 증거를 대조하는 RC 단계에서 수행한다. QR-04의 k3s 전환 1회는 달성 19.8 RPS를 검사하고 전환 지표를 남긴다. QR-04 판정은 미측정이다. 이전 후보의 QR-08 결과는 가짜 설치 호스트 구성요소 시험이었다. E2E-18은 업그레이드 조립과 참조 VM이 제공될 때까지 `skipped`다.
 
 DinD 최초 단언 실패와 조사 실행은 분리한다. 동일 후보 SHA와 증거 루트의 최초 실패를 `first-failure/`에 고정하고, 통과한 재실행은 조사 결과에 기록한다. 과거 최초 실패와 7일 격리의 소유자·만료일·대체 관측은 `dind-quarantine.json`에 기록한다. 격리 기간의 `make nightly-perf-dind`는 상주 릴레이 측정을 계속 수행한다. `CODENAME_DIND_COMPARE_EXEC=1`은 기존 요청별 Docker exec 경로를 조사할 때만 사용한다.
+
+QR-11의 냉기동 창은 역할 준비부터 A 종료까지이고, 사용 뒤 창은 마지막 응답부터 C 종료까지다. RSS·Pss는 호스트 procfs에서 읽으므로 PostgreSQL 표본을 위해 SQL을 보내지 않는다. 하네스 HTTP 요청과 관리자 DB 접속·질의를 기록하며, 창 안의 하네스 활동(요청·접속, 프로파일러, 강제 GC·반환, 시험 훅, 간격·GC 정책 변경)이나 칸 이탈은 결과를 무효로 처리한다. 관측하지 못한 외부 활동까지 검출하는 방식은 아니다. 제품 기본 주기 작업과 gctrace는 계속 두며, 노드 세션·Git 폴링·레지스트리 GC·백업·알림·업그레이드 일정은 측정을 위해 활성화하지 않는다. 운영 빌드의 최종 판정은 IR-2 D가 맡는다.

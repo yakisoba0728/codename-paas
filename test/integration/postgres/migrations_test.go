@@ -205,8 +205,14 @@ func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adm
 
 func connect(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {
 	t.Helper()
+	return connectTraced(t, ctx, dsn, nil)
+}
+
+func connectTraced(t *testing.T, ctx context.Context, dsn string, tracer pgx.QueryTracer) *pgx.Conn {
+	t.Helper()
 	config, err := pgx.ParseConfig(dsn)
 	require(t, err)
+	config.Tracer = tracer
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		t.Log(notice.Message)
 	}
