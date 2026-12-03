@@ -4034,17 +4034,20 @@ type ProbeHTTP struct {
 
 // Problem defines model for Problem.
 type Problem struct {
-	Code         string        `json:"code"`
-	Detail       string        `json:"detail"`
-	Errors       *[]FieldIssue `json:"errors,omitempty"`
-	Instance     string        `json:"instance"`
-	OperationRef *UID          `json:"operationRef,omitempty"`
-	Remedies     *[]Remedy     `json:"remedies,omitempty"`
-	RequestId    UID           `json:"requestId"`
-	Retryable    bool          `json:"retryable"`
-	Status       int           `json:"status"`
-	Title        string        `json:"title"`
-	Type         string        `json:"type"`
+	Code   string        `json:"code"`
+	Detail string        `json:"detail"`
+	Errors *[]FieldIssue `json:"errors,omitempty"`
+
+	// FirstAvailableCursor E-STREAM-001의 최초 가용 위치. 보존 레코드가 없으면 스트림의 현재 끝이다.
+	FirstAvailableCursor *Cursor   `json:"firstAvailableCursor,omitempty"`
+	Instance             string    `json:"instance"`
+	OperationRef         *UID      `json:"operationRef,omitempty"`
+	Remedies             *[]Remedy `json:"remedies,omitempty"`
+	RequestId            UID       `json:"requestId"`
+	Retryable            bool      `json:"retryable"`
+	Status               int       `json:"status"`
+	Title                string    `json:"title"`
+	Type                 string    `json:"type"`
 }
 
 // ProgressRecord defines model for ProgressRecord.

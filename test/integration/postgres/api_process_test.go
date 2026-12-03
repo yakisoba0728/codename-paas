@@ -58,6 +58,12 @@ func newFixtureID(t *testing.T) work.ID {
 }
 
 func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string) {
+	testAPIProcessWith(t, ctx, admin, root, dsns, nil)
+}
+
+func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string,
+	check func(*apiFixture, work.ID, work.ID, []byte)) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require(t, err)
 	address := listener.Addr().String()
@@ -108,6 +114,10 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.bootstrap(t)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
+	if check != nil {
+		check(&fixture, installation, otherOrg, key)
+		return
+	}
 	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
 	stop()
 	fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)

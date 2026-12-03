@@ -162,7 +162,7 @@ func (s *Store) ReleaseOperation(ctx context.Context, installation ports.ID, act
 
 func operationView(actor ports.Principal, operation ports.OperationID, install, org ports.ID, row sqlgen.ReadReleaseOperationRow) (ports.ReleaseOperation, error) {
 	ref := model.ScopeRef{InstallationID: install, OrganizationID: org, ProjectID: row.ProjectID.Bytes, EnvironmentID: row.EnvironmentID.Bytes}
-	scope, err := model.NewTenantScope(actor, work.ScopeEnvironment, ref)
+	scope, err := model.NewTenantScope(actor, scopeKind(ref), ref)
 	if err != nil {
 		return ports.ReleaseOperation{}, errcode.RES001
 	}
@@ -255,10 +255,16 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 }
 
 func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRecord, error) {
-	switch action {
-	case deploy.RestartAction:
+	switch {
+	case hierarchySubject(action) != "":
+		var differences []ports.PlanDifferenceRecord
+		if err := json.Unmarshal(raw, &differences); err != nil {
+			return nil, errcode.PLATFORM001
+		}
+		return differences, nil
+	case action == deploy.RestartAction:
 		return presentRestartDiff(raw)
-	case deploy.ResolveHeldAction:
+	case action == deploy.ResolveHeldAction:
 		var reviewed []deploymentHold
 		if json.Unmarshal(raw, &reviewed) != nil || len(reviewed) != 1 {
 			return nil, errcode.PLATFORM001

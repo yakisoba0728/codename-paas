@@ -8171,6 +8171,27 @@ components:
           maxItems: 8
         operationRef:
           $ref: '#/components/schemas/UID'
+        firstAvailableCursor:
+          $ref: '#/components/schemas/Cursor'
+          description: E-STREAM-001의 최초 가용 위치. 보존 레코드가 없으면 스트림의 현재 끝이다.
+      allOf:
+      - if:
+          required:
+          - code
+          properties:
+            code:
+              const: E-STREAM-001
+          additionalProperties: true
+        then:
+          properties:
+            firstAvailableCursor: {}
+          required:
+          - firstAvailableCursor
+          additionalProperties: true
+        else:
+          properties:
+            firstAvailableCursor: false
+          additionalProperties: true
     Scope:
       type: string
       enum:

@@ -57,9 +57,7 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 		return nil, err
 	}
 	for key, op := range operations {
-		if (isReleasePolicy(op.policy) && op.id != "planAppRestart" && deps.Releases == nil) ||
-			(op.id == "planAppRestart" && deps.PlanAppRestart == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
-			(isApprovalOperation(op.id) && (deps.Releases == nil || deps.PlanOperations == nil || deps.Identity == nil)) {
+		if deps.missingOperation(op) {
 			delete(operations, key)
 		}
 	}
@@ -79,6 +77,13 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 	}
 	listeners.webhook = webhookRouter(receive)
 	return listeners, nil
+}
+
+func (deps Dependencies) missingOperation(op operation) bool {
+	return (isHierarchyOperation(op.id, op.policy) && (deps.Identity == nil || deps.Hierarchy == nil)) ||
+		(isReleasePolicy(op.policy) && op.id != "planAppRestart" && deps.Releases == nil) ||
+		(op.id == "planAppRestart" && deps.PlanAppRestart == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
+		(isApprovalOperation(op.id) && (deps.Releases == nil || deps.PlanOperations == nil || deps.Identity == nil))
 }
 
 type operation struct {
@@ -131,7 +136,7 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
 			policy == "credentials" || policy == "login-proof" ||
 			policy == "human-mfa" || isReleasePolicy(policy) || isPlanPolicy(policy) ||
-			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy)) {
+			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || isHierarchyOperation(entry.id, policy)) {
 			return nil
 		}
 	case webhook:
@@ -194,6 +199,9 @@ func boundary(origin middleware.Origin, op operation, next http.Handler) http.Ha
 		if err := origin.Check(r); err != nil {
 			writeProblem(w, r, err)
 			return
+		}
+		if isStreamOperation(op.id) {
+			w.Header().Add("Vary", "Accept")
 		}
 		data, err := validateRequest(w, r, op)
 		if err != nil {

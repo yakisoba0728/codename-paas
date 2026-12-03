@@ -3,6 +3,7 @@ package release
 import (
 	"context"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -102,6 +103,10 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	if plan.BaseGeneration > math.MaxInt {
 		return server.ChangePlan{}, errcode.PLATFORM001
 	}
+	source := "change-plan"
+	if plan.Action == "planAppDeploy" || plan.Action == "planReleaseRollback" || plan.Action == "planResolveHeldOperation" {
+		source = "deployment-review"
+	}
 	diff := make([]server.PlanDifference, 0, len(display.Differences))
 	for _, value := range display.Differences {
 		path := "/" + value.Component
@@ -109,7 +114,7 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 			path += "/" + value.Reference.String()
 		}
 		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change),
-			Before: reviewedStepRisk(value.Before), After: reviewedStepRisk(value.After)})
+			Before: reviewedValue(source, value.Before), After: reviewedValue(source, value.After)})
 	}
 	approvals := []server.ApprovalRequirement{}
 	if plan.Phase == model.PlanAwaitingApproval {
@@ -128,11 +133,11 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	}, nil
 }
 
-func reviewedStepRisk(risk string) *server.UntrustedBlock {
-	if risk == "" {
+func reviewedValue(source, text string) *server.UntrustedBlock {
+	if text == "" {
 		return nil
 	}
-	return &server.UntrustedBlock{Source: "deployment-review", Text: risk, Untrusted: true}
+	return &server.UntrustedBlock{Source: source, Text: text, Untrusted: true}
 }
 
 func scopedMetadata(scope model.ScopeRef, id work.ID, created time.Time, version string) server.ScopedMetadata {
@@ -156,4 +161,14 @@ func (s PlanOperations) PlanHeldResolution(ctx context.Context, actor ports.Prin
 	return server.PlanResolveHeldOperation201JSONResponse{PlanCreatedJSONResponse: server.PlanCreatedJSONResponse{
 		Body: body, Headers: server.PlanCreatedResponseHeaders{Location: new("/api/v1/change-plans/" + work.ID(body.Metadata.Uid).String())},
 	}}, err
+}
+
+func (s PlanOperations) PlanResponse(ctx context.Context, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
+	plan, err := s.PlanRelease(ctx, request)
+	if err != nil {
+		return server.PlanCreatedJSONResponse{}, err
+	}
+	return server.PlanCreatedJSONResponse{Body: plan, Headers: server.PlanCreatedResponseHeaders{
+		ETag: new(strconv.Quote(plan.Status.Digest)), Location: new("/api/v1/change-plans/" + plan.Metadata.Uid.String()),
+	}}, nil
 }

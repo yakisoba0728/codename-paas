@@ -68,6 +68,10 @@ func (r *planRows) Boundary(ctx context.Context, principal ports.Principal, acti
 		return plans.Boundary{}, err
 	}
 	r.planSubjectName = value.SubjectName
+	boundary.RequireFreshMFA = value.RequireFreshMFA
+	if action == "planOperationCancel" && value.Application != (work.ID{}) && value.Application == access.Target {
+		boundary.Access.Target = resource.Resource.ID
+	}
 	boundary.Resource, boundary.Policy.Risk = value.Resource, value.Risk
 	boundary.Irreversible, boundary.Changes, boundary.DiffDigest = value.Irreversible, value.Changes, value.DiffDigest
 	return boundary, nil
@@ -81,23 +85,26 @@ func (r *planRows) access(ctx context.Context, principal ports.Principal, resour
 	rows := &identityRows{owner: r.store.identity, q: r.queries, tenant: r.tenantTx}
 	boundary, err := r.queries.LockTokenScope(ctx, tokenScope(ref))
 	if err != nil {
-		return policy.Access{}, 0, errorsOrNotFound(lookupError(err))
+		return policy.Access{}, 0, unknownOperation(err)
 	}
 	trust, err := rows.TrustGeneration(ctx)
 	if err != nil {
 		return policy.Access{}, 0, err
 	}
 	access := policy.Access{Subject: principal, Scope: ref, Generation: work.Generation(unsignedCounter(boundary.OPolicyGeneration)),
-		AIWriteDisabled: boundary.AiWriteDisabled}
+		AIWriteDisabled: boundary.AiWriteDisabled, ConfirmationRisks: []model.Risk{}}
 	if ref.EnvironmentID != (work.ID{}) {
 		env, err := r.queries.ReadPlanEnvironment(ctx, sqlgen.ReadPlanEnvironmentParams{
 			OrgID: r.org(), ProjectID: postgresID(ref.ProjectID), ID: postgresID(ref.EnvironmentID),
 		})
 		if err != nil {
-			return policy.Access{}, 0, errorsOrNotFound(lookupError(err))
+			return policy.Access{}, 0, unknownOperation(err)
 		}
 		access.Generation = work.Generation(unsignedCounter(env.PolicyGeneration))
 		access.AllowUnprotectedChange = !env.Protected
+		for _, risk := range env.ConfirmationRisks {
+			access.ConfirmationRisks = append(access.ConfirmationRisks, model.Risk(risk))
+		}
 	}
 	switch principal.Kind() {
 	case model.SubjectHuman:

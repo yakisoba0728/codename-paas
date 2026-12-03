@@ -26,12 +26,14 @@ type PlanStore struct {
 type PlanEvaluator func(context.Context, ports.TenantTx, model.Action, ports.ScopedResource, json.RawMessage) (PlanEvaluation, error)
 
 type PlanEvaluation struct {
-	SubjectName  string
-	Resource     ports.ScopedResource
-	Risk         model.Risk
-	Irreversible bool
-	Changes      []plans.ChangeUnit
-	DiffDigest   work.Digest
+	SubjectName     string
+	RequireFreshMFA bool
+	Application     work.ID
+	Resource        ports.ScopedResource
+	Risk            model.Risk
+	Irreversible    bool
+	Changes         []plans.ChangeUnit
+	DiffDigest      work.Digest
 }
 
 func NewPlanStore(identity *IdentityStore, evaluate PlanEvaluator) *PlanStore {
@@ -112,12 +114,9 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		return errcode.REQ006
 	}
 	inputDigest := sha256.Sum256(meta.Input)
-	diff, impact, kindName, err := r.planDiff(plan)
+	diff, kindName, impact, err := r.planPresentation(plan)
 	if err != nil {
 		return err
-	}
-	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
-		return errcode.PLAN003
 	}
 	planID := postgresID(work.ID(plan.ID))
 	err = r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
@@ -143,7 +142,10 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 	return nil
 }
 
-func (r *planRows) planDiff(plan model.ChangePlan) ([]byte, string, string, error) {
+func (r *planRows) planPresentation(plan model.ChangePlan) ([]byte, string, string, error) {
+	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
+		return nil, "", "", errcode.PLAN003
+	}
 	switch {
 	case plan.Action == deploy.RestartAction:
 		impact := "rolling"
@@ -151,19 +153,21 @@ func (r *planRows) planDiff(plan model.ChangePlan) ([]byte, string, string, erro
 			impact = "disruptive"
 		}
 		diff, err := json.Marshal([]deploy.RestartReview{r.restartReview})
-		return diff, impact, "Application", err
+		return diff, "Application", impact, err
+	case r.hierarchyReview != nil:
+		return r.hierarchyReview.presentation(plan)
+	case r.stagedHeld != nil:
+		data, err := json.Marshal([]deploymentHold{*r.stagedHeld})
+		return data, "Operation", "instant", err
 	case len(r.stagedReview.Review.Steps) != 0:
+		data, err := json.Marshal([]storedDeployment{r.stagedReview})
 		impact := "rolling"
 		if plan.Risk == model.RiskDestructive {
 			impact = "data"
 		}
-		diff, err := json.Marshal([]storedDeployment{r.stagedReview})
-		return diff, impact, "Application", err
-	case r.stagedHeld != nil:
-		diff, err := json.Marshal([]deploymentHold{*r.stagedHeld})
-		return diff, "instant", "Operation", err
+		return data, "Application", impact, err
 	default:
-		return []byte("[]"), "instant", "resource", nil
+		return []byte("[]"), "resource", "instant", nil
 	}
 }
 

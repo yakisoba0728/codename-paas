@@ -49,6 +49,7 @@ type tenantTx struct {
 	rollbackBase       work.Generation
 	restartReview      deploy.RestartReview
 	restartGenerations map[work.ID]work.Generation
+	hierarchyReview    *hierarchyReview
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)

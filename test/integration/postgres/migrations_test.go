@@ -178,6 +178,9 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 		expected = strings.Replace(expected, "trigger_observations|", head+"trigger_observations|", 1)
 		expected = strings.Replace(expected, "id,observed_sha,org_id,source_id,source_ref;", "id,observed_sha,org_id,source_id,source_ref,transition_no;", 1)
 	}
+	const streams = "observation_stream_entries|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;" +
+		"codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*\n"
+	expected = strings.Replace(expected, "operation_authorizations|", streams+"operation_authorizations|", 1)
 	if actual.String() != expected {
 		t.Fatal("rights registry differs from the live catalog")
 	}

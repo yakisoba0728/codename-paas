@@ -32,7 +32,7 @@ func (tx *tenantTx) InsertAuthorized(ctx context.Context, input ports.Authorized
 	}
 	op, authorization := input.Operation, input.Authorization
 	if op.Scope != tx.session.scope.Ref() || op.Scope != authorization.Scope || op.Action != authorization.Action ||
-		authorization.Subject != tx.session.scope.Subject() || op.Status.Phase != model.OperationQueued {
+		authorization.Subject != tx.session.scope.Subject() || op.Status.Phase != model.OperationQueued && (op.Status.Phase != model.OperationSucceeded || hierarchySubject(op.Action) == "") {
 		return ErrTenantScope
 	}
 	row, err := tx.plan(ctx, op.PlanID)
@@ -55,7 +55,7 @@ func (tx *tenantTx) InsertAuthorized(ctx context.Context, input ports.Authorized
 	id := postgresID(work.ID(op.ID))
 	kinds := [...]string{"", "installation", "organization", "project", "environment"}
 	if err := requireWrite(tx.queries.InsertAcceptedOperation(ctx, sqlgen.InsertAcceptedOperationParams{
-		ID: id, ScopeKind: kinds[tx.session.scope.Kind()], AuthorityRef: authority,
+		ID: id, Phase: sqlgen.OperationPhase(op.Status.Phase), ScopeKind: kinds[tx.session.scope.Kind()], AuthorityRef: authority,
 		OrgID: tx.org(), PlanID: row.ID, PlanDigest: authorization.PlanDigest[:],
 	})); err != nil {
 		return err
