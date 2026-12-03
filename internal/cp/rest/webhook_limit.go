@@ -32,29 +32,32 @@ func (b *webhookBucket) allow(now time.Time, burst, perSecond float64) bool {
 	return true
 }
 
+const (
+	webhookConcurrency     = 4
+	webhookPeerConcurrency = 2
+)
+
 type webhookLimiter struct {
-	mu     sync.Mutex
-	global webhookBucket
-	hooks  map[work.ID]webhookBucket
-	peers  map[netip.Addr]webhookBucket
-	sweep  time.Time
-	active chan struct{}
+	mu         sync.Mutex
+	global     webhookBucket
+	hooks      map[work.ID]webhookBucket
+	peers      map[netip.Addr]webhookBucket
+	sweep      time.Time
+	active     int
+	peerActive map[netip.Addr]int
 }
 
 func newWebhookLimiter() *webhookLimiter {
 	return &webhookLimiter{hooks: make(map[work.ID]webhookBucket),
-		peers: make(map[netip.Addr]webhookBucket), active: make(chan struct{}, 4)}
+		peers: make(map[netip.Addr]webhookBucket), peerActive: make(map[netip.Addr]int)}
 }
 
 func (l *webhookLimiter) serve(next http.HandlerFunc) http.HandlerFunc {
+	return l.serveAt(next, time.Now)
+}
+
+func (l *webhookLimiter) serveAt(next http.HandlerFunc, now func() time.Time) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case l.active <- struct{}{}:
-			defer func() { <-l.active }()
-		default:
-			writeProblem(w, r, errcode.AUTH004)
-			return
-		}
 		hook, err := work.ParseID(chi.URLParam(r, "hookId"))
 		if err != nil {
 			writeProblem(w, r, errcode.RES001)
@@ -62,26 +65,46 @@ func (l *webhookLimiter) serve(next http.HandlerFunc) http.HandlerFunc {
 		}
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		peer, _ := netip.ParseAddr(host)
-		if !l.allow(time.Now(), hook, peer.Unmap()) {
+		peer = peer.Unmap()
+		if !l.enter(now(), hook, peer) {
 			writeProblem(w, r, errcode.AUTH004)
 			return
 		}
+		defer l.leave(peer)
 		next(w, r)
 	}
 }
 
-func (l *webhookLimiter) allow(now time.Time, hook work.ID, peer netip.Addr) bool {
+func (l *webhookLimiter) enter(now time.Time, hook work.ID, peer netip.Addr) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.global.allow(now, 32, 10) {
-		return false
-	}
 	if now.Sub(l.sweep) >= time.Minute {
 		expireWebhookBuckets(l.peers, now)
 		expireWebhookBuckets(l.hooks, now)
 		l.sweep = now
 	}
-	return takeWebhookToken(l.peers, peer, now) && takeWebhookToken(l.hooks, hook, now)
+	peerBucket, peerOK := webhookToken(l.peers, peer, now)
+	hookBucket, hookOK := webhookToken(l.hooks, hook, now)
+	if !peerOK || !hookOK || l.peerActive[peer] >= webhookPeerConcurrency || l.active >= webhookConcurrency {
+		return false
+	}
+	if !l.global.allow(now, 32, 10) {
+		return false
+	}
+	l.peers[peer], l.hooks[hook] = peerBucket, hookBucket
+	l.active++
+	l.peerActive[peer]++
+	return true
+}
+
+func (l *webhookLimiter) leave(peer netip.Addr) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.active--
+	l.peerActive[peer]--
+	if l.peerActive[peer] == 0 {
+		delete(l.peerActive, peer)
+	}
 }
 
 func expireWebhookBuckets[K comparable](buckets map[K]webhookBucket, now time.Time) {
@@ -92,12 +115,11 @@ func expireWebhookBuckets[K comparable](buckets map[K]webhookBucket, now time.Ti
 	}
 }
 
-func takeWebhookToken[K comparable](buckets map[K]webhookBucket, key K, now time.Time) bool {
+func webhookToken[K comparable](buckets map[K]webhookBucket, key K, now time.Time) (webhookBucket, bool) {
 	bucket, exists := buckets[key]
 	if !exists && len(buckets) >= 2048 {
-		return false
+		return webhookBucket{}, false
 	}
-	allow := bucket.allow(now, 16, 1)
-	buckets[key] = bucket
-	return allow
+	allowed := bucket.allow(now, 16, 1)
+	return bucket, allowed
 }

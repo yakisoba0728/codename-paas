@@ -81,3 +81,20 @@ func TestRestartKubernetesRestoresPriorOrdinal(t *testing.T) {
 		t.Fatalf("복구 뒤 실패 상태 불일치: %v", state.Run.Status)
 	}
 }
+
+func TestRestartRejectsAlreadyAppliedOrdinal(t *testing.T) {
+	desired := revision(1)
+	deployment := plan(1, desired).Deployments[0]
+	deployment.RestartOrdinal = 41
+	placement := PlacementState{LastHealthy: desired, Targets: make(map[work.ID]TargetState)}
+	for _, target := range deployment.Targets {
+		placement.Targets[target.Ref.TargetID] = TargetState{Target: target, Serving: desired, AppliedOrdinal: 41}
+	}
+	if placement.canRestart(deployment) {
+		t.Fatal("같은 적용 순번으로 인스턴스를 다시 바꿀 수 있음")
+	}
+	deployment.RestartOrdinal++
+	if !placement.canRestart(deployment) {
+		t.Fatal("실제로 증가한 순번이 거부됨")
+	}
+}
