@@ -35,7 +35,7 @@ func TestSignedKubernetesRevisionBinding(t *testing.T) {
 			w.Input.GetEnsureRevision().ExpectedActiveRevisionId = (work.ID{10}).String()
 		}},
 		{name: "namespace", mutate: func(w *workcodec.SignedEnvelope) { w.Input.GetEnsureRevision().Settings.Namespace = "other" }},
-		{name: "invalid port", mutate: func(w *workcodec.SignedEnvelope) { w.Input.GetEnsureRevision().Ports[0].Port = 65536 }},
+		{name: "invalid port", mutate: func(w *workcodec.SignedEnvelope) { w.Input.GetEnsureRevision().Ports[0].Port = 65537 }},
 		{name: "probe port", mutate: func(w *workcodec.SignedEnvelope) { w.Input.GetEnsureRevision().Settings.Readiness.Port = 8080 }},
 		{name: "unsupported settings", mutate: func(w *workcodec.SignedEnvelope) { w.Input.GetEnsureRevision().Settings.MemoryLimitBytes = 1024 }},
 		{name: "resource", mutate: func(w *workcodec.SignedEnvelope) { w.ResourceId = (work.ID{12}).String() }},
@@ -124,6 +124,15 @@ func checkEdgeDenials(t *testing.T, binder EdgeRouteBinder, source *workcodec.Si
 		if _, err := candidate.Bind(t.Context(), source); !errors.Is(err, workcodec.ErrWorkDenied) {
 			t.Fatalf("unapproved endpoint accepted with peers %v: %v", peers, err)
 		}
+	}
+	// Even a stale operator allowlist entry cannot authorize the metadata IP.
+	metadata := workcodec.Clone(source)
+	metadata.Input.GetApplyRoute().Backends[0].PrivateAddress = "100.100.100.200"
+	digestFixture(t, metadata)
+	candidate := binder
+	candidate.Peers = []netip.AddrPort{netip.MustParseAddrPort("100.100.100.200:8080"), netip.MustParseAddrPort("100.100.100.200:9090")}
+	if _, err := candidate.Bind(t.Context(), metadata); !errors.Is(err, workcodec.ErrWorkDenied) {
+		t.Fatalf("metadata endpoint accepted: %v", err)
 	}
 	for _, mutate := range []func(*workcodec.SignedEnvelope){
 		func(w *workcodec.SignedEnvelope) { w.Input.GetApplyRoute().Namespace = "other" },
