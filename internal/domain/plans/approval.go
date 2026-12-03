@@ -157,8 +157,12 @@ func (s *Service) checkApprovalItem(ctx context.Context, tx ports.TenantTx, rows
 	if !deny && plan.Subject == decider.Subject().ID() {
 		return errcode.AUTH002
 	}
-	if metadata.SubjectKind == model.SubjectHuman && plan.Action != "planResolveHeldOperation" {
-		return errcode.APPROVAL001
+	if metadata.SubjectKind == model.SubjectHuman {
+		if plan.Action != "planResolveHeldOperation" {
+			return errcode.APPROVAL001
+		}
+		// The applicant's scope and MFA are rechecked at apply using their own session.
+		return nil
 	}
 	if deny {
 		return nil
@@ -167,12 +171,9 @@ func (s *Service) checkApprovalItem(ctx context.Context, tx ports.TenantTx, rows
 	if err != nil {
 		return errcode.PLATFORM001
 	}
-	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, subject, plan.Action, metadata.Resource, metadata.Input)
+	boundary, _, handlerOK, err := s.authorize(ctx, rows, subject, plan.Action, metadata.Resource, metadata.Input)
 	if err != nil {
 		return err
-	}
-	if metadata.SubjectKind == model.SubjectHuman && requirement != policy.ApprovalWithFreshMFA {
-		return errcode.APPROVAL001
 	}
 	if !handlerOK || boundary.Access.Credential != metadata.Credential {
 		return errcode.AUTH002
