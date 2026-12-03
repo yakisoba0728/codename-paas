@@ -55,6 +55,7 @@ func measureOnboarding(t *testing.T, admin *pgx.Conn, f *apiFixture, dsns map[st
 	pids, stop := startOnboardingRoles(t, admin, f, dsns, installation)
 	defer stop()
 
+	time.Sleep(2 * time.Second)
 	var peak int64
 	samples := make([]map[string]int64, 0, 5)
 	for range 5 {

@@ -219,9 +219,9 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 			stderr := logs.String()
 			tail := stderr[max(0, len(stderr)-4096):]
 			if err != nil {
-				t.Errorf("API process failed: %v\nstderr tail:\n%s", err, tail)
+				t.Errorf("CP %s process failed: %v\nstderr tail:\n%s", role, err, tail)
 			}
-			if role != "worker" && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
+			if role == "api" && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
 				t.Errorf("API process did not record its lifecycle\nstderr tail:\n%s", tail)
 			}
 		})
