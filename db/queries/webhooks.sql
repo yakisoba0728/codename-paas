@@ -53,7 +53,7 @@ ORDER BY org_id LIMIT 100;
 SELECT EXISTS (SELECT FROM organizations WHERE id = $1 AND installation_id = $2);
 
 -- name: BeginGitHubLookup :one
-INSERT INTO trigger_observation_heads (org_id, source_id, source_ref, lookup_fence, lookup_expires_at)
+INSERT INTO trigger_observation_heads (org_id, source_id, source_ref, lookup_fence_no, lookup_expires_at)
 SELECT s.org_id, s.id, sqlc.arg(source_ref)::text, 1, clock_timestamp() + interval '30 seconds'
 FROM source_connections s JOIN organizations o ON o.id = s.org_id
 WHERE s.org_id = sqlc.arg(org_id) AND s.id = sqlc.arg(source_id)
@@ -61,16 +61,16 @@ WHERE s.org_id = sqlc.arg(org_id) AND s.id = sqlc.arg(source_id)
     AND (CASE WHEN left(s.approved_branch, 11) = 'refs/heads/' THEN s.approved_branch
         ELSE 'refs/heads/' || s.approved_branch END) = sqlc.arg(source_ref)
 ON CONFLICT (org_id, source_id, source_ref) DO UPDATE
-SET lookup_fence = CASE WHEN trigger_observation_heads.lookup_expires_at > statement_timestamp()
-        THEN trigger_observation_heads.lookup_fence ELSE trigger_observation_heads.lookup_fence + 1 END,
+SET lookup_fence_no = CASE WHEN trigger_observation_heads.lookup_expires_at > statement_timestamp()
+        THEN trigger_observation_heads.lookup_fence_no ELSE trigger_observation_heads.lookup_fence_no + 1 END,
     lookup_expires_at = CASE WHEN trigger_observation_heads.lookup_expires_at > statement_timestamp()
         THEN trigger_observation_heads.lookup_expires_at ELSE clock_timestamp() + interval '30 seconds' END,
-    lookup_again = COALESCE(trigger_observation_heads.lookup_expires_at > statement_timestamp(), false)
-RETURNING lookup_fence::bigint AS fence, lookup_expires_at, lookup_again, etag;
+    lookup_pending = COALESCE(trigger_observation_heads.lookup_expires_at > statement_timestamp(), false)
+RETURNING lookup_fence_no::bigint AS fence, lookup_expires_at, lookup_pending, coalesce(accepted_etag, '')::text AS etag;
 
 -- name: LockGitHubHead :one
-SELECT head_sha, coalesce(transition_no::bigint, 0)::bigint AS transition_no, etag,
-    lookup_fence::bigint AS fence, lookup_again,
+SELECT head_sha, coalesce(transition_no::bigint, 0)::bigint AS transition_no, coalesce(accepted_etag, '')::text AS etag,
+    lookup_fence_no::bigint AS fence, lookup_pending,
     coalesce(lookup_expires_at > clock_timestamp(), false)::boolean AS live
 FROM trigger_observation_heads h JOIN source_connections s ON (s.org_id, s.id) = (h.org_id, h.source_id)
 JOIN organizations o ON o.id = h.org_id
@@ -83,12 +83,13 @@ FOR UPDATE OF h;
 UPDATE trigger_observation_heads
 SET head_sha = coalesce(sqlc.narg(head_sha)::text, head_sha),
     transition_no = coalesce(sqlc.narg(transition_no)::bigint, transition_no),
-    etag = coalesce(sqlc.narg(etag)::text, etag),
-    lookup_fence = lookup_fence + CASE WHEN lookup_again THEN 1 ELSE 0 END,
-    lookup_expires_at = CASE WHEN lookup_again THEN clock_timestamp() + interval '30 seconds' END,
-    lookup_again = false
+    accepted_etag = CASE WHEN sqlc.narg(etag)::text IS NULL
+        THEN accepted_etag ELSE nullif(sqlc.narg(etag)::text, '') END,
+    lookup_fence_no = lookup_fence_no + CASE WHEN lookup_pending THEN 1 ELSE 0 END,
+    lookup_expires_at = CASE WHEN lookup_pending THEN clock_timestamp() + interval '30 seconds' END,
+    lookup_pending = false
 WHERE org_id = $1 AND source_id = $2 AND source_ref = $3
-RETURNING lookup_fence::bigint AS fence, lookup_expires_at, etag;
+RETURNING lookup_fence_no::bigint AS fence, lookup_expires_at, coalesce(accepted_etag, '')::text AS etag;
 
 -- name: AdmitGitHubHead :execrows
 INSERT INTO trigger_observations (org_id, id, source_id, delivery_id, source_ref, observed_sha, observed_at, transition_no)
@@ -128,3 +129,12 @@ WITH op AS (
     SELECT org_id, id, policy_generation, subject_id, actor_id, plan_digest, authority FROM op
 )
 INSERT INTO operation_index (id, org_id) SELECT id, org_id FROM op;
+
+-- name: ReadWorkerGitHubBranches :many
+SELECT s.id, s.github_installation_id, s.repository_id, s.approved_branch
+FROM source_connections s JOIN organizations o ON o.id = s.org_id
+JOIN secret_versions v ON (v.org_id, v.id) = (s.org_id, s.private_key_version_id)
+WHERE s.org_id = $1 AND o.installation_id = $2 AND s.github_app_id = $3 AND s.private_key_version_id = $4
+  AND v.revoked_at IS NULL
+  AND (sqlc.narg(source_id)::uuid IS NULL OR s.id = sqlc.narg(source_id)::uuid)
+ORDER BY s.id;

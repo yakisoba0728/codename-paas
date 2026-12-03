@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -193,7 +194,7 @@ func gooseSections(t *testing.T, suffix string) ([]string, []string) {
 	if !found || !strings.Contains(up, "-- +goose NO TRANSACTION") {
 		t.Fatalf("%s must be a NO TRANSACTION migration with a Down section", matches[0])
 	}
-	return migrationStatements(up), migrationStatements("-- +goose NO TRANSACTION\n" + down)
+	return testkit.PostgresMigrationStatements(up), testkit.PostgresMigrationStatements("-- +goose NO TRANSACTION\n" + down)
 }
 
 func applyStatements(t *testing.T, ctx context.Context, pool *pgxpool.Pool, statements []string) {

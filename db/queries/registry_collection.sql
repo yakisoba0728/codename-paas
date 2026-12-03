@@ -42,3 +42,7 @@ ON CONFLICT DO NOTHING;
 -- name: CompleteRegistryCollection :execrows
 UPDATE registry_collection_claims SET deleted_at = clock_timestamp()
 WHERE org_id = $1 AND registry_id = $2 AND digest = sqlc.arg(digest)::bytea AND deleted_at IS NULL;
+
+-- name: RemoveCollectedArtifacts :exec
+DELETE FROM artifact_submissions
+WHERE org_id = $1 AND registry_id = $2 AND digest = sqlc.arg(digest)::bytea;

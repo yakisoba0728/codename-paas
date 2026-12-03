@@ -68,6 +68,8 @@ type WorkerDependencies struct {
 	EdgeRoutes             EdgeWorkPublisher
 	FinalizeRoute          RouteFinalizer
 	RouteNetwork           RouteNetworkRuntime
+	productGitHub          *productGitHubConfig
+	productRollouts        bool
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
@@ -96,6 +98,14 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	defer store.Close()
+	if deps.productGitHub != nil {
+		if err := deps.productGitHub.configure(&config, &deps, store); err != nil {
+			return err
+		}
+	}
+	if deps.productRollouts {
+		deps.ReleaseWork, deps.ReleaseDispatch = productReleaseHandlers(store, signer, principal, config)
+	}
 	riverConfig, err := workerSupplyConfig(config, deps, store)
 	if err != nil {
 		return err

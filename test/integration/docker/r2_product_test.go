@@ -162,7 +162,7 @@ func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) 
 	f := &r2Fixture{t: t, ctx: ctx, admin: admin, adminDSN: dsn, database: database, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
 		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t), enrollment: r2Address(t)}
 	t.Cleanup(func() { check(t, f.admin.Close(context.WithoutCancel(ctx))) })
-	f.sql(strings.ReplaceAll(f.source("../../../db/roles.sql"), `:"DBNAME"`, "codename_test"))
+	f.sql(testkit.PostgresInstallSQL(t, "../../../db", "codename_test"))
 	f.sql("REVOKE CONNECT,TEMP ON DATABASE codename_test FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC")
 	for _, role := range []string{"migrator", "api", "gateway", "worker", "signer"} {
 		password := rand.Text()
@@ -183,8 +183,10 @@ func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) 
 		if !ok {
 			t.Fatalf("migration has no Down boundary: %s", path)
 		}
-		_, err := pool.Exec(ctx, up)
-		check(t, err)
+		for _, statement := range testkit.PostgresMigrationStatements(up) {
+			_, err := pool.Exec(ctx, statement)
+			check(t, err)
+		}
 	}
 	check(t, queue.Migrate(ctx, pool))
 	acl := strings.ReplaceAll(f.source("../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+r2Installation+"'")
@@ -256,6 +258,11 @@ func (f *r2Fixture) seedWork(image work.Digest) {
 
 func (f *r2Fixture) startRoles() {
 	f.t.Helper()
+	f.startRolesWithWorker(nil, nil)
+}
+
+func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
+	f.t.Helper()
 	signerUID, group := os.Geteuid(), os.Getegid()
 	if signerUID == 0 {
 		f.t.Fatal("non-root host UID required")
@@ -271,9 +278,13 @@ func (f *r2Fixture) startRoles() {
 		_, err := os.Stat(filepath.Join(f.root, "ipc/agent.sock"))
 		return err == nil
 	})
-	f.startRole("worker", workerUID, group, r2Config{
+	worker := r2Config{
 		"WorkerPrincipal": "00000000-0000-4000-8000-000000000031", "WorkerSocket": r2Endpoint("/sockets/work.sock", signerUID),
-	}, "-v", f.root+"/ipc:/sockets:ro")
+	}
+	for key, value := range extra {
+		worker[key] = value
+	}
+	f.startRole("worker", workerUID, group, worker, append([]string{"-v", f.root + "/ipc:/sockets:ro"}, mounts...)...)
 	// The fixture bind mount exposes the TLS key only to the gateway process.
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
 		strconv.Itoa(gatewayUID), "/lab/gateway.key")

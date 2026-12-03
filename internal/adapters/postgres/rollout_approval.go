@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
@@ -11,8 +12,32 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+// ProductRolloutApplication resolves a release-backed deployment notice inside the worker tenant.
+func (s *Store) ProductRolloutApplication(ctx context.Context, notice ports.DispatchNotice) (model.ScopeRef, work.ID, error) {
+	var scope model.ScopeRef
+	var app work.ID
+	err := s.inWorkerTx(ctx, notice.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		row, err := q.ReadProductRolloutApplication(ctx, sqlgen.ReadProductRolloutApplicationParams{
+			OrgID: postgresID(notice.OrganizationID), ID: postgresID(work.ID(notice.OperationID)),
+			InstallationID: postgresID(s.installation), TrustGeneration: signedStepGeneration(uint64(notice.TrustGeneration)),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return databaseError("could not resolve release-backed deployment", err)
+		}
+		scope = model.ScopeRef{InstallationID: s.installation, OrganizationID: notice.OrganizationID,
+			ProjectID: row.ProjectID.Bytes, EnvironmentID: row.EnvironmentID.Bytes}
+		app = row.SubjectID.Bytes
+		return nil
+	})
+	return scope, app, err
+}
 
 func (s *Store) ApprovedRollout(ctx context.Context, scope model.TenantScope, app work.ID, op model.OperationID) (releases.Plan, error) {
 	ref := scope.Ref()

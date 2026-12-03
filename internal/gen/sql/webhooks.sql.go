@@ -51,7 +51,7 @@ func (q *Queries) AdmitGitHubHead(ctx context.Context, arg AdmitGitHubHeadParams
 }
 
 const beginGitHubLookup = `-- name: BeginGitHubLookup :one
-INSERT INTO trigger_observation_heads (org_id, source_id, source_ref, lookup_fence, lookup_expires_at)
+INSERT INTO trigger_observation_heads (org_id, source_id, source_ref, lookup_fence_no, lookup_expires_at)
 SELECT s.org_id, s.id, $1::text, 1, clock_timestamp() + interval '30 seconds'
 FROM source_connections s JOIN organizations o ON o.id = s.org_id
 WHERE s.org_id = $2 AND s.id = $3
@@ -59,12 +59,12 @@ WHERE s.org_id = $2 AND s.id = $3
     AND (CASE WHEN left(s.approved_branch, 11) = 'refs/heads/' THEN s.approved_branch
         ELSE 'refs/heads/' || s.approved_branch END) = $1
 ON CONFLICT (org_id, source_id, source_ref) DO UPDATE
-SET lookup_fence = CASE WHEN trigger_observation_heads.lookup_expires_at > statement_timestamp()
-        THEN trigger_observation_heads.lookup_fence ELSE trigger_observation_heads.lookup_fence + 1 END,
+SET lookup_fence_no = CASE WHEN trigger_observation_heads.lookup_expires_at > statement_timestamp()
+        THEN trigger_observation_heads.lookup_fence_no ELSE trigger_observation_heads.lookup_fence_no + 1 END,
     lookup_expires_at = CASE WHEN trigger_observation_heads.lookup_expires_at > statement_timestamp()
         THEN trigger_observation_heads.lookup_expires_at ELSE clock_timestamp() + interval '30 seconds' END,
-    lookup_again = COALESCE(trigger_observation_heads.lookup_expires_at > statement_timestamp(), false)
-RETURNING lookup_fence::bigint AS fence, lookup_expires_at, lookup_again, etag
+    lookup_pending = COALESCE(trigger_observation_heads.lookup_expires_at > statement_timestamp(), false)
+RETURNING lookup_fence_no::bigint AS fence, lookup_expires_at, lookup_pending, coalesce(accepted_etag, '')::text AS etag
 `
 
 type BeginGitHubLookupParams struct {
@@ -77,7 +77,7 @@ type BeginGitHubLookupParams struct {
 type BeginGitHubLookupRow struct {
 	Fence           int64
 	LookupExpiresAt pgtype.Timestamptz
-	LookupAgain     bool
+	LookupPending   bool
 	Etag            string
 }
 
@@ -92,7 +92,7 @@ func (q *Queries) BeginGitHubLookup(ctx context.Context, arg BeginGitHubLookupPa
 	err := row.Scan(
 		&i.Fence,
 		&i.LookupExpiresAt,
-		&i.LookupAgain,
+		&i.LookupPending,
 		&i.Etag,
 	)
 	return i, err
@@ -163,12 +163,13 @@ const finishGitHubLookup = `-- name: FinishGitHubLookup :one
 UPDATE trigger_observation_heads
 SET head_sha = coalesce($4::text, head_sha),
     transition_no = coalesce($5::bigint, transition_no),
-    etag = coalesce($6::text, etag),
-    lookup_fence = lookup_fence + CASE WHEN lookup_again THEN 1 ELSE 0 END,
-    lookup_expires_at = CASE WHEN lookup_again THEN clock_timestamp() + interval '30 seconds' END,
-    lookup_again = false
+    accepted_etag = CASE WHEN $6::text IS NULL
+        THEN accepted_etag ELSE nullif($6::text, '') END,
+    lookup_fence_no = lookup_fence_no + CASE WHEN lookup_pending THEN 1 ELSE 0 END,
+    lookup_expires_at = CASE WHEN lookup_pending THEN clock_timestamp() + interval '30 seconds' END,
+    lookup_pending = false
 WHERE org_id = $1 AND source_id = $2 AND source_ref = $3
-RETURNING lookup_fence::bigint AS fence, lookup_expires_at, etag
+RETURNING lookup_fence_no::bigint AS fence, lookup_expires_at, coalesce(accepted_etag, '')::text AS etag
 `
 
 type FinishGitHubLookupParams struct {
@@ -350,8 +351,8 @@ func (q *Queries) LockGitHubDelivery(ctx context.Context, orgID pgtype.UUID) (Lo
 }
 
 const lockGitHubHead = `-- name: LockGitHubHead :one
-SELECT head_sha, coalesce(transition_no::bigint, 0)::bigint AS transition_no, etag,
-    lookup_fence::bigint AS fence, lookup_again,
+SELECT head_sha, coalesce(transition_no::bigint, 0)::bigint AS transition_no, coalesce(accepted_etag, '')::text AS etag,
+    lookup_fence_no::bigint AS fence, lookup_pending,
     coalesce(lookup_expires_at > clock_timestamp(), false)::boolean AS live
 FROM trigger_observation_heads h JOIN source_connections s ON (s.org_id, s.id) = (h.org_id, h.source_id)
 JOIN organizations o ON o.id = h.org_id
@@ -369,12 +370,12 @@ type LockGitHubHeadParams struct {
 }
 
 type LockGitHubHeadRow struct {
-	HeadSha      pgtype.Text
-	TransitionNo int64
-	Etag         string
-	Fence        int64
-	LookupAgain  bool
-	Live         bool
+	HeadSha       pgtype.Text
+	TransitionNo  int64
+	Etag          string
+	Fence         int64
+	LookupPending bool
+	Live          bool
 }
 
 func (q *Queries) LockGitHubHead(ctx context.Context, arg LockGitHubHeadParams) (LockGitHubHeadRow, error) {
@@ -390,7 +391,7 @@ func (q *Queries) LockGitHubHead(ctx context.Context, arg LockGitHubHeadParams) 
 		&i.TransitionNo,
 		&i.Etag,
 		&i.Fence,
-		&i.LookupAgain,
+		&i.LookupPending,
 		&i.Live,
 	)
 	return i, err
@@ -480,6 +481,62 @@ func (q *Queries) ReadTriggeredApps(ctx context.Context, arg ReadTriggeredAppsPa
 			&i.Generation,
 			&i.PolicyGeneration,
 			&i.TrustGeneration,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readWorkerGitHubBranches = `-- name: ReadWorkerGitHubBranches :many
+SELECT s.id, s.github_installation_id, s.repository_id, s.approved_branch
+FROM source_connections s JOIN organizations o ON o.id = s.org_id
+JOIN secret_versions v ON (v.org_id, v.id) = (s.org_id, s.private_key_version_id)
+WHERE s.org_id = $1 AND o.installation_id = $2 AND s.github_app_id = $3 AND s.private_key_version_id = $4
+  AND v.revoked_at IS NULL
+  AND ($5::uuid IS NULL OR s.id = $5::uuid)
+ORDER BY s.id
+`
+
+type ReadWorkerGitHubBranchesParams struct {
+	OrgID               pgtype.UUID
+	InstallationID      pgtype.UUID
+	GithubAppID         string
+	PrivateKeyVersionID pgtype.UUID
+	SourceID            pgtype.UUID
+}
+
+type ReadWorkerGitHubBranchesRow struct {
+	ID                   pgtype.UUID
+	GithubInstallationID string
+	RepositoryID         string
+	ApprovedBranch       string
+}
+
+func (q *Queries) ReadWorkerGitHubBranches(ctx context.Context, arg ReadWorkerGitHubBranchesParams) ([]ReadWorkerGitHubBranchesRow, error) {
+	rows, err := q.db.Query(ctx, readWorkerGitHubBranches,
+		arg.OrgID,
+		arg.InstallationID,
+		arg.GithubAppID,
+		arg.PrivateKeyVersionID,
+		arg.SourceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadWorkerGitHubBranchesRow
+	for rows.Next() {
+		var i ReadWorkerGitHubBranchesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.GithubInstallationID,
+			&i.RepositoryID,
+			&i.ApprovedBranch,
 		); err != nil {
 			return nil, err
 		}

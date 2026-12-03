@@ -9,6 +9,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -95,6 +96,9 @@ func (s *strictServer) planSourceConnect(ctx context.Context, req server.PlanSou
 		return nil, err
 	}
 	b := req.Body
+	if b == nil || !validate.ApprovedGitBranch(b.ApprovedBranch) {
+		return nil, errcode.REQ006
+	}
 	input := ports.SupplySourcePlan{Name: b.Name, AppID: b.AppId, InstallationID: b.InstallationId,
 		RepositoryID: b.RepositoryId, ApprovedBranch: b.ApprovedBranch, BaseGeneration: int64(b.BaseGeneration),
 		PrivateKeyRef: work.ID(b.PrivateKeyRef), WebhookSecretRef: work.ID(b.WebhookSecretRef)}

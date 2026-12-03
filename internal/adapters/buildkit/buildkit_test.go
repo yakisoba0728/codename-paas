@@ -18,6 +18,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 const testDocker = "/usr/bin/true"
@@ -34,6 +35,7 @@ type argvFixture struct {
 	removed        bool
 	networkRemoved bool
 	commands       []string
+	createArgs     []string
 }
 
 func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...string) (execargv.Result, error) {
@@ -68,11 +70,14 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 	case "network rm":
 		fixture.networkRemoved = true
 	case "create":
+		fixture.createArgs = slices.Clone(args)
 		fixture.checkCreate(args)
 	case "filter read":
 		return execargv.Result{Stdout: []byte("-P OUTPUT DROP\n-A OUTPUT -d 169.254.0.0/16 -j REJECT")}, nil
 	case "run":
 		return fixtureHostFilter(stdin, args), nil
+	case "prune":
+		fixture.checkPrune(args)
 	case "secret":
 		fixture.checkSecret(stdin, args)
 	case "export":
@@ -94,6 +99,13 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 	return execargv.Result{}, nil
 }
 
+func (fixture *argvFixture) checkPrune(args []string) {
+	fixture.t.Helper()
+	if !slices.Contains(args, "--keep-storage=2048") || !slices.Contains(args, "--all") {
+		fixture.t.Errorf("missing scoped cache retention policy: %v", args)
+	}
+}
+
 func fixtureHostFilter(stdin []byte, args []string) execargv.Result {
 	if !strings.Contains(string(stdin), "iptables -w -S INPUT") {
 		return execargv.Result{}
@@ -112,6 +124,8 @@ func commandName(args []string) string {
 		return args[4]
 	}
 	switch {
+	case args[6] == "buildctl" && args[7] == "prune":
+		return "prune"
 	case slices.Contains(args, "/usr/sbin/iptables-restore"):
 		return "filter install"
 	case slices.Contains(args, "/usr/sbin/iptables"):
@@ -219,7 +233,9 @@ func testBuild(t *testing.T, fixture *argvFixture) (*Builder, Request) {
 	if err := os.WriteFile(filepath.Join(input, "Dockerfile"), []byte("FROM scratch\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return builder, Request{Trusted: true, ContextDir: input}
+	return builder, Request{Trusted: true, ContextDir: input, CacheScope: CacheScope{
+		Installation: work.ID{1}, Organization: work.ID{2}, Project: work.ID{3}, Environment: work.ID{4}, TrustGeneration: 1,
+	}}
 }
 
 func TestBuildCommitsValidatedArtifact(t *testing.T) {
@@ -241,6 +257,34 @@ func TestBuildCommitsValidatedArtifact(t *testing.T) {
 	}
 }
 
+func TestBuildStartsDaemonWithPersistentScopedRoot(t *testing.T) {
+	fixture := new(argvFixture)
+	builder, request := testBuild(t, fixture)
+	if _, err := builder.Build(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	const root = "/home/user/.local/share/buildkit"
+	if !slices.Contains(fixture.createArgs, "--root="+root) {
+		t.Fatal("buildkitd started without an explicit state root")
+	}
+	if !slices.ContainsFunc(fixture.createArgs, func(arg string) bool {
+		return strings.HasPrefix(arg, "type=volume,src=") && strings.HasSuffix(arg, ",dst="+root)
+	}) {
+		t.Fatal("buildkitd used its disposable state instead of a persistent scope")
+	}
+	var prunes []int
+	for i, command := range fixture.commands {
+		if command == "prune" {
+			prunes = append(prunes, i)
+		}
+	}
+	export := slices.Index(fixture.commands, "export")
+	if !slices.Contains(fixture.createArgs, "--oci-worker-gc-keepstorage=0,0,2048") || len(prunes) != 2 ||
+		prunes[0] >= export || export >= prunes[1] || slices.Index(fixture.commands, "stop") <= prunes[1] {
+		t.Fatalf("scoped cache was not pruned on both sides of the export: %v", fixture.commands)
+	}
+}
+
 func TestBuildCleansUpAfterErrors(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -258,6 +302,7 @@ func TestBuildCleansUpAfterErrors(t *testing.T) {
 		{"ready", argvFixture{failAt: "ready"}, context.Canceled, true},
 		{"secret", argvFixture{failAt: "secret"}, ErrBuild, true},
 		{"export", argvFixture{failAt: "export"}, ErrBuild, true},
+		{"prune", argvFixture{failAt: "prune"}, ErrBuild, true},
 		{"cleanup listing", argvFixture{failAt: "ls"}, ErrCleanup, false},
 		{"cleanup removal", argvFixture{failAt: "rm"}, ErrCleanup, false},
 		{"unexpected cleanup id", argvFixture{badID: true}, ErrCleanup, false},
@@ -289,9 +334,10 @@ func TestBuildCleansUpAfterErrors(t *testing.T) {
 
 func TestBuildRejectsInputBeforeStarting(t *testing.T) {
 	cases := map[string]func(*testing.T, *Builder, *Request){
-		"untrusted": func(_ *testing.T, _ *Builder, request *Request) { request.Trusted = false },
-		"relative":  func(_ *testing.T, _ *Builder, request *Request) { request.ContextDir = "." },
-		"overlap":   func(_ *testing.T, builder *Builder, request *Request) { request.ContextDir = builder.artifactDir },
+		"untrusted":     func(_ *testing.T, _ *Builder, request *Request) { request.Trusted = false },
+		"relative":      func(_ *testing.T, _ *Builder, request *Request) { request.ContextDir = "." },
+		"missing scope": func(_ *testing.T, _ *Builder, request *Request) { request.CacheScope = CacheScope{} },
+		"overlap":       func(_ *testing.T, builder *Builder, request *Request) { request.ContextDir = builder.artifactDir },
 		"secret id": func(_ *testing.T, _ *Builder, request *Request) {
 			request.Secrets = map[string]secretvalue.Value{"bad,id": {}}
 		},

@@ -342,10 +342,9 @@ const readSupplyBuildEvidence = `-- name: ReadSupplyBuildEvidence :many
 SELECT evidence.id, evidence.source_id, evidence.approved_ref, evidence.verified_commit,
     evidence.image_digest::bytea, t.server_id
 FROM verified_builder_evidence evidence
-JOIN work_receipts receipt ON (receipt.org_id, receipt.operation_id, receipt.step_no, receipt.sequence_no)
-    = (evidence.org_id, evidence.operation_id, evidence.step_no, evidence.sequence_no)
-    AND receipt.phase = evidence.receipt_phase
-JOIN targets t ON (t.org_id, t.id) = (receipt.org_id, receipt.target_id)
+JOIN operation_steps step ON (step.org_id, step.operation_id, step.step_no)
+    = (evidence.org_id, evidence.operation_id, evidence.step_no)
+JOIN targets t ON (t.org_id, t.id) = (step.org_id, step.target_id)
 WHERE evidence.org_id = $1 AND evidence.operation_id = $2
 ORDER BY evidence.id LIMIT 2
 `
