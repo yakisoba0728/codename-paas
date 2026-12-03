@@ -74,36 +74,6 @@ type keyFileInfo struct {
 
 func (f keyFileInfo) Sys() any { return f.stat }
 
-func TestProviderRecipientMustMatchActiveKey(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "provider-recipients")
-	t.Setenv("CODENAME_PROVIDER_MATERIAL_SOCKET", filepath.Join(t.TempDir(), "provider.sock"))
-	t.Setenv("CODENAME_PROVIDER_MATERIAL_WORKER_UID", "1")
-	t.Setenv("CODENAME_PROVIDER_MATERIAL_RECIPIENTS_FILE", path)
-	active, private, err := secrets.GenerateMasterKey()
-	requireKeyTest(t, err)
-	private.Destroy()
-	other, private, err := secrets.GenerateMasterKey()
-	requireKeyTest(t, err)
-	private.Destroy()
-	mainKeys, err := secrets.NewPublicKeyring(map[ports.SecretPurpose]string{"connector": active})
-	requireKeyTest(t, err)
-	for _, test := range []struct {
-		key   string
-		mode  os.FileMode
-		valid bool
-	}{
-		{active, 0o400, true},
-		{active, 0o440, false},
-		{other, 0o400, false},
-	} {
-		writeKeyTest(t, path, marshalKeyTest(t, map[string]string{"connector": test.key}), test.mode)
-		config, err := configuredProviderMaterial(nil, ports.ID{}, mainKeys)
-		if (config != nil && err == nil) != test.valid {
-			t.Fatal("unexpected provider key validation result")
-		}
-	}
-}
-
 func TestRolesRefuseMissingSecretKeyFiles(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(recipientsFile, filepath.Join(dir, "recipients"))
@@ -140,7 +110,7 @@ func TestWorkerKeyManifestMutations(t *testing.T) {
 	old := entryKeyTest(t, public, false)
 	active := entryKeyTest(t, public, true)
 	entries := []secrets.WrappedStorageKey{old, active}
-	valid := marshalKeyTest(t, entries)
+	valid := marshalManifestTest(t, entries...)
 	writeKeyTest(t, listPath, valid, 0o400)
 	worker, err := readWorkerSecretKeys()
 	requireKeyTest(t, err)
@@ -155,6 +125,7 @@ func TestWorkerKeyManifestMutations(t *testing.T) {
 	for _, mutated := range [][]byte{
 		bytes.Replace(valid, []byte(`"active":true`), []byte(`"active":true,"active":true`), 1),
 		bytes.Replace(valid, []byte(`"active":true`), []byte(`"active":true,"unknown":false`), 1),
+		bytes.Replace(valid, []byte(`"active":false`), []byte(`"active":null`), 1),
 	} {
 		writeKeyTest(t, listPath, mutated, 0o400)
 		if _, err := readWorkerSecretKeys(); err == nil {
@@ -166,15 +137,24 @@ func TestWorkerKeyManifestMutations(t *testing.T) {
 		{{Purpose: "build", KeyID: active.KeyID, Wrapped: active.Wrapped, Active: true}},
 		{{Purpose: "registry-pull", KeyID: old.KeyID, Wrapped: active.Wrapped, Active: true}},
 	} {
-		writeKeyTest(t, listPath, marshalKeyTest(t, invalid), 0o400)
+		writeKeyTest(t, listPath, marshalManifestTest(t, invalid...), 0o400)
 		if _, err := readWorkerSecretKeys(); err == nil {
 			t.Fatal("invalid worker key manifest accepted")
 		}
 	}
-	writeKeyTest(t, listPath, marshalKeyTest(t, entries), 0o600)
+	writeKeyTest(t, listPath, valid, 0o600)
 	if _, err := readWorkerSecretKeys(); err == nil {
 		t.Fatal("writable worker key manifest accepted")
 	}
+}
+
+func marshalManifestTest(t *testing.T, entries ...secrets.WrappedStorageKey) []byte {
+	t.Helper()
+	byPurpose := make(map[ports.SecretPurpose][]secrets.WrappedStorageKey)
+	for _, entry := range entries {
+		byPurpose[entry.Purpose] = append(byPurpose[entry.Purpose], entry)
+	}
+	return marshalKeyTest(t, byPurpose)
 }
 
 func entryKeyTest(t *testing.T, master string, active bool) secrets.WrappedStorageKey {

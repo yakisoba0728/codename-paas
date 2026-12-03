@@ -174,7 +174,7 @@ func TestStoreRejectsInvalidStageOrPromotion(t *testing.T) {
 }
 
 func TestStorageKeyRotationPreservesPurposeBoundVersions(t *testing.T) {
-	// Existing ciphertext can use the previous hybrid key format.
+	// Rotation preserves ciphertext sealed with a retired hybrid key.
 	masterIdentity := checked(age.GenerateHybridIdentity())
 	masterPublic := masterIdentity.Recipient().String()
 	master := secretvalue.New([]byte(masterIdentity.String()))

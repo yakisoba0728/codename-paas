@@ -2,65 +2,51 @@ package cpipc
 
 import (
 	"context"
-	"maps"
 
 	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
-	inspectRegistry   = "/v1/registry/inspect"
-	checkRegistryKeys = "/v1/registry/keys/check"
+	inspectRegistry = "/v1/registry/inspect"
+	readSecretKeys  = "/v1/secrets/keys"
 )
 
 type RegistryInspector func(context.Context, ports.RegistryInspection) ([]string, error)
 
-type registryRequest struct {
-	Inspection ports.RegistryInspection
-	KeyIDs     map[ports.SecretPurpose]string
-}
+type SecretKeyReader func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error)
 
-func StartRegistryInspection(ctx context.Context, endpoint Endpoint, inspect RegistryInspector, keyIDs map[ports.SecretPurpose]string) (*Server, error) {
-	if inspect == nil || len(keyIDs) == 0 {
+func StartRegistryInspection(ctx context.Context, endpoint Endpoint, inspect RegistryInspector, keys SecretKeyReader) (*Server, error) {
+	if inspect == nil || keys == nil {
 		return nil, ErrConfig
 	}
-	active := maps.Clone(keyIDs)
 	return serve(ctx, endpoint, map[string]handler{
-		inspectRegistry: procedure(func(ctx context.Context, in registryRequest) ([]string, error) {
-			if !in.Inspection.Valid() || !maps.Equal(active, in.KeyIDs) {
+		inspectRegistry: procedure(func(ctx context.Context, in ports.RegistryInspection) ([]string, error) {
+			if !in.Valid() {
 				return nil, ErrDenied
 			}
-			return inspect(ctx, in.Inspection)
+			return inspect(ctx, in)
 		}),
-		checkRegistryKeys: procedure(func(_ context.Context, ids map[ports.SecretPurpose]string) (bool, error) {
-			if !maps.Equal(active, ids) {
-				return false, ErrDenied
-			}
-			return true, nil
+		readSecretKeys: procedure(func(ctx context.Context, _ struct{}) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+			return keys(ctx)
 		}),
 	})
 }
 
-func NewRegistryInspector(endpoint Endpoint, ids map[ports.SecretPurpose]string) (RegistryInspector, error) {
+func NewRegistryInspector(endpoint Endpoint) (RegistryInspector, error) {
 	if err := endpoint.Validate(); err != nil {
 		return nil, err
 	}
-	active := maps.Clone(ids)
 	return func(ctx context.Context, in ports.RegistryInspection) ([]string, error) {
-		return call[registryRequest, []string](ctx, endpoint, inspectRegistry, registryRequest{Inspection: in, KeyIDs: active})
+		return call[ports.RegistryInspection, []string](ctx, endpoint, inspectRegistry, in)
 	}, nil
 }
 
-// CheckRegistryKeyring compares public key IDs without sharing either role's files.
-func CheckRegistryKeyring(ctx context.Context, endpoint Endpoint, ids map[ports.SecretPurpose]string) error {
+// NewSecretKeyReader returns the worker's active and retired key IDs over role IPC.
+func NewSecretKeyReader(endpoint Endpoint) (SecretKeyReader, error) {
 	if err := endpoint.Validate(); err != nil {
-		return err
+		return nil, err
 	}
-	match, err := call[map[ports.SecretPurpose]string, bool](ctx, endpoint, checkRegistryKeys, ids)
-	if err != nil {
-		return err
-	}
-	if !match {
-		return ErrDenied
-	}
-	return nil
+	return func(ctx context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		return call[struct{}, map[ports.SecretPurpose]ports.SecretKeyIDs](ctx, endpoint, readSecretKeys, struct{}{})
+	}, nil
 }

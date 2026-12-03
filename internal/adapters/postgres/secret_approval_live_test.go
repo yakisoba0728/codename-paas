@@ -22,6 +22,7 @@ func TestSecretApprovalCompetesAndRollsBack(t *testing.T) {
 	stage := ports.StagedValueRef{6: 0x40, 8: 0x80, 15: 0x93}
 	version := ports.SecretVersionRef{SecretID: materialTestID(91), VersionID: materialTestID(92), Purpose: "runtime"}
 	seedSecretApproval(t, ctx, fixture, plan, approval, SecretPromotionBinding{Stage: stage, Version: version})
+	testStageUnavailable(t, ctx, api, plan)
 	testStageReplay(t, ctx, api, plan, stage, version)
 	requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		_, err := tx.(*tenantTx).raw.Exec(ctx, "UPDATE change_plans SET phase='Ready' WHERE id=$1", postgresID(ports.ID(plan)))
@@ -113,11 +114,15 @@ func seedSecretApproval(t *testing.T, ctx context.Context, store *Store, plan po
 
 func testStageReplay(t *testing.T, ctx context.Context, store *Store, plan ports.PlanRef, stage ports.StagedValueRef, version ports.SecretVersionRef) {
 	t.Helper()
+	ctx = ports.WithRequestID(ctx, ports.RequestID(materialTestID(93)))
 	save := func(mac ports.Digest) error {
 		return store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 			got, err := store.StageSecretValue(ctx, tx, plan, func(intent ports.SecretStageIntent) (ports.SealedSecretStage, error) {
 				if intent.Stage != stage || intent.Version != version {
 					return ports.SealedSecretStage{}, errcode.SECRET001
+				}
+				if err := store.RecordRetiredSecretUse(ctx, tx, version.Purpose); err != nil {
+					return ports.SealedSecretStage{}, err
 				}
 				return ports.SealedSecretStage{MAC: mac, Payload: ports.StorageCiphertext{KeyID: "test", Data: bytes.Repeat([]byte{1}, 64)}}, nil
 			})
@@ -130,6 +135,17 @@ func testStageReplay(t *testing.T, ctx context.Context, store *Store, plan ports
 	requireOK(t, save(ports.Digest{1}))
 	requireOK(t, save(ports.Digest{1}))
 	wantError(t, save(ports.Digest{2}), errcode.SECRET001)
+}
+
+func testStageUnavailable(t *testing.T, ctx context.Context, store *Store, plan ports.PlanRef) {
+	t.Helper()
+	err := store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		_, err := store.StageSecretValue(ctx, tx, plan, func(ports.SecretStageIntent) (ports.SealedSecretStage, error) {
+			return ports.SealedSecretStage{}, errcode.PLATFORM002
+		})
+		return err
+	})
+	wantError(t, err, errcode.PLATFORM002)
 }
 
 func checkClearedStage(ctx context.Context, tx *tenantTx, plan ports.PlanRef) error {

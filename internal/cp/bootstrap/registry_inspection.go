@@ -18,7 +18,15 @@ import (
 
 // WorkerRegistryInspector only returns validated OCI platform names to the API.
 func WorkerRegistryInspector(store *postgres.Store, installation work.ID, keys *secrets.StorageKeyring, outbound ports.Egress) cpipc.RegistryInspector {
+	return workerRegistryInspector(store, installation, func() *secrets.StorageKeyring { return keys }, outbound)
+}
+
+func workerRegistryInspector(store *postgres.Store, installation work.ID, current func() *secrets.StorageKeyring, outbound ports.Egress) cpipc.RegistryInspector {
 	return func(ctx context.Context, in ports.RegistryInspection) (platforms []string, err error) {
+		keys := current()
+		if keys == nil {
+			return nil, cpipc.ErrUnavailable
+		}
 		err = store.WithRegistryPullMaterial(ctx, installation, in, func(material postgres.RegistryPullMaterial) error {
 			client, err := registry.New(material.Origin, material.Repository, egress.Scoped(outbound, false))
 			if err != nil {
@@ -43,10 +51,13 @@ func WorkerRegistryInspector(store *postgres.Store, installation work.ID, keys *
 	}
 }
 
-func registryInspectionEndpoint(peerVariable string) (cpipc.Endpoint, error) {
+func registryInspectionEndpoint(peerVariable, fallbackVariable string) (cpipc.Endpoint, error) {
 	path, peer := os.Getenv("CODENAME_REGISTRY_INSPECTION_SOCKET"), os.Getenv(peerVariable)
 	if path == "" && peer == "" {
 		return cpipc.Endpoint{}, nil
+	}
+	if peer == "" {
+		peer = os.Getenv(fallbackVariable)
 	}
 	uid, err := strconv.ParseUint(peer, 10, 32)
 	endpoint := cpipc.Endpoint{Path: path, PeerUID: uint32(uid)}
@@ -56,22 +67,23 @@ func registryInspectionEndpoint(peerVariable string) (cpipc.Endpoint, error) {
 	return endpoint, nil
 }
 
-func configuredRegistryInspector(ctx context.Context, keys *secrets.StorageKeyring) (cpipc.RegistryInspector, error) {
-	endpoint, err := registryInspectionEndpoint("CODENAME_REGISTRY_INSPECTION_WORKER_UID")
+func configuredRegistryInspector() (cpipc.RegistryInspector, cpipc.SecretKeyReader, error) {
+	endpoint, err := registryInspectionEndpoint("CODENAME_REGISTRY_INSPECTION_WORKER_UID", "CODENAME_WORKER_UID")
 	if err != nil || endpoint.Path == "" {
-		return nil, err
+		return nil, nil, err
 	}
-	ids := keys.ActiveKeyIDs()
-	if err := cpipc.CheckRegistryKeyring(ctx, endpoint, ids); err != nil {
-		return nil, err
+	inspect, err := cpipc.NewRegistryInspector(endpoint)
+	if err != nil {
+		return nil, nil, err
 	}
-	return cpipc.NewRegistryInspector(endpoint, ids)
+	keys, err := cpipc.NewSecretKeyReader(endpoint)
+	return inspect, keys, err
 }
 
-func configuredRegistryWorker(ctx context.Context, store *postgres.Store, installation work.ID, keys *secrets.StorageKeyring) (*cpipc.Server, error) {
-	endpoint, err := registryInspectionEndpoint("CODENAME_REGISTRY_INSPECTION_API_UID")
+func configuredRegistryWorker(ctx context.Context, store *postgres.Store, installation work.ID, keys *workerSecretKeys) (*cpipc.Server, error) {
+	endpoint, err := registryInspectionEndpoint("CODENAME_REGISTRY_INSPECTION_API_UID", "CODENAME_API_UID")
 	if err != nil || endpoint.Path == "" {
 		return nil, err
 	}
-	return cpipc.StartRegistryInspection(ctx, endpoint, WorkerRegistryInspector(store, installation, keys, egress.New()), keys.ActiveKeyIDs())
+	return cpipc.StartRegistryInspection(ctx, endpoint, workerRegistryInspector(store, installation, keys.current.Load, egress.New()), keys.reload)
 }

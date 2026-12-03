@@ -28,6 +28,9 @@ func (store *Store) StageSecretValue(ctx context.Context, transaction ports.Tena
 	}
 	data, err := seal(intent)
 	if err != nil {
+		if errors.Is(err, errcode.PLATFORM002) {
+			return ports.StagedValueRef{}, errcode.PLATFORM002
+		}
 		return ports.StagedValueRef{}, errcode.SECRET001
 	}
 	defer clear(data.Payload.Data)

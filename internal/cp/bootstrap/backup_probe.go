@@ -8,7 +8,6 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
@@ -37,10 +36,10 @@ func backupProbeEndpoint(uidVar string) (cpipc.Endpoint, error) {
 	return endpoint, endpoint.Validate()
 }
 
-func backupProbeWorker(store *postgres.Store, keys *secrets.StorageKeyring, outbound ports.Egress) ports.BackupDestinationVerifier {
+func backupProbeWorker(store *postgres.Store, keys *workerSecretKeys, outbound ports.Egress) ports.BackupDestinationVerifier {
 	return func(ctx context.Context, probe ports.BackupProbe) (ports.BackupProbeResult, error) {
 		return store.ProbeBackupDestination(ctx, probe, func(ctx context.Context, grant postgres.BackupProbeGrant) error {
-			return keys.WithBackupCredential(grant.Scope, grant.Version, grant.Payload, func(value []byte) error {
+			return keys.current.Load().WithBackupCredential(grant.Scope, grant.Version, grant.Payload, func(value []byte) error {
 				credential, err := parseBackupStorageCredential(value)
 				if err != nil {
 					return err

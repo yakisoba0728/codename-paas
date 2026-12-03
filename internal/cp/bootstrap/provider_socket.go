@@ -1,53 +1,44 @@
 package bootstrap
 
 import (
-	json "encoding/json/v2"
+	"context"
 	"os"
 	"strconv"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/adapters/secrets"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-func configuredProviderMaterial(store *postgres.Store, installation ports.ID, active *secrets.StorageKeyring) (*ProviderMaterialSocket, error) {
+func configuredProviderMaterial(store *postgres.Store, installation ports.ID, agreement *recipientAgreement) (*ProviderMaterialSocket, error) {
 	path := os.Getenv("CODENAME_PROVIDER_MATERIAL_SOCKET")
 	peer := os.Getenv("CODENAME_PROVIDER_MATERIAL_WORKER_UID")
-	recipients := os.Getenv("CODENAME_PROVIDER_MATERIAL_RECIPIENTS_FILE")
-	if path == "" && peer == "" && recipients == "" {
+	if path == "" && peer == "" {
 		return nil, nil
 	}
 	uid, err := strconv.ParseUint(peer, 10, 32)
 	if path == "" || err != nil || uid == 0 {
 		return nil, errAPIConfiguration
 	}
-	data, err := readSecretKeyFile(recipients, 8192)
-	if err != nil {
-		return nil, err
-	}
-	keyring, err := parseProviderRecipients(data)
-	if err != nil {
-		return nil, err
-	}
-	mainIDs := active.ActiveKeyIDs()
-	for purpose, id := range keyring.ActiveKeyIDs() {
-		if mainIDs[purpose] != id {
-			return nil, errAPIConfiguration
-		}
-	}
-	intake := postgres.ProviderIntake{Store: store, Installation: installation, ActiveKey: keyring.CheckIssuedKey}
+	intake := recipientMaterialIntake{store: store, installation: installation, agreement: agreement}
 	return &ProviderMaterialSocket{Path: path, WorkerUID: uint32(uid), Intake: intake}, nil
 }
 
-func parseProviderRecipients(data []byte) (*secrets.StorageKeyring, error) {
-	var recipients map[ports.SecretPurpose]string
-	if json.Unmarshal(data, &recipients) != nil || len(recipients) == 0 {
-		return nil, errAPIConfiguration
+type recipientMaterialIntake struct {
+	store        *postgres.Store
+	installation ports.ID
+	agreement    *recipientAgreement
+}
+
+func (i recipientMaterialIntake) AcceptIssued(ctx context.Context, step ports.ApprovedStepRef, payload ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+	purpose := payload.Version.Purpose
+	if purpose != "connector" && purpose != "tailnet-join" {
+		return ports.SecretVersionRef{}, errcode.SECRET001
 	}
-	for purpose := range recipients {
-		if purpose != "connector" && purpose != "tailnet-join" {
-			return nil, errAPIConfiguration
-		}
+	keys, _, err := i.agreement.forPurpose(ctx, purpose)
+	if err != nil {
+		return ports.SecretVersionRef{}, err
 	}
-	return secrets.NewPublicKeyring(recipients)
+	intake := postgres.ProviderIntake{Store: i.store, Installation: i.installation, ActiveKey: keys.CheckIssuedKey}
+	return intake.AcceptIssued(ctx, step, payload)
 }

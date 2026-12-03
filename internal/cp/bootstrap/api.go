@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/secrets"
 	local "github.com/codename-dev/codename/internal/cp/local/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/domain/identity"
@@ -264,14 +265,16 @@ func runAPI(ctx context.Context, output io.Writer) int {
 }
 
 func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
-	keys, err := readPublicRecipients(os.Getenv(recipientsFile))
+	path := os.Getenv(recipientsFile)
+	readKeys := func() (*secrets.StorageKeyring, error) { return readPublicRecipients(path) }
+	if _, err := readKeys(); err != nil {
+		return err
+	}
+	privateRegistry, workerKeys, err := configuredRegistryInspector()
 	if err != nil {
 		return err
 	}
-	privateRegistry, err := configuredRegistryInspector(ctx, keys)
-	if err != nil {
-		return err
-	}
+	agreement := &recipientAgreement{clock: clock.Real{}, read: readKeys, worker: workerKeys, changed: make(chan struct{}, 1)}
 	database, err := readAPISecret(env.databaseFile, 4096)
 	if err != nil {
 		return err
@@ -311,7 +314,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	key.Destroy()
-	stageSecret := supplySealer(store, stageMAC, keys)
+	stageSecret := supplySealer(store, stageMAC, agreement)
 	clear(stageMAC[:])
 	planSecret := secretvalue.New(planKey[:])
 	clear(planKey[:])
@@ -331,7 +334,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	config := APIConfig{ManagementAddress: env.address, ManagementOrigin: state.Origin,
 		BootstrapSocket: env.socket, AccessProfile: state.Profile, IsolationProfile: state.Isolation,
 		TLSTermination: env.termination, WebhookAddress: env.webhookAddress}
-	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation, keys)
+	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation, agreement)
 	if err != nil {
 		return err
 	}
@@ -369,6 +372,8 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
+	stopKeyMonitor := startRecipientMonitor(ctx, agreement, backend, logger)
+	defer stopKeyMonitor()
 	logger.Write(ctx, slog.LevelInfo, "bootstrap started", log.Fields{Component: "api", Phase: "started"})
 	if err := server.Wait(); err != nil {
 		return err

@@ -32,12 +32,12 @@ type Ciphertext struct {
 	Data  []byte
 }
 
-func keyID(recipient storageRecipient) string {
+func keyID(recipient *age.HybridRecipient) string {
 	digest := sha256.Sum256([]byte(recipient.String()))
 	return hex.EncodeToString(digest[:])
 }
 
-func wrapStorageKey(master storageRecipient, purpose ports.SecretPurpose, identity secretvalue.Value) (Ciphertext, error) {
+func wrapStorageKey(master *age.HybridRecipient, purpose ports.SecretPurpose, identity secretvalue.Value) (Ciphertext, error) {
 	if master == nil || purpose == "" {
 		return Ciphertext{}, ErrBinding
 	}
@@ -57,8 +57,8 @@ func wrapStorageKey(master storageRecipient, purpose ports.SecretPurpose, identi
 	return Ciphertext{KeyID: id, Data: data}, nil
 }
 
-func unlockStorageKey(master age.Identity, purpose ports.SecretPurpose, wrapped Ciphertext) (age.Identity, error) {
-	if master == nil || purpose == "" || keyID(identityRecipient(master)) != wrapped.KeyID {
+func unlockStorageKey(master *age.HybridIdentity, purpose ports.SecretPurpose, wrapped Ciphertext) (*age.HybridIdentity, error) {
+	if master == nil || purpose == "" || keyID(master.Recipient()) != wrapped.KeyID {
 		return nil, ErrBinding
 	}
 	value, err := open(master, keyHeader(purpose, wrapped.KeyID), wrapped.Data)
@@ -66,7 +66,7 @@ func unlockStorageKey(master age.Identity, purpose ports.SecretPurpose, wrapped 
 		return nil, err
 	}
 	defer value.Destroy()
-	var identity age.Identity
+	var identity *age.HybridIdentity
 	if err := value.Reveal(func(raw []byte) error {
 		var parseErr error
 		identity, parseErr = parseStorageIdentity(string(raw))
@@ -133,7 +133,7 @@ func encryptStorage(keys *StorageKeyring, purpose ports.SecretPurpose, binding, 
 
 func decryptStorage(keys *StorageKeyring, purpose ports.SecretPurpose, binding []byte, payload Ciphertext) (secretvalue.Value, error) {
 	identity, err := keys.identity(purpose, payload.KeyID)
-	if err != nil || identity == nil || keyID(identityRecipient(identity)) != payload.KeyID {
+	if err != nil || identity == nil || keyID(identity.Recipient()) != payload.KeyID {
 		return secretvalue.Value{}, ErrOpen
 	}
 	return open(identity, append(bytes.Clone(binding), payload.KeyID...), payload.Data)

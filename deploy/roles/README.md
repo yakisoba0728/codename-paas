@@ -24,19 +24,31 @@
 제품 CLI의 역할 조립과 signer·worker·gateway의 영속 저장소 및 세션 포트 연결이 필요하다.
 
 API의 공급자 접수 소켓을 켜려면 `CODENAME_PROVIDER_MATERIAL_SOCKET`에 소켓 경로,
-`CODENAME_PROVIDER_MATERIAL_WORKER_UID`에 worker UID, `CODENAME_PROVIDER_MATERIAL_RECIPIENTS_FILE`에
-`connector`·`tailnet-join` 용도의 age 공개 수신 키를 담은 JSON 객체 파일 경로를 설정한다.
+`CODENAME_PROVIDER_MATERIAL_WORKER_UID`에 worker UID를 설정한다. 공급자 접수는 공통 수신 키 파일의
+`connector`·`tailnet-join` 키를 사용한다.
 
-비공개 OCI 아티팩트 검증은 API와 worker에 같은 `CODENAME_REGISTRY_INSPECTION_SOCKET`을 설정해 켠다.
-기본 배치 디렉터리는 `/run/codename/registry-inspection/`이다. API에는
+용도별 비밀 키 대조와 비공개 OCI 아티팩트 검증은 공통 역할 IPC 소켓을 사용한다.
+기본 경로는 `/run/codename/registry-inspection/worker.sock`이다. API에는
 `CODENAME_REGISTRY_INSPECTION_WORKER_UID`, worker에는 `CODENAME_REGISTRY_INSPECTION_API_UID`로
-상대 역할의 UID를 설정한다. worker는 시작 시 소유 UID와 `0400` 모드를 확인한 뒤 `CODENAME_SECRET_MASTER_KEY_FILE`의
-age 설치 개인키와 `CODENAME_SECRET_WRAPPED_KEYS_FILE`의 용도별 감싼 키 목록을 사용한다.
-목록은 `purpose`, 용도 키의 `key_id`, `wrapped`(`KeyID`는 마스터 키 ID, `Data`는 base64 암호문),
-`active`를 가진 JSON 배열이다. 용도마다 활성 키 하나와 은퇴 키를 보관한다.
-API는 `CODENAME_SECRET_RECIPIENTS_FILE`의 용도별 공개 수신 키 지도를 시작 시 읽는다. 이 파일은 API 소유의
-`0400`이다. 검증 소켓을 사용하면 worker를 먼저 시작한다. API는 시작 시 전체 활성 키 ID를 대조하고,
-worker는 같은 목록을 제시한 검증 요청만 처리한다. 키 교체 후 두 역할을 다시 시작해 새 파일을 읽힌다.
+상대 역할의 UID를 설정한다. 설치 프로그램이 제공하는 `CODENAME_WORKER_UID`와 `CODENAME_API_UID`도 사용할 수 있다.
+
+| 환경 변수 | 경로 | 소유 역할 |
+| --- | --- | --- |
+| `CODENAME_SECRET_MASTER_KEY_FILE` | `/etc/codename/secret-master.age` | worker |
+| `CODENAME_SECRET_KEYS_FILE` | `/etc/codename/secret-keys.json` | worker |
+| `CODENAME_SECRET_RECIPIENTS_FILE` | `/etc/codename/secret-recipients.json` | API |
+
+세 파일의 모드는 `0400`이다. 설치 마스터 키와 용도별 키는 age 하이브리드 형식이다.
+감싼 키 목록은 용도를 키로 하는 JSON 객체다. 각 값은 용도별 `key_id`, `wrapped`(`KeyID`는 마스터 키 ID,
+`Data`는 base64 암호문), `active`를 담은 배열이다. 용도마다 활성 키 하나와 모든 은퇴 키를 보관한다.
+API는 공개 수신 키를 시작 시 읽고, 60초마다 파일을 다시 읽어 worker의 활성·은퇴 키 ID와 대조한다.
+은퇴 키와 일치하는 쓰기는 설치 감사에 경고를 남긴다. 불일치나 worker 미도달은 해당 용도의 쓰기를
+`E-PLATFORM-002`로 거부한다. API 역할 UID와 소켓 설정으로 `codename-server status --secret-keys`를 실행하면
+용도별 대조 결과를 확인할 수 있다.
+
+회전 시 감싼 키 목록을 원자적으로 교체한다. API 역할 UID와 해당 소켓 설정으로 `codename-server install
+confirm-secret-key --purpose NAME --active-key-id SHA256 --retired-key-id SHA256`을 실행한다. 종료 코드가 0이면
+공개 수신 키 파일을 교체한다. 역할 IPC는 새 목록을 검증하고 worker 메모리에 반영한 뒤 응답한다.
 Basic 자격은 `사용자명:비밀번호` 형식의 쓰기 전용 비밀 값으로 등록한다.
 등록한 레지스트리의 HTTPS 출처와 저장소 안에서만 자격을 사용한다.
 

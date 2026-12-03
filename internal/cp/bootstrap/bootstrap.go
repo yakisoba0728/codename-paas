@@ -21,6 +21,9 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	if len(args) > 0 && args[0] == "install" {
 		return runInstall(ctx, args[1:], output)
 	}
+	if len(args) > 0 && args[0] == "status" {
+		return runSecretKeyStatus(ctx, args[1:], output)
+	}
 	if len(args) > 0 && args[0] == "backup" {
 		return runArchiveCommand(ctx, args[1:], output)
 	}
@@ -49,8 +52,8 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 }
 
 func runWorkerRole(ctx context.Context, output io.Writer) int {
-	keys, err := readWorkerSecretKeys()
-	if err != nil {
+	keys := &workerSecretKeys{}
+	if _, err := keys.reload(ctx); err != nil {
 		_, _ = io.WriteString(output, "worker secret key configuration is missing or invalid\n")
 		return 1
 	}

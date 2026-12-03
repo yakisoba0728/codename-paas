@@ -4,6 +4,7 @@ After=network.target systemd-tmpfiles-setup.service
 
 [Service]
 Type=exec
+EnvironmentFile=-/etc/codename/peers.env
 User=codename-%i
 Group=codename-%i
 ExecStart=/usr/local/bin/codename-server --role %i

@@ -26,27 +26,27 @@ func TestRegistryPeerProcess(t *testing.T) {
 	}
 	endpoint := Endpoint{Path: "/fixture/socket/registry.sock", PeerUID: uint32(uid)}
 	ref := registryInspectionFixture()
-	keyIDs := map[ports.SecretPurpose]string{"registry-pull": "fixture-id"}
+	keyIDs := map[ports.SecretPurpose]ports.SecretKeyIDs{"registry-pull": {Active: "fixture-id", Retired: []string{"retired-id"}}}
 	if mode == "serve" {
 		server, err := StartRegistryInspection(t.Context(), endpoint, func(_ context.Context, input ports.RegistryInspection) ([]string, error) {
 			if input != ref {
 				return nil, ErrDenied
 			}
 			return []string{"linux/amd64"}, nil
-		}, keyIDs)
+		}, func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) { return keyIDs, nil })
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Fatal(server.Wait())
 	}
-	inspect, err := NewRegistryInspector(endpoint, keyIDs)
+	inspect, err := NewRegistryInspector(endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	platforms, err := inspect(t.Context(), ref)
+	checkRegistryKeyReader(t, endpoint, mode)
 	switch mode {
 	case "allowed":
-		checkRegistryKeyAgreement(t, endpoint, ref, keyIDs)
 		if err != nil || !slices.Equal(platforms, []string{"linux/amd64"}) {
 			t.Fatalf("authorized inspection failed: %v", err)
 		}
@@ -67,21 +67,19 @@ func TestRegistryPeerProcess(t *testing.T) {
 	}
 }
 
-func checkRegistryKeyAgreement(t *testing.T, endpoint Endpoint, ref ports.RegistryInspection, keyIDs map[ports.SecretPurpose]string) {
+func checkRegistryKeyReader(t *testing.T, endpoint Endpoint, mode string) {
 	t.Helper()
-	if err := CheckRegistryKeyring(t.Context(), endpoint, keyIDs); err != nil {
-		t.Fatal("matching active key roster was rejected")
-	}
-	retired := map[ports.SecretPurpose]string{"registry-pull": "retired"}
-	if err := CheckRegistryKeyring(t.Context(), endpoint, retired); !errors.Is(err, ErrDenied) {
-		t.Fatal("mismatched active key roster was accepted")
-	}
-	stale, err := NewRegistryInspector(endpoint, retired)
+	read, err := NewSecretKeyReader(endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := stale(t.Context(), ref); !errors.Is(err, ErrDenied) {
-		t.Fatal("registry request with mismatched active keys was accepted")
+	keys, err := read(t.Context())
+	if mode == "allowed" {
+		if err != nil || keys["registry-pull"].Active != "fixture-id" || !slices.Equal(keys["registry-pull"].Retired, []string{"retired-id"}) {
+			t.Fatal("authorized peer did not receive the active and retired IDs")
+		}
+	} else if err == nil || len(keys) != 0 {
+		t.Fatal("unauthorized peer received key IDs")
 	}
 }
 

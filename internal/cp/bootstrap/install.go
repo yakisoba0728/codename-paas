@@ -10,9 +10,12 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 )
 
-const installUsage = "usage: codename-server install preflight --external-dsn-file /absolute/path"
+const installUsage = "usage: codename-server install preflight --external-dsn-file /absolute/path\n" + rotateKeyConfirmUsage
 
 func runInstall(ctx context.Context, args []string, output io.Writer) int {
+	if len(args) > 0 && args[0] == "confirm-secret-key" {
+		return runConfirmSecretKey(ctx, args[1:], output)
+	}
 	if len(args) == 0 || args[0] != "preflight" {
 		_, _ = fmt.Fprintln(output, installUsage)
 		return 2
