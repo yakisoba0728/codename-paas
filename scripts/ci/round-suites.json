@@ -1,7 +1,7 @@
 [
   {"ir": 1, "ids": ["IR1-A-01"], "path": "test/integration/postgres", "labs": ["postgres"], "runner": "postgres", "required": ["TestPostgresMigrations"]},
   {"ir": 1, "ids": ["E2E-25", "IR1-B-01"], "path": "test/integration/identity", "labs": []},
-  {"ir": 1, "ids": ["CT-GEN-01", "IR1-C-01"], "path": "test/integration/api", "labs": []},
+  {"ir": 1, "ids": ["IR1-C-01"], "path": "test/integration/api", "labs": []},
   {"ir": 2, "ids": ["E2E-02", "E2E-23", "IR2-A-01"], "path": "test/integration/pki", "labs": []},
   {"ir": 2, "ids": ["CH-01", "CH-08", "CH-21", "QR-02", "IR2-B-01"], "path": "test/integration/queue", "labs": ["postgres"], "child": "TestCrashedConsumerChild", "required": ["TestDispatcherConformance"]},
   {"ir": 2, "ids": ["E2E-02", "E2E-23", "IR2-C-01"], "path": "test/integration/agent", "labs": []},
