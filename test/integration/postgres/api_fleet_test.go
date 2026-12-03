@@ -309,6 +309,9 @@ func (f fleetFixture) checkRemoval(t *testing.T, org string, id work.ID) {
 	body := map[string]int{"baseGeneration": 2}
 	key := map[string]string{"Idempotency-Key": rand.Text()}
 	f.callHeaders(t, false, "POST", path, f.pat, body, key, 404, nil)
+	f.callHeaders(t, false, "POST", org+"/servers/"+newFixtureID(t).String()+"/remove/plan", f.human, body, key, 404, nil)
+	f.callHeaders(t, false, "POST", path, f.human, map[string]int{"baseGeneration": -1}, key, 422, nil)
+	f.callHeaders(t, false, "POST", path, f.human, map[string]int{"baseGeneration": 0}, key, 409, nil)
 	var plan server.ChangePlan
 	f.callHeaders(t, false, "POST", path, f.human, body, key, 201, &plan)
 	digest, err := plans.ParseIfMatch(applyTag(plan)["If-Match"])

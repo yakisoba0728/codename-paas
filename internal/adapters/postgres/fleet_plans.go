@@ -415,15 +415,17 @@ func (tx *tenantTx) reviewFleetGroup(ctx context.Context, id pgtype.UUID, body f
 	if err != nil {
 		return databaseError("could not review placement group", err)
 	}
-	old := make(map[work.ID]bool)
-	if len(rows) != 0 {
-		review.current = rows[0].Generation
-		if rows[0].Runtime != runtime {
-			review.blocked = errcode.RES002
-		}
-		for _, value := range rows[0].Members {
-			old[value.Bytes] = true
-		}
+	var previous sqlgen.ReadFleetGroupsRow
+	if len(rows) == 1 {
+		previous = rows[0]
+	}
+	review.current = previous.Generation
+	if previous.Generation != 0 && previous.Runtime != runtime {
+		review.blocked = errcode.RES002
+	}
+	old := make(map[work.ID]bool, len(previous.Members))
+	for _, value := range previous.Members {
+		old[value.Bytes] = true
 	}
 	named, err := tx.fleetNamedSubject(ctx, model.PlanPlacementGroupSet, body.Name)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -438,10 +440,6 @@ func (tx *tenantTx) reviewFleetGroup(ctx context.Context, id pgtype.UUID, body f
 	targets, err := tx.reviewFleetMembers(ctx, id, body, old, review)
 	if err != nil {
 		return err
-	}
-	var previous sqlgen.ReadFleetGroupsRow
-	if len(rows) != 0 {
-		previous = rows[0]
 	}
 	var region string
 	if body.Spec.Region != nil {
