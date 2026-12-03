@@ -316,7 +316,7 @@ func TestResultSanitizesEveryString(t *testing.T) {
 		}
 	}
 	canary := "cdn_ai_synthetic_canary_value"
-	body := `{"status":{"problem":{"detail":"\u001b[31mtoken=` + canary + `‮"},"conditions":["\u0007ok",{"message":"` + canary + `"}]}}`
+	body := `{"status":{"problem":{"detail":"\u001b[31mtoken=` + canary + `\u202e"},"conditions":["\u0007ok",{"message":"` + canary + `"}]}}`
 	result, err := operation.result(apiResponse{200, jsonMedia, []byte(body)}, nil, problem)
 	if err != nil {
 		t.Fatal(err)
@@ -325,7 +325,7 @@ func TestResultSanitizesEveryString(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), canary) || strings.ContainsAny(string(data), "\x1b\x07‮") ||
+	if strings.Contains(string(data), canary) || strings.ContainsAny(string(data), "\x1b\x07\u202e") ||
 		!strings.Contains(string(data), `"ok"`) {
 		t.Fatalf("정제되지 않은 출력: %s", data)
 	}
