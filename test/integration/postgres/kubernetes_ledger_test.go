@@ -13,6 +13,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,8 +71,9 @@ type connectorLedger struct {
 // TestConnectorLedger runs the connector step SQL against a migrated
 // database. The worker proposes only what the API approved for the connector,
 // and the signer reads only its own ledger: the approved evidence, the work it
-// signed with the node reports stored for it, the keys it certified and the
-// latest observation of the Service by the step's connector.
+// signed with the node reports stored for it, the keys it certified, the
+// session it admitted and the stored observations of the Service by the
+// step's connector.
 func TestConnectorLedger(t *testing.T) {
 	lab := newConnectorLedger(t)
 	service, revision := mustID(t, connectorService), mustID(t, ledgerRevision)
@@ -248,17 +250,23 @@ func TestConnectorLedger(t *testing.T) {
 		t.Fatalf("connector history lists the retirement: %+v", rows)
 	}
 
-	observed := func() (postgres.SignedObservation, error) {
-		var stored postgres.SignedObservation
-		err := lab.signer.InSigningStep(lab.ctx, lab.installation, lab.step(1), func(tx *postgres.SigningStepTx) error {
-			var err error
-			stored, err = tx.ConnectorObservation(lab.ctx, evidence)
+	observed := func(limit int32) []string {
+		var reports []string
+		lab.sign(1, func(tx *postgres.SigningStepTx) error {
+			stored, err := tx.ConnectorObservations(lab.ctx, evidence, limit)
+			for _, row := range stored {
+				if len(row.Signature) != ed25519.SignatureSize {
+					t.Fatalf("connector observation %q has a %d byte signature", row.SigningBytes, len(row.Signature))
+				}
+				reports = append(reports, string(row.SigningBytes))
+			}
 			return err
 		})
-		return stored, err
+		slices.Sort(reports)
+		return reports
 	}
-	if _, err := observed(); !errors.Is(err, postgres.ErrNotFound) {
-		t.Fatalf("observation before any report: %v", err)
+	if reports := observed(9); len(reports) != 0 {
+		t.Fatalf("observations before any report: %q", reports)
 	}
 	lab.exec(stranger("now()"))
 	now := time.Now().UTC()
@@ -266,8 +274,36 @@ func TestConnectorLedger(t *testing.T) {
 	lab.observe(connectorAgent, connectorService, 2, now.Add(-time.Minute), []byte("latest report"))
 	lab.observe(connectorAgent, ledgerRevision, 3, now, []byte("report of another resource"))
 	lab.observe(strangerAgent, connectorService, 1, now, []byte("report of the target's former connector"))
-	if stored, err := observed(); err != nil || string(stored.SigningBytes) != "latest report" || len(stored.Signature) != ed25519.SignatureSize {
-		t.Fatalf("connector observation = %q, %v", stored.SigningBytes, err)
+	if reports := observed(9); !slices.Equal(reports, []string{"latest report", "older report"}) {
+		t.Fatalf("connector observations = %q", reports)
+	}
+	if reports := observed(1); len(reports) != 1 {
+		t.Fatalf("connector observations past the limit = %q", reports)
+	}
+
+	// The session is the one the signer admitted for the identity's current
+	// trust and enrollment generations.
+	session := func(enrollment uint64) (ports.ID, error) {
+		var active ports.ID
+		err := lab.signer.InSigningStep(lab.ctx, lab.installation, lab.step(1), func(tx *postgres.SigningStepTx) error {
+			var err error
+			active, err = tx.ActiveSession(lab.ctx, agent, 1, enrollment)
+			return err
+		})
+		return active, err
+	}
+	if _, err := session(2); !errors.Is(err, postgres.ErrNotFound) {
+		t.Fatalf("session before admission: %v", err)
+	}
+	admitted := newFixtureID(t)
+	lab.exec(`INSERT INTO codename.agent_progress_checkpoints (org_id,agent_id,enrollment_generation,trust_generation,
+journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,2,1,$3,0,sha256(''::bytea),$4,now())`,
+		observationOrg, connectorAgent, newFixtureID(t).String(), admitted.String())
+	if active, err := session(2); err != nil || active != admitted {
+		t.Fatalf("admitted session = %s, %v; want %s", active, err, admitted)
+	}
+	if _, err := session(1); !errors.Is(err, postgres.ErrNotFound) {
+		t.Fatalf("session of an earlier enrollment: %v", err)
 	}
 
 	revoked, unactivated, earlier := lab.newKey(), lab.newKey(), lab.newKey()

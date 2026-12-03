@@ -232,17 +232,38 @@ type SignedObservation struct {
 	SigningBytes, Signature []byte
 }
 
-// ConnectorObservation reads the latest stored report of the step's Service by
-// the step's connector. The worker writes the projection that locates the row,
-// so the caller trusts only the signed bytes.
-func (tx *SigningStepTx) ConnectorObservation(ctx context.Context, step KubernetesStepEvidence) (SignedObservation, error) {
-	var stored SignedObservation
-	err := tx.tx.QueryRow(ctx, `
+// ConnectorObservations reads up to limit stored reports of the step's Service
+// by the step's connector. The worker writes the rows and the projection that
+// locates them, so the caller orders and trusts only the signed bytes.
+func (tx *SigningStepTx) ConnectorObservations(ctx context.Context, step KubernetesStepEvidence, limit int32) ([]SignedObservation, error) {
+	rows, err := tx.tx.Query(ctx, `
 SELECT report_signing_bytes, report_signature FROM resource_observations
 WHERE (org_id, target_id, agent_id) = ($1,$2,$3) AND observation->>'resource_id' = $4
-ORDER BY observed_at DESC LIMIT 1`, postgresID(tx.key.OrganizationID), postgresID(step.Target), postgresID(step.Agent),
-		step.Service.String()).Scan(&stored.SigningBytes, &stored.Signature)
-	return stored, rowError("could not read the connector observation", err)
+LIMIT $5`, postgresID(tx.key.OrganizationID), postgresID(step.Target), postgresID(step.Agent), step.Service.String(), limit)
+	if err != nil {
+		return nil, databaseError("could not read connector observations", err)
+	}
+	defer rows.Close()
+	var stored []SignedObservation
+	for rows.Next() {
+		var row SignedObservation
+		if err := rows.Scan(&row.SigningBytes, &row.Signature); err != nil {
+			return nil, databaseError("could not read a connector observation", err)
+		}
+		stored = append(stored, row)
+	}
+	return stored, databaseError("could not finish connector observations", rows.Err())
+}
+
+// ActiveSession reads the session the signer last admitted for an agent in
+// one trust and enrollment generation.
+func (tx *SigningStepTx) ActiveSession(ctx context.Context, agent ports.ID, trust, enrollment uint64) (ports.ID, error) {
+	var session pgtype.UUID
+	err := tx.tx.QueryRow(ctx, `
+SELECT active_session_id FROM agent_progress_checkpoints
+WHERE (org_id, agent_id, trust_generation, enrollment_generation) = ($1,$2,$3,$4)`, postgresID(tx.key.OrganizationID),
+		postgresID(agent), signedStepGeneration(trust), signedStepGeneration(enrollment)).Scan(&session)
+	return session.Bytes, rowError("could not read the agent's active session", err)
 }
 
 // CertifiedKeys lists the identity keys this signer certified for an agent in
