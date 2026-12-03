@@ -195,37 +195,43 @@ func (store *Store) ProposeDockerStep(ctx context.Context, ref ports.ApprovedSte
 		return errcode.WORK001
 	}
 	return store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
-		if _, err := store.lockOperation(ctx, q, key); err != nil {
-			return err
-		}
-		step, err := store.lockStep(ctx, q, key)
-		if err != nil {
-			return err
-		}
-		if !matchesDockerStepLease(step, fence) {
-			return ErrFenceLost
-		}
-		source, err := loadDockerStep(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		if source.Agent != step.AgentID.Bytes || source.Target != step.TargetID.Bytes ||
-			(scope.ProjectID != (work.ID{}) && scope.ProjectID != source.Project) ||
-			(scope.EnvironmentID != (work.ID{}) && scope.EnvironmentID != source.Environment) {
-			return errcode.WORK001
-		}
-		raw, digest, err := input(source)
-		if err != nil {
-			return err
-		}
-		if digest != fence.WorkDigest {
-			return errcode.WORK001
-		}
-		if step.IntentExists {
-			return nil
-		}
-		return store.insertDockerIntent(ctx, tx, fence, source, raw)
+		return store.proposeDockerStep(ctx, tx, q, fence, scope, input)
 	})
+}
+
+func (store *Store) proposeDockerStep(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, fence ports.LeaseFence,
+	scope model.ScopeRef, input func(DockerStep) ([]byte, work.Digest, error)) error {
+	key := fence.Key
+	if _, err := store.lockOperation(ctx, q, key); err != nil {
+		return err
+	}
+	step, err := store.lockStep(ctx, q, key)
+	if err != nil {
+		return err
+	}
+	if !matchesDockerStepLease(step, fence) {
+		return ErrFenceLost
+	}
+	source, err := loadDockerStep(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if source.Agent != step.AgentID.Bytes || source.Target != step.TargetID.Bytes ||
+		(scope.ProjectID != (work.ID{}) && scope.ProjectID != source.Project) ||
+		(scope.EnvironmentID != (work.ID{}) && scope.EnvironmentID != source.Environment) {
+		return errcode.WORK001
+	}
+	raw, digest, err := input(source)
+	if err != nil {
+		return err
+	}
+	if digest != fence.WorkDigest {
+		return errcode.WORK001
+	}
+	if step.IntentExists {
+		return nil
+	}
+	return store.insertDockerIntent(ctx, tx, fence, source, raw)
 }
 
 func matchesDockerStepLease(step sqlgen.LockStepRow, fence ports.LeaseFence) bool {
