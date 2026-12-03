@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/codename-dev/codename/internal/cp/rest/internal/paging"
 	"github.com/codename-dev/codename/internal/cp/rest/pagination"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -27,10 +28,7 @@ func (s *strictServer) supplyScope(ctx context.Context, org, project, env server
 	if org == (server.UID{}) {
 		return ports.TenantScope{}, errcode.REQ006
 	}
-	return tenantScope(Principal(ctx), model.ScopeRef{
-		InstallationID: s.deps.Supply.Installation, OrganizationID: work.ID(org),
-		ProjectID: work.ID(project), EnvironmentID: work.ID(env),
-	})
+	return tenantScope(Principal(ctx), resourceScopeRef(s.deps.Supply.Installation, org, project, env))
 }
 
 func (s *strictServer) secretScope(ctx context.Context, org, id server.UID) (ports.TenantScope, error) {
@@ -96,12 +94,9 @@ func supplyGet[T any](ctx context.Context, scope ports.TenantScope, id server.UI
 func supplyList[T, V any](ctx context.Context, key work.Digest, query ports.SupplyQuery, size *int, token *string,
 	read func(context.Context, ports.SupplyQuery) ([]T, error), view func(T) (work.ID, V),
 ) ([]V, *string, error) {
-	limit := 50
-	if size != nil {
-		limit = *size
-	}
-	if limit < 1 || limit > 100 {
-		return nil, nil, errcode.REQ001
+	limit, err := paging.Limit(size)
+	if err != nil {
+		return nil, nil, err
 	}
 	query.Limit = int32(limit + 1)
 	now := time.Now()

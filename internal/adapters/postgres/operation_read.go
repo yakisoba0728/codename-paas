@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/policy"
@@ -87,8 +86,5 @@ type OperationDetail struct {
 }
 
 func unknownOperation(err error) error {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errcode.RES001
-	}
-	return lookupError(err)
+	return requiredLookupError(err)
 }

@@ -59,7 +59,7 @@ func (store *Store) Revisions(ctx context.Context, query ports.ReleaseQuery) ([]
 		for _, row := range rows {
 			record := ports.RevisionRecord{
 				ID: row.ID.Bytes, Digest: row.SpecDigest, CreatedAt: row.CreatedAt.Time.UTC(),
-				Artifacts: releaseIDs(row.Artifacts), Secrets: releaseIDs(row.Secrets),
+				Artifacts: postgresIDs(row.Artifacts), Secrets: postgresIDs(row.Secrets),
 			}
 			if row.SourceSha.Valid {
 				record.SourceSHA = new(row.SourceSha.String)
@@ -69,14 +69,6 @@ func (store *Store) Revisions(ctx context.Context, query ports.ReleaseQuery) ([]
 		return nil
 	})
 	return result, err
-}
-
-func releaseIDs(input []pgtype.UUID) []ports.ID {
-	ids := make([]ports.ID, 0, len(input))
-	for _, id := range input {
-		ids = append(ids, id.Bytes)
-	}
-	return ids
 }
 
 func (store *Store) Releases(ctx context.Context, query ports.ReleaseQuery) ([]ports.ReleaseRecord, error) {

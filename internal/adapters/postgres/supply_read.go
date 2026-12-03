@@ -2,10 +2,8 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/codename-dev/codename/internal/domain/policy"
@@ -46,13 +44,9 @@ func (s *PlanStore) BuildPools(ctx context.Context, q ports.SupplyQuery) (out []
 			OrgID: tx.org(), ResourceID: postgresID(q.ID), AfterID: postgresID(q.After), PageLimit: q.Limit,
 		})
 		for _, row := range rows {
-			servers := make([]work.ID, 0, len(row.Servers))
-			for _, server := range row.Servers {
-				servers = append(servers, server.Bytes)
-			}
 			out = append(out, ports.BuildPoolRecord{
 				SupplyMetadata: supplyMetadata(row.ID, row.PName, row.PGeneration, row.CreatedAt, row.UpdatedAt),
-				Architecture:   row.Architecture, MaxConcurrent: int(row.MaxConcurrent), Servers: servers,
+				Architecture:   row.Architecture, MaxConcurrent: int(row.MaxConcurrent), Servers: postgresIDs(row.Servers),
 			})
 		}
 		return err
@@ -146,14 +140,10 @@ func (s *PlanStore) Secrets(ctx context.Context, q ports.SupplyQuery) (out []por
 			ResourceID: postgresID(q.ID), AfterID: postgresID(q.After), PageLimit: q.Limit,
 		})
 		for _, row := range rows {
-			applications := make([]work.ID, 0, len(row.Applications))
-			for _, app := range row.Applications {
-				applications = append(applications, app.Bytes)
-			}
 			out = append(out, ports.SecretRecord{
 				SupplyMetadata: supplyMetadata(row.ID, row.SecretKey, row.PageGeneration, row.CreatedAt, row.UpdatedAt),
 				Project:        row.ProjectID.Bytes, Environment: row.EnvironmentID.Bytes,
-				Version: int(row.CurrentVersion), NeedsReview: row.NeedsReview, Applications: applications,
+				Version: int(row.CurrentVersion), NeedsReview: row.NeedsReview, Applications: postgresIDs(row.Applications),
 			})
 		}
 		return err
@@ -167,10 +157,7 @@ func (s *PlanStore) SecretScope(ctx context.Context, org ports.TenantScope, id w
 		tx := transaction.(*tenantTx)
 		row, err := tx.queries.FindSupplySecretScope(ctx, sqlgen.FindSupplySecretScopeParams{OrgID: tx.org(), ID: postgresID(id)})
 		ref.ProjectID, ref.EnvironmentID = row.ProjectID.Bytes, row.EnvironmentID.Bytes
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errcode.RES001
-		}
-		return lookupError(err)
+		return requiredLookupError(err)
 	})
 	if err != nil {
 		return ports.TenantScope{}, err

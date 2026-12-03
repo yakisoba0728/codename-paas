@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/codename-dev/codename/internal/domain/policy"
@@ -164,11 +163,8 @@ func requireBackupOwner(ctx context.Context, db *tenantTx) error {
 		return errcode.RES001
 	}
 	owner, err := db.queries.OwnerOrganization(ctx, postgresID(ref.InstallationID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errcode.RES001
-	}
-	if err != nil {
-		return lookupError(err)
+	if err := requiredLookupError(err); err != nil {
+		return err
 	}
 	if owner.Bytes != ref.OrganizationID {
 		return errcode.RES001

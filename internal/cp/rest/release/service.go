@@ -82,12 +82,9 @@ func (s *Service) query(ctx context.Context, actor ports.Principal, app Applicat
 	if id != (server.UID{}) {
 		return query, nil
 	}
-	limit := 50
-	if size != nil {
-		limit = *size
-	}
-	if limit < 1 || limit > 100 {
-		return ports.ReleaseQuery{}, errcode.REQ001
+	limit, err := paging.Limit(size)
+	if err != nil {
+		return ports.ReleaseQuery{}, err
 	}
 	query.Limit = int32(limit) + 1
 	if token != nil {

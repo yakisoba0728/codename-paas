@@ -91,7 +91,7 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	target := postgresID(input.ID)
 	row, err := rows.queries.LockFleetEnrollment(ctx, sqlgen.LockFleetEnrollmentParams{OrgID: rows.org(), ID: target})
 	if err != nil {
-		return fleetLookupError(err)
+		return requiredLookupError(err)
 	}
 	if len(row.Fingerprint) != len(work.Digest{}) || !row.Submitted {
 		return errcode.RES001

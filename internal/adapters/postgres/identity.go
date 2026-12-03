@@ -399,6 +399,13 @@ func lookupError(err error) error {
 	return databaseError("could not read scoped postgres row", err)
 }
 
+func requiredLookupError(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errcode.RES001
+	}
+	return lookupError(err)
+}
+
 func requireWrite(count int64, err error) error {
 	if err != nil {
 		return databaseError("could not update scoped postgres row", err)

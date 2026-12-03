@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/codename-dev/codename/internal/cp/rest/internal/paging"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -30,10 +31,7 @@ func (s *strictServer) edgeScope(ctx context.Context, org, project, environment 
 	if org == (server.UID{}) {
 		return ports.TenantScope{}, errcode.REQ001
 	}
-	return tenantScope(Principal(ctx), model.ScopeRef{
-		InstallationID: s.deps.Edge.Installation, OrganizationID: work.ID(org),
-		ProjectID: work.ID(project), EnvironmentID: work.ID(environment),
-	})
+	return tenantScope(Principal(ctx), resourceScopeRef(s.deps.Edge.Installation, org, project, environment))
 }
 
 type edgeRow interface {
@@ -60,12 +58,9 @@ func edgeGet[T any](ctx context.Context, service *EdgeServices, scope ports.Tena
 func edgePage[Row edgeRow, View any](ctx context.Context, service *EdgeServices, action model.Action, query ports.EdgeQuery,
 	size *int, token *string, read func(context.Context, ports.EdgeQuery) ([]Row, error),
 	view func(Row) (View, error)) ([]View, *string, error) {
-	limit := 50
-	if size != nil {
-		limit = *size
-	}
-	if limit < 1 || limit > 100 {
-		return nil, nil, errcode.REQ001
+	limit, err := paging.Limit(size)
+	if err != nil {
+		return nil, nil, err
 	}
 	query.AsOf = service.Clock.Now().UTC().Truncate(time.Microsecond)
 	query.Limit = int32(limit + 1)

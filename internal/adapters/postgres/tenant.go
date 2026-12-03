@@ -149,6 +149,14 @@ func rollback(ctx context.Context, conn *pgxpool.Conn, tx pgx.Tx) error {
 	return nil
 }
 
+func postgresIDs(input []pgtype.UUID) []ports.ID {
+	ids := make([]ports.ID, 0, len(input))
+	for _, id := range input {
+		ids = append(ids, id.Bytes)
+	}
+	return ids
+}
+
 func postgresID(id ports.ID) pgtype.UUID {
 	return pgtype.UUID{Bytes: id, Valid: id != (ports.ID{})}
 }
