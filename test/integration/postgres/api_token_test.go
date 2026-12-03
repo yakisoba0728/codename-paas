@@ -37,7 +37,7 @@ func (f *apiFixture) issuePAT(t *testing.T, admin *pgx.Conn, installation work.I
 	f.call(t, false, "POST", "/api/v1/auth/step-up/verify", session,
 		map[string]any{"challengeId": challenge.ChallengeId, "totp": f.code(f.step + 2)}, 200, &proof)
 
-	execute(t, f.ctx, admin, "ALTER TABLE codename.audit_events ADD CONSTRAINT test_token_audit_failure CHECK (action <> 'createToken')")
+	execute(t, f.ctx, admin, "ALTER TABLE codename.audit_events ADD CONSTRAINT test_token_audit_failure CHECK (action <> 'createToken') NOT VALID")
 	f.callHeaders(t, false, "POST", path, session, input, map[string]string{
 		"Idempotency-Key": rand.Text(), "Codename-Step-Up": proof.Proof,
 	}, 500, nil)
