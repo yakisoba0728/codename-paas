@@ -70,6 +70,52 @@ management:
   - planClusterConnect
   - planPlacementGroupSet
   - explainPlacement
+  - getBackup
+  - listBackup
+  - getBackupDestination
+  - listBackupDestination
+  - getBackupPolicy
+  - listBackupPolicy
+  - getVolumeClaim
+  - listVolumeClaim
+  - planBackupDestination
+  - planBackupPolicySet
+  - verifyBackupDestination
+  - getBuildPool
+  - listBuildPool
+  - getArtifact
+  - listArtifact
+  - getRegistry
+  - listRegistry
+  - getSource
+  - listSource
+  - getSecret
+  - listSecrets
+  - planBuildPoolSet
+  - planArtifactSubmit
+  - planRegistrySet
+  - planSourceConnect
+  - planSecretSet
+  - planSecretBind
+  - planSecretRevoke
+  - getRoute
+  - listRoute
+  - getTunnel
+  - listTunnel
+  - getProviderAccount
+  - listProviderAccount
+  - getNotification
+  - listNotification
+  - validateSpec
+  - diffSpec
+  - exportSpec
+  - planNotificationSet
+  - planProviderAccountConnect
+  - planSpecApply
+  - planImportBundle
+  - planNotificationTest
+  - planBackupCreate
+  - planBackupVerify
 unix:
   - getOnboardingStatus
   - bootstrapBegin

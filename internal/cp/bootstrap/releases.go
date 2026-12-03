@@ -25,16 +25,19 @@ import (
 )
 
 type ReleaseDependencies struct {
-	Store           *postgres.Store
-	Identity        *postgres.IdentityStore
-	Installation    work.ID
-	CursorKey       work.Digest
-	PlanKey         secretvalue.Value
-	StepUp          ports.StepUpAuthenticator
-	Confirmation    plans.Confirmation
-	Held            deploy.HeldRows
-	GitHubIntake    cpipc.Endpoint
-	GitHubPrincipal ports.SubjectID
+	Store                  *postgres.Store
+	Identity               *postgres.IdentityStore
+	Installation           work.ID
+	CursorKey              work.Digest
+	PlanKey                secretvalue.Value
+	StepUp                 ports.StepUpAuthenticator
+	Confirmation           plans.Confirmation
+	Held                   deploy.HeldRows
+	GitHubIntake           cpipc.Endpoint
+	GitHubPrincipal        ports.SubjectID
+	SecretStage            func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error
+	InspectRegistry        func(context.Context, postgres.ArtifactRegistry, work.Digest) ([]string, error)
+	InspectPrivateRegistry cpipc.RegistryInspector
 }
 
 func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies, releases ReleaseDependencies) (*API, error) {
@@ -44,8 +47,10 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	deployments := postgres.DeploymentStore{}
 	hierarchy := postgres.HierarchyActions{}
 	fleet := postgres.FleetPlans{}
-	registry := releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy}
-	backing := postgres.NewPlanStore(releases.Identity, registry.evaluate)
+	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy}
+	backing := postgres.NewPlanStore(releases.Identity, supplyEvaluator(registry.evaluate))
+	registry.backup.Plans = backing
+	registry.edge.Plans = backing
 	held := releases.Held
 	if held == nil {
 		held = postgres.DeploymentHolds{}
@@ -71,6 +76,11 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	deps.History = releases.Identity
 	deps.HierarchyInstallation = releases.Installation
 	deps.HierarchyCursorKey = releases.CursorKey
+	deps.BackupResources = &rest.BackupResources{
+		Reader: postgres.BackupStore{Plans: backing}, Installation: releases.Installation, CursorKey: releases.CursorKey,
+	}
+	deps.Supply = supplyDependencies(backing, releases)
+	deps.Edge = &rest.EdgeServices{Inventory: backing, Specs: backing, ConfigurationTarget: backing.ConfigurationTarget, Installation: releases.Installation, CursorKey: releases.CursorKey, Clock: now}
 	if config.WebhookAddress != "" {
 		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
 			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)
@@ -124,31 +134,52 @@ func startReleaseWithGitHubIntake(ctx context.Context, config APIConfig, deps AP
 type releasePlanRegistry struct {
 	deployment postgres.DeploymentStore
 	fleet      postgres.FleetPlans
+	backup     postgres.BackupConfiguration
+	backupJobs postgres.BackupJobPlans
+	edge       postgres.EdgeConfiguration
 	postgres.HierarchyActions
 }
 
-func (r releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, action model.Action,
+func (r *releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, action model.Action,
 	resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
 	switch {
+	case plans.EdgeConfiguration(action):
+		return r.edge.Evaluate(ctx, tx, action, resource, input)
+	case postgres.IsBackupJob(action):
+		return r.backupJobs.Evaluate(ctx, tx, action, resource, input)
+	case postgres.IsBackupConfiguration(action):
+		return r.backup.Evaluate(ctx, tx, action, resource, input)
 	case model.FleetPlan(action):
 		return r.fleet.Evaluate(ctx, tx, action, resource, input)
-	case r.HierarchyActions.CompletesInTransaction(action):
-		return r.Evaluate(ctx, tx, action, resource, input)
-	default:
-		return r.deployment.Evaluate(ctx, tx, action, resource, input)
 	}
+	if _, ok := r.HierarchyActions.Lookup(action); ok {
+		return r.Evaluate(ctx, tx, action, resource, input)
+	}
+	return r.deployment.Evaluate(ctx, tx, action, resource, input)
 }
 
-func (r releasePlanRegistry) CompletesInTransaction(action model.Action) bool {
-	return model.FleetPlan(action) || r.HierarchyActions.CompletesInTransaction(action)
+func (r *releasePlanRegistry) CompletesInTransaction(tx ports.TenantTx, action model.Action) bool {
+	return plans.LocalConfiguration(action) || model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(tx, action)
 }
 
-func (r releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+func (r *releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+	if postgres.IsBackupJob(action) {
+		return r.backupJobs.Apply, true
+	}
+	if postgres.IsBackupConfiguration(action) {
+		return r.backup.Apply, true
+	}
+	if ports.IsSupplyPlan(action) {
+		return postgres.ApplySupplyPlan, true
+	}
 	if model.FleetPlan(action) {
 		return r.fleet.Apply, true
 	}
 	if action == postgres.RollbackAction {
 		return r.deployment.ApplyRollback, true
+	}
+	if handler, ok := r.edge.Lookup(action); ok {
+		return handler, true
 	}
 	return r.HierarchyActions.Lookup(action)
 }

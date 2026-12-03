@@ -21,6 +21,9 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	if len(args) > 0 && args[0] == "install" {
 		return runInstall(ctx, args[1:], output)
 	}
+	if len(args) > 0 && args[0] == "backup" {
+		return runArchiveCommand(ctx, args[1:], output)
+	}
 	if len(args) > 0 && args[0] == "checkpoint" {
 		return runCheckpointCommand(ctx, args[1:], os.Stdin, output)
 	}
@@ -38,6 +41,9 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		return runAPI(ctx, output)
 	}
 	if role == "worker" {
+		if os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" {
+			return runBackupWorkerRole(ctx, output)
+		}
 		return runCheckpointWorkerRole(ctx, output)
 	}
 

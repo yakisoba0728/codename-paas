@@ -1,8 +1,10 @@
 package registry
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -78,28 +80,36 @@ func (client *Client) Resolve(ctx context.Context, reference string, credential 
 	} else if !tag.MatchString(reference) {
 		return PinnedImage{}, ErrReference
 	}
-	response, err := client.request(ctx, "GET", reference, credential)
+	digest, _, err := client.readManifest(ctx, reference, expected, credential)
 	if err != nil {
 		return PinnedImage{}, err
 	}
+	return PinnedImage{Repository: client.image, Digest: digest}, nil
+}
+
+func (client *Client) readManifest(ctx context.Context, reference, expected string, credential secretvalue.Value) (ports.Digest, []byte, error) {
+	response, err := client.request(ctx, "GET", reference, credential)
+	if err != nil {
+		return ports.Digest{}, nil, err
+	}
 	if response.status == 404 {
-		return PinnedImage{}, ErrNotFound
+		return ports.Digest{}, nil, ErrNotFound
 	}
 	if response.status != 200 {
-		return PinnedImage{}, statusError(response.status)
+		return ports.Digest{}, nil, statusError(response.status)
 	}
 	data := response.body
 	mediaTypes := response.header["Content-Type"]
 	if len(data) > 1<<20 || len(mediaTypes) != 1 || !validManifest(mediaTypes[0], data) {
-		return PinnedImage{}, ErrManifest
+		return ports.Digest{}, nil, ErrManifest
 	}
 	digest := sha256.Sum256(data)
 	actual := digestText(digest)
 	digests := response.header[digestHeader]
 	if (expected != "" && actual != expected) || (len(digests) != 0 && !matchesDigest(digests, actual)) {
-		return PinnedImage{}, ErrManifest
+		return ports.Digest{}, nil, ErrManifest
 	}
-	return PinnedImage{Repository: client.image, Digest: digest}, nil
+	return digest, data, nil
 }
 
 // Exists checks only the digest in the approved repository.
@@ -134,26 +144,45 @@ func (client *Client) Exists(ctx context.Context, image PinnedImage, credential 
 }
 
 func (client *Client) request(ctx context.Context, method, reference string, credential secretvalue.Value) (response, error) {
-	header := map[string][]string{
-		"Accept": {strings.Join([]string{ociManifest, ociIndex, dockerManifest, dockerIndex}, ", ")},
-	}
-	address := client.scope + "/" + reference
+	mediaTypes := strings.Join([]string{ociManifest, ociIndex, dockerManifest, dockerIndex}, ", ")
+	return client.sendRequest(ctx, method, client.scope+"/"+reference, mediaTypes, credential)
+}
+
+func (client *Client) sendRequest(ctx context.Context, method, address, accept string, credential secretvalue.Value) (response, error) {
+	header := map[string][]string{"Accept": {accept}}
 	if credential == (secretvalue.Value{}) {
 		status, headers, body, err := client.send(ctx, address, method, address, header, nil)
 		return response{status: status, header: headers, body: body}, err
 	}
 	var result response
 	err := credential.Reveal(func(value []byte) error {
-		if len(value) > 8192 || !bearer.Match(value) {
-			return ErrReference
+		authorization, err := registryAuthorization(value)
+		if err != nil {
+			return err
 		}
-		header["Authorization"] = []string{"Bearer " + string(value)}
+		defer clear(authorization)
+		header["Authorization"] = []string{string(authorization)}
 		defer delete(header, "Authorization")
-		var err error
 		result.status, result.header, result.body, err = client.send(ctx, address, method, address, header, nil)
 		return err
 	})
 	return result, err
+}
+
+func registryAuthorization(value []byte) ([]byte, error) {
+	if len(value) == 0 || len(value) > 8192 {
+		return nil, ErrReference
+	}
+	if user, password, basic := bytes.Cut(value, []byte(":")); basic {
+		if len(user) == 0 || len(password) == 0 || bytes.ContainsAny(value, "\r\n\x00") {
+			return nil, ErrReference
+		}
+		return base64.StdEncoding.AppendEncode([]byte("Basic "), value), nil
+	}
+	if !bearer.Match(value) {
+		return nil, ErrReference
+	}
+	return append([]byte("Bearer "), value...), nil
 }
 
 func validManifest(header string, data []byte) bool {

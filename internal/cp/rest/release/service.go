@@ -3,14 +3,10 @@ package release
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/json"
 	"strconv"
 	"time"
 
+	"github.com/codename-dev/codename/internal/cp/rest/internal/paging"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -23,7 +19,7 @@ type PolicyGeneration func(context.Context, ports.TenantScope) (work.Generation,
 
 // Planner owns transactional authorization, review, idempotency and audit.
 type Planner interface {
-	PlanResponse(context.Context, plans.CreateRequest) (server.PlanCreatedJSONResponse, error)
+	PlanRelease(context.Context, plans.CreateRequest) (server.ChangePlan, error)
 }
 
 type Service struct {
@@ -100,47 +96,21 @@ func (s *Service) query(ctx context.Context, actor ports.Principal, app Applicat
 	return query, err
 }
 
-const cursorSize = 8 + 8 + len(work.ID{}) + sha256.Size
-
-func (s *Service) cursorMAC(action model.Action, query ports.ReleaseQuery, data []byte) []byte {
-	mac := hmac.New(sha256.New, s.cursorKey[:])
-	_, _ = mac.Write([]byte("codename/release-history/v1/" + action))
-	ref := query.Scope.Ref()
-	for _, id := range []work.ID{ref.InstallationID, ref.OrganizationID, ref.ProjectID, ref.EnvironmentID,
-		query.Application, work.ID(query.Scope.Subject().ID())} {
-		_, _ = mac.Write(id[:])
-	}
-	_, _ = mac.Write([]byte{byte(query.Scope.Subject().Kind())})
-	_, _ = mac.Write(data)
-	return mac.Sum(nil)
+func (s *Service) cursor(action model.Action, query ports.ReleaseQuery) paging.Binding {
+	return paging.Binding{Key: s.cursorKey, Domain: "codename/release-history/v1/", Action: action,
+		Scope: query.Scope, Target: query.Application}
 }
 
 func (s *Service) encodeCursor(action model.Action, query ports.ReleaseQuery, id work.ID, created time.Time) *string {
-	data := make([]byte, 0, cursorSize)
-	// The fixed-width signed pair has the same wire representation as two uint64 values.
-	data, _ = binary.Append(data, binary.BigEndian, [2]int64{query.AsOf.UnixMicro(), created.UnixMicro()})
-	data = append(data, id[:]...)
-	data = append(data, s.cursorMAC(action, query, data)...)
-	return new(base64.RawURLEncoding.EncodeToString(data))
+	return s.cursor(action, query).Encode(query.AsOf, created, id)
 }
 
 func (s *Service) decodeCursor(action model.Action, query *ports.ReleaseQuery, token string) error {
-	data, err := base64.RawURLEncoding.Strict().DecodeString(token)
-	if err != nil || len(data) != cursorSize {
-		return errcode.REQ001
+	asOf, before, id, err := s.cursor(action, *query).Decode(query.AsOf, token)
+	if err != nil {
+		return err
 	}
-	payload, signature := data[:cursorSize-sha256.Size], data[cursorSize-sha256.Size:]
-	if !hmac.Equal(signature, s.cursorMAC(action, *query, payload)) {
-		return errcode.REQ001
-	}
-	var micros [2]int64
-	if _, err := binary.Decode(payload, binary.BigEndian, &micros); err != nil {
-		return errcode.REQ001
-	}
-	asOf := time.UnixMicro(micros[0]).UTC()
-	before := time.UnixMicro(micros[1]).UTC()
-	id := work.ID(data[16 : 16+len(work.ID{})])
-	if asOf.After(query.AsOf) || query.AsOf.Sub(asOf) >= 15*time.Minute || before.After(asOf) || id == (work.ID{}) {
+	if asOf.UnixMicro() < 0 || before.UnixMicro() < 0 {
 		return errcode.REQ001
 	}
 	query.AsOf, query.BeforeTime, query.Before = asOf, before, id
@@ -156,23 +126,14 @@ func (s *Service) plan(ctx context.Context, actor ports.Principal, app Applicati
 	if err != nil {
 		return server.PlanCreatedJSONResponse{}, err
 	}
-	return s.planner.PlanResponse(ctx, plans.CreateRequest{
+	return planResponse(ctx, s.planner, plans.CreateRequest{
 		Scope: scope, RequestID: ports.RequestIDFromContext(ctx), Action: action,
 		Target: work.ID(app.ID), Input: body, IdempotencyKey: key,
 	})
-
 }
 
 func CreatedPlan(plan server.ChangePlan) server.PlanCreatedJSONResponse {
 	return server.PlanCreatedJSONResponse{Body: plan, Headers: server.PlanCreatedResponseHeaders{
 		ETag: new(strconv.Quote(plan.Status.Digest)), Location: new("/api/v1/change-plans/" + plan.Metadata.Uid.String()),
 	}}
-}
-
-func version(body any) (string, error) {
-	data, err := json.Marshal(body)
-	if err != nil {
-		return "", err
-	}
-	return work.Digest(sha256.Sum256(data)).String(), nil
 }

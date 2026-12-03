@@ -100,10 +100,10 @@ func (r *rows) Boundary(ctx context.Context, subject ports.Principal, action mod
 	if _, err := policy.Evaluate(base.Access, subject, action, base.Resource, base.Policy, false); err != nil {
 		return plans.Boundary{}, err
 	}
-	switch action {
-	case Action:
+	switch string(action) {
+	case string(Action):
 		return r.deploymentBoundary(ctx, base, input)
-	case RestartAction:
+	case string(RestartAction):
 		return r.restartBoundary(ctx, base, input)
 	default:
 		return r.heldBoundary(ctx, base, input)
@@ -170,9 +170,9 @@ type registry struct {
 	base ports.PlanRegistry
 }
 
-func (r registry) CompletesInTransaction(action model.Action) bool {
+func (r registry) CompletesInTransaction(tx ports.TenantTx, action model.Action) bool {
 	base, ok := r.base.(plans.TransactionRegistry)
-	return ok && base.CompletesInTransaction(action)
+	return ok && base.CompletesInTransaction(tx, action)
 }
 
 func (r registry) Lookup(action model.Action) (ports.PlanHandler, bool) {

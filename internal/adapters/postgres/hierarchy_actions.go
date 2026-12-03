@@ -41,9 +41,16 @@ func (HierarchyActions) Lookup(action model.Action) (ports.PlanHandler, bool) {
 	return applyHierarchy, true
 }
 
-func (h HierarchyActions) CompletesInTransaction(action model.Action) bool {
+func (h HierarchyActions) CompletesInTransaction(transaction ports.TenantTx, action model.Action) bool {
 	_, ok := h.Lookup(action)
-	return ok
+	if !ok {
+		return false
+	}
+	tx, ok := transaction.(*tenantTx)
+	if !ok {
+		return false
+	}
+	return tx.hierarchyReview == nil || !tx.hierarchyReview.liveScale
 }
 
 func hierarchySubject(action model.Action) string {
@@ -82,7 +89,7 @@ func (HierarchyActions) Evaluate(ctx context.Context, transaction ports.TenantTx
 		return PlanEvaluation{}, err
 	}
 	evaluation.Resource.Resource.Generation = fingerprint.Generation
-	tx.hierarchyReview = &hierarchyReview{base: input.BaseGeneration, blocked: fingerprint.Blocked,
+	tx.hierarchyReview = &hierarchyReview{base: input.BaseGeneration, blocked: fingerprint.Blocked, liveScale: fingerprint.LiveReview != (work.Digest{}),
 		subject: hierarchySubject(action), difference: hierarchyDifference(action, input, fingerprint, resource.Resource.ID, evaluation.SubjectName)}
 	if (action == "planProjectCreate" || action == "planEnvironmentCreate") && fingerprint.Generation > 0 {
 		tx.hierarchyReview.blocked = true
@@ -99,6 +106,7 @@ type hierarchyReview struct {
 	base       work.Generation
 	blocked    bool
 	subject    string
+	liveScale  bool
 	difference ports.PlanDifferenceRecord
 }
 
@@ -118,6 +126,9 @@ type hierarchyFingerprint struct {
 	Generation, PlacementGeneration work.Generation
 	Replicas                        int32
 	Blocked                         bool
+	CancelPhase                     model.OperationPhase `json:",omitempty"`
+	CancelStarted                   bool                 `json:",omitempty"`
+	LiveReview                      work.Digest          `json:",omitzero"`
 }
 
 func decodeHierarchyInput(action model.Action, raw json.RawMessage) (hierarchyInput, error) {
@@ -177,19 +188,29 @@ func reviewHierarchy(ctx context.Context, tx *tenantTx, action model.Action, inp
 	case "planAppDelete", "planAppScale":
 		return reviewApplicationChange(ctx, tx, action, input, evaluation, fingerprint)
 	case "planOperationCancel":
-		row, err := lockHierarchyCancelTarget(ctx, tx, target)
-		if err != nil {
-			return err
-		}
-		fingerprint.Generation = 1
-		fingerprint.Blocked = row.Phase != sqlgen.OperationPhaseQueued || row.Started || row.CancelRequestedAt.Valid
-		if row.SubjectKind == "Application" {
-			evaluation.Application = row.SubjectID.Bytes
-		}
-		return nil
+		return reviewCancellation(ctx, tx, target, evaluation, fingerprint)
 	default:
 		return errcode.AUTH002
 	}
+}
+
+func reviewCancellation(ctx context.Context, tx *tenantTx, target work.ID, evaluation *PlanEvaluation, fingerprint *hierarchyFingerprint) error {
+	row, err := lockHierarchyCancelTarget(ctx, tx, target)
+	if err != nil {
+		return err
+	}
+	fingerprint.Generation = 1
+	if row.Phase != sqlgen.OperationPhaseQueued || row.Started.Bool {
+		fingerprint.CancelPhase, fingerprint.CancelStarted = model.OperationPhase(row.Phase), row.Started.Bool
+	}
+	fingerprint.Blocked = row.FinishedAt.Valid || row.Phase == sqlgen.OperationPhaseHeld || row.CancelRequestedAt.Valid
+	if row.ReleaseCommand || row.DataStage {
+		evaluation.Risk = model.RiskChange
+	}
+	if row.SubjectKind == "Application" {
+		evaluation.Application = row.SubjectID.Bytes
+	}
+	return nil
 }
 
 func reviewApplicationChange(ctx context.Context, tx *tenantTx, action model.Action, input hierarchyInput,
@@ -216,6 +237,11 @@ func reviewApplicationChange(ctx context.Context, tx *tenantTx, action model.Act
 	fingerprint.Replicas = placement.DesiredReplicas
 	if input.Replicas == 0 && placement.DesiredReplicas > 0 {
 		evaluation.Risk = model.RiskDestructive
+	}
+	if !row.ArchivedAt.Valid && row.Deployed.Bool {
+		if err := prepareLiveScale(ctx, tx, evaluation, fingerprint, input, placement.DesiredReplicas); err != nil {
+			return err
+		}
 	}
 	if !fingerprint.Blocked {
 		if _, err := scaledSpec(row.Spec, placement.Name, input.Replicas); err != nil {
@@ -278,11 +304,9 @@ func applyHierarchy(ctx context.Context, transaction ports.TenantTx, plan model.
 			OrgID: tx.org(), AppID: target, Generation: int64(plan.BaseGeneration),
 		}))
 	case "planAppScale":
-		return scaleHierarchyApplication(ctx, tx, target.Bytes, plan.BaseGeneration, input)
+		return scaleHierarchyApplication(ctx, tx, target.Bytes, plan, input)
 	case "planOperationCancel":
-		return hierarchyWrite(tx.queries.RequestHierarchyCancellation(ctx, sqlgen.RequestHierarchyCancellationParams{
-			OrgID: tx.org(), ID: target,
-		}))
+		return tx.requestCancellation(ctx, target.Bytes)
 	default:
 		return errcode.AUTH002
 	}
@@ -300,7 +324,7 @@ func hierarchyWrite(count int64, err error) error {
 	return databaseError("could not apply hierarchy plan", err)
 }
 
-func scaleHierarchyApplication(ctx context.Context, tx *tenantTx, id work.ID, generation work.Generation, input hierarchyInput) error {
+func scaleHierarchyApplication(ctx context.Context, tx *tenantTx, id work.ID, plan model.ChangePlan, input hierarchyInput) error {
 	row, err := readHierarchyPlanApplication(ctx, tx, id)
 	if err != nil {
 		return err
@@ -320,8 +344,11 @@ func scaleHierarchyApplication(ctx context.Context, tx *tenantTx, id work.ID, ge
 		return err
 	}
 	digest := sha256.Sum256(spec)
+	if tx.hierarchyReview != nil && tx.hierarchyReview.liveScale {
+		return acceptLiveScale(ctx, tx, id, plan, spec, digest)
+	}
 	return hierarchyWrite(tx.queries.UpdateScaledApplication(ctx, sqlgen.UpdateScaledApplicationParams{
-		OrgID: args.OrgID, AppID: args.AppID, Generation: int64(generation), Spec: spec, SpecDigest: digest[:],
+		OrgID: args.OrgID, AppID: args.AppID, Generation: int64(plan.BaseGeneration), Spec: spec, SpecDigest: digest[:],
 	}))
 }
 
@@ -375,7 +402,11 @@ func hierarchyDifference(action model.Action, input hierarchyInput, boundary hie
 		diff.Component, diff.Reference = "placements", input.Placement
 		diff.Before, diff.After = fmt.Sprint(boundary.Replicas), fmt.Sprint(input.Replicas)
 	case "planOperationCancel":
-		diff.Component, diff.After = "cancellation", "Cancelled"
+		diff.Component, diff.Before = "cancellation", string(boundary.CancelPhase)
+		diff.After = "Cancelling"
+		if boundary.CancelPhase == "" {
+			diff.Before, diff.After = string(model.OperationQueued), "Cancelled"
+		}
 	}
 	return diff
 }

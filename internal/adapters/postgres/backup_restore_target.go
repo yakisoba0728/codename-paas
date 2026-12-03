@@ -1,0 +1,58 @@
+package postgres
+
+import (
+	"context"
+	"net/url"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/codename-dev/codename/internal/platform/errcode"
+)
+
+// OnEmptyBackupTarget locks a deliberately provisioned rehearsal database.
+// The lock prevents a second verifier from populating it concurrently.
+func OnEmptyBackupTarget(ctx context.Context, dsn, passfile string, restore func(context.Context) error) error {
+	target, err := url.Parse(dsn)
+	if err != nil || target.User == nil || restore == nil {
+		return errcode.BACKUP001
+	}
+	if _, embedded := target.User.Password(); embedded {
+		return errcode.BACKUP001
+	}
+	query := target.Query()
+	if query.Get("sslmode") == "" {
+		query.Set("sslmode", "verify-full")
+	}
+	if passfile != "" {
+		query.Set("passfile", passfile)
+	}
+	target.RawQuery = query.Encode()
+	conn, err := pgx.Connect(ctx, target.String())
+	if err != nil {
+		return errcode.BACKUP001
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		_ = conn.Close(cleanup)
+	}()
+	var empty bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('codename.backup-rehearsal', 0))
+        AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public')
+            AND left(nspname, 3) <> 'pg_')
+        AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')`).Scan(&empty); err != nil || !empty {
+		return errcode.BACKUP001
+	}
+	if err := restore(ctx); err != nil {
+		return err
+	}
+	var restored bool
+	if err := conn.QueryRow(ctx, `SELECT to_regnamespace('codename') IS NOT NULL
+		AND to_regnamespace('codename_queue') IS NOT NULL
+		AND to_regnamespace('codename_migrations') IS NOT NULL
+		AND EXISTS (SELECT FROM pg_roles WHERE rolname='codename_backup' AND rolbypassrls AND NOT rolsuper AND NOT rolcanlogin)`).Scan(&restored); err != nil || !restored {
+		return errcode.BACKUP001
+	}
+	return nil
+}

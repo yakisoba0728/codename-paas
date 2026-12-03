@@ -202,7 +202,7 @@ INSERT INTO placement_group_targets (org_id, group_id, target_id, runtime)
 VALUES ($1, $2, $3, $4) ON CONFLICT (org_id, group_id, target_id) DO NOTHING;
 
 -- name: ReadFleetPlacementContext :one
-SELECT g.id AS group_id, g.runtime, s.availability,
+SELECT g.id AS group_id, g.runtime, g.generation::bigint AS basis_generation, s.availability,
     coalesce(p.id, s.id)::uuid AS placement_id, p.server_pin,
     ARRAY(SELECT v.server_id FROM service_volume_mounts m JOIN volume_claims v ON v.org_id = m.org_id AND v.id = m.claim_id
           WHERE m.org_id = s.org_id AND m.service_id = s.id ORDER BY v.id)::uuid[] AS volume_servers
@@ -234,3 +234,22 @@ JOIN targets t ON t.org_id = m.org_id AND t.id = m.target_id
 LEFT JOIN servers s ON s.org_id = t.org_id AND s.id = t.server_id
 WHERE m.org_id = sqlc.arg(org_id) AND m.group_id = sqlc.arg(group_id)
 ORDER BY t.id LIMIT 101;
+
+-- name: ReadFleetPlacementSlots :many
+SELECT a.slot, a.target_id, a.server_id,
+    coalesce(observed.serving_revision_id <> desired.revision_id, false)::boolean AS needs_replacement
+FROM assignments a
+LEFT JOIN LATERAL (
+    SELECT r.revision_id
+    FROM release_placements rp JOIN releases r ON r.org_id = rp.org_id AND r.id = rp.release_id
+    WHERE rp.org_id = a.org_id AND rp.placement_id = a.placement_id
+    ORDER BY r.created_at DESC, r.id DESC LIMIT 1
+) desired ON true
+LEFT JOIN LATERAL (
+    SELECT state.serving_revision_id FROM release_target_states state
+    WHERE state.org_id = a.org_id AND state.placement_id = a.placement_id AND state.target_id = a.target_id
+        AND state.serving_revision_id IS NOT NULL
+    ORDER BY state.observed_at DESC, state.release_id DESC LIMIT 1
+) observed ON true
+WHERE a.org_id = sqlc.arg(org_id) AND a.placement_id = sqlc.arg(placement_id) AND a.retired_at IS NULL
+ORDER BY a.slot;

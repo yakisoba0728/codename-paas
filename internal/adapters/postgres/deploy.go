@@ -31,17 +31,17 @@ type deploymentIntent struct {
 }
 
 type storedDeployment struct {
-	Review deploy.Review
-	Intent deploymentIntent
+	Review      deploy.Review
+	Intent      deploymentIntent
+	Differences []ports.PlanDifferenceRecord `json:",omitempty"`
 }
 
 func deployTx(tx ports.TenantTx, ref model.ScopeRef) (*tenantTx, error) {
-	value, ok := tx.(*tenantTx)
-	if !ok || value.store == nil || value.store.role != API || ref != value.session.scope.Ref() ||
-		value.session.scope.Kind() != work.ScopeEnvironment {
+	db, err := apiTenantTx(tx, ref)
+	if err != nil || db.session.scope.Kind() != work.ScopeEnvironment {
 		return nil, ErrTenantScope
 	}
-	return value, nil
+	return db, nil
 }
 
 func (DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantTx, resource ports.ScopedResource, input deploy.Request) (deploy.Snapshot, error) {
@@ -90,6 +90,11 @@ func (db *tenantTx) deploymentRevision(ctx context.Context, app work.ID, input d
 }
 
 func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision work.ID, placementIDs []work.ID) (deploy.Snapshot, error) {
+	return db.resolveRevisionRollout(ctx, app, revision, placementIDs, nil)
+}
+
+func (db *tenantTx) resolveRevisionRollout(ctx context.Context, app, revision work.ID, placementIDs []work.ID,
+	scale *int32) (deploy.Snapshot, error) {
 	scope := db.session.scope.Ref()
 	org, application := postgresID(scope.OrganizationID), postgresID(app)
 	lock, err := db.queries.LockDeployApplication(ctx, sqlgen.LockDeployApplicationParams{
@@ -114,8 +119,8 @@ func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision
 	if err != nil {
 		return deploy.Snapshot{}, databaseError("could not read deployment placements", err)
 	}
-	if len(placements) == 0 || len(placements) > 100 || (len(wanted) != 0 && len(wanted) != len(placements)) {
-		return deploy.Snapshot{}, errcode.RUN002
+	if err := applyScaleReview(placements, len(wanted), scale); err != nil {
+		return deploy.Snapshot{}, err
 	}
 	groups := make([]pgtype.UUID, 0, len(placements))
 	selected := make([]pgtype.UUID, 0, len(placements))
@@ -161,6 +166,20 @@ func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision
 	}
 	db.deploymentIntent = deploymentIntent{Revision: revision, Placements: selected}
 	return deploy.Snapshot{Generation: work.Generation(lock.Generation), Base: current, Desired: desired, Steps: steps}, nil
+}
+
+func applyScaleReview(placements []sqlgen.ReadDeployPlacementsRow, wanted int, scale *int32) error {
+	if len(placements) == 0 || len(placements) > 100 || wanted != 0 && wanted != len(placements) {
+		return errcode.RUN002
+	}
+	if scale == nil {
+		return nil
+	}
+	if len(placements) != 1 || *scale <= 0 {
+		return errcode.RUN002
+	}
+	placements[0].DesiredReplicas = *scale
+	return nil
 }
 
 func (db *tenantTx) deployVectors(ctx context.Context, org, app pgtype.UUID, revision work.ID, active pgtype.UUID,

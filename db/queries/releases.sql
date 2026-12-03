@@ -99,7 +99,11 @@ FROM operations o JOIN organizations tenant ON tenant.id = o.org_id
 WHERE o.org_id = $1 AND o.id = $2 AND tenant.installation_id = $3
     AND (o.release_id IS NOT NULL OR o.action IN ('planResolveHeldOperation', 'planAppRestart', 'planProjectCreate',
         'planEnvironmentCreate', 'planEnvironmentAIPolicy', 'planAppDelete', 'planAppScale', 'planOperationCancel',
-        'planServerAdd', 'planServerEdit', 'planServerRemove', 'planClusterConnect', 'planPlacementGroupSet'));
+        'planServerAdd', 'planServerEdit', 'planServerRemove', 'planClusterConnect', 'planPlacementGroupSet',
+        'planBackupDestination', 'planBackupPolicySet', 'planBackupCreate', 'planBackupVerify',
+        'planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planArtifactSubmit', 'planSecretSet', 'planSecretBind', 'planSecretRevoke')
+        OR (o.actor_id = sqlc.arg(actor_id) AND o.action IN ('planNotificationSet', 'planProviderAccountConnect',
+            'planSpecApply', 'planImportBundle', 'planNotificationTest')));
 
 -- name: SyncRolloutOperation :execrows
 UPDATE operations SET phase = sqlc.arg(phase)::text::operation_phase, reason = sqlc.narg(reason),

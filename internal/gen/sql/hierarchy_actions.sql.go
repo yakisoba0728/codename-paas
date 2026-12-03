@@ -91,7 +91,18 @@ func (q *Queries) InsertHierarchyEnvironment(ctx context.Context, arg InsertHier
 
 const lockHierarchyCancelTarget = `-- name: LockHierarchyCancelTarget :one
 SELECT o.phase, o.subject_id, o.subject_kind, o.cancel_requested_at, o.finished_at,
-       EXISTS (SELECT FROM operation_steps s WHERE s.org_id = o.org_id AND s.operation_id = o.id AND s.attempt > 0) AS started
+       (EXISTS (SELECT FROM operation_steps s WHERE s.org_id = o.org_id AND s.operation_id = o.id AND s.attempt > 0)
+        OR EXISTS (SELECT FROM release_command_runs c WHERE c.org_id = o.org_id AND c.operation_id = o.id)
+        OR EXISTS (SELECT FROM release_target_states t WHERE t.org_id = o.org_id AND t.release_id = o.release_id)) AS started,
+       EXISTS (SELECT FROM release_command_runs c WHERE c.org_id = o.org_id AND c.operation_id = o.id) AS release_command,
+       EXISTS (
+           SELECT FROM release_placements rp
+           JOIN placements p ON p.org_id = rp.org_id AND p.id = rp.placement_id
+           JOIN services s ON s.org_id = p.org_id AND s.id = p.service_id
+           WHERE rp.org_id = o.org_id AND rp.release_id = o.release_id AND s.availability = 'stateful'
+             AND (o.phase IN ('Prepare', 'Verify', 'Shift', 'Drain') OR EXISTS (
+                 SELECT FROM operation_steps step WHERE step.org_id = o.org_id AND step.operation_id = o.id AND step.attempt > 0))
+       ) AS data_stage
 FROM operations o
 WHERE o.org_id = $1 AND o.id = $2
 AND o.project_id IS NOT DISTINCT FROM $3::uuid
@@ -112,7 +123,9 @@ type LockHierarchyCancelTargetRow struct {
 	SubjectKind       string
 	CancelRequestedAt pgtype.Timestamptz
 	FinishedAt        pgtype.Timestamptz
-	Started           bool
+	Started           pgtype.Bool
+	ReleaseCommand    bool
+	DataStage         bool
 }
 
 func (q *Queries) LockHierarchyCancelTarget(ctx context.Context, arg LockHierarchyCancelTargetParams) (LockHierarchyCancelTargetRow, error) {
@@ -130,6 +143,8 @@ func (q *Queries) LockHierarchyCancelTarget(ctx context.Context, arg LockHierarc
 		&i.CancelRequestedAt,
 		&i.FinishedAt,
 		&i.Started,
+		&i.ReleaseCommand,
+		&i.DataStage,
 	)
 	return i, err
 }
@@ -276,7 +291,7 @@ func (q *Queries) RequestDisabledAICancellation(ctx context.Context, orgID pgtyp
 const requestHierarchyCancellation = `-- name: RequestHierarchyCancellation :execrows
 UPDATE operations SET cancel_requested_at = clock_timestamp()
 WHERE org_id = $1 AND id = $2
-AND phase = 'Queued' AND cancel_requested_at IS NULL AND finished_at IS NULL
+AND phase NOT IN ('Held', 'Cancelling') AND cancel_requested_at IS NULL AND finished_at IS NULL
 `
 
 type RequestHierarchyCancellationParams struct {

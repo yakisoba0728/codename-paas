@@ -43,6 +43,9 @@ func TestDinD(t *testing.T) {
 	t.Run("IR3-D-01", func(t *testing.T) {
 		checkConformance(t, nodes[0], placement(nodes[0], 50, repo, digest))
 	})
+	t.Run("ScaleAndRetireStandalone", func(t *testing.T) {
+		testScaleAndRetire(t, nodes[0], nodes[1], digest)
+	})
 	t.Run("CT-LC-02 same revision new release", func(t *testing.T) {
 		testSameRevisionNewRelease(t, nodes[0], digest)
 	})

@@ -164,10 +164,14 @@ func (db *tenantTx) projectRolloutOperation(ctx context.Context, args sqlgen.Ver
 	case releases.Pending:
 		phase = operationPhase(run.Results[len(run.Results)-1].Token.Phase)
 	}
-	_, err := db.queries.SyncRolloutOperation(ctx, sqlgen.SyncRolloutOperationParams{
+	count, err := db.queries.SyncRolloutOperation(ctx, sqlgen.SyncRolloutOperationParams{
 		OrgID: args.OrgID, ID: args.ID, Phase: string(phase), Reason: pgtype.Text{String: reason, Valid: reason != ""}, Terminal: terminal,
 	})
-	return databaseError("could not project rollout operation", err)
+	if err != nil || !terminal || count != 1 {
+		return databaseError("could not project rollout operation", err)
+	}
+	return databaseError("could not audit scale settlement", db.queries.AuditLiveScaleSettlement(ctx,
+		sqlgen.AuditLiveScaleSettlementParams{OrgID: args.OrgID, ID: args.ID}))
 }
 
 func operationPhase(phase releases.Phase) model.OperationPhase {

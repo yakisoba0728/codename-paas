@@ -38,6 +38,18 @@ func (s PlanOperations) PlanRelease(ctx context.Context, request plans.CreateReq
 	return s.view(ctx, request.Scope, plan)
 }
 
+func (s PlanOperations) PlanResponse(ctx context.Context, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
+	return planResponse(ctx, s, request)
+}
+
+func planResponse(ctx context.Context, planner Planner, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
+	plan, err := planner.PlanRelease(ctx, request)
+	if err != nil {
+		return server.PlanCreatedJSONResponse{}, err
+	}
+	return CreatedPlan(plan), nil
+}
+
 func (s PlanOperations) Get(ctx context.Context, actor ports.Principal, req server.GetChangePlanRequestObject) (server.GetChangePlanResponseObject, error) {
 	id := model.PlanID(req.PlanId)
 	scope, err := s.Reader.PlanScope(ctx, s.Installation, actor, id)
@@ -110,14 +122,22 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	if model.FleetPlan(plan.Action) {
 		source = "fleet-review"
 	}
+	if plan.Action == "planBackupDestination" || plan.Action == "planBackupPolicySet" ||
+		plan.Action == "planBackupCreate" || plan.Action == "planBackupVerify" {
+		source = "backup-review"
+	}
 	diff := make([]server.PlanDifference, 0, len(display.Differences))
 	for _, value := range display.Differences {
+		blockSource := source
+		if ports.IsSupplyPlan(plan.Action) {
+			blockSource = value.Component
+		}
 		path := "/" + value.Component
 		if value.Reference != (work.ID{}) {
 			path += "/" + value.Reference.String()
 		}
 		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change),
-			Before: reviewedValue(source, value.Before), After: reviewedValue(source, value.After)})
+			Before: reviewedValue(blockSource, value.Before), After: reviewedValue(blockSource, value.After)})
 	}
 	approvals := []server.ApprovalRequirement{}
 	if plan.Phase == model.PlanAwaitingApproval {
@@ -173,12 +193,4 @@ func (s PlanOperations) PlanHeldResolution(ctx context.Context, actor ports.Prin
 	return server.PlanResolveHeldOperation201JSONResponse{PlanCreatedJSONResponse: server.PlanCreatedJSONResponse{
 		Body: body, Headers: server.PlanCreatedResponseHeaders{Location: new("/api/v1/change-plans/" + work.ID(body.Metadata.Uid).String())},
 	}}, err
-}
-
-func (s PlanOperations) PlanResponse(ctx context.Context, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
-	plan, err := s.PlanRelease(ctx, request)
-	if err != nil {
-		return server.PlanCreatedJSONResponse{}, err
-	}
-	return CreatedPlan(plan), nil
 }

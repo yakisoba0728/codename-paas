@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -88,7 +89,7 @@ func (s *strictServer) authorizeBearer(ctx context.Context, op operation, token 
 		return nil, err
 	}
 	response, err := next(context.WithValue(ctx, principalKey{}, principal), w, r, request)
-	if auth.OrganizationID != "" || isPlanPolicy(auth.Policy) {
+	if auth.OrganizationID != "" || isPlanPolicy(auth.Policy) || isBackupConfiguration(auth.Operation) {
 		err = hideDenied(err)
 	}
 	return response, err
@@ -115,7 +116,7 @@ func (s *strictServer) authorizeHierarchy(ctx context.Context, op operation, tok
 
 func (s *strictServer) authorizePrincipal(ctx context.Context, auth Authorization) (context.Context, ports.Principal, error) {
 	if s.deps.Identity != nil {
-		if isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) || auth.Policy == "inventory:read" || model.FleetPlan(model.Action(auth.Operation)) {
+		if edgeOperation(auth.Operation) || specOperation(auth.Operation) || plans.EdgeConfiguration(model.Action(auth.Operation)) || isSupplyOperation(auth.Operation) || isBackupConfiguration(auth.Operation) || isBackupRead(auth.Operation) || isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) || auth.Policy == "inventory:read" || model.FleetPlan(model.Action(auth.Operation)) {
 			ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, auth)
 			return ctx, credential.Principal, hideDenied(err)
 		}
