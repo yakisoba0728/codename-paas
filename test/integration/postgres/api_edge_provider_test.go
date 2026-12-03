@@ -38,6 +38,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -549,16 +550,20 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	rotate := f.plan(t, resource+"/rotate/plan", map[string]any{"baseGeneration": 1, "compromised": true}, 201)
 	rotated := f.apply(t, rotate, 202)
 	n = f.notice(t, model.OperationID(rotated.Metadata.Uid))
-	f.recording.loseRotationToken = true
+	intakeProbe := &rotationIntake{ProviderMaterialIntake: intake, loseBeforeCommit: true, loseAfterCommit: true}
+	worker.Materials = intakeProbe
 	var delayed interface{ RetryAfter() time.Duration }
 	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || f.recording.cfRotate != 1 {
 		t.Fatalf("lost rotation issuance must be retried: %v", err)
 	}
 	lost := f.recording.secret
 	defer clear(lost)
+	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) {
+		t.Fatalf("lost commit acknowledgement must be reconciled: %v", err)
+	}
 	require(t, worker.Handle(f.ctx, n))
 	require(t, worker.Handle(f.ctx, n))
-	if bytes.Equal(lost, f.recording.secret) {
+	if intakeProbe.accepted != 1 || bytes.Equal(lost, f.recording.secret) {
 		t.Fatal("replacement rotation left the lost token valid")
 	}
 	f.call(t, false, "GET", resource, f.token, nil, 200, &tunnel)
@@ -574,6 +579,28 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	if f.recording.cfDelete != 1 {
 		t.Fatal("tunnel deletion did not happen exactly once")
 	}
+}
+
+type rotationIntake struct {
+	ports.ProviderMaterialIntake
+	loseBeforeCommit, loseAfterCommit bool
+	accepted                          int
+}
+
+func (i *rotationIntake) AcceptIssued(ctx context.Context, step ports.ApprovedStepRef, payload ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+	if i.loseBeforeCommit {
+		i.loseBeforeCommit = false
+		return ports.SecretVersionRef{}, cpipc.UnconfirmedAcceptance{}
+	}
+	ref, err := i.ProviderMaterialIntake.AcceptIssued(ctx, step, payload)
+	if err == nil {
+		i.accepted++
+		if i.loseAfterCommit {
+			i.loseAfterCommit = false
+			return ports.SecretVersionRef{}, cpipc.UnconfirmedAcceptance{}
+		}
+	}
+	return ref, err
 }
 
 func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
@@ -779,7 +806,7 @@ type edgeProviderRecording struct {
 	cfCreate, cfRotate, cfDelete, tailscaleCreate int
 	deleted, connected, loseTailnetCreate         bool
 	accountReply                                  int
-	verifyZone, loseRotationToken                 bool
+	verifyZone                                    bool
 }
 
 func (r *edgeProviderRecording) Do(_ context.Context, dest ports.ApprovedDestination, request ports.BoundedRequest) (ports.BoundedResponse, error) {
@@ -844,10 +871,6 @@ func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (po
 		r.cfDelete++
 		return cfReply(remote)
 	case path == tunnels+"/"+r.remote+"/token":
-		if r.loseRotationToken {
-			r.loseRotationToken = false
-			return ports.BoundedResponse{Status: 503}, nil
-		}
 		claims, _ := json.Marshal(map[string]any{"a": fakeCFAccount, "t": r.remote, "s": r.secret})
 		return cfReply(base64.StdEncoding.EncodeToString(claims))
 	case path == tunnels+"/"+r.remote+"/connections" && method == "DELETE":

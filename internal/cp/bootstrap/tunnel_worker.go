@@ -213,11 +213,14 @@ func workIDFromRemote(remote ports.ProviderTunnelRef) (ports.ID, error) {
 func (w TunnelWorker) rotate(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork, client *cloudflare.Client,
 	tunnel *cloudflare.Tunnel, binding cloudflare.TunnelBinding, issued IssuedMaterial) (int32, error) {
 	if err := issued.RotateConnector(client, work.Tunnel, binding)(ctx, step); err != nil {
-		if step.Fence.Attempt < 5 && unknownProviderOutcome(err) {
-			if releaseErr := w.Store.ReleaseLocalStep(ctx, step.Fence); releaseErr != nil {
-				return 0, releaseErr
-			}
-			return 0, pendingTunnel{}
+		if !errors.Is(err, connectorRotationRetry{}) {
+			return 0, err
+		}
+		if step.Fence.Attempt >= 5 {
+			return 0, unconfirmedTunnel{}
+		}
+		if releaseErr := w.Store.ReleaseLocalStep(ctx, step.Fence); releaseErr != nil {
+			return 0, releaseErr
 		}
 		return 0, err
 	}
