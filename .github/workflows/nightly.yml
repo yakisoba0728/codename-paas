@@ -1,22 +1,28 @@
 name: Nightly round gates
+run-name: ${{ inputs.cache_only && 'Prepare CI caches' || 'Nightly round gates' }}
 
 on:
+  schedule:
+    - cron: '42 18 * * *'
   workflow_dispatch:
+    inputs:
+      cache_only:
+        description: Populate trusted Go and lint caches for a later CI run.
+        default: false
+        type: boolean
+      ir:
+        description: Implementation round or auto for the highest complete round.
+        default: auto
+        type: choice
+        options: [auto, '0', '1', '2', '3', '4', '5', '6']
 
 permissions:
   contents: read
 
 jobs:
   gates:
-    runs-on: ${{ format('runquill-{0}-{1}-gates', github.run_id, github.run_attempt) }}
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/ci-round
-        with:
-          ir: auto
-          base: ''
-          e2e: 'true'
+    uses: ./.github/workflows/ci-parallel.yml
+    with:
+      profile: nightly
+      ir: ${{ github.event_name == 'schedule' && '6' || inputs.ir || 'auto' }}
+      cache-only: ${{ inputs.cache_only || false }}
