@@ -79,10 +79,7 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 	case "filter read":
 		return execargv.Result{Stdout: []byte(fixture.anchorFilter)}, nil
 	case "run":
-		if slices.Contains(args, "--noflush") {
-			fixture.hostFilter = string(stdin)
-		}
-		return fixtureHostFilter(stdin, args, fixture.hostFilter), nil
+		return fixture.runFilterHelper(stdin, args), nil
 	case "prune":
 		fixture.checkPrune(args)
 	case "secret":
@@ -111,6 +108,13 @@ func (fixture *argvFixture) checkPrune(args []string) {
 	if !slices.Contains(args, "--keep-storage=2048") || !slices.Contains(args, "--all") {
 		fixture.t.Errorf("missing scoped cache retention policy: %v", args)
 	}
+}
+
+func (fixture *argvFixture) runFilterHelper(stdin []byte, args []string) execargv.Result {
+	if slices.Contains(args, "--noflush") {
+		fixture.hostFilter = string(stdin)
+	}
+	return fixtureHostFilter(stdin, args, fixture.hostFilter)
 }
 
 func fixtureHostFilter(stdin []byte, args []string, installed string) execargv.Result {

@@ -170,19 +170,7 @@ func (session buildSession) export(ctx context.Context, expected networkFilters,
 	for {
 		select {
 		case err := <-done:
-			// A lost filter can break the network before the periodic check runs.
-			if ctx.Err() == nil {
-				if session.builder.isolation.missingEvents.Load() {
-					return ErrIsolationHeld
-				}
-				if filterErr := session.checkFilter(ctx, expected); filterErr != nil {
-					return errors.Join(ErrIsolationHeld, filterErr)
-				}
-			}
-			if err != nil {
-				return sessionError("export", err)
-			}
-			return ctx.Err()
+			return session.finishExport(ctx, expected, err)
 		case err := <-stopped:
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -191,18 +179,38 @@ func (session buildSession) export(ctx context.Context, expected networkFilters,
 		case <-session.builder.isolation.reload:
 		case <-ticker.C:
 		}
-		if session.builder.isolation.missingEvents.Load() {
-			return ErrIsolationHeld
+		if err := session.checkRunningIsolation(ctx, expected); err != nil {
+			cancel()
+			return errors.Join(err, <-done)
 		}
+	}
+}
+
+func (session buildSession) finishExport(ctx context.Context, expected networkFilters, exportErr error) error {
+	// A lost filter can break the network before the periodic check runs.
+	if err := session.checkRunningIsolation(ctx, expected); err != nil {
+		return err
+	}
+	if exportErr != nil {
+		return sessionError("export", exportErr)
+	}
+	return nil
+}
+
+func (session buildSession) checkRunningIsolation(ctx context.Context, expected networkFilters) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if session.builder.isolation.missingEvents.Load() {
+		return ErrIsolationHeld
+	}
+	check, stop := context.WithTimeout(ctx, commandTimeout)
+	defer stop()
+	if err := session.checkFilter(check, expected); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		check, stop := context.WithTimeout(ctx, commandTimeout)
-		err := session.checkFilter(check, expected)
-		stop()
-		if err != nil {
-			cancel()
-			return errors.Join(ErrIsolationHeld, err, <-done)
-		}
+		return errors.Join(ErrIsolationHeld, err)
 	}
+	return nil
 }

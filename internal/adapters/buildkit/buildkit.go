@@ -122,7 +122,7 @@ func New(config Config) (*Builder, error) {
 		isolation: isolationState{reload: make(chan struct{}, 1)}}, nil
 }
 
-func (builder *Builder) Build(ctx context.Context, request Request) (artifact Artifact, resultErr error) {
+func (builder *Builder) Build(ctx context.Context, request Request) (Artifact, error) {
 	if !request.Trusted {
 		return Artifact{}, ErrInput
 	}
@@ -147,7 +147,10 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 	if err := builder.admitBuild(); err != nil {
 		return Artifact{}, err
 	}
+	return builder.build(ctx, request, contextDir, volume, options)
+}
 
+func (builder *Builder) build(ctx context.Context, request Request, contextDir, volume string, options []string) (artifact Artifact, resultErr error) {
 	ctx, cancel := context.WithTimeout(ctx, buildTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
