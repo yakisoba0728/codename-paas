@@ -5,14 +5,7 @@ package kubernetes_test
 import (
 	"context"
 	"errors"
-	"github.com/codename-dev/codename/internal/platform/errcode"
 	"io"
-	apps "k8s.io/api/apps/v1"
-	authorization "k8s.io/api/authorization/v1"
-	discovery "k8s.io/api/discovery/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/client-go/rest"
 	"net/http"
 	"os"
 	"slices"
@@ -21,11 +14,18 @@ import (
 	"testing"
 	"time"
 
+	apps "k8s.io/api/apps/v1"
+	authorization "k8s.io/api/authorization/v1"
 	core "k8s.io/api/core/v1"
+	discovery "k8s.io/api/discovery/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	client "k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
@@ -89,6 +89,7 @@ func testEndpointOwnershipFailures(t *testing.T, limited *rest.Config, admin, co
 		candidate.Resource.Generation++
 		candidate.Resource.Fence++
 		plan := stage(t, executor, config, candidate)
+		waitForCandidatePods(t, admin, config.Namespace, candidate.RevisionID)
 		foreign := createExternalReplicaSet(t, admin, config.Namespace, candidate)
 		seen := watchEndpoint(t, admin, config.Namespace, objectName(candidate.Resource), foreign.UID)
 		shift := plan.Actions[1].(runtime.KubernetesRevision).Spec()
@@ -109,6 +110,7 @@ func testEndpointOwnershipFailures(t *testing.T, limited *rest.Config, admin, co
 		candidate.Resource.Generation += 2
 		candidate.Resource.Fence += 2
 		plan := stage(t, executor, config, candidate)
+		waitForCandidatePods(t, admin, config.Namespace, candidate.RevisionID)
 		service := readService(t, connector, config.Namespace, current.Resource)
 		collection := admin.DiscoveryV1().EndpointSlices(config.Namespace)
 		foreign, err := collection.Create(t.Context(), &discovery.EndpointSlice{
@@ -118,12 +120,14 @@ func testEndpointOwnershipFailures(t *testing.T, limited *rest.Config, admin, co
 			AddressType: discovery.AddressTypeIPv4,
 		}, meta.CreateOptions{})
 		check(t, err)
+		selectedAt := observeSelectorSwitch(t, admin, config.Namespace, service, candidate.RevisionID)
 		shift := signedRevision(t, config, plan.Actions[1].(runtime.KubernetesRevision).Spec())
 		receipt, err := executor.Apply(t.Context(), shift)
 		check(t, collection.Delete(t.Context(), foreign.Name, meta.DeleteOptions{Preconditions: &meta.Preconditions{UID: &foreign.UID}}))
 		if !errors.Is(err, errcode.WORK002) || receipt.Outcome != runtime.OutcomeUnknown {
 			t.Fatalf("non-controller EndpointSlice allowed a confirmed switch or rollback: %+v %v", receipt, err)
 		}
+		waitSelectorSwitch(t, selectedAt)
 		assertRestoredSelection(t, connector, config.Namespace, current)
 		receipt, err = executor.Apply(t.Context(), shift)
 		if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected {
