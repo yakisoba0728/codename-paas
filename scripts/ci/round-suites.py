@@ -306,24 +306,34 @@ def run_suite(evidence, name, suite):
     return execute(evidence, name, [scripts[runner]], go_package(path), labs, required, extra_env=env)
 
 
+def candidate_release(root=Path(".")):
+    """Return the release the checked-out candidate declares; the RC ledger reads the same protected file."""
+    return (root / "RELEASE").read_text().strip()
+
+
+def e2e_evidence(destination, suite, release):
+    """Require passed E2E scenarios and an RC ledger that is ready at the candidate release."""
+    reports = list(destination.glob("run.*/e2e-results.json"))
+    if len(reports) != 1:
+        raise RuntimeError(f"E2E 결과 파일이 필요합니다 ({destination})")
+    result = json.loads(reports[0].read_text())
+    incomplete = [key for key in suite["ids"] if key.startswith("E2E-")
+                  and result["scenarios"].get(key, {}).get("status") != "passed"]
+    rc = json.loads(reports[0].with_name("rc-security.json").read_text())
+    judged = (rc.get("release"), rc.get("candidate_release"))
+    if incomplete or rc.get("ready") is not True or judged != (release, release):
+        raise RuntimeError(f"필수 E2E 미통과 {incomplete}, RC 권고 증거 준비={rc.get('ready')}, "
+                           f"판정 출시 버전={judged[0]}, 후보 출시 버전={release} ({reports[0]})")
+    return reports[0]
+
+
 def e2e_suite(evidence, name, suite):
     destination = evidence / f"{name}-evidence"
-
-    def verify():
-        reports = list(destination.glob("run.*/e2e-results.json"))
-        if len(reports) != 1:
-            raise RuntimeError(f"E2E 결과 파일이 필요합니다 ({destination})")
-        result = json.loads(reports[0].read_text())
-        incomplete = [key for key in suite["ids"] if key.startswith("E2E-")
-                      and result["scenarios"].get(key, {}).get("status") != "passed"]
-        rc = json.loads(reports[0].with_name("rc-security.json").read_text())
-        if incomplete or rc.get("ready") is not True:
-            raise RuntimeError(f"필수 E2E 미통과 {incomplete}, RC 권고 증거 준비={rc.get('ready')} ({reports[0]})")
-        return reports[0]
-
+    release = candidate_release()
     # The E2E owner captures its own Go events, resource evidence and cleanup.
     return execute(evidence, name, ["make", "test-e2e"], None, suite["labs"],
-                   extra_env={"CI_EVIDENCE_ROOT": str(destination.resolve())}, verify_evidence=verify)
+                   extra_env={"CI_EVIDENCE_ROOT": str(destination.resolve())},
+                   verify_evidence=lambda: e2e_evidence(destination, suite, release))
 
 
 def suites_for_rounds():

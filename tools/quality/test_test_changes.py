@@ -91,6 +91,7 @@ class TestChangeGate(unittest.TestCase):
 
     def test_protected_files_and_signing_exclusion(self):
         fixtures = {
+            "RELEASE": ("v0.2\n", "v0.1\n"),
             "test/integration/runtime/conformance.go": ('t.Fatalf("required")\n', 't.Logf("required")\n'),
             "api/generate.sh": ('check --check\n', 'check --unchecked\n'),
             "test/integration/postgres/sqlc": ('check\n', 'check\nextra\n'),
@@ -110,6 +111,45 @@ class TestChangeGate(unittest.TestCase):
                 self.assert_candidate(self.gate(), name)
                 self.assertEqual(self.gate(CI_TEST_CHANGE_REASON="검토한 보호 경로 변경").returncode, 0)
                 self.write(name, original)
+
+    def test_rc_ledger_weakening_requires_reason(self):
+        cases, cells = "test/security/rc/cases.json", "test/security/rc/cells.tsv"
+        case = {"suite": "CT-POL-01", "cell": "v0.1 CP", "required_scope": "v0.1 CP·런타임",
+                "package": "github.com/codename-dev/codename/internal/cp/rest",
+                "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-vx6x-6559-x35r",
+                "partial": "CP 단위 계약 시험은 성공 응답과 저장소 효과를 관측하지 않음"}
+        header = "advisory_id\tcell\tsuites\n"
+        runtime_row = "GHSA-vx6x-6559-x35r\tv0.1 런타임\tCT-POL-01·CH-03\n"
+
+        def ledger(entry, cp_suites):
+            self.write(cases, json.dumps({"GHSA-vx6x-6559-x35r": [entry]}, ensure_ascii=False, indent=2) + "\n")
+            self.write(cells, header + f"GHSA-vx6x-6559-x35r\tv0.1 CP\t{cp_suites}\n" + runtime_row)
+
+        ledger(case, "CT-POL-01·CH-03")
+        self.write("test/security/rc/evidence.py", "ready = not incomplete\n")
+        base = self.commit("baseline")
+        # The tampered commit from the RCB-007 report: partial removed and a cell assignment reduced, no reason.
+        ledger({key: value for key, value in case.items() if key != "partial"}, "CT-POL-01")
+        head = self.commit("count the CP case as passed")
+        weakened = (f"{cases}: 부분 관측 표시 삭제", f"{cells}: 셀 배정 축소",
+                    f"{cases}: 보호된 게이트 정의 변경", f"{cells}: 보호된 게이트 정의 변경")
+        for mode, result in (("local", self.gate(base)), ("push", self.gate("", **self.push(base, head)))):
+            with self.subTest(mode=mode):
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                for flag in weakened:
+                    self.assertIn(flag, result.stdout)
+        self.assertEqual(self.gate(base, CI_TEST_CHANGE_REASON="검토한 원장 변경").returncode, 0)
+
+        ledger(case, "CT-POL-01·CH-03·CT-VOL-01")
+        result = self.gate(base)
+        self.assert_candidate(result, f"{cells}: 보호된 게이트 정의 변경")
+        self.assertNotIn("부분 관측 표시 삭제", result.stdout)
+        self.assertNotIn("셀 배정 축소", result.stdout)
+        for name, content in (("test/security/rc/evidence.py", "ready = True\n"),
+                              ("test/security/rc/advisories.tsv", "advisory_id\n")):
+            with self.subTest(path=name):
+                self.write(name, content)
+                self.assert_candidate(self.gate(base), f"{name}: 보호된 게이트 정의 변경")
 
     def test_push_before_and_trailers_in_range(self):
         self.write("Makefile", "baseline\n")
