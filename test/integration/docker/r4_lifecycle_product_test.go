@@ -4,12 +4,14 @@ package docker_test
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -20,11 +22,8 @@ import (
 )
 
 const (
-	r4FirstRevision  = "00000000-0000-4000-8000-0000000000e8"
-	r4SecondRevision = "00000000-0000-4000-8000-0000000000c8"
-	r4SecondDeploy   = "00000000-0000-4000-8000-0000000000c1"
-	r4Rollback       = "00000000-0000-4000-8000-0000000000d1"
-	r4DrainSeconds   = 5
+	r4FirstRevision = "00000000-0000-4000-8000-0000000000e8"
+	r4DrainSeconds  = 5
 )
 
 // The product roles and a real Docker agent run a first deployment, a second deployment
@@ -57,27 +56,9 @@ func TestR4ProductDockerLifecycle(t *testing.T) {
 		t.Fatal("the two revisions need distinct image digests")
 	}
 	f := r2Setup(t, ctx, root, first)
-	f.seedR4ProductRelease()
+	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
-	f.sql(`UPDATE change_plans p SET sanitized_diff='[{"Intent":{"Placements":["00000000-0000-4000-8000-0000000000e4"]}}]'::jsonb
-FROM operations o WHERE (p.org_id,p.id)=(o.org_id,o.plan_id) AND o.id=$1`, r2Operation)
-	f.sql(`INSERT INTO approved_docker_placement_members (org_id,operation_id,placement_id,group_generation,target_id,target_generation,agent_id,enrollment_generation)
-SELECT rp.org_id,rp.release_id,rp.placement_id,g.generation,t.id,t.generation,a.id,a.enrollment_generation
-FROM release_placements rp JOIN placements p ON (p.org_id,p.id)=(rp.org_id,rp.placement_id)
-JOIN placement_groups g ON (g.org_id,g.id)=(p.org_id,p.group_id)
-JOIN targets t ON t.org_id=rp.org_id
-JOIN agents a ON (a.org_id,a.target_id)=(t.org_id,t.id)
-WHERE rp.release_id=$1 AND t.id=$2`, r2Operation, r2Target)
-	f.sql(`WITH configured AS (
-    SELECT org_id, id, jsonb_set(spec, '{placements,0,rollout}', jsonb_build_object('minReadySeconds', 6, 'drainTimeout', $2::integer)) AS spec
-    FROM applications WHERE id=$1
-)
-UPDATE applications AS a SET spec = configured.spec, spec_digest = sha256(convert_to(configured.spec::text, 'UTF8'))
-FROM configured WHERE (a.org_id,a.id)=(configured.org_id,configured.id)`, r2App, r4DrainSeconds)
-	f.sql(`UPDATE revisions AS r SET immutable_spec = a.spec, spec_digest = a.spec_digest
-FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.id=$1`, r2App)
 	edge := f.startR4Edge(labs[0])
-	f.approveR4Shift(r2Operation)
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
 	f.startR2Agent(r2Config{
 		"role": "workload", "runtime": "docker", "installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent,
@@ -92,49 +73,99 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 		return leased
 	})
 
-	started := time.Now()
-	f.publishStep(2)
-	f.waitR4Rollout(r2Operation)
-	if held := time.Since(started); held < 6*time.Second {
-		t.Fatalf("verification settled before the approved readiness window: %s", held)
+	api, intake, key := f.startR4REST(first, second)
+	const minReadySeconds = 6
+	app := api.declareApplication("r4-docker-lifecycle", minReadySeconds)
+	appID := work.ID(app.Metadata.Uid).String()
+	appPath := r4RESTEnv + "/applications/" + appID
+	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
+	var placement string
+	f.query("SELECT id::text FROM placements WHERE application_id=$1", &placement, appID)
+	var slots int
+	f.query("SELECT count(*) FROM assignments WHERE application_id=$1", &slots, appID)
+	if slots != 0 {
+		t.Fatalf("an undeployed application has %d reserved slots", slots)
 	}
-	f.assertR4Serving(engine, r2Operation, r4FirstRevision, first)
-	f.assertR4Shift(edge, r2Operation, 2)
-	if retired := f.r4Retirements(r2Operation); len(retired) != 0 {
+	firstOp, firstRev := api.deploy(app, intake, key, first)
+	firstDeploy := work.ID(firstOp.Metadata.Uid).String()
+	f.waitR4Rollout(firstDeploy)
+	f.assertR4ReadinessWindow(appID, firstDeploy, minReadySeconds)
+	f.assertR4Serving(engine, appID, placement, firstDeploy, firstRev.String(), first)
+	f.assertR4Shift(edge, firstDeploy, 2)
+	if retired := f.r4Retirements(firstDeploy); len(retired) != 0 {
 		t.Fatalf("a first deployment has nothing to retire: %v", retired)
 	}
 
-	f.seedR4Deployment(r4SecondDeploy, r4SecondRevision, second)
-	f.approveR4Shift(r4SecondDeploy)
-	f.assertR4IsolatedWorkerCannotShift(r4SecondDeploy)
-	f.publishOperationStep(r4SecondDeploy, "00000000-0000-4000-8000-0000000000c3", 0)
-	f.waitR4Rollout(r4SecondDeploy)
-	f.assertR4Serving(engine, r4SecondDeploy, r4SecondRevision, second)
-	f.assertR4Shift(edge, r4SecondDeploy, 3)
-	f.assertR4Retired(r4SecondDeploy, r4FirstRevision)
+	f.assertR4IsolatedWorkerCannotShift(firstDeploy)
 
-	f.seedR4Rollback(r4Rollback, r4FirstRevision)
-	f.approveR4Shift(r4Rollback)
-	f.publishOperationStep(r4Rollback, "00000000-0000-4000-8000-0000000000d3", 1)
-	f.waitR4Rollout(r4Rollback)
-	f.assertR4Serving(engine, r4Rollback, r4FirstRevision, first)
-	f.assertR4Shift(edge, r4Rollback, 4)
-	f.assertR4Retired(r4Rollback, r4SecondRevision)
+	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
+	secondOp, secondRev := api.deploy(app, intake, key, second)
+	secondDeploy := work.ID(secondOp.Metadata.Uid).String()
+	f.waitR4Rollout(secondDeploy)
+	f.assertR4Serving(engine, appID, placement, secondDeploy, secondRev.String(), second)
+	f.assertR4Shift(edge, secondDeploy, 3)
+	f.assertR4Retired(secondDeploy, firstRev.String())
 
-	f.publishR4Restart(r4Rollback, false)
-	f.waitR4Rollout(r4RestartOperation)
-	f.assertR4Shift(edge, r4RestartOperation, 5)
-	running := r4WorkloadContainers(t, engine)
-	if len(running) != 1 || running[0].Labels["codename.example/instance"] != "1" ||
-		running[0].Labels["codename.example/revision"] != r4FirstRevision ||
-		!strings.Contains(running[0].Image, first.String()) || running[0].State != container.StateRunning {
-		t.Fatalf("the node must run only the restarted instance of %s: %+v", r4FirstRevision, running)
+	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
+	rollback := api.apply(api.plan(appPath+"/releases/rollback/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "placementRef": placement, "revisionRef": firstRev.String(),
+	}))
+	rollbackID := work.ID(rollback.Metadata.Uid).String()
+	f.waitR4Rollout(rollbackID)
+	f.assertR4Serving(engine, appID, placement, rollbackID, firstRev.String(), first)
+	f.assertR4Shift(edge, rollbackID, 4)
+	f.assertR4Retired(rollbackID, secondRev.String())
+
+	f.assertR4RESTRestart(api, edge, engine, appPath, placement, rollbackID, firstRev, first)
+	f.query("SELECT count(*) FROM assignments WHERE application_id=$1 AND retired_at IS NULL", &slots, appID)
+	if slots != 1 {
+		t.Fatalf("the four lifecycle operations left %d active slots", slots)
 	}
-	f.assertR4Retired(r4RestartOperation, r4FirstRevision)
+}
+
+func (f *r2Fixture) assertR4ReadinessWindow(app, operation string, seconds int) {
+	f.t.Helper()
+	var coversWindow bool
+	f.query(`WITH verified AS (
+    SELECT (result->>'ObservedAt')::timestamptz AS settled_at
+    FROM (SELECT payload FROM domain_events WHERE event_type='example.codename.release.checkpoint' AND source='application/' || $1
+          ORDER BY occurred_at DESC, id DESC LIMIT 1) latest,
+         jsonb_array_elements(latest.payload #> '{Run,Results}') AS result
+    WHERE latest.payload #>> '{Run,Plan,OperationID}'=$2 AND result #>> '{Token,Phase}'='2'
+)
+SELECT coalesce(max(observed_at)-min(observed_at) >= make_interval(secs=>$3),false)
+FROM rollout_workload_evidence, verified WHERE operation_id=$2::uuid AND observed_at<=settled_at`, &coversWindow, app, operation, float64(seconds))
+	if !coversWindow {
+		f.t.Fatalf("Verify completed without %d seconds of candidate readiness evidence", seconds)
+	}
+}
+
+func (f *r2Fixture) assertR4RESTRestart(api r4REST, edge r4Edge, engine *client.Client, appPath, placement, release string, revision work.ID, image work.Digest) {
+	f.t.Helper()
+	var adminCapability bool
+	f.query("SELECT coalesce(capabilities->'rollout.restart'='true',false) FROM targets WHERE id=$1", &adminCapability, r2Target)
+	if adminCapability {
+		f.t.Fatal("the Docker agent must supply restart capability through its authenticated session")
+	}
+	var app server.Application
+	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
+	restart := api.apply(api.plan(appPath+"/restart/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "placementRef": placement,
+	}))
+	operation := work.ID(restart.Metadata.Uid).String()
+	f.waitR4Rollout(operation)
+	f.assertR4Shift(edge, operation, 5)
+	running := r4WorkloadContainers(f.t, engine)
+	if len(running) != 1 || running[0].Labels["codename.example/instance"] != "1" ||
+		running[0].Labels["codename.example/revision"] != revision.String() ||
+		!strings.Contains(running[0].Image, image.String()) || running[0].State != container.StateRunning {
+		f.t.Fatalf("the node must run only the restarted instance of %s: %+v", revision, running)
+	}
+	f.assertR4Retired(operation, revision.String())
 	var ordinal uint64
-	f.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1", &ordinal, r4Rollback)
+	f.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1", &ordinal, release)
 	if ordinal != 1 {
-		t.Fatalf("applied restart ordinal: %d", ordinal)
+		f.t.Fatalf("applied restart ordinal: %d", ordinal)
 	}
 }
 
@@ -207,7 +238,7 @@ func r4WorkloadContainers(t *testing.T, engine *client.Client) []container.Summa
 }
 
 // assertR4Serving checks the node runs exactly the released instance and the rollout recorded every stage.
-func (f *r2Fixture) assertR4Serving(engine *client.Client, operation, revision string, image work.Digest) {
+func (f *r2Fixture) assertR4Serving(engine *client.Client, app, placement, operation, revision string, image work.Digest) {
 	f.t.Helper()
 	running := r4WorkloadContainers(f.t, engine)
 	if len(running) != 1 || running[0].Labels["codename.example/revision"] != revision ||
@@ -219,8 +250,7 @@ func (f *r2Fixture) assertR4Serving(engine *client.Client, operation, revision s
 FROM (SELECT payload FROM domain_events WHERE event_type='example.codename.release.checkpoint' AND source='application/' || $1
       ORDER BY occurred_at DESC, id DESC LIMIT 1) AS latest,
      jsonb_array_elements(latest.payload #> '{Run,Results}') WITH ORDINALITY AS items(result, position)
-WHERE latest.payload #>> '{Run,Plan,OperationID}' = $2), '')`, &stages, r2App, operation)
-	const placement = "00000000-0000-4000-8000-0000000000e4"
+WHERE latest.payload #>> '{Run,Plan,OperationID}' = $2), '')`, &stages, app, operation)
 	f.query("SELECT active_revision_id::text FROM release_placement_states WHERE placement_id=$1", &active, placement)
 	f.query("SELECT last_healthy_revision_id::text FROM release_placement_states WHERE placement_id=$1", &healthy, placement)
 	if stages != "1:1,2:1,3:1,4:1" || active != revision || healthy != revision {
@@ -264,62 +294,4 @@ func (f *r2Fixture) assertR4Retired(operation, revision string) {
 	if len(retired) != 1 || retired[0] != (r4Retirement{Revision: revision, Drain: r4DrainSeconds}) {
 		f.t.Fatalf("rollout %s must retire revision %s within the approved drain limit: %v", operation, revision, retired)
 	}
-}
-
-func (f *r2Fixture) seedR4Deployment(operation, revision string, image work.Digest) {
-	f.t.Helper()
-	const artifact = "00000000-0000-4000-8000-0000000000c7"
-	f.seedR4Operation(operation, "planAppDeploy", `{"baseGeneration":1,"placementRefs":["00000000-0000-4000-8000-0000000000e4"],
-"oci":{"digest":"sha256:`+image.String()+`","registryRef":"00000000-0000-4000-8000-0000000000e1"}}`)
-	f.sql(`INSERT INTO artifact_submissions (org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms)
-SELECT org_id,project_id,environment_id,application_id,$1,registry_id,decode($2,'hex'),platforms
-FROM artifact_submissions WHERE application_id=$3`, artifact, image.String(), r2App)
-	f.sql(`INSERT INTO revisions (org_id,project_id,environment_id,application_id,id,spec_digest,immutable_spec,origin_operation_id,origin_plan_id)
-SELECT r.org_id,r.project_id,r.environment_id,r.application_id,$1::uuid,sha256($1::uuid::text::bytea),r.immutable_spec,o.id,o.plan_id
-FROM revisions r JOIN operations o ON o.org_id=r.org_id WHERE r.id=$2 AND o.id=$3`, revision, r4FirstRevision, operation)
-	f.sql(`INSERT INTO revision_artifacts (org_id,project_id,environment_id,application_id,revision_id,artifact_id)
-SELECT org_id,project_id,environment_id,application_id,id,$2 FROM revisions WHERE id=$1`, revision, artifact)
-	f.seedR4Release(operation, revision)
-}
-
-func (f *r2Fixture) seedR4Rollback(operation, revision string) {
-	f.t.Helper()
-	f.seedR4Operation(operation, "planReleaseRollback",
-		`{"baseGeneration":1,"placementRef":"00000000-0000-4000-8000-0000000000e4","revisionRef":"`+revision+`"}`)
-	f.seedR4Release(operation, revision)
-}
-
-// seedR4Operation stands in for the API approval of another plan on the same application.
-func (f *r2Fixture) seedR4Operation(operation, action, input string) {
-	f.t.Helper()
-	plan := operation[:len(operation)-1] + "0"
-	f.sql(`INSERT INTO change_plans
-(org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,plan_digest,
-typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
-SELECT p.org_id,$1::uuid,p.project_id,p.environment_id,p.actor_id,p.actor_kind,$2,p.subject_kind,p.subject_id,
-p.input_digest,p.diff_digest,sha256($1::uuid::text::bytea),$3::jsonb,p.sanitized_diff,
-p.base_generation,p.base_policy_generation,p.trust_generation,p.risk_level,p.impact,p.change_count,'Applied',p.expires_at
-FROM operations o JOIN change_plans p ON (p.org_id,p.id)=(o.org_id,o.plan_id) WHERE o.id=$4`, plan, action, input, r2Operation)
-	f.sql(`INSERT INTO operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,
-scope_kind,authority,authority_ref,trust_generation,policy_generation)
-SELECT p.org_id,$1,p.project_id,p.environment_id,p.id,p.plan_digest,p.actor_id,p.subject_kind,p.subject_id,p.action,
-'environment',o.authority,o.authority_ref,o.trust_generation,o.policy_generation
-FROM change_plans p JOIN operations o ON o.org_id=p.org_id WHERE p.id=$2 AND o.id=$3`, operation, plan, r2Operation)
-	f.sql("INSERT INTO operation_index(id,org_id) VALUES ($1,$2)", operation, r2Org)
-	f.sql(`INSERT INTO operation_authorizations (org_id,operation_id,policy_generation,subject_id,authorized_by,plan_digest,authority,
-principal_user_id,principal_session_id)
-SELECT a.org_id,o.id,a.policy_generation,a.subject_id,a.authorized_by,o.plan_digest,a.authority,a.principal_user_id,a.principal_session_id
-FROM operations o JOIN operation_authorizations a ON a.org_id=o.org_id WHERE o.id=$1 AND a.operation_id=$2`, operation, r2Operation)
-}
-
-// seedR4Release mirrors the API acceptance: the application generation advances and the release carries it.
-func (f *r2Fixture) seedR4Release(operation, revision string) {
-	f.t.Helper()
-	f.sql("UPDATE applications SET generation = generation + 1 WHERE id=$1", r2App)
-	f.sql(`INSERT INTO releases(org_id, project_id, environment_id, application_id, id, revision_id, generation, phase)
-SELECT r.org_id, r.project_id, r.environment_id, r.application_id, $1, r.id, app.generation, 'Pending'
-FROM revisions r JOIN applications app ON (app.org_id, app.id) = (r.org_id, r.application_id) WHERE r.id=$2`, operation, revision)
-	f.sql(`INSERT INTO release_placements(org_id, project_id, environment_id, application_id, release_id, placement_id)
-SELECT org_id, project_id, environment_id, application_id, $1, id FROM placements WHERE application_id=$2`, operation, r2App)
-	f.sql("UPDATE operations SET release_id=$1 WHERE id=$1", operation)
 }
