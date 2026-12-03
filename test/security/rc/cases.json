@@ -761,8 +761,8 @@
       "suite": "CT-GEN-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/agent/executor",
-      "test": "TestCriticalAdvisoryStaleWork/CT-GEN-01/GHSA-9f4v-6m79-92m8"
+      "package": "github.com/codename-dev/codename/internal/agent/bootstrap",
+      "test": "TestCriticalAdvisoryStaleGeneration/CT-GEN-01/GHSA-9f4v-6m79-92m8"
     },
     {
       "suite": "CT-POL-01",
