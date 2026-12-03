@@ -286,6 +286,12 @@ PostgreSQL 로그인과 멤버십은 클러스터 전체에 적용되므로 복�
 노드·공급자 단계에서 `codename-server restore exclude <대상 참조> --reason <사유>`를 실행할 수
 있습니다. 각 단계에서 대기 대상이 사라지면 `codename-server restore continue`로 한 단계 전진합니다.
 
+공급자 계정의 `recovery-provider-reissue`가 결과 불명(`Held(result-unknown)`)으로 남아 있으면 제외가
+거부됩니다. 공급자 콘솔에서 그 값을 확인·폐기한 뒤 `codename-server restore handover <공급자 대상 참조>
+--reason <사유>`로 그 재발급을 수동 인계로 닫습니다. 작업은 `Failed`(`external_manual_handover`)로
+끝나고 사유는 설치 감사와 대상 조직 감사에 남습니다. 같은 계정의 다른 재발급이 아직 진행 중이거나
+계정이 이미 완료됐으면 거부됩니다. 닫은 뒤 `restore exclude`로 그 계정을 제외합니다.
+
 이전 CP의 정지를 확인한 운영자는 `codename-server restore continue --previous-cp-stopped
 --recovery-key <Ed25519 seed> --node-ca <새 CA PEM> --work-key <새 Ed25519 공개 키>`로 신뢰 세대를
 전환합니다. 세 파일은 root 소유 `0400`입니다. 서명한 전이와 체크포인트를 함께 커밋합니다.

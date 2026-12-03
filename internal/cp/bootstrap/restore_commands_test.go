@@ -24,11 +24,32 @@ func TestRestoreCommandsUseCanonicalTargetReferences(t *testing.T) {
 	}
 }
 
+func TestRestoreHandoverNamesAProviderAndAReason(t *testing.T) {
+	const provider = "org/00000000-0000-4000-8000-00000000000a/provider/00000000-0000-4000-8000-00000000000c"
+	command, err := parseRestoreCommand([]string{"handover", provider, "--reason", "token revoked in the provider console"})
+	if err != nil || command.verb != "handover" || command.ref.Kind != recovery.ProviderTarget ||
+		string(command.ref.Reference()) != provider || command.reason != "token revoked in the provider console" {
+		t.Fatalf("restore handover parser returned %v, %v", command, err)
+	}
+	node := strings.Replace(provider, "provider", "node", 1)
+	for _, args := range [][]string{
+		{"handover", node, "--reason", "node targets are excluded, not handed over"},
+		{"handover", provider},
+		{"handover", provider, "--why", "reason"},
+		{"handover", provider, "--reason", "reason", "extra"},
+	} {
+		if _, err := parseRestoreCommand(args); err == nil {
+			t.Errorf("restore accepted %q", args)
+		}
+	}
+}
+
 func TestRestoreEntryRequiresLocalRoot(t *testing.T) {
 	if localRoot() {
 		t.Skip("non-root command fixture")
 	}
-	for _, args := range [][]string{{"status"}, {"continue"}, {"exclude", "target", "--reason", "reason"}, {"--from", "archive"}} {
+	for _, args := range [][]string{{"status"}, {"continue"}, {"exclude", "target", "--reason", "reason"},
+		{"handover", "target", "--reason", "reason"}, {"--from", "archive"}} {
 		var output bytes.Buffer
 		if code := runRestoreCommand(t.Context(), args, &output); code != 2 || !strings.Contains(output.String(), "local root") {
 			t.Errorf("non-root restore %q returned %d", args, code)
