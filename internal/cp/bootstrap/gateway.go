@@ -91,6 +91,9 @@ func startGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 	if err != nil {
 		return nil, err
 	}
+	if !slices.Contains(config.Compatibility.Capabilities, agentwire.KubernetesInventoryCapability) {
+		config.Compatibility.Capabilities = append(slices.Clone(config.Compatibility.Capabilities), agentwire.KubernetesInventoryCapability)
+	}
 	service := gateway.Gateway{
 		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Rotation: deps.Rotation, Logs: deps.Logs, LogGrants: deps.LogGrants,
 		Inbox: gatewayInbox{store, config.Installation}, Compatibility: config.Compatibility, Actions: config.Actions,

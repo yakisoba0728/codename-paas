@@ -58,8 +58,15 @@ func fleetPlacementResponse(body *server.PlacementExplain, explanation ports.Fle
 		}
 		result.Slots = &slots
 	case "delegated":
-		// The current cluster observation contract has no per-node inventory.
-		result.Delegation = &server.PlacementDelegation{}
+		result.Delegation = &server.PlacementDelegation{EligibleNodeCount: explanation.EligibleNodeCount}
+		if explanation.Nodes != nil {
+			nodes := make([]server.PlacementNodeDecision, 0, len(explanation.Nodes))
+			for _, node := range explanation.Nodes {
+				nodes = append(nodes, server.PlacementNodeDecision{Name: node.Name, TargetRef: server.UID(node.Target),
+					Eligible: node.Eligible, Reasons: node.Reasons})
+			}
+			result.Delegation.Nodes = &nodes
+		}
 		if body.Scheduling != nil {
 			result.Delegation.Constraints.NodeSelector = body.Scheduling.Require
 		}

@@ -399,9 +399,15 @@ func (tx *tenantTx) applyFleetCluster(ctx context.Context, id pgtype.UUID, body 
 	}); err != nil {
 		return err
 	}
-	return tx.queries.InsertFleetClusterTarget(ctx, sqlgen.InsertFleetClusterTargetParams{
+	if err := tx.queries.InsertFleetClusterTarget(ctx, sqlgen.InsertFleetClusterTargetParams{
 		OrgID: tx.org(), ID: postgresID(fleetDerivedID(id.Bytes, "target")), ClusterID: id,
-	})
+	}); err != nil {
+		return err
+	}
+	if err := tx.queries.BindTenantInstallation(ctx, tx.org()); err != nil {
+		return err
+	}
+	return tx.queries.ScheduleDispatchOrg(ctx, tx.org())
 }
 
 func (tx *tenantTx) reviewFleetGroup(ctx context.Context, id pgtype.UUID, body fleetPlanInput, review *fleetReview) error {

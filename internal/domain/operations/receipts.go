@@ -27,6 +27,7 @@ type ReceiptVerifier interface {
 }
 
 type ReceiptProcessor struct {
+	Inventory  func(context.Context, ports.TenantTx, []byte) (bool, error)
 	Inbox      ReceiptInbox
 	Verifier   ReceiptVerifier
 	VerifyInTx func(context.Context, ports.TenantTx, ports.ID, []byte) (VerifiedReceipt, error)
@@ -37,6 +38,11 @@ func (p ReceiptProcessor) Process(ctx context.Context, scope ports.TenantScope) 
 		return false, errcode.REQ006
 	}
 	return p.Inbox.WithReceipt(ctx, scope, func(ctx context.Context, tx ports.TenantTx, frame []byte) error {
+		if p.Inventory != nil {
+			if handled, err := p.Inventory(ctx, tx, frame); handled || err != nil {
+				return err
+			}
+		}
 		var verified VerifiedReceipt
 		var err error
 		if p.VerifyInTx != nil {

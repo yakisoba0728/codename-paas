@@ -150,3 +150,12 @@ func verifyRuntimeWork(
 		Step: work.StepNumber(wire.Step), TargetID: target.TargetID,
 	}, nil
 }
+
+// KubernetesNodes exposes inventory without granting the session a runtime client.
+func (e Executor) KubernetesNodes(ctx context.Context) ([]runtime.KubernetesNode, error) {
+	reader, ok := e.Runtime.(runtime.KubernetesInventoryReader)
+	if !ok {
+		return nil, runtime.ErrObservationOnly
+	}
+	return reader.KubernetesNodes(ctx)
+}

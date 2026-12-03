@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -90,6 +91,9 @@ func (s Session) Run(parent context.Context) error {
 			return err
 		}
 	}
+	if err := l.reportInventory(ctx); err != nil {
+		return err
+	}
 	return l.run(ctx)
 }
 
@@ -145,7 +149,7 @@ func (l *live) run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if err := l.renewIfWritable(ctx); err != nil {
+			if err := l.onTick(ctx); err != nil {
 				return err
 			}
 		case frame, open := <-l.frames:
@@ -167,6 +171,13 @@ func (l *live) run(ctx context.Context) error {
 		}
 	}
 	return ctx.Err()
+}
+
+func (l *live) onTick(ctx context.Context) error {
+	if err := l.renewIfWritable(ctx); err != nil {
+		return err
+	}
+	return l.reportInventory(ctx)
 }
 
 func (l *live) flushPending(ctx context.Context) error {
@@ -256,6 +267,10 @@ func (l *live) handshake(ctx context.Context) error {
 	l.head = head
 	h := workcodec.Clone(l.Identity)
 	l.Compatibility.Apply(h)
+	if _, ok := l.Executor.(runtime.KubernetesInventoryReader); ok && agentwire.KubernetesInventoryPeer(h) &&
+		!slices.Contains(h.Capabilities, agentwire.KubernetesInventoryCapability) {
+		h.Capabilities = append(h.Capabilities, agentwire.KubernetesInventoryCapability)
+	}
 	h.JournalInstance, h.JournalCounter, h.JournalDigest = head.Instance, head.Counter, head.Digest
 	h.ClientNonce = make([]byte, 32)
 	rand.Read(h.ClientNonce)

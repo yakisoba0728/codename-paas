@@ -4094,7 +4094,12 @@ type PlacementDelegation struct {
 	Constraints struct {
 		NodeSelector *map[string]string `json:"nodeSelector,omitempty"`
 	} `json:"constraints"`
+
+	// EligibleNodeCount 최근 관측에서 준비 상태와 라벨 제약을 만족한 노드 수.
 	EligibleNodeCount int `json:"eligibleNodeCount"`
+
+	// Nodes 유효한 노드 관측에서 계산한 노드별 판정.
+	Nodes *[]PlacementNodeDecision `json:"nodes,omitempty"`
 }
 
 // PlacementExplain defines model for PlacementExplain.
@@ -4177,6 +4182,14 @@ type PlacementGroupStatus struct {
 	Conditions         []Condition            `json:"conditions"`
 	ObservedGeneration int                    `json:"observedGeneration"`
 	Phase              CommonPhase            `json:"phase"`
+}
+
+// PlacementNodeDecision defines model for PlacementNodeDecision.
+type PlacementNodeDecision struct {
+	Eligible  bool     `json:"eligible"`
+	Name      Hostname `json:"name"`
+	Reasons   []string `json:"reasons"`
+	TargetRef UID      `json:"targetRef"`
 }
 
 // PlacementSlot defines model for PlacementSlot.

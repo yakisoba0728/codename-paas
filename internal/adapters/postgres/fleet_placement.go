@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/codename-dev/codename/internal/domain/inventory"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
@@ -48,9 +49,18 @@ func (tx *tenantTx) explainFleetPlacement(ctx context.Context, query ports.Place
 	if len(rows) > 100 {
 		return result, errcode.RUN002
 	}
+	unsupportedCluster := query.Server != (work.ID{}) || len(placement.VolumeServers) > 0
+	var nodes map[work.ID][]runtime.KubernetesNode
+	if placement.Runtime == sqlgen.RuntimeKindKubernetes && !unsupportedCluster {
+		nodes, err = tx.readKubernetesNodes(ctx, query.Group)
+		if err != nil {
+			return result, err
+		}
+	}
 	result.Candidates = make([]ports.FleetPlacementCandidate, 0, len(rows))
 	for _, row := range rows {
-		result.Candidates = append(result.Candidates, explainFleetTarget(query, placement, row))
+		_, observed := nodes[row.ID.Bytes]
+		result.Candidates = append(result.Candidates, explainFleetTarget(query, placement, row, observed))
 	}
 	switch placement.Runtime {
 	case sqlgen.RuntimeKindDocker:
@@ -62,9 +72,11 @@ func (tx *tenantTx) explainFleetPlacement(ctx context.Context, query ports.Place
 		result.Slots, result.Available = explainDockerSlots(query.Replicas, result.Candidates, assigned)
 	case sqlgen.RuntimeKindKubernetes:
 		result.Decision = "delegated"
-		if query.Server != (work.ID{}) || len(placement.VolumeServers) > 0 {
+		if unsupportedCluster {
 			result.Decision, result.UnsupportedReason = "unsupported", "unsupported-cluster-constraints"
+			break
 		}
+		explainKubernetesNodes(&result, query.Labels, nodes)
 	default:
 		result.Decision, result.UnsupportedReason = "unsupported", "unsupported-runtime"
 	}
@@ -125,9 +137,9 @@ func explainDockerSlots(replicas int, candidates []ports.FleetPlacementCandidate
 }
 
 func explainFleetTarget(query ports.PlacementExplainQuery, placement sqlgen.ReadFleetPlacementContextRow,
-	row sqlgen.ReadFleetPlacementCandidatesRow) ports.FleetPlacementCandidate {
+	row sqlgen.ReadFleetPlacementCandidatesRow, observed bool) ports.FleetPlacementCandidate {
 	reasons := make([]string, 0)
-	if !row.Connected {
+	if !row.Connected && !observed {
 		reasons = append(reasons, "agent-unavailable")
 	}
 	switch placement.Runtime {
@@ -199,4 +211,52 @@ func fleetLabelsMatch(labels, want map[string]string) bool {
 func fleetRuntimeVerified(raw []byte, kind work.RuntimeKind) bool {
 	target := inventory.Target{Ref: runtime.TargetRef{Kind: kind}}
 	return json.Unmarshal(raw, &target.Capabilities) == nil && target.SupportsDeployment()
+}
+
+func (tx *tenantTx) readKubernetesNodes(ctx context.Context, group work.ID) (map[work.ID][]runtime.KubernetesNode, error) {
+	snapshots, err := tx.queries.ReadKubernetesInventory(ctx, sqlgen.ReadKubernetesInventoryParams{
+		OrgID: tx.org(), GroupID: postgresID(group), FreshAfter: timestamp(time.Now().Add(-runtime.KubernetesInventoryMaxAge)),
+	})
+	if err != nil {
+		return nil, databaseError("could not read Kubernetes node inventory", err)
+	}
+	byTarget := make(map[work.ID][]runtime.KubernetesNode, len(snapshots))
+	for _, snapshot := range snapshots {
+		var nodes []runtime.KubernetesNode
+		if err := json.Unmarshal(snapshot.Nodes, &nodes); err != nil {
+			return nil, databaseError("could not decode node inventory", err)
+		}
+		byTarget[snapshot.TargetID.Bytes] = nodes
+	}
+	return byTarget, nil
+}
+
+func explainKubernetesNodes(result *ports.FleetPlacementExplanation, labels map[string]string, byTarget map[work.ID][]runtime.KubernetesNode) {
+	for i := range result.Candidates {
+		candidate := &result.Candidates[i]
+		nodes, ok := byTarget[candidate.Target]
+		if !ok {
+			candidate.Reasons = append(candidate.Reasons, "node-inventory-unverified")
+			continue
+		}
+		if result.Nodes == nil {
+			result.Nodes = make([]ports.FleetPlacementNode, 0, len(nodes))
+		}
+		for _, node := range nodes {
+			row := explainKubernetesNode(*candidate, node, labels)
+			result.Nodes = append(result.Nodes, row)
+			if row.Eligible {
+				result.EligibleNodeCount++
+			}
+		}
+	}
+}
+
+func explainKubernetesNode(candidate ports.FleetPlacementCandidate, node runtime.KubernetesNode,
+	labels map[string]string) ports.FleetPlacementNode {
+	reasons := inventory.KubernetesNodeReasons(node, labels)
+	if !candidate.Eligible {
+		reasons = append(reasons, "cluster-target-ineligible")
+	}
+	return ports.FleetPlacementNode{Target: candidate.Target, Name: node.Name, Eligible: len(reasons) == 0, Reasons: reasons}
 }

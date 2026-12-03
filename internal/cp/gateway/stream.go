@@ -288,6 +288,9 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 	case *agentwire.Receipt:
 		return g.receipt(ctx, s, l, message)
 	case *agentwire.Observation:
+		if message.KubernetesInventory != nil {
+			return g.inventory(ctx, s, l, message)
+		}
 		return g.Relay.Observe(ctx, l.scope(), message)
 	case *agentwire.SealingKeyRotationRequest:
 		return g.beginRotation(ctx, s, l, message)

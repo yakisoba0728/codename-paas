@@ -121,12 +121,20 @@ type FleetPlacementSlot struct {
 	Action       string
 }
 
+type FleetPlacementNode struct {
+	Target   work.ID
+	Name     string
+	Eligible bool
+	Reasons  []string
+}
+
 type FleetPlacementExplanation struct {
 	Runtime, Decision, UnsupportedReason string
 	BasisGeneration                      int64
 	Candidates                           []FleetPlacementCandidate
 	Slots                                []FleetPlacementSlot
-	Available                            int
+	Available, EligibleNodeCount         int
+	Nodes                                []FleetPlacementNode
 }
 
 type FleetPlacementReader interface {

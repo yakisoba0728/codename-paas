@@ -40,6 +40,7 @@ idempotency_keys|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api
 installation_audit|4|codename_api:INSERT:*;codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_signer:INSERT:*;codename_worker:INSERT:*
 installation_owners|3|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_recovery:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 installations|3|codename_api:SELECT:*;codename_api:UPDATE:bootstrapped_at;codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_recovery:UPDATE:issuance_lock_reason,issuance_locked,policy_generation,restore_locked,revocation_sequence,trust_generation,upgrade_failed_locked;codename_signer:SELECT:*;codename_signer:UPDATE:issuance_lock_reason,issuance_locked;codename_worker:SELECT:*
+kubernetes_node_inventory|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 log_gaps|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 log_spool_offsets|조직|codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 logs|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*

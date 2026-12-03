@@ -1,0 +1,159 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"errors"
+	"math/big"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/workcodec"
+)
+
+func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, path string, input server.PlacementExplain) {
+	t.Helper()
+	private, hello, serial := f.seedFleetConnector(t, cluster)
+	org := f.org.String()
+	ref := f.scope.Ref()
+	gateway, err := postgres.Open(f.ctx, f.gatewayDSN, postgres.Gateway, 1)
+	require(t, err)
+	t.Cleanup(gateway.Close)
+	worker, err := postgres.OpenWorker(f.ctx, f.workerDSN, ref.InstallationID, 1, postgres.DefaultLeaseTTL)
+	require(t, err)
+	t.Cleanup(worker.Close)
+	scope, err := model.NewTenantScope(f.scope.Subject(), work.ScopeOrganization, model.ScopeRef{
+		InstallationID: ref.InstallationID, OrganizationID: f.org,
+	})
+	require(t, err)
+
+	observed := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
+	report := agentwire.InventoryObservation(hello, observed, []runtime.KubernetesNode{
+		{Name: "unlabeled", Ready: true},
+		{Name: "labelled", Ready: true, Labels: map[string]string{"zone": "east"}, Allocatable: map[string]string{"cpu": "4"}},
+	})
+	report.Sequence, report.ObservedGeneration = 7, 7
+	report.ReportProof = &agentv1.ReportProof{SessionId: newFixtureID(t).String(), AgentId: hello.AgentId,
+		KeyId: "test-key", ReportSequence: 7, SessionChallenge: make([]byte, 32)}
+
+	process := func(frame []byte, want error) {
+		t.Helper()
+		require(t, gateway.InsertReceipt(f.ctx, f.org, frame))
+		done, err := worker.WithReceipt(f.ctx, scope, func(ctx context.Context, tx ports.TenantTx, raw []byte) error {
+			handled, err := bootstrap.ProcessKubernetesInventoryFrame(ctx, tx, raw)
+			if !handled || !errors.Is(err, want) {
+				t.Fatalf("inventory frame handled=%v error=%v, want %v", handled, err, want)
+			}
+			return err
+		})
+		require(t, err)
+		if !done {
+			t.Fatal("inventory inbox frame was not processed")
+		}
+	}
+	preimage, err := workcodec.SigningInput(report)
+	require(t, err)
+	report.ReportProof.Signature = ed25519.Sign(private, preimage)
+	report.ReportProof.Signature[0] ^= 1
+	process(fleetInventoryFrame(t, serial, report), errcode.AGENT003)
+	report.ReportProof.Signature[0] ^= 1
+	process(fleetInventoryFrame(t, serial, report), nil)
+
+	var savedGeneration int64
+	var savedTime time.Time
+	var capacity string
+	require(t, f.admin.QueryRow(f.ctx, `SELECT generation,observed_at,nodes->0->'Allocatable'->>'cpu'
+		FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedGeneration, &savedTime, &capacity))
+	if savedGeneration != 7 || !savedTime.Equal(observed) || capacity != "4" {
+		t.Fatalf("stored inventory generation=%d observed_at=%v cpu=%s", savedGeneration, savedTime, capacity)
+	}
+	var result server.PlacementExplanation
+	f.call(t, false, "POST", path, f.human, input, 200, &result)
+	if result.Delegation == nil || result.Delegation.EligibleNodeCount != 1 || result.Delegation.Nodes == nil {
+		t.Fatalf("expected one eligible node: %+v", result.Delegation)
+	}
+	nodes := *result.Delegation.Nodes
+	if len(nodes) != 2 || nodes[0].Name != "labelled" || !nodes[0].Eligible ||
+		nodes[1].Name != "unlabeled" || nodes[1].Eligible || !slices.Equal(nodes[1].Reasons, []string{"labels-mismatch"}) {
+		t.Fatalf("unexpected node verdicts: %+v", nodes)
+	}
+
+	// A late retry cannot replace a newer snapshot for the same target.
+	report.ObservedAt = workcodec.Timestamp(observed.Add(-time.Second))
+	preimage, err = workcodec.SigningInput(report)
+	require(t, err)
+	report.ReportProof.Signature = ed25519.Sign(private, preimage)
+	process(fleetInventoryFrame(t, serial, report), nil)
+	require(t, f.admin.QueryRow(f.ctx, `SELECT observed_at FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedTime))
+	if !savedTime.Equal(observed) {
+		t.Fatal("late observation replaced the latest snapshot")
+	}
+	_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET last_seen_at=now() WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
+	require(t, err)
+	_, err = f.admin.Exec(f.ctx, `UPDATE codename.kubernetes_node_inventory SET observed_at=now()-interval '3 minutes' WHERE org_id=$1`, org)
+	require(t, err)
+	result = server.PlacementExplanation{}
+	f.call(t, false, "POST", path, f.human, input, 200, &result)
+	assertInventoryUnverified(t, result)
+	if len(result.Candidates) != 1 || !result.Candidates[0].Eligible {
+		t.Fatal("stale node inventory must be informational")
+	}
+}
+
+func (f fleetFixture) seedFleetConnector(t *testing.T, cluster work.ID) (ed25519.PrivateKey, *agentwire.Hello, []byte) {
+	t.Helper()
+	agent := newFixtureID(t).String()
+	org := f.org.String()
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	require(t, err)
+	clock := time.Now().UTC()
+	template := &x509.Certificate{SerialNumber: big.NewInt(23), NotBefore: clock.Add(-time.Minute), NotAfter: clock.Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, public, private)
+	require(t, err)
+	var target string
+	require(t, f.admin.QueryRow(f.ctx, `UPDATE codename.targets SET capabilities='{"Runtime":2,"Version":"1.35","RoutingProfile":"gateway"}'
+		WHERE org_id=$1 AND cluster_id=$2 RETURNING id::text`, org, cluster.String()).Scan(&target))
+	_, err = f.admin.Exec(f.ctx, `UPDATE codename.cluster_bindings SET verified_at=now() WHERE org_id=$1 AND cluster_id=$2`, org, cluster.String())
+	require(t, err)
+	_, err = f.admin.Exec(f.ctx, `INSERT INTO codename.agents(org_id,id,target_id,approved_roles,public_key_fingerprint,
+		delivery_public_key,enrollment_generation,trust_generation,approved_at,last_seen_at)
+		VALUES($1,$2,$3,'{cluster-connector}',sha256('inventory-agent'),sha256('inventory-delivery'),1,1,now(),NULL)`, org, agent, target)
+	require(t, err)
+	serial := template.SerialNumber.Bytes()
+	_, err = f.admin.Exec(f.ctx, `INSERT INTO codename.agent_certificates(org_id,agent_id,serial,trust_generation,enrollment_generation,
+		certificate_chain_der,issued_at,expires_at) VALUES($1,$2,$3,1,1,$4,$5,$6)`, org, agent, serial, der, template.NotBefore, template.NotAfter)
+	require(t, err)
+	return private, &agentwire.Hello{AgentId: agent, TargetId: target, EnrollmentGeneration: 1, TrustGeneration: 1}, serial
+}
+
+func fleetInventoryFrame(t *testing.T, serial []byte, report *agentwire.Observation) []byte {
+	t.Helper()
+	payload, err := agentwire.Encode(report)
+	require(t, err)
+	frame, err := agentwire.InventoryInboxFrame(serial, payload)
+	require(t, err)
+	return frame
+}
+
+func assertInventoryUnverified(t *testing.T, result server.PlacementExplanation) {
+	t.Helper()
+	if result.Delegation == nil || result.Delegation.EligibleNodeCount != 0 || result.Delegation.Nodes != nil ||
+		len(result.Candidates) != 1 || !slices.Contains(result.Candidates[0].Reasons, "node-inventory-unverified") {
+		t.Fatalf("missing node inventory status: %+v", result)
+	}
+}
