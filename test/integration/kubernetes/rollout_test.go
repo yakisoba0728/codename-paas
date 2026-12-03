@@ -1,0 +1,266 @@
+//go:build integration
+
+package kubernetes_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"reflect"
+	"testing"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	client "k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
+
+	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
+	core "k8s.io/api/core/v1"
+)
+
+const revisionLabel = "codename.example/revision"
+
+func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client.Interface, config adapter.Config, executor *adapter.Executor, initial runtime.ResolvedPlacement) {
+	t.Helper()
+	t.Run("CT-LC-03", func(t *testing.T) {
+		beforeRoute := captureRoute(t, limited, kube, config, initial.Resource)
+		before := readService(t, kube, config.Namespace, initial.Resource)
+		next := nextPlacement(initial, work.ID{9})
+		plan := stage(t, executor, config, next)
+		staged := readService(t, kube, config.Namespace, initial.Resource)
+		if !reflect.DeepEqual(before.Spec.Selector, staged.Spec.Selector) || before.UID != staged.UID {
+			t.Fatal("staging changed the live Service")
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		traffic := sampleTraffic(ctx, config.Probe.(httpsProbe))
+		check(t, wait.PollUntilContextTimeout(t.Context(), 50*time.Millisecond, 3*time.Second, true, func(context.Context) (bool, error) {
+			return len(traffic) >= 20, nil
+		}))
+		applyAction(t, executor, config, plan.Actions[1])
+		waitForRollout(t, executor, next)
+		check(t, wait.PollUntilContextTimeout(t.Context(), 50*time.Millisecond, 3*time.Second, true, func(context.Context) (bool, error) {
+			return len(traffic) >= 40, nil
+		}))
+		cancel()
+		assertTraffic(t, traffic)
+		selected := readService(t, kube, config.Namespace, initial.Resource)
+		if selected.UID != before.UID || selected.Spec.Selector[revisionLabel] != next.RevisionID.String() ||
+			!reflect.DeepEqual(selected.Spec.Ports, before.Spec.Ports) || selected.Annotations["fixture.example/keep"] != "yes" {
+			t.Fatalf("unexpected stable Service after switch: %+v", selected)
+		}
+		oldSecret := createRevisionSecret(t, admin, config.Namespace, initial.RevisionID)
+		assertRetirement(t, kube, config, executor, initial, next)
+		waitRevisionSecretDeleted(t, admin, config.Namespace, oldSecret)
+		assertSelectorRollback(t, limited, admin, kube, config, next)
+		if after := captureRoute(t, limited, kube, config, initial.Resource); !reflect.DeepEqual(beforeRoute, after) {
+			t.Fatalf("rollout changed route spec: before=%v after=%v", beforeRoute, after)
+		}
+	})
+}
+
+func nextPlacement(in runtime.ResolvedPlacement, revision work.ID) runtime.ResolvedPlacement {
+	in.Resource.Generation++
+	in.Resource.Fence++
+	in.RevisionID = revision
+	return in
+}
+
+func stage(t *testing.T, executor *adapter.Executor, config adapter.Config, placement runtime.ResolvedPlacement) runtime.RuntimePlan {
+	t.Helper()
+	observation, err := executor.Observe(t.Context(), config.Target, placement.Resource)
+	check(t, err)
+	plan, err := (planner.Planner{}).Plan(placement, observation)
+	check(t, err)
+	applyAction(t, executor, config, plan.Actions[0])
+	return plan
+}
+
+func applyAction(t *testing.T, executor *adapter.Executor, config adapter.Config, action work.TypedAction) {
+	t.Helper()
+	receipt, err := executor.Apply(t.Context(), envelope(t, config.Target, action))
+	if err != nil || receipt.Outcome != runtime.OutcomeObserved {
+		t.Fatalf("apply %v: %+v %v", action.Kind(), receipt, err)
+	}
+}
+
+func readService(t *testing.T, kube client.Interface, namespace string, ref runtime.ResourceRef) *core.Service {
+	t.Helper()
+	service, err := kube.CoreV1().Services(namespace).Get(t.Context(), objectName(ref), meta.GetOptions{})
+	check(t, err)
+	return service
+}
+
+func captureRoute(t *testing.T, limited *rest.Config, kube client.Interface, config adapter.Config, ref runtime.ResourceRef) any {
+	t.Helper()
+	if config.Profile == runtime.ProfileIngress {
+		route, err := kube.NetworkingV1().Ingresses(config.Namespace).Get(t.Context(), objectName(ref), meta.GetOptions{})
+		check(t, err)
+		return route.Spec
+	}
+	gateway, err := gatewayclient.NewForConfig(limited)
+	check(t, err)
+	route, err := gateway.GatewayV1().HTTPRoutes(config.Namespace).Get(t.Context(), objectName(ref), meta.GetOptions{})
+	check(t, err)
+	return route.Spec
+}
+
+func assertRetirement(t *testing.T, kube client.Interface, config adapter.Config, executor *adapter.Executor, previous, next runtime.ResolvedPlacement) {
+	t.Helper()
+	retire := runtime.KubernetesRetirement{Ref: next.Resource, RevisionID: previous.RevisionID, DrainTimeout: 8 * time.Second}
+	input := envelope(t, config.Target, retire)
+	receipt, err := executor.Apply(t.Context(), input)
+	if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected || countRevision(t, kube, config.Namespace, previous.RevisionID) != 1 {
+		t.Fatalf("deployment retired before drain: %+v %v", receipt, err)
+	}
+	check(t, wait.PollUntilContextTimeout(t.Context(), 500*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+		receipt, err := executor.Apply(ctx, input)
+		if errors.Is(err, errcode.RUN002) {
+			return false, nil
+		}
+		return receipt.Outcome == runtime.OutcomeObserved, err
+	}))
+	waitDeleted(t, kube, config.Namespace, previous.RevisionID)
+	applyAction(t, executor, config, retire)
+}
+
+func assertSelectorRollback(t *testing.T, limited *rest.Config, admin, kube client.Interface, config adapter.Config, current runtime.ResolvedPlacement) {
+	t.Helper()
+	failure := nextPlacement(current, work.ID{10})
+	settings := *failure.Kubernetes
+	settings.Port = 0
+	settings.Ports = []runtime.KubernetesPort{{Name: "http", Port: 80}, {Name: "metrics", Port: 9090}}
+	failure.Kubernetes = &settings
+	before := readService(t, kube, config.Namespace, current.Resource)
+	config.Probe = rejectRevisionProbe{DataPlaneProbe: config.Probe, rejected: failure.RevisionID}
+	executor, err := adapter.New(limited, config)
+	check(t, err)
+	plan := stage(t, executor, config, failure)
+	failedSecret := createRevisionSecret(t, admin, config.Namespace, failure.RevisionID)
+	receipt, err := executor.Apply(t.Context(), envelope(t, config.Target, plan.Actions[1]))
+	if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected {
+		t.Fatalf("expected verified rollback: %+v %v", receipt, err)
+	}
+	after := readService(t, kube, config.Namespace, current.Resource)
+	if after.UID != before.UID || !reflect.DeepEqual(before.Spec.Selector, after.Spec.Selector) ||
+		!reflect.DeepEqual(before.Spec.Ports, after.Spec.Ports) {
+		t.Fatalf("selector and ports not restored: %+v", after.Spec)
+	}
+	waitDeleted(t, kube, config.Namespace, failure.RevisionID)
+	waitRevisionSecretDeleted(t, admin, config.Namespace, failedSecret)
+	waitForRollout(t, executor, current)
+}
+
+func createRevisionSecret(t *testing.T, admin client.Interface, namespace string, revision work.ID) string {
+	t.Helper()
+	deployments, err := admin.AppsV1().Deployments(namespace).List(t.Context(), meta.ListOptions{
+		LabelSelector: revisionLabel + "=" + revision.String(),
+	})
+	check(t, err)
+	if len(deployments.Items) != 1 {
+		t.Fatalf("expected one revision owner: %d", len(deployments.Items))
+	}
+	owner := deployments.Items[0]
+	name := owner.Name + "-fixture"
+	_, err = admin.CoreV1().Secrets(namespace).Create(t.Context(), &core.Secret{
+		ObjectMeta: meta.ObjectMeta{Name: name, OwnerReferences: []meta.OwnerReference{{
+			APIVersion: "apps/v1", Kind: "Deployment", Name: owner.Name, UID: owner.UID,
+		}}},
+		Type: core.SecretTypeOpaque,
+	}, meta.CreateOptions{})
+	check(t, err)
+	return name
+}
+
+func waitRevisionSecretDeleted(t *testing.T, admin client.Interface, namespace, name string) {
+	t.Helper()
+	check(t, wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, err := admin.CoreV1().Secrets(namespace).Get(ctx, name, meta.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}))
+}
+
+func countRevision(t *testing.T, kube client.Interface, namespace string, revision work.ID) int {
+	t.Helper()
+	items, err := kube.AppsV1().Deployments(namespace).List(t.Context(), meta.ListOptions{LabelSelector: revisionLabel + "=" + revision.String()})
+	check(t, err)
+	return len(items.Items)
+}
+
+func waitDeleted(t *testing.T, kube client.Interface, namespace string, revision work.ID) {
+	t.Helper()
+	check(t, wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, 10*time.Second, true, func(context.Context) (bool, error) {
+		return countRevision(t, kube, namespace, revision) == 0, nil
+	}))
+}
+
+type rejectRevisionProbe struct {
+	runtime.DataPlaneProbe
+	rejected work.ID
+}
+
+func (p rejectRevisionProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostname, expected runtime.ExpectedService) (runtime.PublicProbe, error) {
+	if expected.Revision == p.rejected {
+		return runtime.PublicProbe{}, nil
+	}
+	return p.DataPlaneProbe.ProbePublic(ctx, host, expected)
+}
+
+func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan error {
+	results := make(chan error, 1024)
+	go func() {
+		defer close(results)
+		ticker := time.NewTicker(time.Second / 20)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				results <- sampleRequest(probe)
+			}
+		}
+	}()
+	return results
+}
+
+func sampleRequest(probe httpsProbe) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probe.endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Host = hostname
+	response, err := probe.client.Do(req)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, response.Body)
+	if response.StatusCode != http.StatusOK {
+		err = errors.Join(err, errors.New(response.Status))
+	}
+	return errors.Join(err, response.Body.Close())
+}
+
+func assertTraffic(t *testing.T, traffic <-chan error) {
+	t.Helper()
+	count := 0
+	for err := range traffic {
+		check(t, err)
+		count++
+	}
+	t.Logf("20 RPS 전환 시험: 응답 %d건, 오류 0건", count)
+}

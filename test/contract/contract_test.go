@@ -121,7 +121,7 @@ func TestOperationPhaseSchema(t *testing.T) {
 	}
 }
 
-func TestGeneratedOperations(t *testing.T) {
+func TestIR0A01GeneratedOperations(t *testing.T) {
 	var expected []struct {
 		ID string `json:"operationId"`
 	}
@@ -153,7 +153,7 @@ func checkGeneratedInterface(t *testing.T, methods map[string]bool, iface reflec
 	}
 }
 
-func TestUnexposedStrictResponse(t *testing.T) {
+func TestIR0A01UnexposedStrictResponse(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), "GET", "/api/v1/access", nil)
 	rec := httptest.NewRecorder()
 	server.Handler(server.NewStrictHandler(server.UnexposedStrictServer{}, nil)).ServeHTTP(rec, req)

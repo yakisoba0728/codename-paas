@@ -8,7 +8,7 @@ import (
 const architectureSample = "#### A.9.1 작업표\n" +
 	"| `org list` ↔ `org_list` | A.9 | F-APP-001 → `listOrg` · `GET /organizations` · `read`. · toolset `config + read` | v0.1 · 웹 v0.2 | D-061 | 등록 |\n"
 
-func TestArchitectureDetectsUnmatchedOperationsAndToolsets(t *testing.T) {
+func TestIR0A01ArchitectureDetectsUnmatchedOperationsAndToolsets(t *testing.T) {
 	op := Operation{
 		ID: "listOrg", Method: "GET", Path: "/api/v1/organizations", Risk: "read", Stability: "alpha",
 		Features: []string{"F-APP-001"}, CLI: CLI{Command: "org list"},

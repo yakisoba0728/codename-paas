@@ -12,6 +12,11 @@ import (
 	"testing"
 	"time"
 
+	admission "k8s.io/api/admissionregistration/v1"
+	apps "k8s.io/api/apps/v1"
+	core "k8s.io/api/core/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -28,7 +33,7 @@ const (
 	routePath        = gatewayAPI + "/v1/namespaces/fixture/httproutes"
 	classPath        = gatewayAPI + "/v1/gatewayclasses/fixture"
 	ingressClassPath = "/apis/networking.k8s.io/v1/ingressclasses/fixture"
-	gwPath           = gatewayAPI + "/v1/namespaces/fixture/gateways/fixture"
+	gwPath           = gatewayAPI + "/v1/namespaces/operator/gateways/fixture"
 )
 
 func TestConnectorRollout(t *testing.T) {
@@ -44,24 +49,35 @@ func TestConnectorRollout(t *testing.T) {
 			checkApply(t, executor, revision)
 			checkApply(t, executor, route)
 			checkApply(t, executor, revision)
-			if posts, patches := server.counts(); posts != 3 || patches != 5 {
+			if posts, patches := server.counts(); posts != 3 || patches != 3 {
 				t.Fatalf("expected race-safe create and repeated apply: %d POST, %d PATCH", posts, patches)
 			}
 			name := "/" + executor.metadata(ref).Name
-			server.setStatus(t, appPath+name, `{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}`)
+			server.setStatus(t, appPath+"/"+revisionDeploymentName(ref.ID, revision.RevisionID), `{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1,"availableReplicas":1}`)
 			if profile == runtime.ProfileGateway {
 				exerciseRouteStatus(t, executor, server, routePath+name, ref)
 			}
-			requireReadiness(t, executor, ref, true)
-			executor.config.Probe = probeResult{code: http.StatusOK}
-			requireReadiness(t, executor, ref, false)
+			exercisePublicHealth(t, executor, ref)
 		})
 	}
 }
 
+func exercisePublicHealth(t *testing.T, executor *Executor, ref runtime.ResourceRef) {
+	t.Helper()
+	for _, code := range []int{http.StatusOK, http.StatusFound, http.StatusUnauthorized, http.StatusNotFound, http.StatusInternalServerError} {
+		executor.config.Probe = probeResult{tls: true, code: code}
+		observation, err := executor.Observe(t.Context(), executor.config.Target, ref)
+		if err != nil || observation.Ready != (code < 500) || !observation.Kubernetes.WeakHealthCheck {
+			t.Fatalf("weak health for status %d: %+v %v", code, observation, err)
+		}
+	}
+	executor.config.Probe = probeResult{code: http.StatusOK}
+	requireReadiness(t, executor, ref, false)
+}
+
 func exerciseRouteStatus(t *testing.T, executor *Executor, server *apiFixture, path string, ref runtime.ResourceRef) {
 	t.Helper()
-	const status = `{"parents":[{"parentRef":{"name":"fixture","namespace":"fixture","sectionName":"https"},
+	const status = `{"parents":[{"parentRef":{"name":"fixture","namespace":"operator","sectionName":"https"},
 		"controllerName":"example.test/controller","conditions":[
 		{"type":"Accepted","status":"True","observedGeneration":1},
 		{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}`
@@ -85,7 +101,7 @@ func TestGuardedApply(t *testing.T) {
 	}{
 		{"expired evidence", func(e *Executor, _ *apiFixture, _ *runtime.KubernetesRevision) { e.config.Evidence = nil }, runtime.ErrObservationOnly},
 		{"unrestricted namespace", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
-			s.put(nsPath, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"fixture"}}`)
+			s.put(nsPath, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"fixture","labels":{"test":"true"}}}`)
 		}, runtime.ErrObservationOnly},
 		{"unavailable Gateway API", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
 			s.put(gatewayAPI+"/v1", "")
@@ -93,7 +109,7 @@ func TestGuardedApply(t *testing.T) {
 		{"unprogrammed Gateway", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
 			s.put(gwPath, strings.Replace(gatewayJSON, `"Programmed","status":"True"`, `"Programmed","status":"False"`, 1))
 		}, runtime.ErrObservationOnly},
-		{"invalid revision", func(_ *Executor, _ *apiFixture, r *runtime.KubernetesRevision) { r.Digest = work.Digest{} }, runtime.ErrUnsupported},
+		{"invalid revision", func(_ *Executor, _ *apiFixture, r *runtime.KubernetesRevision) { r.Digest = work.Digest{} }, errcode.RUN002},
 		{"foreign service", func(e *Executor, s *apiFixture, r *runtime.KubernetesRevision) {
 			s.put(svcPath+"/"+e.metadata(r.Ref).Name, `{"kind":"Service","apiVersion":"v1","metadata":{"resourceVersion":"25"}}`)
 		}, ErrForeignResource},
@@ -135,13 +151,13 @@ func TestRouteChecksBackendAndProfile(t *testing.T) {
 
 func TestWrongTarget(t *testing.T) {
 	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
-	if _, err := executor.Observe(t.Context(), runtime.TargetRef{}, fixtureRef()); !errors.Is(err, errcode.RUN002) {
+	if _, err := executor.Observe(t.Context(), runtime.TargetRef{}, fixtureRef()); !errors.Is(err, errcode.RES001) {
 		t.Fatalf("observe: %v", err)
 	}
-	if _, err := executor.Capabilities(t.Context(), runtime.TargetRef{}); !errors.Is(err, errcode.RUN002) {
+	if _, err := executor.Capabilities(t.Context(), runtime.TargetRef{}); !errors.Is(err, errcode.RES001) {
 		t.Fatalf("capabilities: %v", err)
 	}
-	if _, err := executor.Apply(t.Context(), runtime.VerifiedEnvelope{}); !errors.Is(err, errcode.RUN002) {
+	if _, err := executor.Apply(t.Context(), runtime.VerifiedEnvelope{}); !errors.Is(err, errcode.AGENT003) {
 		t.Fatalf("apply: %v", err)
 	}
 }
@@ -149,7 +165,7 @@ func TestWrongTarget(t *testing.T) {
 func checkApply(t *testing.T, executor *Executor, action work.TypedAction) {
 	t.Helper()
 	receipt, err := executor.Apply(t.Context(), bound(t, executor, action))
-	if err != nil || receipt.Outcome != runtime.OutcomeObserved || receipt.Code != "applied" {
+	if err != nil || receipt.Outcome != runtime.OutcomeObserved || receipt.Code != "" {
 		t.Fatalf("apply %v: %+v %v", action.Kind(), receipt, err)
 	}
 }
@@ -190,8 +206,8 @@ func (probeResult) ProbePrivate(context.Context, runtime.ApprovedEndpoint) (runt
 
 func (p probeResult) ProbePublic(_ context.Context, host runtime.ApprovedHostname, service runtime.ExpectedService) (runtime.PublicProbe, error) {
 	return runtime.PublicProbe{
-		Connectivity: runtime.Connectivity{Reachable: host == "app.test" && service.Path == "/" && service.Resource == fixtureRef()},
-		TLSValid:     p.tls, StatusCode: p.code,
+		Connectivity: runtime.Connectivity{Reachable: host == "app.test" && service.Path == "/" && service.Resource == fixtureRef() && service.Revision == (work.ID{9})},
+		TLSValid:     p.tls, StatusCode: p.code, Revision: work.ID{9},
 	}, nil
 }
 
@@ -224,9 +240,10 @@ func fixtureExecutor(t *testing.T, profile string) (*Executor, *apiFixture) {
 		api.objects[ingressClassPath] = `{"apiVersion":"networking.k8s.io/v1","kind":"IngressClass",
 			"metadata":{"name":"fixture"},"spec":{"controller":"example.test/controller"}}`
 	}
+	api.seedAdmission()
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
-	executor, err := New(&rest.Config{Host: server.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}, fixtureConfig(profile))
+	executor, err := New(&rest.Config{Host: server.URL, QPS: 1000, Burst: 1000, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}, fixtureConfig(profile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,6 +256,7 @@ func fixtureConfig(profile string) Config {
 		Installation: work.ID{3}, Namespace: "fixture", Profile: profile,
 		EnableExperimentalIngress: profile == runtime.ProfileIngress,
 		Class:                     "fixture", Controller: "example.test/controller", Gateway: "fixture", Listener: "https", TLSSecret: "fixture-tls",
+		GatewayNamespace: "operator",
 		Evidence: func(context.Context, runtime.TargetRef) Evidence {
 			return Evidence{
 				ExpiresAt: time.Now().Add(time.Hour), NetworkPolicyEnforced: true, SecretsEncrypted: true,
@@ -253,6 +271,8 @@ type apiFixture struct {
 	mu             sync.Mutex
 	objects        map[string]string
 	posts, patches int
+	permissions    bool
+	allowDryRun    bool
 }
 
 func (a *apiFixture) counts() (int, int) {
@@ -289,16 +309,112 @@ func (a *apiFixture) ServeHTTP(response http.ResponseWriter, request *http.Reque
 	response.Header().Set("Content-Type", "application/json")
 	switch request.Method {
 	case http.MethodGet:
+		if request.URL.Path == appPath {
+			var items []json.RawMessage
+			for path, body := range a.objects {
+				if body != "" && strings.HasPrefix(path, appPath+"/") {
+					items = append(items, json.RawMessage(body))
+				}
+			}
+			_ = json.NewEncoder(response).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "DeploymentList", "items": items})
+			return
+		}
 		if body := a.objects[request.URL.Path]; body != "" {
 			_, _ = io.WriteString(response, body)
 		} else {
 			http.NotFound(response, request)
 		}
 	case http.MethodPost, http.MethodPatch:
+		if a.admissionRequest(response, request) {
+			return
+		}
 		a.writeResource(response, request)
 	default:
 		response.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+const (
+	admissionAPIPath = admissionAPI
+	authAPIPath      = "/apis/authorization.k8s.io/v1"
+	selfReviewPath   = "/apis/authentication.k8s.io/v1/selfsubjectreviews"
+	workloadPolicy   = "fixture-connector-workload"
+	servicePolicy    = "fixture-connector-service"
+)
+
+func (a *apiFixture) seedAdmission() {
+	a.objects[admissionAPIPath] = `{"apiVersion":"v1","kind":"APIResourceList","groupVersion":"admissionregistration.k8s.io/v1","resources":[{"name":"validatingadmissionpolicies"},{"name":"validatingadmissionpolicybindings"}]}`
+	for _, item := range []struct{ name, group, resource string }{
+		{workloadPolicy, "apps", "deployments"}, {servicePolicy, "", "services"},
+	} {
+		policy := admission.ValidatingAdmissionPolicy{
+			TypeMeta: meta.TypeMeta{APIVersion: admissionGroup + "/v1", Kind: "ValidatingAdmissionPolicy"},
+			Spec: admission.ValidatingAdmissionPolicySpec{
+				FailurePolicy: new(admission.Fail),
+				MatchConstraints: &admission.MatchResources{ResourceRules: []admission.NamedRuleWithOperations{{
+					RuleWithOperations: admission.RuleWithOperations{
+						Operations: []admission.OperationType{admission.Create, admission.Update},
+						Rule:       admission.Rule{APIGroups: []string{item.group}, APIVersions: []string{"v1"}, Resources: []string{item.resource}},
+					},
+				}}},
+				MatchConditions: []admission.MatchCondition{{Name: "connector", Expression: `request.userInfo.username == "system:serviceaccount:fixture:connector"`}},
+				Validations:     []admission.Validation{{Expression: "true"}},
+			},
+		}
+		binding := admission.ValidatingAdmissionPolicyBinding{
+			TypeMeta: meta.TypeMeta{APIVersion: admissionGroup + "/v1", Kind: "ValidatingAdmissionPolicyBinding"},
+			Spec: admission.ValidatingAdmissionPolicyBindingSpec{
+				PolicyName: item.name, ValidationActions: []admission.ValidationAction{admission.Deny},
+				MatchResources: &admission.MatchResources{NamespaceSelector: &meta.LabelSelector{MatchLabels: map[string]string{namespaceLabel: "fixture"}}},
+			},
+		}
+		body, _ := json.Marshal(policy)
+		a.objects[admissionAPIPath+"/validatingadmissionpolicies/"+item.name] = string(body)
+		body, _ = json.Marshal(binding)
+		a.objects[admissionAPIPath+"/validatingadmissionpolicybindings/"+item.name] = string(body)
+	}
+}
+
+func (a *apiFixture) admissionRequest(response http.ResponseWriter, request *http.Request) bool {
+	switch request.URL.Path {
+	case selfReviewPath:
+		_, _ = io.WriteString(response, `{"status":{"userInfo":{"username":"system:serviceaccount:fixture:connector"}}}`)
+		return true
+	case authAPIPath + "/selfsubjectrulesreviews":
+		_, _ = io.WriteString(response, `{"status":{"incomplete":false}}`)
+		return true
+	case authAPIPath + "/selfsubjectaccessreviews":
+		_ = json.NewEncoder(response).Encode(map[string]any{"status": map[string]bool{"allowed": a.permissions}})
+		return true
+	}
+	if request.URL.Query().Get("dryRun") != meta.DryRunAll {
+		return false
+	}
+	body, _ := io.ReadAll(request.Body)
+	var name string
+	switch request.URL.Path {
+	case appPath:
+		var object apps.Deployment
+		if json.Unmarshal(body, &object) == nil && object.Spec.Template.Spec.ServiceAccountName == "codename-admission-fixture" {
+			name = workloadPolicy
+		}
+	case svcPath:
+		var object core.Service
+		if json.Unmarshal(body, &object) == nil && len(object.Spec.ExternalIPs) > 0 {
+			name = servicePolicy
+		}
+	}
+	if name != "" && !a.allowDryRun {
+		response.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(response).Encode(meta.Status{
+			TypeMeta: meta.TypeMeta{Kind: "Status", APIVersion: "v1"},
+			Status:   meta.StatusFailure, Code: http.StatusForbidden, Reason: meta.StatusReasonForbidden,
+			Message: "ValidatingAdmissionPolicy '" + name + "' with binding '" + name + "' denied request: fixture",
+		})
+	} else {
+		_, _ = response.Write(body)
+	}
+	return true
 }
 
 type fakeMetadata struct {
@@ -354,7 +470,7 @@ func validPatch(request *http.Request, body map[string]json.RawMessage, metadata
 
 func expectedManager(request *http.Request) bool {
 	want := manager
-	if request.Method == http.MethodPost {
+	if request.Method == http.MethodPost && request.URL.Path != svcPath {
 		want = bootstrapManager
 	}
 	return request.URL.Query().Get("fieldManager") == want

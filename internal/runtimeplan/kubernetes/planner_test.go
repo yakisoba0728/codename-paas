@@ -22,33 +22,39 @@ func TestPlacementProfiles(t *testing.T) {
 		{name: "ingress", profile: runtime.ProfileIngress},
 		{name: "fixed node", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			p.Kubernetes.FixedNode = "node"
-		}, wantErr: runtime.ErrUnsupported, code: "unsupported"},
+		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
 		{name: "exclusive volume", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			p.Kubernetes.ExclusiveVolume = true
-		}, wantErr: runtime.ErrUnsupported, code: "unsupported"},
+		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
 		{name: "single writer without observation", configure: func(p *runtime.ResolvedPlacement, o *runtime.Observation) {
 			p.Kubernetes.SingleWriter = true
 			*o = runtime.Observation{}
-		}, wantErr: runtime.ErrUnsupported, code: "unsupported"},
-		{name: "unknown profile", profile: "unknown", wantErr: runtime.ErrUnsupported, code: "unsupported"},
+		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
+		{name: "unknown profile", profile: "unknown", wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
 		{name: "unverified", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
 			o.Kubernetes.Capabilities.Diagnostics = runtime.Diagnostics{{Code: "unverified", Field: "psa"}}
-		}, wantErr: runtime.ErrObservationOnly, code: "observation_only"},
+		}, wantErr: runtime.ErrObservationOnly, code: string(errcode.RUN002)},
+		{name: "newer generation", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
+			o.Resource.Generation = 2
+		}, wantErr: errcode.AGENT003},
+		{name: "newer fence", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
+			o.Resource.Fence = 2
+		}, wantErr: errcode.AGENT003},
 		{name: "wrong observation", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
 			o.Target.TargetID = work.ID{99}
 		}, wantErr: errcode.RUN002},
 		{name: "missing Kubernetes placement", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			p.Kubernetes = nil
-		}, wantErr: runtime.ErrInvalidPlacement, code: "invalid"},
+		}, wantErr: runtime.ErrInvalidPlacement, code: string(errcode.REQ006)},
 		{name: "missing Kubernetes observation", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
 			o.Kubernetes = nil
 		}, wantErr: runtime.ErrObservationOnly},
 		{name: "tagged repository", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			p.Kubernetes.Repository = "registry.example/app:tag"
-		}, wantErr: runtime.ErrInvalidPlacement, code: "invalid"},
+		}, wantErr: runtime.ErrInvalidPlacement, code: string(errcode.REQ006)},
 		{name: "invalid host", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			p.Kubernetes.Hostname = "*.foo.example"
-		}, wantErr: runtime.ErrInvalidPlacement, code: "invalid"},
+		}, wantErr: runtime.ErrInvalidPlacement, code: string(errcode.REQ006)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			placement, observation := placementFixture(tt.profile)
@@ -124,4 +130,23 @@ func placementFixture(profile string) (runtime.ResolvedPlacement, runtime.Observ
 		Capabilities: runtime.CapabilitySet{Runtime: work.RuntimeKubernetes, RoutingProfile: profile},
 	}}
 	return placement, observation
+}
+
+func TestNamedServicePortKeptAcrossRevisions(t *testing.T) {
+	placement, observation := placementFixture(runtime.ProfileGateway)
+	placement.Kubernetes.Port = 0
+	placement.Kubernetes.Ports = []runtime.KubernetesPort{{Name: "app", Port: 8081}}
+	placement.Kubernetes.RoutePort = "app"
+	observation.Kubernetes.ServicePorts = []runtime.KubernetesPort{{Name: "app", Port: 80}}
+	result, err := (Planner{}).Plan(placement, observation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route := result.Actions[1].(runtime.KubernetesRoute); route.PortName != "app" || route.Port != 80 {
+		t.Fatalf("route moved from its stable named port: %+v", route)
+	}
+	placement.Kubernetes.Ports = []runtime.KubernetesPort{{Name: "metrics", Port: 8082}}
+	if _, err := (Planner{}).Plan(placement, observation); !errors.Is(err, errcode.REQ006) {
+		t.Fatalf("routed name removal: %v", err)
+	}
 }
