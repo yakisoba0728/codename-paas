@@ -5,10 +5,11 @@ package docker_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
-	adapter "github.com/codename-dev/codename/internal/adapters/docker"
+	"github.com/codename-dev/codename/internal/agent/bootstrap"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/docker"
@@ -23,7 +24,7 @@ const fixtureBody = "cn-r3a-ready\n"
 type node struct {
 	ctx      context.Context
 	engine   *client.Client
-	executor *adapter.Executor
+	executor runtime.RuntimeExecutor
 	target   work.TargetRef
 }
 
@@ -55,13 +56,18 @@ func newNode(t *testing.T, ctx context.Context, lab testkit.DinDNode, index byte
 	engine := must(lab.NewClient())
 	t.Cleanup(func() { check(t, engine.Close()) })
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{10, index}, AgentID: work.ID{11, index}}
-	executor := must(adapter.New(engine, work.ID{1}, target))
-	caps := must(executor.Capabilities(ctx, target))
+	components, err := bootstrap.OpenRuntime(ctx, bootstrap.RuntimeConfig{
+		Role: work.RoleWorkload, Target: target, Installation: work.ID{1},
+		DockerSocket: strings.TrimPrefix(engine.DaemonHost(), "unix://"),
+	})
+	check(t, err)
+	t.Cleanup(func() { check(t, components.Close()) })
+	caps := must(components.Executor.Capabilities(ctx, target))
 	if caps.Version != "29.10.1" || caps.APIVersion != "1.57" || len(caps.Diagnostics) != 0 {
 		t.Fatalf("Docker 능력 협상 실패: %+v", caps)
 	}
 	t.Logf("node=%s engine=%s api=%s", lab.Name, caps.Version, caps.APIVersion)
-	return node{ctx: ctx, engine: engine, executor: executor, target: target}
+	return node{ctx: ctx, engine: engine, executor: components.Executor, target: target}
 }
 
 func checkConformance(t *testing.T, n node, in runtime.ResolvedPlacement) {

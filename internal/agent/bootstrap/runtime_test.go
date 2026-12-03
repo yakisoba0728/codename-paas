@@ -1,0 +1,160 @@
+package bootstrap
+
+import (
+	"context"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	kubeexec "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	kubeplan "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
+)
+
+func TestOpenRuntimeUnavailable(t *testing.T) {
+	config := registeredRuntime(work.RoleWorkload, work.RuntimeDocker)
+	components, err := OpenRuntime(t.Context(), config)
+	assertRuntimeError(t, components, err, errcode.RUN001)
+
+	config.DockerSocket = filepath.Join(t.TempDir(), "missing.sock")
+	components, err = OpenRuntime(t.Context(), config)
+	assertRuntimeError(t, components, err, errcode.AGENT002)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing socket cause = %v", err)
+	}
+}
+
+func TestOpenRuntimeDockerSocketPermission(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the root user can connect to a socket with mode 000")
+	}
+	path := filepath.Join(t.TempDir(), "engine.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	config := registeredRuntime(work.RoleWorkload, work.RuntimeDocker)
+	config.DockerSocket = path
+	components, err := OpenRuntime(t.Context(), config)
+	assertRuntimeError(t, components, err, errcode.AGENT002)
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("expected socket permission failure before reaching the listener")
+	}
+}
+
+func TestOpenRuntimeKubernetesServiceAccount(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		deny bool
+	}{
+		{name: "restricted namespace"},
+		{name: "forbidden namespace", deny: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := registeredRuntime(work.RoleClusterConnector, work.RuntimeKubernetes)
+			config.DockerSocket = filepath.Join(t.TempDir(), "unused.sock")
+			config.Kubernetes = serviceAccountFixture(t, test.deny)
+			components, err := OpenRuntime(t.Context(), config)
+			if test.deny {
+				assertRuntimeError(t, components, err, errcode.AGENT002)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := components.Planner.(kubeplan.Planner); !ok {
+				t.Fatalf("Kubernetes planner = %T", components.Planner)
+			}
+			if _, ok := components.Executor.(*kubeexec.Executor); !ok {
+				t.Fatalf("Kubernetes executor = %T", components.Executor)
+			}
+			caps, err := components.Executor.Capabilities(t.Context(), config.Target)
+			if err != nil || caps.Runtime != work.RuntimeKubernetes || caps.Version != "v1.37.2+k3s1" || len(caps.Diagnostics) == 0 {
+				t.Fatalf("Kubernetes observation-only capabilities = %+v, %v", caps, err)
+			}
+		})
+	}
+}
+
+func TestOpenRuntimeSwarmNeedsNoBackend(t *testing.T) {
+	config := registeredRuntime(work.RoleClusterConnector, work.RuntimeSwarm)
+	config.DockerSocket, config.Kubernetes = "unused", &KubernetesRuntimeConfig{}
+	components, err := OpenRuntime(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps, err := components.Executor.Capabilities(t.Context(), config.Target)
+	if err != nil || !caps.Unsupported {
+		t.Fatalf("Swarm capabilities = %+v, %v", caps, err)
+	}
+}
+
+func registeredRuntime(role work.AgentRole, kind work.RuntimeKind) RuntimeConfig {
+	return RuntimeConfig{
+		Role: role, Installation: work.ID{1},
+		Target: work.TargetRef{Kind: kind, TargetID: work.ID{2}, AgentID: work.ID{3}},
+	}
+}
+
+func assertRuntimeError(t *testing.T, components RuntimeComponents, err error, code errcode.Code) {
+	t.Helper()
+	if !errors.Is(err, code) || components != (RuntimeComponents{}) {
+		t.Fatalf("runtime startup = %+v, %v; want no components and %v", components, err, code)
+	}
+}
+
+func serviceAccountFixture(t *testing.T, deny bool) *KubernetesRuntimeConfig {
+	t.Helper()
+	const token = "fixture-service-account"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("Kubernetes request did not use the configured service account")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			_, _ = io.WriteString(w, `{"gitVersion":"v1.37.2+k3s1"}`)
+		case "/api/v1/namespaces/workloads":
+			if deny {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","code":403}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"workloads","labels":{"pod-security.kubernetes.io/enforce":"restricted"}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	caFile, tokenFile := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "token")
+	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(caFile, certificate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &KubernetesRuntimeConfig{
+		ServiceAccount: kubeexec.ServiceAccount{Server: server.URL, CAFile: caFile, TokenFile: tokenFile},
+		Routing: kubeexec.Config{
+			Namespace: "workloads", Profile: runtime.ProfileIngress, EnableExperimentalIngress: true,
+			Class: "fixture", TLSSecret: "fixture-tls", Controller: "fixture.example/controller",
+		},
+	}
+}
