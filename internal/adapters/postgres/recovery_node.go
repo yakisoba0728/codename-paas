@@ -214,8 +214,9 @@ func recordRecoveredNode(ctx context.Context, tx pgx.Tx, request ports.RecoveryN
 	if err != nil {
 		return databaseError("could not bind the recovery sealing key", err)
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO agent_certificates(org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, org, agent, leaf.SerialNumber.Bytes(), request.TrustGeneration, enrollment,
+	_, err = tx.Exec(ctx, `INSERT INTO agent_certificates
+		(org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at,activated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$7)`, org, agent, leaf.SerialNumber.Bytes(), request.TrustGeneration, enrollment,
 		cert.ChainDER, leaf.NotBefore, cert.ExpiresAt)
 	if err != nil {
 		return databaseError("could not persist the recovered node certificate", err)

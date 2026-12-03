@@ -61,7 +61,7 @@ func TestRecoveryStagedExecution(t *testing.T) {
 	request := seedRecoveredNodeRequest(t, ctx, admin, node)
 	administrator.approveNode(t, ctx, session, request)
 	signer := openTargetRole(t, ctx, admin, dsn, postgres.Signer)
-	issueRecoveredNode(t, ctx, service, keys, signer, request)
+	issueRecoveredNode(t, ctx, admin, service, keys, signer, request)
 	otherRequest := seedRecoveredNodeRequest(t, ctx, admin, other)
 	administrator.approveNode(t, ctx, session, otherRequest)
 	raceNodeApprovalAndExclusion(t, ctx, service, keys, signer, otherRequest, other)
@@ -195,7 +195,7 @@ func seedRecoveredNodeRequest(t *testing.T, ctx context.Context, admin *pgx.Conn
 		Enrollment: enrollment, TrustGeneration: 3}
 }
 
-func issueRecoveredNode(t *testing.T, ctx context.Context, service *postgres.RecoveryStore, keys stagedRecoveryKeys,
+func issueRecoveredNode(t *testing.T, ctx context.Context, admin *pgx.Conn, service *postgres.RecoveryStore, keys stagedRecoveryKeys,
 	store *postgres.Store, request ports.RecoveryNodeRequest) {
 	t.Helper()
 	issue := bootstrap.RecoveryNodeSigner{Store: store, Installation: installation, Authority: keys.authority,
@@ -206,7 +206,16 @@ func issueRecoveredNode(t *testing.T, ctx context.Context, service *postgres.Rec
 	requireError(t, err, cpipc.ErrDenied)
 	_, err = service.Continue(ctx, installation)
 	requireError(t, err, recovery.ErrRestore)
-	cert, err := issue.Issue(ctx, request)
+	cert, err := store.IssueRecoveryNode(ctx, request, issue.PublicKey, func(node postgres.RecoveryNodeIdentity) (ports.Certificate, error) {
+		// Force the signing time past the transaction start, even on a fast database.
+		issued := time.Now().UTC().Truncate(time.Second).Add(time.Second)
+		signed, _, err := keys.authority.Issue(node.Peer, node.Enrollment, node.Generation, node.PublicKey, issued, issued.Add(24*time.Hour))
+		return signed, err
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		t.Fatalf("could not issue recovered node: SQLSTATE %s, constraint %s", pgErr.Code, pgErr.ConstraintName)
+	}
 	must(t, err)
 	replayed, err := issue.Issue(ctx, request)
 	must(t, err)
@@ -214,6 +223,12 @@ func issueRecoveredNode(t *testing.T, ctx context.Context, service *postgres.Rec
 	must(t, err)
 	if len(chain) != 2 || !bytes.Equal(cert.ChainDER, replayed.ChainDER) || chain[0].CheckSignatureFrom(keys.ca) != nil {
 		t.Fatal("the signer did not issue the new-generation certificate idempotently")
+	}
+	var issued, activated time.Time
+	must(t, admin.QueryRow(ctx, `SELECT issued_at, activated_at FROM codename.agent_certificates
+		WHERE org_id=$1 AND agent_id=$2 AND serial=$3`, request.Organization, request.Agent, chain[0].SerialNumber.Bytes()).Scan(&issued, &activated))
+	if !issued.Equal(chain[0].NotBefore) || !activated.Equal(issued) {
+		t.Fatalf("recovered certificate issuance %s and activation %s do not match %s", issued, activated, chain[0].NotBefore)
 	}
 }
 
