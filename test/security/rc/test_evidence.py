@@ -1,6 +1,8 @@
 """Run the RC ledger checker against disposable candidate repositories and forged records."""
 
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import shutil
@@ -8,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 DIRECTORY = Path(__file__).resolve().parent
@@ -229,6 +232,59 @@ class LedgerTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, "출시 버전 파일 없이 기본 출시 버전으로 판정했습니다.")
                 self.assertIn("후보 커밋의 출시 버전 파일 RELEASE 오류", result.stderr)
                 self.assertIsNone(report)
+
+    def checker(self):
+        """Load the candidate's checker in this process so that file operations can be interrupted."""
+        spec = importlib.util.spec_from_file_location("candidate_evidence", self.repo / "test/security/rc/evidence.py")
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        return checker
+
+    def interrupt(self, operation, failing, calls):
+        """Wrap a file operation whose first argument is the evidence output it changes; its failing-th call raises."""
+        def interrupted(path, *args, **kwargs):
+            if Path(path).parent == self.evidence:
+                calls.append(Path(path).name)
+                if len(calls) == failing:
+                    raise OSError("injected interruption")
+            return operation(path, *args, **kwargs)
+        return interrupted
+
+    def assert_reports_have_logs(self):
+        left = {path.name for path in self.evidence.iterdir()}
+        if left & {"rc-security.json", "rc-security-public.json"}:
+            self.assertLessEqual({"rc-go-test", "rc-security-gate.log"}, left, f"로그 없는 보고서가 남았습니다: {sorted(left)}")
+        if "rc-security-public.json" in left:
+            self.assertIn("rc-security.json", left)
+
+    def test_interrupted_finalization_leaves_no_report_without_its_logs(self):
+        self.candidate(registry())
+        checker, rename = self.checker(), Path.rename
+        for failing in range(1, len(evidence.OUTPUTS) + 1):
+            moved = []
+            move = self.interrupt(lambda target, source: rename(source, target), failing, moved)
+            with self.subTest(failing=failing):
+                with mock.patch.object(Path, "rename", lambda source, target, move=move: move(target, source)), \
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        self.assertRaisesRegex(OSError, "injected interruption"):
+                    checker.main(self.evidence)
+                self.assertEqual(len(moved), failing)
+                self.assert_reports_have_logs()
+
+    def test_interrupted_cleanup_leaves_no_report_without_its_logs(self):
+        self.candidate(registry())
+        checker, unlink, rmtree = self.checker(), Path.unlink, shutil.rmtree
+        for failing in range(1, len(evidence.OUTPUTS) + 1):
+            removed = []
+            with self.subTest(failing=failing):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    checker.main(self.evidence)
+                with mock.patch.object(Path, "unlink", self.interrupt(unlink, failing, removed)), \
+                        mock.patch.object(shutil, "rmtree", self.interrupt(rmtree, failing, removed)), \
+                        contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, "injected interruption"):
+                    checker.main(self.evidence)
+                self.assertEqual(len(removed), failing)
+                self.assert_reports_have_logs()
 
     def test_release_without_required_tests_cannot_pass(self):
         with self.assertRaisesRegex(ValueError, "출시 v0.0의 필수 시험 0건"):

@@ -23,7 +23,8 @@ RELEASES = ("v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "v0.8", "1.0
 # The candidate declares its release in this file; the test-change gate protects it.
 RELEASE_FILE = "RELEASE"
 SECURITY_GATE = ("scripts/ci/check", "sec")
-OUTPUTS = ("rc-security.json", "rc-security-public.json", "rc-go-test", "rc-security-gate.log")
+# Logs are moved into place before the reports that reference them and removed after them.
+OUTPUTS = ("rc-go-test", "rc-security-gate.log", "rc-security.json", "rc-security-public.json")
 LATER = "후속 버전(미출시) 셀"
 
 
@@ -250,8 +251,8 @@ def public(report):
 
 
 def clear(evidence):
-    """Remove the previous run's results so that a failed run leaves none behind."""
-    for name in OUTPUTS:
+    """Remove the previous run's results, reports first, so that a failed run leaves none behind."""
+    for name in reversed(OUTPUTS):
         path = evidence / name
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
