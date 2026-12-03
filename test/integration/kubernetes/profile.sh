@@ -259,5 +259,20 @@ if [[ -n ${R3B_INVENTORY_NODE:-} ]]; then tags+=,k3s_inventory; fi
 if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then target=./test/integration/mixed; fi
 # The product rollout drives the control-plane roles of the Docker product fixture against this namespace.
 if [[ ${CODENAME_TEST_K3S_PRODUCT:-} == 1 ]]; then target=./test/integration/docker; fi
+run_profile_tests() {
+  if [[ -z ${R3B_PREBUILT_TEST_DIR:-} ]]; then
+    go test -tags="$tags" -p 4 -count=1 -v "${test_flags[@]}" "${coverage_flags[@]}" "$target"
+    return
+  fi
+  local -a args=(-test.v=test2json -test.count=1)
+  if [[ -n ${R3B_COVERPROFILE:-} ]]; then args+=("-test.coverprofile=$R3B_COVERPROFILE"); fi
+  if [[ -n ${R3B_TEST_RUN:-} ]]; then args+=("-test.run=$R3B_TEST_RUN"); fi
+  if [[ -n ${R3B_TEST_SKIP:-} ]]; then args+=("-test.skip=$R3B_TEST_SKIP"); fi
+  (
+    cd "$target"
+    go tool test2json -t -p "github.com/codename-dev/codename/${target#./}" \
+      "$R3B_PREBUILT_TEST_DIR/${target##*/}.test" "${args[@]}"
+  )
+}
 R3B_CNI_VERIFIED=1 R3B_PROFILE="$profile" R3B_NAMESPACE="$ns" R3B_GATEWAY_NAMESPACE="$edge_ns" R3B_CONNECTOR="$connector" R3B_PORT="$port" \
-  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_CA="$(cat "$tmp/ca.pem")" go test -tags="$tags" -p 4 -count=1 -v "${test_flags[@]}" "${coverage_flags[@]}" "$target"
+  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_CA="$(cat "$tmp/ca.pem")" run_profile_tests

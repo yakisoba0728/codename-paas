@@ -357,13 +357,16 @@ test_e2e() (
     return "$result"
 )
 
-k3s_profile() {
+k3s_profile() (
     local profile=${1:-}
-    if [[ $profile != host ]]; then
-        phase_time k3s.prepare-go scripts/ci/prepare-runner k3s-go "${profile:-gateway}"
+    if [[ $profile == gateway || $profile == ingress ]]; then
+        export R3B_PREBUILT_TEST_DIR
+        R3B_PREBUILT_TEST_DIR=$(mktemp -d /tmp/cn-k3s-tests.XXXXXXXX)
+        trap 'rm -rf -- "$R3B_PREBUILT_TEST_DIR"' EXIT
+        phase_time k3s.prepare-go scripts/ci/prepare-runner k3s-go "$profile" "$R3B_PREBUILT_TEST_DIR"
     fi
     CN_CI_K3S_PROFILE=$profile python3 -I scripts/ci/round-suites.py "$evidence" 3 test/integration/kubernetes
-}
+)
 
 run() {
     printf '\n[%s]\n' "$1"

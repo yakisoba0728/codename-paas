@@ -96,19 +96,21 @@ prepare_k3s_images() (
 )
 
 prepare_k3s_go() (
-    local profile=$1 scratch tags=integration
+    local profile=$1 directory=${2:-} tags=integration
     case "$profile" in
         gateway) tags+=,k3s_inventory ;;
         ingress) ;;
         *) return 2 ;;
     esac
-    scratch=$(mktemp -d)
-    trap 'rm -rf -- "$scratch"' EXIT
-    go test -mod=readonly -tags="$tags" -p 2 -race \
-        -coverpkg=./internal/adapters/kubernetes -c -o "$scratch/runtime.test" ./test/integration/kubernetes
+    if [[ -z $directory ]]; then
+        directory=$(mktemp -d)
+        trap 'rm -rf -- "$directory"' EXIT
+    fi
+    go test -mod=readonly -tags="$tags" -p 2 -race -covermode=atomic \
+        -coverpkg=./internal/adapters/kubernetes -c -o "$directory/kubernetes.test" ./test/integration/kubernetes
     if [[ $profile == gateway ]]; then
         go test -mod=readonly -tags=integration -p 2 -race \
-            -c -o "$scratch/testkit.test" ./internal/testkit
+            -c -o "$directory/testkit.test" ./internal/testkit
     fi
 )
 
@@ -128,7 +130,7 @@ case "${1:-}" in
         go test -race -cover -covermode=atomic -p 2 -exec /bin/true ./...
         prepare_k3s_go gateway
         ;;
-    k3s-go) prepare_k3s_go "${2:?일회용 k3s 프로필을 지정하세요.}" ;;
+    k3s-go) prepare_k3s_go "${2:?일회용 k3s 프로필을 지정하세요.}" "${3:-}" ;;
     k3s-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
     verify-k3s-images) verify_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
     images)

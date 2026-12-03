@@ -230,9 +230,16 @@ if [[ -n ${R3B_TEST_RUN:-} ]]; then smoke_flags=(); fi
 if [[ ${CN_PERF_K3S:-} != 1 ]]; then
 (
   cd ../../..
-  CODENAME_TEST_K3S=1 CODENAME_K3S_FIXTURE_CONFIG="$KUBECONFIG" \
+  export CODENAME_TEST_K3S=1 CODENAME_K3S_FIXTURE_CONFIG="$KUBECONFIG"
+  if [[ -n ${R3B_PREBUILT_TEST_DIR:-} ]]; then
+    cd internal/testkit
+    go tool test2json -t -p github.com/codename-dev/codename/internal/testkit \
+      "$R3B_PREBUILT_TEST_DIR/testkit.test" -test.v=test2json -test.count=1 -test.timeout=90s \
+      -test.run '^TestK3s_NamespaceBoundary$'
+  else
     go test -tags=integration -p 4 "${smoke_flags[@]}" -count=1 -timeout=90s -v \
       -run '^TestK3s_NamespaceBoundary$' ./internal/testkit
+  fi
 )
 fi
 IFS='|' read -r _ _ R3B_GATEWAY_VERSION _ gateway_digest < <(

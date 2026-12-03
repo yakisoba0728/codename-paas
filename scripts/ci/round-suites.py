@@ -375,14 +375,13 @@ def run_product(evidence, name):
             print(f"{name}: 사전 컴파일 {time.monotonic() - compile_started:.3f}초", flush=True)
             command = ["./test/integration/kubernetes/run.sh", "isolated", "gateway"]
             profiles = ("gateway",)
-            flags = [os.environ.get("GOFLAGS", ""), "-json"]
             first_release = suite["first_release"]
             if env["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"] == "1":
                 required.append(first_release)
             else:
                 skip = "/".join("^" + re.escape(part) + "$" for part in first_release.split("/"))
-                flags.append("-skip=" + skip)
-            env.update(CODENAME_TEST_K3S_PRODUCT="1", R3B_TEST_RUN=selection, GOFLAGS=" ".join(flags).strip())
+                env["R3B_TEST_SKIP"] = skip
+            env.update(CODENAME_TEST_K3S_PRODUCT="1", R3B_TEST_RUN=selection, R3B_PREBUILT_TEST_DIR=scratch)
         elif runner == "runbuild":
             profile = (evidence / "postgres-runbuild-coverage.out").resolve()
             command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection, str(profile)]

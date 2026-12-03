@@ -138,13 +138,6 @@ if [[ $lab_scope == isolated ]]; then
         CODENAME_K3S_IMAGE_ARCHIVE_DIR=$(realpath -e "$archives")
     fi
     export CODENAME_K3S_IMAGE_ARCHIVE_DIR
-elif [[ $lab_scope == host ]]; then
-    kubeconfig=${CODENAME_HOST_KUBECONFIG:-$kubeconfig}
-    if [[ ! -r $kubeconfig ]]; then
-        printf '보호 호스트의 kubeconfig를 읽을 수 없습니다. %s\n' "$kubeconfig" >&2
-        exit 1
-    fi
-    export CODENAME_HOST_KUBECONFIG=$kubeconfig
 elif [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
     k3s_id=$(docker create --privileged --name "cn-ci-k3s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
         -p 127.0.0.1::6443 "$k3s_image" server --snapshotter=native \
@@ -176,6 +169,7 @@ elif [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
 fi
 if [[ $lab_scope == reference || $lab_scope == host ]]; then
     export KUBECONFIG=$kubeconfig K3S_SNAPSHOTTER=native
+    export CODENAME_HOST_KUBECONFIG=$kubeconfig
     kubectl wait node --all --for=condition=Ready --timeout=90s
     python3 -I scripts/ci/live-labs.py --preflight docker k3s
 else
