@@ -5,6 +5,7 @@ package backup_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"testing"
@@ -79,5 +80,31 @@ func TestS3LiveSigV4Authority(t *testing.T) {
 			must(t, store.Verify(ctx))
 			t.Logf("SigV4 PUT/GET accepted with Host %s and dial authority %s", tc.host, tc.dial)
 		})
+	}
+}
+
+func TestS3LiveCheckpointConflict(t *testing.T) {
+	const bucket = "checkpoint-bucket"
+	ctx, endpoint, access, secret := testkit.S3(t, bucket)
+	credential := secretvalue.New([]byte(secret))
+	t.Cleanup(credential.Destroy)
+	client := &http.Client{Transport: &http.Transport{}}
+	t.Cleanup(client.CloseIdleConnections)
+	out := s3LiveEgress{t: t, client: client, fixtureURL: endpoint, wantHost: "s3.example.test", wantDial: "s3.example.test:443"}
+	store, err := backup.NewS3(out, backup.S3Config{
+		Endpoint: "https://s3.example.test", Region: "us-east-1", Bucket: bucket, Prefix: "restore", AccessKeyID: access,
+		SecretKey: credential,
+	})
+	must(t, err)
+	seeded := []byte("remote-suffix-entry")
+	must(t, store.PutCheckpoint(ctx, 9, seeded))
+	must(t, store.PutCheckpoint(ctx, 9, seeded))
+	if err := store.PutCheckpoint(ctx, 9, []byte("different-local-entry")); !errors.Is(err, backup.ErrObjectConflict) {
+		t.Fatalf("forked checkpoint was not refused: %v", err)
+	}
+	remote, err := store.GetCheckpoint(ctx, 9)
+	must(t, err)
+	if !bytes.Equal(remote, seeded) {
+		t.Fatal("conditional PUT overwrote the previously verified remote checkpoint")
 	}
 }

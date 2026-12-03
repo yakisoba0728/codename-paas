@@ -21,10 +21,11 @@ import (
 const ObjectSize = 1 << 20
 
 var (
-	ErrStorage       = errors.New("backup storage request failed")
-	ErrObjectMissing = errors.New("backup object is missing")
-	bucketName       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
-	keyPart          = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	ErrStorage        = errors.New("backup storage request failed")
+	ErrObjectMissing  = errors.New("backup object is missing")
+	ErrObjectConflict = errors.New("another immutable object occupies the key")
+	bucketName        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+	keyPart           = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
 
 type S3Config struct {
@@ -125,7 +126,7 @@ func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]by
 		return nil, ErrStorage
 	}
 	signed, err := s.presign(ctx, method, s.config.Prefix+"/"+key)
-	if err != nil {
+	if err != nil || (method == "PUT" && signed.SignedHeader.Get("If-None-Match") != "*") {
 		return nil, ErrStorage
 	}
 	response, err := s.egress.Do(ctx, s.scope, ports.BoundedRequest{
@@ -139,10 +140,13 @@ func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]by
 		return response.Body, nil
 	case method == "PUT" && response.Status == 200:
 		return nil, nil
-	case method == "PUT" && response.Status == 412:
+	case method == "PUT" && (response.Status == 409 || response.Status == 412):
 		existing, err := s.Get(ctx, key)
-		if err != nil || !bytes.Equal(existing, body) {
+		if err != nil {
 			return nil, ErrStorage
+		}
+		if !bytes.Equal(existing, body) {
+			return nil, errors.Join(ErrStorage, ErrObjectConflict)
 		}
 		return nil, nil
 	case method == "GET" && response.Status == 404:
