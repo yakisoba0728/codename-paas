@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,8 +47,12 @@ type riverIndex struct {
 // start of its first state index build, holding the migrate lock. When goose
 // goes on it must not record its version, because a later goose run would skip
 // the step. The build is then interrupted, which leaves one invalid index and
-// two missing ones, and goose alone, run again, must build all three and record
-// the version without losing River jobs.
+// two missing ones. An open River write then holds the table: goose must give
+// up on replacing the invalid index after the 5s lock timeout, without
+// recording its version or touching the index, and a River write queued behind
+// it must go through while the first write is still open. Once that write
+// commits, goose alone must build all three indexes and record the version
+// without losing River jobs.
 func TestRiverStateIndexMigration(t *testing.T) {
 	ctx, adminDSN := testkit.Postgres(t)
 	admin := connect(t, ctx, adminDSN)
@@ -117,6 +122,47 @@ func TestRiverStateIndexMigration(t *testing.T) {
 	require(t, err)
 	jobs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	require(t, err)
+
+	open, err := connect(t, ctx, adminDSN).Begin(ctx)
+	require(t, err)
+	var openJob int64
+	var holder int32
+	require(t, open.QueryRow(ctx, `INSERT INTO codename_queue.river_job (kind, max_attempts, args)
+		VALUES ('fixture.open', 1, '{}') RETURNING id, pg_catalog.pg_backend_pid()`).Scan(&openJob, &holder))
+	started := time.Now()
+	timedOut := h.background(t, "30s", "up-to", version)
+	h.awaitMigrationWait(t, timedOut, holder)
+	follower := connect(t, ctx, adminDSN)
+	var queuedPID int32
+	require(t, follower.QueryRow(ctx, "SELECT pg_catalog.pg_backend_pid()").Scan(&queuedPID))
+	var queuedJob int64
+	queued, finished := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(finished)
+		queued <- follower.QueryRow(ctx, `INSERT INTO codename_queue.river_job (kind, max_attempts, args)
+			VALUES ('fixture.queued', 1, '{}') RETURNING id`).Scan(&queuedJob)
+	}()
+	t.Cleanup(func() { <-finished })
+	h.awaitBackendWait(t, queuedPID)
+	err = <-timedOut
+	waited := time.Since(started)
+	if err == nil || waited < 4*time.Second || waited > 15*time.Second {
+		t.Fatalf("goose ended after %s (%v) behind an open River write; the 5s lock timeout must end its wait",
+			waited.Round(time.Millisecond), err)
+	}
+	select {
+	case err := <-queued:
+		require(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the River write queued behind goose did not go through while the first write stayed open")
+	}
+	if rows, after := h.versionRows(t, step), riverIndexes(t, h); rows != 0 || !maps.Equal(after, interrupted) {
+		t.Fatalf("goose recorded %d version rows or changed the state indexes %v → %v behind an open River write",
+			rows, interrupted, after)
+	}
+	require(t, open.Commit(ctx))
+	jobs = append(jobs, openJob, queuedJob)
+	t.Logf("goose gave up after %s behind an open River write; the write queued behind it went through", waited.Round(time.Millisecond))
 
 	require(t, h.goose("30s", "up-to", version))
 	if rows := h.versionRows(t, step); rows != 1 {
