@@ -182,12 +182,19 @@ func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEv
 		view.action = work.ActionEnsureRevision
 		view.approvedInput, view.approvedBytes, err = agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
 			Application: evidence.Application, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
-			Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: uint32(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
+			Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: checkedEvidencePort(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
 		})
 	case postgres.StageVerify:
 		return nil, trust.ErrDenied
 	}
 	return view, err
+}
+
+func checkedEvidencePort(port int32) uint32 {
+	if port <= 0 || port > 65535 {
+		return 0
+	}
+	return uint32(port)
 }
 
 // nodeWorkEvidence binds a step to the single-role node identity it addresses.
@@ -197,7 +204,7 @@ func nodeWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepE
 	certs, err := x509.ParseCertificates(row.Certificate)
 	if err != nil || len(certs) == 0 || len(row.RoleNames) != 1 || row.RoleNames[0] != roleName ||
 		row.Enrollment != evidence.Enrollment || row.Target != evidence.Target || row.Trust != uint64(evidence.Lease.Key.TrustGeneration) ||
-		evidence.Port <= 0 || evidence.Port > 65535 || evidence.Lease.Attempt == 0 || evidence.Nonce == ([32]byte{}) {
+		checkedEvidencePort(evidence.Port) == 0 || evidence.Lease.Attempt == 0 || evidence.Nonce == ([32]byte{}) {
 		return nil, trust.ErrDenied
 	}
 	scope := model.ScopeRef{InstallationID: installation, OrganizationID: evidence.Lease.Key.OrganizationID,

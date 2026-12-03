@@ -145,7 +145,7 @@ func (h connectorHistory) approvedInput() (agentwire.SignerInput, []byte, error)
 			return agentwire.SignerInput{}, nil, err
 		}
 	}
-	spec, err := connectorRevisionSpec(step.Service, step.Revision, step.Repository, step.ImageDigest, uint32(step.Port), stage, expected)
+	spec, err := connectorRevisionSpec(step.Service, step.Revision, step.Repository, step.ImageDigest, checkedEvidencePort(step.Port), stage, expected)
 	if err != nil {
 		return agentwire.SignerInput{}, nil, trust.ErrDenied
 	}
