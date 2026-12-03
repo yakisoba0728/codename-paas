@@ -89,7 +89,8 @@ kind        ChangePlan
 metadata    {"createdAt":"2026-12-03T00:00:00Z","environment":"00000000-0000-4000-8000-000000000003","generation":1,"name":"deploy-web","org":"00000000-0000-4000-8000-000000000001","project":"00000000-0000-4000-8000-000000000002","resourceVersion":"rv-1","uid":"00000000-0000-4000-8000-000000000041","updatedAt":"2026-12-03T00:00:00Z"}
 spec        {"subjectRef":{"kind":"Application","uid":"00000000-0000-4000-8000-000000000042"}}
 status      {"baseGeneration":7,"conditions":[],"diff":[],"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expiresAt":"2026-12-03T00:15:00Z","impact":"rolling","irreversible":false,"observedGeneration":1,"phase":"Ready","requiredApprovals":[],"risk":"change"}
-$ codename plan apply 00000000-0000-4000-8000-000000000041 --if-match '"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' --yes --no-wait
+$ codename plan apply 00000000-0000-4000-8000-000000000041 --if-match '"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' --yes --no-wait 2>&1
+변경 계획 검토 00000000-0000-4000-8000-000000000041 sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 필드          값
 apiVersion  codename.example/v1alpha1
 kind        Operation
