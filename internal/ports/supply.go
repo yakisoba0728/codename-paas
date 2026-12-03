@@ -78,8 +78,8 @@ const (
 )
 
 func IsSupplyPlan(action model.Action) bool {
-	switch action {
-	case PlanBuildPoolSet, PlanRegistrySet, PlanSourceConnect, PlanArtifactSubmit, PlanSecretSet, PlanSecretBind, PlanSecretRevoke:
+	switch string(action) {
+	case string(PlanBuildPoolSet), string(PlanRegistrySet), string(PlanSourceConnect), string(PlanArtifactSubmit), string(PlanSecretSet), string(PlanSecretBind), string(PlanSecretRevoke):
 		return true
 	default:
 		return false

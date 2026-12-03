@@ -114,8 +114,11 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 	if err != nil {
 		return deploy.StepBoundary{}, err
 	}
-	if row.Action != string(deploy.Action) {
+	if row.Action != string(deploy.Action) && row.Action != string(deploy.ScaleAction) {
 		return deploy.StepBoundary{}, errcode.RES001
+	}
+	if row.AcceptedPolicy <= 0 || row.CurrentPolicy <= 0 {
+		return deploy.StepBoundary{}, errcode.PLATFORM001
 	}
 	var reviews []storedDeployment
 	if json.Unmarshal(row.SanitizedDiff, &reviews) != nil || len(reviews) != 1 {
@@ -127,8 +130,9 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 	}
 	acceptedPolicy := work.Generation(unsignedCounter(row.AcceptedPolicy))
 	currentPolicy := work.Generation(unsignedCounter(row.CurrentPolicy))
-	if acceptedPolicy == 0 || currentPolicy == 0 {
-		return deploy.StepBoundary{}, errcode.REQ006
+	currentScale, err := db.liveScaleEffectCurrent(ctx, fence, row.Action, reviews[0].Intent)
+	if err != nil {
+		return deploy.StepBoundary{}, err
 	}
 	approved := reviews[0].Review.Steps[index]
 	current, base, desired, err := c.evaluate(ctx, transaction, approved)
@@ -142,6 +146,7 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 		Approved: approved, Current: current, Base: base, Desired: desired,
 		AcceptedPolicyGeneration: acceptedPolicy, CurrentPolicyGeneration: currentPolicy,
 		AIDisabled: row.ActorKind == "ai" && row.AiWriteDisabled, PrincipalRevoked: row.PrincipalRevoked,
+		ResultUnknown: !currentScale,
 	}
 	return c.boundary, nil
 }

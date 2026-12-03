@@ -886,24 +886,25 @@ func (*ControlDataMessage_LogAck) isControlDataMessage_Frame() {}
 func (*ControlDataMessage_Problem) isControlDataMessage_Frame() {}
 
 type Hello struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	ProtocolVersion      uint32                 `protobuf:"varint,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
-	MinProtocolVersion   uint32                 `protobuf:"varint,2,opt,name=min_protocol_version,json=minProtocolVersion,proto3" json:"min_protocol_version,omitempty"`
-	Capabilities         []string               `protobuf:"bytes,3,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
-	InstallationId       string                 `protobuf:"bytes,4,opt,name=installation_id,json=installationId,proto3" json:"installation_id,omitempty"`
-	OrgId                string                 `protobuf:"bytes,5,opt,name=org_id,json=orgId,proto3" json:"org_id,omitempty"`
-	AgentId              string                 `protobuf:"bytes,6,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	TargetKind           TargetKind             `protobuf:"varint,7,opt,name=target_kind,json=targetKind,proto3,enum=codename.agent.v1.TargetKind" json:"target_kind,omitempty"`
-	TargetId             string                 `protobuf:"bytes,8,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"`
-	Roles                []AgentRole            `protobuf:"varint,9,rep,packed,name=roles,proto3,enum=codename.agent.v1.AgentRole" json:"roles,omitempty"`
-	EnrollmentGeneration uint64                 `protobuf:"varint,10,opt,name=enrollment_generation,json=enrollmentGeneration,proto3" json:"enrollment_generation,omitempty"`
-	TrustGeneration      uint64                 `protobuf:"varint,11,opt,name=trust_generation,json=trustGeneration,proto3" json:"trust_generation,omitempty"`
-	AgentVersion         string                 `protobuf:"bytes,12,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
-	JournalInstance      string                 `protobuf:"bytes,13,opt,name=journal_instance,json=journalInstance,proto3" json:"journal_instance,omitempty"`
-	JournalCounter       uint64                 `protobuf:"varint,14,opt,name=journal_counter,json=journalCounter,proto3" json:"journal_counter,omitempty"`
-	JournalDigest        []byte                 `protobuf:"bytes,15,opt,name=journal_digest,json=journalDigest,proto3" json:"journal_digest,omitempty"`
-	ClientNonce          []byte                 `protobuf:"bytes,16,opt,name=client_nonce,json=clientNonce,proto3" json:"client_nonce,omitempty"`
-	JournalSchemaVersion uint32                 `protobuf:"varint,17,opt,name=journal_schema_version,json=journalSchemaVersion,proto3" json:"journal_schema_version,omitempty"`
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	ProtocolVersion    uint32                 `protobuf:"varint,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	MinProtocolVersion uint32                 `protobuf:"varint,2,opt,name=min_protocol_version,json=minProtocolVersion,proto3" json:"min_protocol_version,omitempty"`
+	// 같은 리비전 인스턴스의 교체를 지원하는 대상은 rollout.restart를 알린다.
+	Capabilities         []string    `protobuf:"bytes,3,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	InstallationId       string      `protobuf:"bytes,4,opt,name=installation_id,json=installationId,proto3" json:"installation_id,omitempty"`
+	OrgId                string      `protobuf:"bytes,5,opt,name=org_id,json=orgId,proto3" json:"org_id,omitempty"`
+	AgentId              string      `protobuf:"bytes,6,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	TargetKind           TargetKind  `protobuf:"varint,7,opt,name=target_kind,json=targetKind,proto3,enum=codename.agent.v1.TargetKind" json:"target_kind,omitempty"`
+	TargetId             string      `protobuf:"bytes,8,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"`
+	Roles                []AgentRole `protobuf:"varint,9,rep,packed,name=roles,proto3,enum=codename.agent.v1.AgentRole" json:"roles,omitempty"`
+	EnrollmentGeneration uint64      `protobuf:"varint,10,opt,name=enrollment_generation,json=enrollmentGeneration,proto3" json:"enrollment_generation,omitempty"`
+	TrustGeneration      uint64      `protobuf:"varint,11,opt,name=trust_generation,json=trustGeneration,proto3" json:"trust_generation,omitempty"`
+	AgentVersion         string      `protobuf:"bytes,12,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
+	JournalInstance      string      `protobuf:"bytes,13,opt,name=journal_instance,json=journalInstance,proto3" json:"journal_instance,omitempty"`
+	JournalCounter       uint64      `protobuf:"varint,14,opt,name=journal_counter,json=journalCounter,proto3" json:"journal_counter,omitempty"`
+	JournalDigest        []byte      `protobuf:"bytes,15,opt,name=journal_digest,json=journalDigest,proto3" json:"journal_digest,omitempty"`
+	ClientNonce          []byte      `protobuf:"bytes,16,opt,name=client_nonce,json=clientNonce,proto3" json:"client_nonce,omitempty"`
+	JournalSchemaVersion uint32      `protobuf:"varint,17,opt,name=journal_schema_version,json=journalSchemaVersion,proto3" json:"journal_schema_version,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -1620,30 +1621,32 @@ func (x *Observation) GetReportProof() *ReportProof {
 }
 
 type ResourceObservation struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	ResourceId           string                 `protobuf:"bytes,1,opt,name=resource_id,json=resourceId,proto3" json:"resource_id,omitempty"`
-	EnvironmentId        string                 `protobuf:"bytes,2,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	ApplicationId        string                 `protobuf:"bytes,3,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	Ready                bool                   `protobuf:"varint,4,opt,name=ready,proto3" json:"ready,omitempty"`
-	DataReachable        bool                   `protobuf:"varint,5,opt,name=data_reachable,json=dataReachable,proto3" json:"data_reachable,omitempty"`
-	OomKilled            bool                   `protobuf:"varint,6,opt,name=oom_killed,json=oomKilled,proto3" json:"oom_killed,omitempty"`
-	LastExitCode         *uint32                `protobuf:"varint,7,opt,name=last_exit_code,json=lastExitCode,proto3,oneof" json:"last_exit_code,omitempty"`
-	RestartCount         uint32                 `protobuf:"varint,8,opt,name=restart_count,json=restartCount,proto3" json:"restart_count,omitempty"`
-	RouteGeneration      *uint64                `protobuf:"varint,9,opt,name=route_generation,json=routeGeneration,proto3,oneof" json:"route_generation,omitempty"`
-	CpuMillicores        uint64                 `protobuf:"varint,10,opt,name=cpu_millicores,json=cpuMillicores,proto3" json:"cpu_millicores,omitempty"`
-	MemoryBytes          uint64                 `protobuf:"varint,11,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
-	RevisionId           string                 `protobuf:"bytes,12,opt,name=revision_id,json=revisionId,proto3" json:"revision_id,omitempty"`
-	SpecDigest           []byte                 `protobuf:"bytes,13,opt,name=spec_digest,json=specDigest,proto3" json:"spec_digest,omitempty"`
-	ImageDigest          []byte                 `protobuf:"bytes,14,opt,name=image_digest,json=imageDigest,proto3" json:"image_digest,omitempty"`
-	ServiceId            string                 `protobuf:"bytes,15,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
-	PlacementId          string                 `protobuf:"bytes,16,opt,name=placement_id,json=placementId,proto3" json:"placement_id,omitempty"`
-	Slot                 uint32                 `protobuf:"varint,17,opt,name=slot,proto3" json:"slot,omitempty"`
-	ResourceGeneration   uint64                 `protobuf:"varint,18,opt,name=resource_generation,json=resourceGeneration,proto3" json:"resource_generation,omitempty"`
-	AppliedWorkDigest    []byte                 `protobuf:"bytes,19,opt,name=applied_work_digest,json=appliedWorkDigest,proto3" json:"applied_work_digest,omitempty"`
-	Conditions           []ResourceCondition    `protobuf:"varint,20,rep,packed,name=conditions,proto3,enum=codename.agent.v1.ResourceCondition" json:"conditions,omitempty"`
-	AppliedOperationId   string                 `protobuf:"bytes,21,opt,name=applied_operation_id,json=appliedOperationId,proto3" json:"applied_operation_id,omitempty"`
-	AppliedStep          *uint32                `protobuf:"varint,22,opt,name=applied_step,json=appliedStep,proto3,oneof" json:"applied_step,omitempty"`
-	RouteAddressEvidence *RouteAddressEvidence  `protobuf:"bytes,23,opt,name=route_address_evidence,json=routeAddressEvidence,proto3" json:"route_address_evidence,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ResourceId    string                 `protobuf:"bytes,1,opt,name=resource_id,json=resourceId,proto3" json:"resource_id,omitempty"`
+	EnvironmentId string                 `protobuf:"bytes,2,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	ApplicationId string                 `protobuf:"bytes,3,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	Ready         bool                   `protobuf:"varint,4,opt,name=ready,proto3" json:"ready,omitempty"`
+	DataReachable bool                   `protobuf:"varint,5,opt,name=data_reachable,json=dataReachable,proto3" json:"data_reachable,omitempty"`
+	OomKilled     bool                   `protobuf:"varint,6,opt,name=oom_killed,json=oomKilled,proto3" json:"oom_killed,omitempty"`
+	LastExitCode  *uint32                `protobuf:"varint,7,opt,name=last_exit_code,json=lastExitCode,proto3,oneof" json:"last_exit_code,omitempty"`
+	// 해당 인스턴스에서 런타임이 프로세스를 다시 띄운 횟수다.
+	RestartCount    uint32  `protobuf:"varint,8,opt,name=restart_count,json=restartCount,proto3" json:"restart_count,omitempty"`
+	RouteGeneration *uint64 `protobuf:"varint,9,opt,name=route_generation,json=routeGeneration,proto3,oneof" json:"route_generation,omitempty"`
+	CpuMillicores   uint64  `protobuf:"varint,10,opt,name=cpu_millicores,json=cpuMillicores,proto3" json:"cpu_millicores,omitempty"`
+	MemoryBytes     uint64  `protobuf:"varint,11,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	RevisionId      string  `protobuf:"bytes,12,opt,name=revision_id,json=revisionId,proto3" json:"revision_id,omitempty"`
+	SpecDigest      []byte  `protobuf:"bytes,13,opt,name=spec_digest,json=specDigest,proto3" json:"spec_digest,omitempty"`
+	ImageDigest     []byte  `protobuf:"bytes,14,opt,name=image_digest,json=imageDigest,proto3" json:"image_digest,omitempty"`
+	ServiceId       string  `protobuf:"bytes,15,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
+	PlacementId     string  `protobuf:"bytes,16,opt,name=placement_id,json=placementId,proto3" json:"placement_id,omitempty"`
+	Slot            uint32  `protobuf:"varint,17,opt,name=slot,proto3" json:"slot,omitempty"`
+	// 세대와 applied_*는 저널의 마지막 성공 단계에서 가져온다.
+	ResourceGeneration   uint64                `protobuf:"varint,18,opt,name=resource_generation,json=resourceGeneration,proto3" json:"resource_generation,omitempty"`
+	AppliedWorkDigest    []byte                `protobuf:"bytes,19,opt,name=applied_work_digest,json=appliedWorkDigest,proto3" json:"applied_work_digest,omitempty"`
+	Conditions           []ResourceCondition   `protobuf:"varint,20,rep,packed,name=conditions,proto3,enum=codename.agent.v1.ResourceCondition" json:"conditions,omitempty"`
+	AppliedOperationId   string                `protobuf:"bytes,21,opt,name=applied_operation_id,json=appliedOperationId,proto3" json:"applied_operation_id,omitempty"`
+	AppliedStep          *uint32               `protobuf:"varint,22,opt,name=applied_step,json=appliedStep,proto3,oneof" json:"applied_step,omitempty"`
+	RouteAddressEvidence *RouteAddressEvidence `protobuf:"bytes,23,opt,name=route_address_evidence,json=routeAddressEvidence,proto3" json:"route_address_evidence,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -2192,11 +2195,12 @@ type WorkReceipt struct {
 	LeaseFence           uint64                 `protobuf:"varint,13,opt,name=lease_fence,json=leaseFence,proto3" json:"lease_fence,omitempty"`
 	ReportProof          *ReportProof           `protobuf:"bytes,14,opt,name=report_proof,json=reportProof,proto3" json:"report_proof,omitempty"`
 	ResourceGeneration   uint64                 `protobuf:"varint,15,opt,name=resource_generation,json=resourceGeneration,proto3" json:"resource_generation,omitempty"`
-	ResourceFence        uint64                 `protobuf:"varint,16,opt,name=resource_fence,json=resourceFence,proto3" json:"resource_fence,omitempty"`
-	Attempt              uint32                 `protobuf:"varint,17,opt,name=attempt,proto3" json:"attempt,omitempty"`
-	VerifiedGitBuild     *VerifiedGitBuild      `protobuf:"bytes,18,opt,name=verified_git_build,json=verifiedGitBuild,proto3" json:"verified_git_build,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// 실행 중인 컨테이너 라벨과 별도로 이 시도의 펜스를 증명한다.
+	ResourceFence    uint64            `protobuf:"varint,16,opt,name=resource_fence,json=resourceFence,proto3" json:"resource_fence,omitempty"`
+	Attempt          uint32            `protobuf:"varint,17,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	VerifiedGitBuild *VerifiedGitBuild `protobuf:"bytes,18,opt,name=verified_git_build,json=verifiedGitBuild,proto3" json:"verified_git_build,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *WorkReceipt) Reset() {

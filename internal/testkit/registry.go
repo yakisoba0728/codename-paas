@@ -13,7 +13,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
-const authenticatedRegistryImage = "docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+const authenticatedRegistryImage = "docker.io/library/registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
 
 // AuthenticatedRegistry starts a loopback-only distribution fixture with a bcrypt htpasswd entry.
 func AuthenticatedRegistry(t testing.TB, htpasswd []byte) string {

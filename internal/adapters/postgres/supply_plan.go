@@ -72,28 +72,28 @@ func supplyPlan(ctx context.Context, transaction ports.TenantTx, action model.Ac
 }
 
 func (tx *tenantTx) supplyEffect(ctx context.Context, action model.Action, id pgtype.UUID, raw json.RawMessage, review *PlanEvaluation) (supplyEffect, error) {
-	switch action {
-	case ports.PlanBuildPoolSet:
+	switch string(action) {
+	case string(ports.PlanBuildPoolSet):
 		return decodeSupply(raw, func(input ports.SupplyPoolPlan) (supplyEffect, error) { return tx.planPool(ctx, id, input, review) })
-	case ports.PlanRegistrySet:
+	case string(ports.PlanRegistrySet):
 		return decodeSupply(raw, func(input ports.SupplyRegistryPlan) (supplyEffect, error) {
 			return tx.planRegistry(ctx, id, input, review)
 		})
-	case ports.PlanSourceConnect:
+	case string(ports.PlanSourceConnect):
 		return decodeSupply(raw, func(input ports.SupplySourcePlan) (supplyEffect, error) { return tx.planSource(ctx, id, input, review) })
-	case ports.PlanArtifactSubmit:
+	case string(ports.PlanArtifactSubmit):
 		return decodeSupply(raw, func(input ports.SupplyArtifactPlan) (supplyEffect, error) {
 			return tx.planArtifact(ctx, id, input, review)
 		})
-	case ports.PlanSecretSet:
+	case string(ports.PlanSecretSet):
 		return decodeSupply(raw, func(input ports.SupplySecretValuePlan) (supplyEffect, error) {
 			return tx.planSecretValue(ctx, id, input, review)
 		})
-	case ports.PlanSecretBind:
+	case string(ports.PlanSecretBind):
 		return decodeSupply(raw, func(input ports.SupplySecretBindPlan) (supplyEffect, error) {
 			return tx.planSecretBind(ctx, id, input, review)
 		})
-	case ports.PlanSecretRevoke:
+	case string(ports.PlanSecretRevoke):
 		return decodeSupply(raw, func(input ports.SupplySecretRevokePlan) (supplyEffect, error) {
 			return tx.planSecretRevoke(ctx, id, input, review)
 		})

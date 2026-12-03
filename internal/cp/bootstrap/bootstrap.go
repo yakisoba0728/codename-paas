@@ -21,6 +21,9 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	if len(args) > 0 && args[0] == "install" {
 		return runInstall(ctx, args[1:], output)
 	}
+	if len(args) > 0 && args[0] == "backup" {
+		return runArchiveCommand(ctx, args[1:], output)
+	}
 	if len(args) > 0 && args[0] == "checkpoint" {
 		return runCheckpointCommand(ctx, args[1:], os.Stdin, output)
 	}
@@ -38,11 +41,23 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		return runAPI(ctx, output)
 	}
 	if role == "worker" {
-		return runCheckpointWorkerRole(ctx, output)
+		return runWorkerRole(ctx, output)
 	}
 
 	log.WaitForShutdown(ctx, output, role)
 	return 0
+}
+
+func runWorkerRole(ctx context.Context, output io.Writer) int {
+	keys, err := readWorkerSecretKeys()
+	if err != nil {
+		_, _ = io.WriteString(output, "worker secret key configuration is missing or invalid\n")
+		return 1
+	}
+	if os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" {
+		return runBackupWorkerRole(ctx, output, keys)
+	}
+	return runCheckpointWorkerRole(ctx, output, keys)
 }
 
 func configuration(args []string, uid, effectiveUID int) (string, error) {

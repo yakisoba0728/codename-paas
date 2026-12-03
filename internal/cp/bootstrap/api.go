@@ -235,8 +235,9 @@ func readAPIEnvironment() (apiEnvironment, error) {
 	if err != nil || env.databaseFile == "" || env.identityFile == "" || env.address == "" || env.socket == "" {
 		return env, errAPIConfiguration
 	}
-	if env.webhookAddress != "" {
-		uid, err := strconv.ParseUint(os.Getenv("CODENAME_GITHUB_WORKER_UID"), 10, 32)
+	workerUID := os.Getenv("CODENAME_GITHUB_WORKER_UID")
+	if env.webhookAddress != "" || env.webhookSocket != "" || workerUID != "" {
+		uid, err := strconv.ParseUint(workerUID, 10, 32)
 		if err != nil || uid == 0 || env.webhookSocket == "" {
 			return env, errAPIConfiguration
 		}
@@ -348,17 +349,22 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	})
 	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
 		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
-		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind,
+		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
-	server, err := StartReleaseAPI(ctx, config, deps, ReleaseDependencies{
+	deps.BackupDestinationVerifier, err = configuredBackupProbe()
+	if err != nil {
+		return err
+	}
+	releaseDeps := ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
 		SecretStage:            stageSecret,
 		InspectPrivateRegistry: privateRegistry,
 		GitHubIntake:           cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
 		GitHubPrincipal:        model.SubjectID(env.installation),
-	})
+	}
+	server, err := StartReleaseAPI(ctx, config, deps, releaseDeps)
 	if err != nil {
 		return err
 	}

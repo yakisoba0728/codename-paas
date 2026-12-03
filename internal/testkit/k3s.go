@@ -32,14 +32,21 @@ type Namespace struct {
 	Client coreclient.CoreV1Interface
 }
 
-// K3s provisions a restricted namespace on the explicitly selected host k3s.
+// K3s provisions a restricted namespace on the explicitly selected k3s.
 func K3s(t testing.TB) (context.Context, Namespace) {
 	t.Helper()
 	run := newLiveRun(t, "CODENAME_TEST_K3S")
-	if os.Getenv("KUBECONFIG") != hostKubeconfig {
-		t.Fatalf("KUBECONFIG=%s required", hostKubeconfig)
+	kubeconfig := os.Getenv("CODENAME_K3S_FIXTURE_CONFIG")
+	if kubeconfig == "" {
+		kubeconfig = os.Getenv("CODENAME_HOST_KUBECONFIG")
 	}
-	config, admin, err := OpenK3s(hostKubeconfig)
+	if kubeconfig == "" {
+		kubeconfig = hostKubeconfig
+	}
+	if os.Getenv("KUBECONFIG") != kubeconfig {
+		t.Fatalf("KUBECONFIG=%s required", kubeconfig)
+	}
+	config, admin, err := OpenK3s(kubeconfig)
 	if err != nil {
 		t.Fatal(err)
 	}

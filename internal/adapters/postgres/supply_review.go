@@ -10,14 +10,14 @@ import (
 )
 
 func supplySubjectKind(action model.Action) string {
-	switch action {
-	case ports.PlanBuildPoolSet:
+	switch string(action) {
+	case string(ports.PlanBuildPoolSet):
 		return "Organization"
-	case ports.PlanRegistrySet:
+	case string(ports.PlanRegistrySet):
 		return "registry"
-	case ports.PlanSourceConnect:
+	case string(ports.PlanSourceConnect):
 		return "source"
-	case ports.PlanArtifactSubmit, ports.PlanSecretBind:
+	case string(ports.PlanArtifactSubmit), string(ports.PlanSecretBind):
 		return "Application"
 	default:
 		return "SecretRef"
@@ -46,16 +46,16 @@ func supplyDifference(action model.Action, raw json.RawMessage, review PlanEvalu
 }
 
 func supplyComponent(action model.Action) string {
-	switch action {
-	case ports.PlanBuildPoolSet:
+	switch string(action) {
+	case string(ports.PlanBuildPoolSet):
 		return "buildPool"
-	case ports.PlanRegistrySet:
+	case string(ports.PlanRegistrySet):
 		return "registry"
-	case ports.PlanSourceConnect:
+	case string(ports.PlanSourceConnect):
 		return "source"
-	case ports.PlanArtifactSubmit:
+	case string(ports.PlanArtifactSubmit):
 		return "artifact"
-	case ports.PlanSecretBind:
+	case string(ports.PlanSecretBind):
 		return "secretBinding"
 	default:
 		return "secretVersions"

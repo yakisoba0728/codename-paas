@@ -112,10 +112,13 @@ func TestRolesRefuseMissingSecretKeyFiles(t *testing.T) {
 	if err := (apiEnvironment{}).serve(t.Context(), &bytes.Buffer{}); !errors.Is(err, errSecretKeyConfiguration) {
 		t.Fatal("API served without its recipient file")
 	}
-	var output bytes.Buffer
-	if code := runCheckpointWorkerRole(t.Context(), &output); code != 1 ||
-		output.String() != "worker secret key configuration is missing or invalid\n" {
-		t.Fatal("worker started without its key files")
+	for _, socket := range []string{"", filepath.Join(dir, "backup.sock")} {
+		t.Setenv(backupExecutorSocket, socket)
+		var output bytes.Buffer
+		if code := runWorkerRole(t.Context(), &output); code != 1 ||
+			output.String() != "worker secret key configuration is missing or invalid\n" {
+			t.Fatal("worker started without its key files")
+		}
 	}
 }
 

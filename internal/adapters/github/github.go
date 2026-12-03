@@ -39,9 +39,10 @@ func New(send scopedCall) *Client {
 }
 
 type response struct {
-	status int
-	header map[string][]string
-	body   []byte
+	started time.Time
+	status  int
+	header  map[string][]string
+	body    []byte
 }
 
 type Source struct {
@@ -59,9 +60,10 @@ type Repository struct {
 }
 
 type PollResult struct {
-	Commit      string
-	ETag        string
-	NotModified bool
+	Commit          string
+	ETag            string
+	NotModified     bool
+	LookupStartedAt time.Time
 }
 
 func (source Source) valid() bool {
@@ -153,7 +155,7 @@ func (c *Client) poll(ctx context.Context, source Source, endpoint string, token
 		return PollResult{}, err
 	}
 	if response.status == 304 && etag != "" {
-		return PollResult{ETag: etag, NotModified: true}, nil
+		return PollResult{ETag: etag, NotModified: true, LookupStartedAt: response.started}, nil
 	}
 
 	var result struct {
@@ -166,7 +168,7 @@ func (c *Client) poll(ctx context.Context, source Source, endpoint string, token
 	if result.Ref != branch || result.Object.Type != "commit" || !validCommit(result.Object.SHA) {
 		return PollResult{}, ErrResponse
 	}
-	poll := PollResult{Commit: result.Object.SHA}
+	poll := PollResult{Commit: result.Object.SHA, LookupStartedAt: response.started}
 	etags := response.header["Etag"]
 	if len(etags) == 1 && validETag(etags[0]) {
 		poll.ETag = etags[0]
@@ -230,6 +232,7 @@ func (c *Client) request(ctx context.Context, scope, address, method string, tok
 		header["Authorization"] = []string{"Bearer " + string(value)}
 		defer delete(header, "Authorization")
 		var err error
+		result.started = time.Now().UTC()
 		result.status, result.header, result.body, err = c.send(ctx, scope, method, address, header, body)
 		return err
 	})

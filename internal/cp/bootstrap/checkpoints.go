@@ -13,6 +13,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/secrets"
 	local "github.com/codename-dev/codename/internal/cp/local/recovery"
 	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/domain/recovery"
@@ -97,12 +98,7 @@ func checkpointReplication(ctx context.Context, store *postgres.Store, installat
 	}
 }
 
-func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
-	keys, err := readWorkerSecretKeys()
-	if err != nil {
-		_, _ = io.WriteString(output, "worker secret key configuration is missing or invalid\n")
-		return 1
-	}
+func runCheckpointWorkerRole(ctx context.Context, output io.Writer, keys *secrets.StorageKeyring) int {
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil {
 		return checkpointWorkerError(output)

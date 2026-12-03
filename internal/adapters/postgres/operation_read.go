@@ -34,14 +34,14 @@ func (s *IdentityStore) ReadOperation(ctx context.Context, principal ports.Princ
 		}
 		scope := rows.credentialScope(org, row.ProjectID, row.EnvironmentID)
 		if principal.Kind() != model.SubjectHuman && (!policy.Contains(grant, scope) ||
-			(application != (work.ID{}) && row.SubjectID.Bytes != application)) {
+			(application != (work.ID{}) && row.ApplicationID.Bytes != application)) {
 			return errcode.RES001
 		}
 		result = ports.Operation{ID: model.OperationID(row.ID.Bytes), Scope: scope, PlanID: model.PlanID(row.PlanID.Bytes),
 			Action: model.Action(row.Action), Generation: 1, Status: model.PhaseChange{
 				Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason), Detail: row.ReasonDetail,
 			}}
-		detail = OperationDetail{Subject: presentedSupplySubject(model.Action(row.Action), row.SubjectID.Bytes, scope.OrganizationID), SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time,
+		detail = OperationDetail{Subject: presentedSupplySubject(model.Action(row.Action), row.SubjectID.Bytes, scope.OrganizationID), Application: row.ApplicationID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time,
 			UpdatedAt: maxTime(row.CreatedAt.Time, row.FinishedAt.Time), Release: row.ReleaseID.Bytes}
 		return nil
 	})
@@ -80,9 +80,9 @@ func (rows *identityRows) bindOperationOrganization(ctx context.Context, princip
 }
 
 type OperationDetail struct {
-	Subject, Release     work.ID
-	SubjectKind          string
-	CreatedAt, UpdatedAt time.Time
+	Subject, Release, Application work.ID
+	SubjectKind                   string
+	CreatedAt, UpdatedAt          time.Time
 }
 
 func maxTime(first, second time.Time) time.Time {

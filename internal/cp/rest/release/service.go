@@ -3,14 +3,10 @@ package release
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/json"
-	"math"
 	"strconv"
 	"time"
 
-	"github.com/codename-dev/codename/internal/cp/rest/pagination"
+	"github.com/codename-dev/codename/internal/cp/rest/internal/paging"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -100,48 +96,25 @@ func (s *Service) query(ctx context.Context, actor ports.Principal, app Applicat
 	return query, err
 }
 
-const cursorSize = 8 + 8 + len(work.ID{})
-
-func (s *Service) cursorBinding(action model.Action, query ports.ReleaseQuery) pagination.Binding {
-	return pagination.Binding{Key: s.cursorKey, Domain: "codename/release-history/v1/" + string(action),
-		Scope: query.Scope, Filter: query.Application}
+func (s *Service) cursor(action model.Action, query ports.ReleaseQuery) paging.Binding {
+	return paging.Binding{Key: s.cursorKey, Domain: "codename/release-history/v1/", Action: action,
+		Scope: query.Scope, Target: query.Application}
 }
 
 func (s *Service) encodeCursor(action model.Action, query ports.ReleaseQuery, id work.ID, created time.Time) *string {
-	data := make([]byte, 0, cursorSize)
-	data = binary.BigEndian.AppendUint64(data, uint64(query.AsOf.UnixMicro()))
-	data = binary.BigEndian.AppendUint64(data, uint64(created.UnixMicro()))
-	data = append(data, id[:]...)
-	return s.cursorBinding(action, query).Encode(data)
+	return s.cursor(action, query).Encode(query.AsOf, created, id)
 }
 
 func (s *Service) decodeCursor(action model.Action, query *ports.ReleaseQuery, token string) error {
-	data, ok := s.cursorBinding(action, *query).Decode(token, cursorSize)
-	if !ok {
-		return errcode.REQ001
+	asOf, before, id, err := s.cursor(action, *query).Decode(query.AsOf, token)
+	if err != nil {
+		return err
 	}
-	asOf, ok := cursorTime(data[:8])
-	if !ok {
-		return errcode.REQ001
-	}
-	before, ok := cursorTime(data[8:16])
-	if !ok {
-		return errcode.REQ001
-	}
-	id := work.ID(data[16 : 16+len(work.ID{})])
-	if asOf.After(query.AsOf) || query.AsOf.Sub(asOf) >= 15*time.Minute || before.After(asOf) || id == (work.ID{}) {
+	if asOf.UnixMicro() < 0 || before.UnixMicro() < 0 {
 		return errcode.REQ001
 	}
 	query.AsOf, query.BeforeTime, query.Before = asOf, before, id
 	return nil
-}
-
-func cursorTime(data []byte) (time.Time, bool) {
-	micros := binary.BigEndian.Uint64(data)
-	if micros > math.MaxInt64 {
-		return time.Time{}, false
-	}
-	return time.UnixMicro(int64(micros)).UTC(), true
 }
 
 func (s *Service) plan(ctx context.Context, actor ports.Principal, app Application, action model.Action,
@@ -153,22 +126,14 @@ func (s *Service) plan(ctx context.Context, actor ports.Principal, app Applicati
 	if err != nil {
 		return server.PlanCreatedJSONResponse{}, err
 	}
-	plan, err := s.planner.PlanRelease(ctx, plans.CreateRequest{
+	return planResponse(ctx, s.planner, plans.CreateRequest{
 		Scope: scope, RequestID: ports.RequestIDFromContext(ctx), Action: action,
 		Target: work.ID(app.ID), Input: body, IdempotencyKey: key,
 	})
-	if err != nil {
-		return server.PlanCreatedJSONResponse{}, err
-	}
-	return server.PlanCreatedJSONResponse{Body: plan, Headers: server.PlanCreatedResponseHeaders{
-		ETag: new(strconv.Quote(plan.Status.Digest)), Location: new("/api/v1/change-plans/" + plan.Metadata.Uid.String()),
-	}}, nil
 }
 
-func version(body any) (string, error) {
-	data, err := json.Marshal(body)
-	if err != nil {
-		return "", err
-	}
-	return work.Digest(sha256.Sum256(data)).String(), nil
+func CreatedPlan(plan server.ChangePlan) server.PlanCreatedJSONResponse {
+	return server.PlanCreatedJSONResponse{Body: plan, Headers: server.PlanCreatedResponseHeaders{
+		ETag: new(strconv.Quote(plan.Status.Digest)), Location: new("/api/v1/change-plans/" + plan.Metadata.Uid.String()),
+	}}
 }

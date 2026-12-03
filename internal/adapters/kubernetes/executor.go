@@ -157,6 +157,9 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 			return reject(action.Ref, errcode.RUN002)
 		}
 		return e.applyVerified(ctx, action.Ref, "", func(ctx context.Context) error {
+			if action.Restart() {
+				return e.restartRevision(ctx, action)
+			}
 			return e.applyRevision(ctx, action)
 		})
 	case runtime.KubernetesRetirement:

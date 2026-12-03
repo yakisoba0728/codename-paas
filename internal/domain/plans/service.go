@@ -201,7 +201,8 @@ func (s *Service) authorize(ctx context.Context, rows Rows, principal ports.Prin
 		}
 		requirement = policy.Approval
 	}
-	if evidence, ok := rows.(EvidencePolicy); ok && err == nil && evidence.RequireApplyMFA(action) {
+	evidence, hasEvidencePolicy := rows.(EvidencePolicy)
+	if err == nil && (boundary.RequireFreshMFA || hasEvidencePolicy && evidence.RequireApplyMFA(action)) {
 		if boundary.Access.Credential != policy.Human {
 			return Boundary{}, policy.None, handlerOK, errcode.AUTH002
 		}
