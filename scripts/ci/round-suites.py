@@ -350,7 +350,7 @@ def product_e2e(evidence, name, suite, scratch):
     deploy = True
     if required := suite.get("deploy_required"):
         deploy = product_advisories(evidence, f"{name}-deploy", suite["path"], "deploy,integration",
-                                    required, suite["labs"], env=env)
+                                    required, [*suite["labs"], "registry"], env=env)
     return runtime and deploy
 
 
