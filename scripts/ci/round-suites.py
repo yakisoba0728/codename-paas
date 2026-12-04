@@ -333,8 +333,8 @@ def product_advisories(evidence, name, path, tags, required, labs, env=None, pro
 
 def product_cp(evidence, name, suite):
     profile = (evidence / "postgres-cp-coverage.out").resolve()
-    return product_advisories(evidence, f"{name}-cp", suite["path"], "e2e,integration",
-                              suite["cp_required"], ("postgres",), profile=profile)
+    return product_advisories(evidence, name, suite["path"], "e2e,integration",
+                              suite["required"], suite["labs"], profile=profile)
 
 
 def product_e2e(evidence, name, suite, scratch):
@@ -351,15 +351,12 @@ def product_e2e(evidence, name, suite, scratch):
     if required := suite.get("deploy_required"):
         deploy = product_advisories(evidence, f"{name}-deploy", suite["path"], "deploy,integration",
                                     required, suite["labs"], env=env)
-    cp = product_cp(evidence, name, suite)
-    return runtime and deploy and cp
+    return runtime and deploy
 
 
-def run_product(evidence, name, cp_only=False):
+def run_product(evidence, name):
     jobs = json.loads(Path("scripts/ci/jobs.json").read_text())
     suite = next(job["product"] for job in jobs if job["id"] == name)
-    if cp_only:
-        return product_cp(evidence, name, suite)
     path = suite["path"]
     package = go_package(path)
     required = list(suite["required"])
@@ -368,6 +365,8 @@ def run_product(evidence, name, cp_only=False):
     env = dict(suite.get("env", {}))
     profiles = ()
     runner = suite.get("runner")
+    if runner == "e2e-cp":
+        return product_cp(evidence, name, suite)
     with tempfile.TemporaryDirectory(prefix="cn-product-") as scratch:
         if runner == "k3s":
             # Match profile.sh and the subprocess builds made by the product fixtures.
@@ -382,17 +381,10 @@ def run_product(evidence, name, cp_only=False):
             print(f"{name}: 사전 컴파일 {time.monotonic() - compile_started:.3f}초", flush=True)
             command = ["./test/integration/kubernetes/run.sh", "isolated", "gateway"]
             profiles = ("gateway",)
-            flags = [os.environ.get("GOFLAGS", ""), "-json"]
-            first_release = suite["first_release"]
-            if env["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"] == "1":
-                required.append(first_release)
-            else:
-                skip = "/".join("^" + re.escape(part) + "$" for part in first_release.split("/"))
-                flags.append("-skip=" + skip)
-            env.update(CODENAME_TEST_K3S_PRODUCT="1", R3B_TEST_RUN=selection, GOFLAGS=" ".join(flags).strip())
+            required.extend(suite.get("required_subtests", ()))
+            env.update(CODENAME_TEST_K3S_PRODUCT="1", R3B_TEST_RUN=selection, R3B_PREBUILT_TEST_DIR=scratch)
         elif runner == "runbuild":
-            profile = (evidence / "postgres-runbuild-coverage.out").resolve()
-            command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection, str(profile)]
+            command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection, str(evidence.resolve())]
         elif runner == "e2e-runtime":
             return product_e2e(evidence, name, suite, Path(scratch))
         return execute(evidence, name, command, package, suite["labs"], required, extra_env=env, profiles=profiles)
@@ -490,7 +482,7 @@ if __name__ == "__main__":
         elif mode == "--product":
             sys.exit(0 if run_product(Path(args[0]), args[1]) else 1)
         elif mode == "--product-cp":
-            sys.exit(0 if run_product(Path(args[0]), "product-runtime-e2e", cp_only=True) else 1)
+            sys.exit(0 if run_product(Path(args[0]), "product-cp-e2e") else 1)
         else:
             sys.exit(0 if run_round(Path(mode), int(args[0]), args[1:]) else 1)
     except ERRORS as err:

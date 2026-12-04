@@ -1,60 +1,158 @@
 name: Presubmit CI
 
 on:
+  push:
+  pull_request:
   workflow_dispatch:
     inputs:
-      serial:
-        description: Run the full IR-0 serial comparison.
-        type: boolean
-        default: false
-  pull_request:
-  push:
+      base:
+        description: Base commit SHA for a repeatable changed-path comparison.
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}-${{ inputs.serial && 'serial' || 'parallel' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before || inputs.base || '' }}
+  CI_FORCED_PUSH: ${{ github.event.forced }}
+  GOTOOLCHAIN: local
+  GOWORK: 'off'
+  GOFLAGS: '-mod=readonly -p=2'
+  GOMAXPROCS: '4'
+  BLUEPRINT_SOURCE: pinned
+  CI_GO_PARALLELISM: '3'
 
 jobs:
-  gates:
-    if: >-
-      ${{ !inputs.serial && (github.event_name != 'push'
-      || github.ref == 'refs/heads/main'
-      || github.ref == 'refs/heads/ci/main-ready'
-      || github.ref == 'refs/heads/ci/wave2-ready') }}
-    uses: ./.github/workflows/ci-parallel.yml
-    with:
-      profile: pr
-      ir: '0'
-      base: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
-
-  serial:
-    if: github.event_name == 'workflow_dispatch' && inputs.serial
-    uses: ./.github/workflows/ci-serial.yml
-    with:
-      ir: '0'
-
   test-changes:
-    if: >-
-      github.event_name == 'push'
-      && github.ref != 'refs/heads/main'
-      && github.ref != 'refs/heads/ci/main-ready'
-      && github.ref != 'refs/heads/ci/wave2-ready'
-    runs-on: ${{ format('runquill-{0}-{1}-gates', github.run_id, github.run_attempt) }}
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      api: ${{ steps.changes.outputs.api }}
+      base: ${{ steps.changes.outputs.base }}
+      postgres: ${{ steps.changes.outputs.postgres }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
-      - env:
-          CI_BASE: ${{ github.event.before }}
-          CI_FORCED_PUSH: ${{ github.event.forced }}
+      - id: changes
+        run: python3 -I scripts/ci/presubmit.py changes
+      - run: |
+          python3 -I tools/quality/test_test_changes.py
+          python3 -I tools/quality/check-suppressions.py .
+
+  go:
+    name: go-${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/ci/runner-prereqs
+      - uses: ./.github/actions/ci-go
+        with:
+          cache-slot: presubmit
+      - if: matrix.shard == 0
+        name: Check Go formatting
         run: |
-          scripts/ci/runner-prereqs
-          if [[ "$CI_FORCED_PUSH" == true ]] && ! git cat-file -e "${CI_BASE}^{commit}" 2>/dev/null; then
-            CI_BASE=$(git merge-base origin/main "$GITHUB_SHA")
-          fi
-          python3 -I tools/quality/test-changes.py "$CI_BASE"
+          files=$(git ls-files -z '*.go' | xargs -0 -r gofmt -l)
+          test -z "$files" || { printf '%s\n' "$files"; exit 1; }
+      - name: Build, vet and race-test selected Go packages
+        env:
+          CI_SHARD: ${{ matrix.shard }}
+        run: |
+          set -o pipefail
+          mkdir -p dist/presubmit
+          export CI_TIMINGS_FILE=dist/presubmit/phases.jsonl
+          source scripts/ci/phase-time
+          phase_time go python3 -I scripts/ci/presubmit.py "$CI_SHARD" | tee dist/presubmit/go.test.jsonl
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: presubmit-go-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: dist/presubmit/
+
+  api:
+    needs: test-changes
+    if: needs.test-changes.outputs.api != '' && needs.test-changes.outputs.api != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.test-changes.outputs.api) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/ci/runner-prereqs
+      - uses: ./.github/actions/ci-go
+        with:
+          cache-slot: ${{ matrix.check == 'contracts' && 'contracts-boundaries' || 'generated' }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.2
+        if: matrix.check == 'contracts'
+        with:
+          node-version: '26.13.1'
+      - if: matrix.check == 'generated'
+        run: |
+          scripts/ci/check check-generated
+          scripts/ci/check check-postgres-source
+          scripts/ci/check check-sql-generated
+      - if: matrix.check == 'contracts'
+        env:
+          CI_BASE: ${{ needs.test-changes.outputs.base }}
+        run: scripts/ci/check check-contracts-only
+
+  postgres-smoke:
+    needs: test-changes
+    if: needs.test-changes.outputs.postgres == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: scripts/ci/runner-prereqs
+      - uses: ./.github/actions/ci-go
+        with:
+          cache-slot: postgres
+      - env:
+          CI_LAB_SCOPE: docker
+        run: |
+          mkdir -p dist/presubmit
+          scripts/ci/runner-labs 0 python3 -I scripts/ci/live-labs.py dist/presubmit postgres
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: presubmit-postgres-${{ github.run_attempt }}
+          path: dist/presubmit/
+
+  presubmit-required:
+    needs: [test-changes, go, api, postgres-smoke]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - env:
+          CHANGES: ${{ needs.test-changes.result }}
+          GO: ${{ needs.go.result }}
+          API: ${{ needs.api.result }}
+          POSTGRES: ${{ needs.postgres-smoke.result }}
+          EXPECT_API: ${{ needs.test-changes.outputs.api != '' && needs.test-changes.outputs.api != '[]' }}
+          EXPECT_POSTGRES: ${{ needs.test-changes.outputs.postgres == 'true' }}
+        run: |
+          [[ "$CHANGES" == success && "$GO" == success ]]
+          [[ "$API" == success || ( "$EXPECT_API" == false && "$API" == skipped ) ]]
+          [[ "$POSTGRES" == success || ( "$EXPECT_POSTGRES" == false && "$POSTGRES" == skipped ) ]]

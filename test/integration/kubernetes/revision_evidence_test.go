@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	client "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -307,11 +308,15 @@ func waitForReplicaSetReplacement(t *testing.T, admin client.Interface, namespac
 func scaleFixture(t *testing.T, admin client.Interface, namespace, name string, replicas int32) {
 	t.Helper()
 	deployments := admin.AppsV1().Deployments(namespace)
-	scale, err := deployments.GetScale(t.Context(), name, meta.GetOptions{})
-	check(t, err)
-	scale.Spec.Replicas = replicas
-	_, err = deployments.UpdateScale(t.Context(), name, scale, meta.UpdateOptions{})
-	check(t, err)
+	check(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		scale, err := deployments.GetScale(t.Context(), name, meta.GetOptions{})
+		if err != nil {
+			return err
+		}
+		scale.Spec.Replicas = replicas
+		_, err = deployments.UpdateScale(t.Context(), name, scale, meta.UpdateOptions{})
+		return err
+	}))
 }
 
 type delayedEndpoints struct {

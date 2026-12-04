@@ -5,7 +5,7 @@ inputs:
     description: CI manifest job ID.
     required: true
   lab:
-    description: Runquill lab bootstrap profile.
+    description: Disposable lab bootstrap profile.
     default: ''
   node:
     description: Whether the gate needs Node.
@@ -18,14 +18,15 @@ runs:
         CI_JOB: ${{ inputs.job }}
       run: |
         scripts/ci/runner-prereqs "$CI_JOB"
-        cpu=$(cat /sys/fs/cgroup/cpu.max)
-        memory=$(cat /sys/fs/cgroup/memory.max)
-        printf 'cpu.max %s\nmemory.max %s\n' "$cpu" "$memory"
+        printf 'vCPUs %s\n' "$(nproc)"
+        free -m
+        df -h .
     - id: go
       uses: ./.github/actions/ci-go
       with:
         cache-slot: ${{ inputs.job }}
         restore-build-cache: ${{ inputs.job != 'sbom' }}
+        download-modules: 'true'
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       if: inputs.node == 'true'
       with:
@@ -49,7 +50,7 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: dist/ci-k3s-images/
-        key: codename-k3s-oci-v1-${{ runner.arch }}-${{ hashFiles('tools/versions.lock') }}
+        key: codename-hosted-k3s-oci-v1-${{ runner.arch }}-${{ hashFiles('tools/versions.lock') }}
     - shell: bash
       env:
         CI_K3S_ARCHIVES_CACHE_DIR: dist/ci-k3s-images
@@ -87,7 +88,7 @@ runs:
         key: ${{ steps.go.outputs.lint-key }}
     - if: |
         always() && inputs.lab == 'isolated' && github.event_name != 'pull_request' &&
-        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/main-ready') &&
+        github.ref == 'refs/heads/main' &&
         steps.k3s-images.outputs.cache-hit != 'true' && hashFiles('dist/ci-k3s-images/SHA256SUMS') != ''
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:

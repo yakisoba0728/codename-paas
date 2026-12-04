@@ -48,7 +48,9 @@ def digest(path):
 
 def definitions(profile, round_number):
     jobs = read(MANIFEST)
-    if profile != "pr" and round_number:
+    if profile == "batch":
+        jobs = [job for job in jobs if job["id"] not in ("vuln", "sbom")]
+    if profile not in ("pr", "batch") and round_number:
         for suite in read(SUITES):
             if suite["ir"] > round_number:
                 continue
@@ -68,9 +70,9 @@ def definitions(profile, round_number):
     return jobs
 
 
-def shard_packages(packages, history):
-    groups = [[], []]
-    totals = [0, 0]
+def shard_packages(packages, history, count=2):
+    groups = [[] for _ in range(count)]
+    totals = [0] * count
     weights = {}
     for package in packages:
         samples = sorted(history.get(package, []))
@@ -94,9 +96,9 @@ def plan(args):
     os.environ.update(GOWORK="off", GOTOOLCHAIN="local")
     packages = output("go", "list", "-mod=readonly", "./...").splitlines()
     previous = read(args.history) if args.history and args.history.is_file() else read(TIMES)
-    shards = shard_packages(packages, previous)
+    shards = shard_packages(packages, previous, sum("shard" in job for job in definitions_for_run))
     if not all(shards):
-        raise RuntimeError("두 race 샤드에 배정할 Go 패키지가 필요합니다.")
+        raise RuntimeError("모든 race 샤드에 배정할 Go 패키지가 필요합니다.")
     value = {
         "commit": output("git", "rev-parse", "HEAD"),
         "toolchain": output("scripts/ci/go-toolchain"),
@@ -269,6 +271,7 @@ def verify_units(reference, results, destination):
             destination / "unit.test.jsonl")
     units = [results[f"unit-race-{index}"] / "unit-coverage.out" for index in range(len(reference["shards"]))]
     live = [verify_postgres_coverage(reference, results, destination)]
+    live.append(results["product-runbuild"] / "product-runbuild-coverage.out")
     live.extend(results[f"k3s-{profile}"] / f"k3s-runtime-{profile}-coverage.out"
                 for profile in ("gateway", "ingress"))
     if "ir3-kubernetes" in results:
@@ -334,7 +337,7 @@ def main():
         sub.add_argument("--root", type=Path, default=Path("dist/parallel"))
         if name in ("plan", "list"):
             sub.add_argument("--ir", type=int, required=True, choices=range(7))
-            sub.add_argument("--profile", choices=("pr", "round", "nightly", "rc"), required=True)
+            sub.add_argument("--profile", choices=("pr", "batch", "round", "nightly", "rc"), required=True)
         if name == "plan":
             sub.add_argument("--base", default="")
             sub.add_argument("--history", type=Path)

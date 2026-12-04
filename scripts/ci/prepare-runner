@@ -22,6 +22,14 @@ k3s_image_name() {
     esac
 }
 
+verify_k3s_image() {
+    local archive=$1 reference=$2 destination=$3
+    [[ -f $archive && ! -L $archive ]] &&
+        tar -xOf "$archive" index.json |
+        jq -e --arg name "$destination" --arg digest "${reference##*@}" \
+            'any(.manifests[]; .digest == $digest and .annotations["io.containerd.image.name"] == $name)' >/dev/null
+}
+
 verify_k3s_images() (
     local directory=$1 name reference destination
     shopt -s nullglob
@@ -33,9 +41,7 @@ verify_k3s_images() (
     for name in "${k3s_images[@]}"; do
         reference=$(image_pin "$name")
         destination=$(k3s_image_name "$name" "$reference")
-        if [[ ! -f $directory/$name.tar || -L $directory/$name.tar ]] ||
-            ! tar -xOf "$directory/$name.tar" index.json |
-            jq -e --arg name "$destination" --arg digest "${reference##*@}"                 'any(.manifests[]; .digest == $digest and .annotations["io.containerd.image.name"] == $name)' >/dev/null; then
+        if ! verify_k3s_image "$directory/$name.tar" "$reference" "$destination"; then
             printf 'k3s 이미지 아카이브의 핀 또는 이름이 일치하지 않습니다. %s\n' "$name" >&2
             return 1
         fi
@@ -86,8 +92,17 @@ prepare_k3s_images() (
         destination=$(k3s_image_name "$name" "$reference")
         ctr content fetch --platform "$platform" --skip-metadata "$reference"
         if [[ $destination != "$reference" ]]; then ctr images tag "$reference" "$destination"; fi
-        ctr images export --platform "$platform" --skip-manifest-json "/tmp/$name.tar" "$destination"
-        docker cp "$container:/tmp/$name.tar" "$scratch/$name.tar"
+        for attempt in 1 2 3; do
+            if ctr images export --platform "$platform" --skip-manifest-json /dev/stdout "$destination" >"$scratch/$name.tar" &&
+                verify_k3s_image "$scratch/$name.tar" "$reference" "$destination"; then
+                break
+            fi
+            rm -f -- "$scratch/$name.tar"
+        done
+        if [[ ! -s $scratch/$name.tar ]]; then
+            printf 'k3s 이미지 아카이브 준비 실패. %s\n' "$name" >&2
+            return 1
+        fi
     done
     verify_k3s_images "$scratch"
     (cd -- "$scratch" && sha256sum -- *.tar > SHA256SUMS)
@@ -96,19 +111,21 @@ prepare_k3s_images() (
 )
 
 prepare_k3s_go() (
-    local profile=$1 scratch tags=integration
+    local profile=$1 directory=${2:-} tags=integration
     case "$profile" in
         gateway) tags+=,k3s_inventory ;;
         ingress) ;;
         *) return 2 ;;
     esac
-    scratch=$(mktemp -d)
-    trap 'rm -rf -- "$scratch"' EXIT
-    go test -mod=readonly -tags="$tags" -p 2 -race \
-        -coverpkg=./internal/adapters/kubernetes -c -o "$scratch/runtime.test" ./test/integration/kubernetes
+    if [[ -z $directory ]]; then
+        directory=$(mktemp -d)
+        trap 'rm -rf -- "$directory"' EXIT
+    fi
+    go test -mod=readonly -tags="$tags" -p 2 -race -covermode=atomic \
+        -coverpkg=./internal/adapters/kubernetes -c -o "$directory/kubernetes.test" ./test/integration/kubernetes
     if [[ $profile == gateway ]]; then
         go test -mod=readonly -tags=integration -p 2 -race \
-            -c -o "$scratch/testkit.test" ./internal/testkit
+            -c -o "$directory/testkit.test" ./internal/testkit
     fi
 )
 
@@ -124,10 +141,11 @@ case "${1:-}" in
         go mod verify
         go vet -p 3 ./...
         CGO_ENABLED=0 go build -trimpath -p 3 ./...
+        go test -race -vet=all -p 2 -exec /bin/true ./...
         go test -race -cover -covermode=atomic -p 2 -exec /bin/true ./...
         prepare_k3s_go gateway
         ;;
-    k3s-go) prepare_k3s_go "${2:?일회용 k3s 프로필을 지정하세요.}" ;;
+    k3s-go) prepare_k3s_go "${2:?일회용 k3s 프로필을 지정하세요.}" "${3:-}" ;;
     k3s-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
     verify-k3s-images) verify_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
     images)

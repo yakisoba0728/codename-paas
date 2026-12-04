@@ -2,12 +2,50 @@
 import json
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
 
 CI = runpy.run_path("scripts/ci/parallel.py")
+
+
+class RunnerPrerequisitesTest(unittest.TestCase):
+    def test_plain_runner_only_installs_missing_gate_tools(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        workspace = home / "workspace"
+        commands = home / "bin"
+        workspace.mkdir()
+        commands.mkdir()
+        for name in ("realpath", "stat", "dirname", "chmod", "env", "timeout"):
+            (commands / name).symlink_to(shutil.which(name))
+        for name in ("make", "gcc", "git", "flock", "ip", "pgrep", "curl", "openssl", "jq"):
+            (commands / name).symlink_to("/bin/true")
+        scripts = {
+            "id": 'printf "0\\n"',
+            "python3": 'test -f "$CN_TEST_PREREQ_YAML"',
+            "apt-get": 'printf "%s\\n" "$*" >> "$CN_TEST_PREREQ_APT"; : > "$CN_TEST_PREREQ_YAML"',
+        }
+        for name, content in scripts.items():
+            script = commands / name
+            script.write_text("#!/bin/sh\n" + content + "\n")
+            script.chmod(0o755)
+        yaml = home / "yaml"
+        apt = home / "apt"
+        env = {"HOME": str(home), "GITHUB_WORKSPACE": str(workspace), "PATH": str(commands),
+               "CN_TEST_PREREQ_YAML": str(yaml), "CN_TEST_PREREQ_APT": str(apt)}
+        command = ["/bin/bash", "scripts/ci/runner-prereqs", "unit-race-2"]
+        yaml.touch()
+        subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+        self.assertFalse(apt.exists(), "a plain runner must work without ripgrep or APT")
+
+        yaml.unlink()
+        subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+        update, install = apt.read_text().splitlines()
+        self.assertIn("Acquire::https::Timeout=20", update)
+        self.assertTrue(update.endswith("update -qq"))
+        self.assertTrue(install.endswith("install -y -qq --no-install-recommends libc6-dev python3-yaml"))
 
 
 class ParallelTest(unittest.TestCase):
@@ -48,18 +86,30 @@ class ParallelTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "산출물 누락"):
                 CI["aggregate"](args)
 
+    def test_batch_preserves_all_lab_and_coverage_jobs(self):
+        full = CI["definitions"]("pr", 0)
+        self.assertEqual(CI["definitions"]("batch", 0),
+                         [job for job in full if job["id"] not in {"vuln", "sbom"}])
+        self.assertEqual(CI["definitions"]("nightly", 0), full)
+
     def test_presubmit_includes_isolated_product_jobs(self):
         jobs = {job["id"]: job for job in CI["definitions"]("pr", 0) if "product" in job}
         expected = {
             "product-enrollment": "docker", "product-docker": "docker",
-            "product-k3s": "isolated", "product-runbuild": "docker", "product-runtime-e2e": "docker",
+            "product-k3s": "isolated", "product-k3s-enrollment": "isolated",
+            "product-runbuild": "docker", "product-runtime-e2e": "docker",
+            "product-cp-e2e": "docker",
         }
         self.assertEqual({name: job["lab"] for name, job in jobs.items()}, expected)
-        self.assertEqual(jobs["product-k3s"]["product"]["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "1")
-        e2e = jobs["product-runtime-e2e"]
-        self.assertIn("TestCriticalAdvisories", e2e["product"]["cp_required"])
-        self.assertIn("product-runtime-e2e-cp.test.jsonl", e2e["files"])
-        self.assertIn("product-runtime-e2e-cp.lab.json", e2e["files"])
+        self.assertEqual(jobs["product-k3s"]["product"]["required"], ["TestK3sProductRollout"])
+        enrollment = jobs["product-k3s-enrollment"]["product"]
+        self.assertEqual(enrollment["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "1")
+        self.assertEqual(enrollment["required"], ["TestK3sConnectorEnrollmentProduct"])
+        self.assertEqual(enrollment["required_subtests"], ["TestK3sConnectorEnrollmentProduct/first_rollout"])
+        cp = jobs["product-cp-e2e"]
+        self.assertIn("TestCriticalAdvisories", cp["product"]["required"])
+        self.assertIn("postgres-cp-coverage.out", cp["files"])
+        self.assertIn("product-runbuild-coverage.out", jobs["product-runbuild"]["files"])
         for name, job in jobs.items():
             self.assertEqual(job["class"], "lab")
             self.assertIn(f"{name}.test.jsonl", job["files"])
@@ -81,10 +131,12 @@ class ParallelTest(unittest.TestCase):
     def test_postgres_shards_enforce_the_combined_coverage(self):
         expected = {
             "postgres": ("adapter", "api", "integration"),
-            "postgres-labs": ("backup", "queue", "restore", "routing"),
+            "postgres-backup": ("backup", "restore"),
+            "postgres-routing": ("routing",),
+            "postgres-queue": ("queue",),
             "postgres-r2": ("r2",),
             "product-runbuild": ("runbuild",),
-            "product-runtime-e2e": ("cp",),
+            "product-cp-e2e": ("cp",),
         }
         jobs = [job for job in CI["definitions"]("pr", 0) if job["id"] in expected]
         self.assertEqual({job["id"] for job in jobs}, set(expected))
@@ -95,7 +147,7 @@ class ParallelTest(unittest.TestCase):
             results = {}
             for job in jobs:
                 name = job["id"]
-                files = {file for file in job["files"] if file.endswith("-coverage.out")}
+                files = {file for file in job["files"] if file.startswith("postgres-") and file.endswith("-coverage.out")}
                 self.assertEqual(files, {f"postgres-{part}-coverage.out" for part in expected[name]})
                 results[name] = root / name
                 results[name].mkdir()
@@ -106,11 +158,11 @@ class ParallelTest(unittest.TestCase):
             gateway = CI["MODULE"] + "/internal/cp/gateway/gateway.go"
             signer = CI["MODULE"] + "/internal/cp/signer/edge.go"
             adapter = results["postgres"] / "postgres-adapter-coverage.out"
-            backup = results["postgres-labs"] / "postgres-backup-coverage.out"
-            routing = results["postgres-labs"] / "postgres-routing-coverage.out"
+            backup = results["postgres-backup"] / "postgres-backup-coverage.out"
+            routing = results["postgres-routing"] / "postgres-routing-coverage.out"
             r2 = results["postgres-r2"] / "postgres-r2-coverage.out"
             runbuild = results["product-runbuild"] / "postgres-runbuild-coverage.out"
-            cp = results["product-runtime-e2e"] / "postgres-cp-coverage.out"
+            cp = results["product-cp-e2e"] / "postgres-cp-coverage.out"
             adapter.write_text(f"mode: atomic\n{src}:1.1,2.1 5 1\n{src}:3.1,4.1 1 0\n")
             backup.write_text(f"mode: atomic\n{src}:5.1,6.1 2 0\n")
             route_profile = f"mode: atomic\n{gateway}:1.1,2.1 1 1\n{signer}:1.1,2.1 1 1\n"
@@ -139,6 +191,18 @@ class ParallelTest(unittest.TestCase):
             backup.unlink()
             with self.assertRaises(FileNotFoundError):
                 CI["verify_postgres_coverage"](reference, results, destination)
+
+    def test_runbuild_keeps_postgres_and_other_adapter_profiles_separate(self):
+        runbuild = runpy.run_path("scripts/ci/runbuild-lab.py")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "runbuild.out"
+        postgres = CI["MODULE"] + "/internal/adapters/postgres/runbuild_source.go:1.1,2.1 2 1\n"
+        buildkit = CI["MODULE"] + "/internal/adapters/buildkit/build.go:2.1,3.1 1 2\n"
+        registry = CI["MODULE"] + "/internal/transport/egress/ociregistry/pull.go:3.1,4.1 1 0\n"
+        source.write_text("mode: atomic\n" + postgres + buildkit + registry)
+        runbuild["save_coverage"](source, root)
+        self.assertEqual((root / "postgres-runbuild-coverage.out").read_text(), "mode: atomic\n" + postgres)
+        self.assertEqual((root / "product-runbuild-coverage.out").read_text(), "mode: atomic\n" + buildkit + registry)
 
 
 if __name__ == "__main__":

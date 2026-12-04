@@ -64,6 +64,9 @@ func TestFirstBindingRollbackOnK3s(t *testing.T) {
 	assertParkedRouteRejected(t, executor, config, app, observation)
 
 	hidden.on.Store(false)
+	config.RolloutTimeout = 20 * time.Second
+	executor, err = adapter.New(fixture.restricted, config)
+	check(t, err)
 	next := nextPlacement(app, work.ID{95})
 	shiftPlan(t, executor, config, next, runtime.ID{})
 	bound := readService(t, connector, namespace, next.Resource)

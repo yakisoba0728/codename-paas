@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+[[ ${CODENAME_TEST_POSTGRES:-} == 1 ]]
+image=$(awk -F '|' '$1=="image" && $2=="postgres" {print $3 "@" $4; count++} END {exit count != 1}' tools/versions.lock)
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+export POSTGRES_PASSWORD
+node=$(docker run --detach --rm --label codename.example/fixture=postgres-template \
+    --publish 127.0.0.1::5432/tcp --env POSTGRES_PASSWORD --env POSTGRES_DB=codename_test "$image")
+cleanup() {
+    local status=$?
+    trap - EXIT
+    docker rm -fv "$node" >/dev/null || status=1
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+address=$(docker port "$node" 5432/tcp)
+[[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]]
+export CN_TEST_PG_TEMPLATE_DSN="postgres://postgres:$POSTGRES_PASSWORD@$address/codename_test?sslmode=disable"
+unset POSTGRES_PASSWORD
+for ((attempt=0; attempt<60; attempt++)); do
+    if docker exec "$node" pg_isready -q -h 127.0.0.1 -U postgres -d codename_test; then
+        "$@"
+        exit
+    fi
+    sleep 1
+done
+printf '%s\n' 'PostgreSQL 템플릿 컨테이너가 준비되지 않았습니다.' >&2
+exit 1
