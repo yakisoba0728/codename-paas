@@ -244,9 +244,10 @@ FROM codename.work_receipts WHERE org_id=$1 AND operation_id=$2`, r.org, operati
 		}
 	}
 	r.checkBuilderAdvisories(t, app, parseID(t, operation))
-	t.Run("ApprovedAIWork", func(t *testing.T) {
-		r.checkApprovedAIBuild(t, app)
-	})
+	if t.Run("ApprovedAIWork", func(t *testing.T) { r.checkApprovedAIBuild(t, app) }) {
+		t.Run("RevokedAIWork", func(t *testing.T) { r.checkRevokedAIBuild(t, app, false) })
+		t.Run("DisabledAIIssuer", func(t *testing.T) { r.checkRevokedAIBuild(t, app, true) })
+	}
 	t.Log("출시 빌더가 RunBuild를 완료했고 출시 워크로드 에이전트의 Git 리비전이 배포됐다")
 	builderLog := r.logs("r6-builder-agent")
 	leaks := append(r.leakedCanaries(t), r.leaksIn("builder log", builderLog)...)
@@ -261,7 +262,7 @@ FROM codename.work_receipts WHERE org_id=$1 AND operation_id=$2`, r.org, operati
 	}
 }
 
-func (r *r6Installation) checkApprovedAIBuild(t *testing.T, app work.ID) {
+func (r *r6Installation) planAIBuild(t *testing.T, app work.ID) (apiReply, server.ChangePlan, string) {
 	t.Helper()
 	s := r.in(t)
 	path := r.environment + "/applications/" + app.String()
@@ -279,6 +280,13 @@ func (r *r6Installation) checkApprovedAIBuild(t *testing.T, app work.ID) {
 		t.Fatal("the AI Git build in a protected environment did not need approval")
 	}
 	s.approveRuntimeAIPlan(r.orgPath, project, environment, plan, reply.etag)
+	return reply, plan, token
+}
+
+func (r *r6Installation) checkApprovedAIBuild(t *testing.T, app work.ID) {
+	t.Helper()
+	s := r.in(t)
+	reply, plan, token := r.planAIBuild(t, app)
 	op := s.applyRuntimeAIPlan(reply, plan, token)
 	s.wait("a RunBuild envelope signed for the approved AI release", "signer", func() bool {
 		var signed bool
@@ -301,5 +309,52 @@ SELECT (SELECT count(*) FROM codename.operation_steps WHERE org_id=$1 AND operat
 		}
 		return signed
 	})
-	t.Log("사람이 MFA로 승인한 AI Git 배포의 RunBuild 봉투 서명을 확인")
+	s.succeeded("the approved AI Git release", op.Metadata.Uid.String())
+	var verified bool
+	require(t, s.admin.QueryRow(s.ctx, `
+SELECT EXISTS (
+  SELECT FROM codename.verified_builder_evidence
+  WHERE org_id=$1 AND operation_id=$2 AND verified_commit=$3
+)`, s.org, op.Metadata.Uid, r6Commit).Scan(&verified))
+	if !verified {
+		t.Fatal("the AI release succeeded without a verified build of the approved commit")
+	}
+	t.Log("사람이 MFA로 승인한 AI Git 배포의 RunBuild 서명·빌더 영수증·배포 완료를 확인")
+}
+
+func (r *r6Installation) checkRevokedAIBuild(t *testing.T, app work.ID, disableIssuer bool) {
+	t.Helper()
+	s := r.in(t)
+	reply, plan, token := r.planAIBuild(t, app)
+	resume := s.pauseWorker()
+	op := s.applyRuntimeAIPlan(reply, plan, token)
+	var tokenID, issuer string
+	require(t, s.admin.QueryRow(s.ctx, `
+SELECT k.id::text,k.issued_by::text FROM codename.operations o
+JOIN codename.api_tokens k ON (k.org_id,k.id)=(o.org_id,o.actor_id) AND k.kind='ai'
+WHERE o.org_id=$1 AND o.id=$2`, s.org, op.Metadata.Uid).Scan(&tokenID, &issuer))
+	if disableIssuer {
+		_, err := s.admin.Exec(s.ctx, "UPDATE codename.users SET disabled_at=clock_timestamp() WHERE id=$1", issuer)
+		require(t, err)
+		t.Cleanup(func() {
+			_, err := s.admin.Exec(s.ctx, "UPDATE codename.users SET disabled_at=NULL WHERE id=$1", issuer)
+			require(t, err)
+		})
+	} else {
+		_, err := s.admin.Exec(s.ctx, "UPDATE codename.api_tokens SET revoked_at=clock_timestamp() WHERE org_id=$1 AND id=$2", s.org, tokenID)
+		require(t, err)
+	}
+	resume()
+	s.wait("the worker to hold an accepted build after principal revocation", "worker", func() bool {
+		var phase, reason string
+		var intents int
+		require(t, s.admin.QueryRow(s.ctx, `
+SELECT o.phase::text,coalesce(o.reason,''),(SELECT count(*) FROM codename.step_signing_intents i
+  WHERE (i.org_id,i.operation_id)=(o.org_id,o.id))
+FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, s.org, op.Metadata.Uid).Scan(&phase, &reason, &intents))
+		if intents != 0 || (slices.Contains(finishedPhases, phase) && (phase != "Held" || reason != "principal-revoked")) {
+			t.Fatalf("after revocation: %s (%s), signing intents %d", phase, reason, intents)
+		}
+		return phase == "Held"
+	})
 }

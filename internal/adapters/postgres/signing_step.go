@@ -155,8 +155,8 @@ JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.or
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
 ` + registryPullApprovalJoin + `
 LEFT JOIN verified_builder_evidence AS build
-  ON (build.org_id,build.id,build.operation_id,build.source_id,build.verified_commit,build.image_digest)
-   = (o.org_id,revision.verified_build_ref,o.id,application.source_id,revision.source_sha,artifact.digest)
+  ON (build.org_id,build.operation_id,build.source_id,build.verified_commit,build.image_digest)
+   = (o.org_id,o.id,application.source_id,revision.source_sha,artifact.digest)
 LEFT JOIN source_connections AS source
   ON (source.org_id,source.id) = (build.org_id,build.source_id)
   AND build.approved_ref = CASE WHEN left(source.approved_branch,11) = 'refs/heads/' THEN source.approved_branch

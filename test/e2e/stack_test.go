@@ -798,6 +798,24 @@ func (s *fullStack) stopRole(role string) {
 	s.docker("rm", s.container(role))
 }
 
+func (s *fullStack) pauseWorker() func() {
+	s.t.Helper()
+	_, err := s.engine.ContainerPause(s.ctx, s.container("worker"), client.ContainerPauseOptions{})
+	require(s.t, err)
+	paused := true
+	resume := func() {
+		if paused {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 10*time.Second)
+			defer cancel()
+			_, err := s.engine.ContainerUnpause(ctx, s.container("worker"), client.ContainerUnpauseOptions{})
+			require(s.t, err)
+			paused = false
+		}
+	}
+	s.t.Cleanup(resume)
+	return resume
+}
+
 // restartRole starts a stopped role again with the files and arguments of its first start.
 func (s *fullStack) restartRole(role string) {
 	s.t.Helper()

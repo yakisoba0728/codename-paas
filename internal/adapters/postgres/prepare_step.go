@@ -142,11 +142,11 @@ const matchesRevisionImage = `
     WHERE starts_with(declared.reference, image.repository)
   )`
 
-// A Git deployment takes its image from the API's immutable revision for this
-// operation. The signer separately checks the builder evidence itself.
+// A Git deployment takes its image from the immutable revision selected by
+// its accepted release. The signer verifies the current operation's build.
 const approvedGitRevision = `
       o.action = 'planAppDeploy' AND o.release_id IS NOT NULL
-      AND (revision.origin_operation_id,revision.origin_plan_id) = (o.id,p.id)
+      AND revision.id = release.revision_id
       AND revision.verified_build_ref IS NOT NULL
       AND revision.source_sha = CASE WHEN o.authority = 'github-trigger' THEN p.typed_input->'head'->>'Commit'
                                      ELSE p.typed_input->'git'->>'sourceSha' END`
