@@ -17,7 +17,7 @@ import (
 
 const edgeSigningWindow = 45 * time.Second
 
-func (store *Store) PrepareEdgeWork(ctx context.Context, fence ports.LeaseFence, proposed EdgeWork) error {
+func (store *Store) PrepareEdgeWork(ctx context.Context, fence ports.LeaseFence, proposed EdgeWork, encode DirectRouteEncoder) error {
 	if !validEdgeFence(fence) {
 		return errcode.REQ006
 	}
@@ -33,7 +33,7 @@ func (store *Store) PrepareEdgeWork(ctx context.Context, fence ports.LeaseFence,
 		if err != nil {
 			return err
 		}
-		fresh, err := source.work(store.installation, fence.Key)
+		fresh, err := source.proposedWork(ctx, tx, store.installation, fence.Key, encode)
 		if err != nil || fresh.Binding != proposed.Binding || !bytes.Equal(fresh.CanonicalInput, proposed.CanonicalInput) {
 			return errcode.ROUTE002
 		}
@@ -108,8 +108,9 @@ type EdgeSignedIntent struct {
 
 // SignEdgeWork provides a signer-role transaction with independent API evidence.
 func (store *Store) SignEdgeWork(ctx context.Context, installation work.ID, step ports.ApprovedStepRef,
-	public [ed25519.PublicKeySize]byte, sign func(EdgeSigningIntent) (EdgeSignedIntent, error)) (ports.SignedEnvelope, error) {
-	if store.role != Signer || installation == (work.ID{}) || sign == nil || step.Key != step.Fence.Key || !validEdgeFence(step.Fence) {
+	public [ed25519.PublicKeySize]byte, encode DirectRouteEncoder, verify func(DirectRouteBackend, time.Time) error,
+	checkBaseline func(context.Context, *SigningStepTx, ManagedStepEvidence) (work.Digest, error), sign func(EdgeSigningIntent) (EdgeSignedIntent, error)) (ports.SignedEnvelope, error) {
+	if store.role != Signer || installation == (work.ID{}) || sign == nil || encode == nil || verify == nil || checkBaseline == nil || step.Key != step.Fence.Key || !validEdgeFence(step.Fence) {
 		return ports.SignedEnvelope{}, errcode.AGENT003
 	}
 	var result ports.SignedEnvelope
@@ -134,14 +135,73 @@ func (store *Store) SignEdgeWork(ctx context.Context, installation work.ID, step
 		if err != nil {
 			return errcode.AGENT003
 		}
-		intent, err := loadEdgeSigningIntent(ctx, tx, approved, step.Fence, source.credentialExpiry)
+		stepTx := &SigningStepTx{tx: tx, installation: installation, key: step.Key}
+		intent, err := verifyDirectRouteIntent(ctx, stepTx, source, approved, step.Fence, encode, verify, checkBaseline)
 		if err != nil {
 			return err
 		}
 		result, err = signEdgeIntent(ctx, tx, intent, public, sign)
-		return err
+		if err != nil || len(intent.Signature) != 0 {
+			return err
+		}
+		return stepTx.recordTransitionUse(ctx, uint64(step.Fence.Attempt))
 	})
-	return result, err
+	if err != nil {
+		return ports.SignedEnvelope{}, err
+	}
+	return result, nil
+}
+
+func verifyDirectRouteIntent(ctx context.Context, tx *SigningStepTx, source edgeWorkSource, approved EdgeWork,
+	lease ports.LeaseFence, encode DirectRouteEncoder, verify func(DirectRouteBackend, time.Time) error,
+	checkBaseline func(context.Context, *SigningStepTx, ManagedStepEvidence) (work.Digest, error),
+) (EdgeSigningIntent, error) {
+	binding := approved.Binding
+	if err := lockAgentReceipts(ctx, tx.tx, binding.Organization, binding.Agent); err != nil {
+		return EdgeSigningIntent{}, err
+	}
+	// A persisted envelope is already authorized. Revalidation only grants a new signature.
+	stored := approved
+	stored.CanonicalInput = nil
+	intent, err := loadEdgeSigningIntent(ctx, tx.tx, stored, lease, source.credentialExpiry)
+	if err != nil || len(intent.Signature) != 0 {
+		return intent, err
+	}
+	expected, err := directRouteBaseline(ctx, tx, source, binding, lease, checkBaseline)
+	if err != nil {
+		return EdgeSigningIntent{}, err
+	}
+	approved, err = bindDirectRouteBackends(ctx, tx.tx, tx.key, approved, expected, encode, verify)
+	if err != nil {
+		return EdgeSigningIntent{}, err
+	}
+	if err := lockTransitionResource(ctx, tx.tx, binding.Organization, binding.Target, binding.Route); err != nil {
+		return EdgeSigningIntent{}, err
+	}
+	proposed, err := adoptedRouteDigest(ctx, tx.tx, binding.Organization, directRouteShift(binding))
+	if err != nil || proposed != expected {
+		return EdgeSigningIntent{}, errcode.RUN002
+	}
+	return loadEdgeSigningIntent(ctx, tx.tx, approved, lease, source.credentialExpiry)
+}
+
+func directRouteBaseline(ctx context.Context, tx *SigningStepTx, source edgeWorkSource, binding ports.EdgeWorkBinding,
+	lease ports.LeaseFence, check func(context.Context, *SigningStepTx, ManagedStepEvidence) (work.Digest, error),
+) (work.Digest, error) {
+	var adopted bool
+	err := tx.tx.QueryRow(ctx, `SELECT EXISTS (
+	SELECT FROM transition_adoptions WHERE (org_id,target_id,resource_id)=($1,$2,$3) AND previous_fence<$4
+)`, postgresID(binding.Organization), postgresID(binding.Target), postgresID(binding.Route),
+		signedStepGeneration(uint64(binding.Fence))).Scan(&adopted)
+	if err != nil || !adopted {
+		return work.Digest{}, databaseError("could not check direct route adoption", err)
+	}
+	digest, err := check(ctx, tx, ManagedStepEvidence{Project: binding.Project, Environment: binding.Environment,
+		Application: source.app.Bytes, Lease: lease, Fence: uint64(binding.Fence), Shift: directRouteShift(binding)})
+	if err == nil && binding.Profile != source.from {
+		err = unavailableAdoption(digest)
+	}
+	return digest, err
 }
 
 func loadEdgeSigningIntent(ctx context.Context, tx pgx.Tx, approved EdgeWork, f ports.LeaseFence, credentialExpiry time.Time) (EdgeSigningIntent, error) {

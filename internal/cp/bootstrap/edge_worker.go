@@ -32,7 +32,7 @@ func edgeDispatch(store *postgres.Store, holder work.ID, signer cpipc.StepSigner
 		if ready != nil {
 			return finalizeCompletedRoute(ctx, store, finalize, key, *ready)
 		}
-		intent, err := store.EdgeWork(ctx, key)
+		intent, err := store.EdgeWork(ctx, key, agentwire.BindApprovedRouteBackends)
 		if err != nil {
 			return err
 		}
@@ -66,7 +66,7 @@ func dispatchEdgeWork(ctx context.Context, store *postgres.Store, signer cpipc.S
 	if err != nil {
 		return err
 	}
-	if err := store.PrepareEdgeWork(ctx, fence, intent); err != nil {
+	if err := store.PrepareEdgeWork(ctx, fence, intent, agentwire.BindApprovedRouteBackends); err != nil {
 		return err
 	}
 	approved := ports.ApprovedStepRef{Key: key, Fence: fence}

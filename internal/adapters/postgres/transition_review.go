@@ -402,10 +402,17 @@ SELECT i.canonical_input,i.resource_generation::bigint
 FROM step_signing_intents i
 JOIN signed_envelopes signed USING (org_id,operation_id,step_no,sequence_no)
 JOIN operations o ON (o.org_id,o.id)=(i.org_id,i.operation_id)
-JOIN approved_docker_route_shifts approved ON (approved.org_id,approved.operation_id,approved.route_id,approved.route_generation)
-    =(i.org_id,i.operation_id,i.resource_id,i.resource_generation)
-WHERE (i.org_id,i.target_id,i.resource_id,o.project_id,o.environment_id,o.subject_id)=($1,$2,$3,$4,$5,$6)
+WHERE (i.org_id,i.target_id,i.resource_id,o.project_id,o.environment_id)=($1,$2,$3,$4,$5)
   AND i.resource_generation<$7 AND i.resource_fence<$8 AND i.role='edge' AND i.authorized_action='ApplyRoute'
+  AND ((o.subject_id=$6 AND EXISTS (
+    SELECT FROM approved_docker_route_shifts approved
+    WHERE (approved.org_id,approved.operation_id,approved.route_id,approved.route_generation)
+        =(i.org_id,i.operation_id,i.resource_id,i.resource_generation)
+  )) OR (o.action='planRouteSet' AND o.subject_id=i.resource_id AND i.step_no IN (1,2) AND EXISTS (
+    SELECT FROM change_plans plan
+    WHERE (plan.org_id,plan.id,plan.plan_digest,plan.subject_id)=(o.org_id,o.plan_id,o.plan_digest,i.resource_id)
+      AND plan.action=o.action AND plan.phase='Applied' AND plan.typed_input->'spec'->>'applicationRef'=$6::uuid::text
+  )))
 ORDER BY i.resource_generation DESC,i.resource_fence DESC LIMIT 1`,
 		postgresID(evidence.Scope.OrganizationID), postgresID(evidence.Target), postgresID(evidence.Resource),
 		postgresID(evidence.Scope.ProjectID), postgresID(evidence.Scope.EnvironmentID), postgresID(evidence.Application),

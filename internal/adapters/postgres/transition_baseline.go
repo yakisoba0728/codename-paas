@@ -213,12 +213,20 @@ func (tx *SigningStepTx) ConnectorBaselineReview(ctx context.Context, step Kuber
 // AdoptedRouteDigest gives the worker a proposed comparison value. Only the signer
 // can independently validate the recorded approval and current runtime evidence.
 func (store *Store) AdoptedRouteDigest(ctx context.Context, key ports.StepKey, shift DockerRouteShift) (work.Digest, error) {
-	var result ports.TransitionAdoptionEvidence
+	var digest work.Digest
 	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
-		var raw []byte
-		err := tx.QueryRow(ctx, `
+		var err error
+		digest, err = adoptedRouteDigest(ctx, tx, key.OrganizationID, shift)
+		return err
+	})
+	return digest, err
+}
+
+func adoptedRouteDigest(ctx context.Context, tx pgx.Tx, org work.ID, shift DockerRouteShift) (work.Digest, error) {
+	var raw []byte
+	err := tx.QueryRow(ctx, `
 WITH previous AS (
-	SELECT i.operation_id,i.resource_fence,i.work_digest
+	SELECT i.operation_id,i.resource_fence
 	FROM step_signing_intents i JOIN signed_envelopes signed USING (org_id,operation_id,step_no,sequence_no)
 	WHERE (i.org_id,i.resource_id)=($1,$2) AND i.resource_generation<$3
 	  AND i.role='edge' AND i.authorized_action='ApplyRoute'
@@ -227,20 +235,19 @@ WITH previous AS (
 SELECT a.evidence
 FROM previous i
 JOIN transition_adoptions a ON (a.org_id,a.previous_operation_id,a.resource_id,a.previous_fence)=($1,i.operation_id,$2,i.resource_fence)
-WHERE a.target_id=$4`, postgresID(key.OrganizationID), postgresID(shift.ID),
-			signedStepGeneration(shift.Generation), postgresID(shift.Target)).Scan(&raw)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return databaseError("could not read the proposed route baseline", err)
-		}
-		if json.Unmarshal(raw, &result) != nil || result.RouteDigest == (work.Digest{}) {
-			return errcode.RUN002
-		}
-		return nil
-	})
-	return result.RouteDigest, err
+WHERE a.target_id=$4`, postgresID(org), postgresID(shift.ID),
+		signedStepGeneration(shift.Generation), postgresID(shift.Target)).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return work.Digest{}, nil
+	}
+	if err != nil {
+		return work.Digest{}, databaseError("could not read the proposed route baseline", err)
+	}
+	var evidence ports.TransitionAdoptionEvidence
+	if json.Unmarshal(raw, &evidence) != nil || evidence.RouteDigest == (work.Digest{}) {
+		return work.Digest{}, errcode.RUN002
+	}
+	return evidence.RouteDigest, nil
 }
 
 func (tx *SigningStepTx) RouteBaselineReview(ctx context.Context, step ManagedStepEvidence, baseline TransitionBaseline) (TransitionReview, error) {

@@ -43,3 +43,40 @@ func DecodeEdgeRoute(input *WorkInput, resource work.ResourceRef) (work.EdgeRout
 func RouteTransitionDigestForIntent(intent work.RouteIntent) (work.Digest, error) {
 	return workcodec.RouteTransitionDigest(workcodec.RouteTransition(intent))
 }
+
+// BindApprovedRouteBackends fills endpoint bindings while preserving the approved work shape.
+func BindApprovedRouteBackends(raw []byte, expected work.Digest, resolve func(work.ID, string, uint32) (*work.ApprovedEndpoint, error)) ([]byte, error) {
+	input, err := workcodec.DecodeEnvelopeInput(raw)
+	if err != nil || input.GetApplyRoute() == nil {
+		return raw, errcode.ROUTE002
+	}
+	backends := input.GetApplyRoute().GetBackends()
+	bound := 0
+	for _, backend := range backends {
+		id, err := work.ParseID(backend.GetUid())
+		if err != nil {
+			return raw, errcode.ROUTE002
+		}
+		endpoint, err := resolve(id, backend.GetPrivateAddress(), backend.GetPort())
+		if err != nil {
+			return raw, err
+		}
+		if endpoint == nil {
+			continue
+		}
+		bound++
+		b := endpoint.Binding
+		backend.PrivateAddress, backend.Port = endpoint.Host, uint32(endpoint.Port)
+		backend.RevisionId, backend.PlacementId, backend.WorkloadTargetId = b.Revision.String(), b.Placement.String(), b.Target.String()
+	}
+	if bound == 0 && expected == (work.Digest{}) {
+		return raw, nil
+	}
+	if bound == 0 || bound != len(backends) {
+		return raw, errcode.RUN002
+	}
+	if expected != (work.Digest{}) {
+		input.GetApplyRoute().ExpectedRouteTransitionDigest = expected[:]
+	}
+	return workcodec.Canonical(input)
+}

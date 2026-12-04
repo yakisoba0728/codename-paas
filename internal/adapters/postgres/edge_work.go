@@ -30,7 +30,7 @@ func (e EdgeWork) authorizedAction() string {
 
 type edgeWorkSource struct {
 	scope                           [2]pgtype.UUID
-	route, group, target            pgtype.UUID
+	route, group, target, app       pgtype.UUID
 	agent                           pgtype.UUID
 	host, action, pending, from, to string
 	generation, policy              int64
@@ -40,7 +40,7 @@ type edgeWorkSource struct {
 }
 
 const approvedEdgeWork = `
-SELECT o.project_id,o.environment_id,r.id,r.selected_group_id,t.id,a.id,
+SELECT o.project_id,o.environment_id,r.id,r.selected_group_id,t.id,a.id,r.application_id,
        r.host,o.action,coalesce(r.pending_change,''),r.exposure_mode,coalesce(r.pending_exposure_mode,''),r.route_generation::bigint,
        o.policy_generation::bigint,a.enrollment_generation::bigint,
        least(coalesce(s.expires_at,k.expires_at), c.expires_at),p.typed_input
@@ -116,7 +116,7 @@ func loadEdgeWorkSource(ctx context.Context, tx pgx.Tx, installation work.ID, ke
 	defer rows.Close()
 	source, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (edgeWorkSource, error) {
 		var s edgeWorkSource
-		err := row.Scan(&s.scope[0], &s.scope[1], &s.route, &s.group, &s.target, &s.agent, &s.host, &s.action,
+		err := row.Scan(&s.scope[0], &s.scope[1], &s.route, &s.group, &s.target, &s.agent, &s.app, &s.host, &s.action,
 			&s.pending, &s.from, &s.to, &s.generation, &s.policy, &s.enrollment, &s.credentialExpiry, &s.typedInput)
 		return s, err
 	})
@@ -174,7 +174,33 @@ func edgePathInput(s edgeWorkSource, step work.StepNumber, plan approvedEdgeInpu
 	}
 }
 
-func (store *Store) EdgeWork(ctx context.Context, key ports.StepKey) (*EdgeWork, error) {
+func directRouteShift(binding ports.EdgeWorkBinding) DockerRouteShift {
+	return DockerRouteShift{ID: binding.Route, Group: binding.Group, Target: binding.Target, Agent: binding.Agent,
+		Generation: uint64(binding.Generation), Enrollment: uint64(binding.Enrollment), Step: binding.Step,
+		Host: binding.Host, Profile: binding.Profile}
+}
+
+func (s edgeWorkSource) proposedWork(ctx context.Context, tx pgx.Tx, installation work.ID, key ports.StepKey,
+	encode DirectRouteEncoder,
+) (EdgeWork, error) {
+	edge, err := s.work(installation, key)
+	if err != nil {
+		return edge, err
+	}
+	expected, err := adoptedRouteDigest(ctx, tx, key.OrganizationID, directRouteShift(edge.Binding))
+	if err != nil {
+		return edge, err
+	}
+	if s.from != edge.Binding.Profile {
+		// The destination profile cannot compare the currently served source path.
+		if err := unavailableAdoption(expected); err != nil {
+			return edge, err
+		}
+	}
+	return bindDirectRouteBackends(ctx, tx, key, edge, expected, encode, nil)
+}
+
+func (store *Store) EdgeWork(ctx context.Context, key ports.StepKey, encode DirectRouteEncoder) (*EdgeWork, error) {
 	var result *EdgeWork
 	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
 		var action string
@@ -207,7 +233,7 @@ func (store *Store) EdgeWork(ctx context.Context, key ports.StepKey) (*EdgeWork,
 		if !bound {
 			return errcode.ROUTE001
 		}
-		value, err := source.work(store.installation, key)
+		value, err := source.proposedWork(ctx, tx, store.installation, key, encode)
 		result = &value
 		return err
 	})
