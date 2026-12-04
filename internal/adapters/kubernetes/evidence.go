@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -36,10 +37,10 @@ func (e *Executor) ProveEvidence(ctx context.Context) {
 		return
 	}
 	started := time.Now()
-	proof := &evidenceProof{evidence: e.proveEvidence(ctx), done: make(chan struct{})}
 	background, stop := context.WithCancel(context.WithoutCancel(ctx))
-	proof.stop = stop
+	proof := &evidenceProof{evidence: e.proveEvidence(ctx, background), stop: stop, done: make(chan struct{})}
 	e.proof = proof
+	slog.Info("커넥터는 RBAC 변경을 주기적으로 검사합니다", "recheck_interval", evidenceRefresh.String())
 	go proof.run(background, e, started)
 }
 
@@ -64,18 +65,38 @@ func (e *Executor) evidence(ctx context.Context) Evidence {
 
 // proveEvidence runs one round of the checks the connector can prove itself.
 // Ingress controller readiness stays unproved here.
-func (e *Executor) proveEvidence(ctx context.Context) Evidence {
+func (e *Executor) proveEvidence(ctx, lifetime context.Context) Evidence {
 	now := time.Now()
 	expires := now.Add(evidenceLifetime)
 	ctx, cancel := context.WithTimeout(ctx, evidenceRound)
 	defer cancel()
-	return Evidence{
-		ExpiresAt:             expires,
-		RestrictedRBAC:        e.restrictedRBAC(ctx),
-		CertificateReady:      e.hasAPIs(ctx, "/apis/cert-manager.io/v1", "certificates", "issuers", "clusterissuers"),
-		SecretsEncrypted:      e.secretsEncrypted(ctx, now, expires),
-		NetworkPolicyEnforced: e.networkPolicyEnforced(ctx),
+	guard, issue := e.verifyNamespaceRBAC(ctx, lifetime)
+	evidence := Evidence{
+		ExpiresAt: expires, RestrictedRBAC: issue == "", rbacIssue: issue, namespaceWatch: guard,
+		CertificateReady: e.hasAPIs(ctx, "/apis/cert-manager.io/v1", "certificates", "issuers", "clusterissuers"),
+		SecretsEncrypted: e.secretsEncrypted(ctx, now, expires),
 	}
+	if guard != nil && guard.valid() {
+		evidence.NetworkPolicyEnforced = e.probeWithNamespaceWatch(ctx, guard.ctx.Done())
+	}
+	if guard != nil && !guard.valid() {
+		guard.stop()
+		evidence.namespaceWatch, evidence.RestrictedRBAC, evidence.rbacIssue = nil, false, rbacIncomplete
+	}
+	return evidence
+}
+
+func (e *Executor) probeWithNamespaceWatch(ctx context.Context, changed <-chan struct{}) bool {
+	probe, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() {
+		select {
+		case <-changed:
+			stop()
+		case <-probe.Done():
+		}
+	}()
+	return e.networkPolicyEnforced(probe)
 }
 
 func (p *evidenceProof) run(ctx context.Context, e *Executor, started time.Time) {
@@ -83,19 +104,29 @@ func (p *evidenceProof) run(ctx context.Context, e *Executor, started time.Time)
 	failures := 0
 	for {
 		var wait time.Duration
-		wait, failures = nextProof(p.current(), e.config.Profile, failures, time.Since(started))
+		previous := p.current()
+		wait, failures = nextProof(previous, e.config.Profile, failures, time.Since(started))
+		var changed <-chan struct{}
+		if previous.namespaceWatch != nil {
+			changed = previous.namespaceWatch.ctx.Done()
+		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-changed:
+			timer.Stop()
 		case <-timer.C:
 		}
 		started = time.Now()
-		evidence := e.proveEvidence(ctx)
+		evidence := e.proveEvidence(ctx, ctx)
 		p.mu.Lock()
 		p.evidence = evidence
 		p.mu.Unlock()
+		if previous.namespaceWatch != nil {
+			previous.namespaceWatch.stop()
+		}
 	}
 }
 
@@ -116,15 +147,22 @@ func nextProof(evidence Evidence, profile string, failures int, elapsed time.Dur
 }
 
 func (evidence Evidence) unproved(profile string, now time.Time) []string {
+	rbacIssue := evidence.rbacIssue
+	if evidence.namespaceWatch != nil && !evidence.namespaceWatch.valid() {
+		rbacIssue = rbacIncomplete
+	}
+	if rbacIssue == "" && !evidence.RestrictedRBAC {
+		rbacIssue = "restricted_rbac"
+	}
 	var fields []string
 	for _, check := range []struct {
 		field string
 		ok    bool
 	}{
 		{"evidence_expiry", evidence.ExpiresAt.After(now)},
+		{rbacIssue, rbacIssue == ""},
 		{"network_policy", evidence.NetworkPolicyEnforced},
 		{"secrets_encryption", evidence.SecretsEncrypted},
-		{"restricted_rbac", evidence.RestrictedRBAC},
 		{"cert_manager", evidence.CertificateReady},
 		{"ingress_controller", profile != runtime.ProfileIngress || evidence.IngressControllerReady},
 	} {

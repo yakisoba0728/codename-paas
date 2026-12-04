@@ -11,6 +11,7 @@ import (
 	core "k8s.io/api/core/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kuberuntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -22,11 +23,12 @@ type reviewKey struct{ namespace, group, resource, verb, name string }
 // rbacCluster answers the connector's self reviews from its user, the rules it
 // holds in each namespace and the access reviews an authorizer allows.
 type rbacCluster struct {
-	user        string
-	rules       map[string][]authorization.ResourceRule
-	nonResource []authorization.NonResourceRule
-	incomplete  string
-	allowed     map[reviewKey]bool
+	user            string
+	rules           map[string][]authorization.ResourceRule
+	nonResource     []authorization.NonResourceRule
+	incomplete      string
+	evaluationError string
+	allowed         map[reviewKey]bool
 }
 
 func rule(group, resource string, verbs ...string) authorization.ResourceRule {
@@ -43,6 +45,7 @@ func named(r authorization.ResourceRule, names ...string) authorization.Resource
 func chartRBAC(profile string) *rbacCluster {
 	cluster := []authorization.ResourceRule{
 		rule("", "nodes", "list"),
+		rule("", "namespaces", "list", "watch"),
 		named(rule("", "namespaces", "get"), "fixture"),
 		{APIGroups: []string{admissionGroup}, Resources: []string{"validatingadmissionpolicies", "validatingadmissionpolicybindings"},
 			ResourceNames: []string{workloadPolicy, servicePolicy}, Verbs: []string{"get"}},
@@ -65,15 +68,20 @@ func chartRBAC(profile string) *rbacCluster {
 		route,
 	)
 	gateway := named(rule("gateway.networking.k8s.io", "gateways", "get", "watch"), "fixture")
-	rules := map[string][]authorization.ResourceRule{"fixture": environment, "operator": append(slices.Clone(cluster), gateway)}
-	for _, namespace := range systemNamespaces {
+	rules := map[string][]authorization.ResourceRule{"fixture": environment, "operator": slices.Clone(cluster)}
+	if profile == runtime.ProfileGateway {
+		rules["operator"] = append(rules["operator"], gateway)
+	}
+	for _, namespace := range []string{"default", "kube-system", "kube-public", "kube-node-lease", "third"} {
 		rules[namespace] = cluster
 	}
 	return &rbacCluster{
-		user:        "system:serviceaccount:fixture:connector",
-		rules:       rules,
-		nonResource: []authorization.NonResourceRule{{Verbs: []string{"get"}, NonResourceURLs: []string{"/api", "/apis/*", "/version"}}},
-		allowed:     map[reviewKey]bool{},
+		user:  "system:serviceaccount:fixture:connector",
+		rules: rules,
+		nonResource: []authorization.NonResourceRule{{Verbs: []string{"get"}, NonResourceURLs: []string{
+			"/api", "/apis/*", "/version", "/.well-known/openid-configuration/", "/openid/v1/jwks/",
+		}}},
+		allowed: map[reviewKey]bool{},
 	}
 }
 
@@ -84,6 +92,9 @@ func (c *rbacCluster) executor(profile string) *Executor {
 		namespace := review.Spec.Namespace
 		review.Status = authorization.SubjectRulesReviewStatus{
 			ResourceRules: c.rules[namespace], NonResourceRules: c.nonResource, Incomplete: namespace == c.incomplete,
+		}
+		if namespace == c.evaluationError {
+			review.Status.EvaluationError = "fixture"
 		}
 		return true, review, nil
 	})
@@ -111,9 +122,17 @@ func (c *rbacCluster) executor(profile string) *Executor {
 // workload writes only in its namespace, and no grant that holds in every
 // namespace or on a cluster resource beyond its chart.
 func TestConnectorReviewsItsOwnRBAC(t *testing.T) {
+	snapshot := func(cluster *rbacCluster) map[string]types.UID {
+		uids := make(map[string]types.UID, len(cluster.rules))
+		for namespace := range cluster.rules {
+			uids[namespace] = types.UID(namespace)
+		}
+		return uids
+	}
 	for _, profile := range []string{runtime.ProfileGateway, runtime.ProfileIngress} {
-		if !chartRBAC(profile).executor(profile).restrictedRBAC(t.Context()) {
-			t.Fatalf("the %s chart grants are not restricted", profile)
+		cluster := chartRBAC(profile)
+		if issue := cluster.executor(profile).reviewNamespaceRules(t.Context(), snapshot(cluster)); issue != "" {
+			t.Fatalf("the %s chart grants are not restricted: %s", profile, issue)
 		}
 	}
 	extra := func(namespace string, added authorization.ResourceRule) func(*rbacCluster) {
@@ -143,8 +162,16 @@ func TestConnectorReviewsItsOwnRBAC(t *testing.T) {
 			allow(reviewKey{"", "rbac.authorization.k8s.io", "clusterroles", "get", ""})(c)
 		}},
 		{"an incomplete review", runtime.ProfileGateway, func(c *rbacCluster) { c.incomplete = "operator" }},
+		{"a failed review in a third namespace", runtime.ProfileGateway, func(c *rbacCluster) { c.evaluationError = "third" }},
+		{"a named workload write in a third namespace", runtime.ProfileGateway,
+			extra("third", named(rule("apps", "deployments", "patch"), "application"))},
+		{"a named sensitive read in a third namespace", runtime.ProfileGateway,
+			extra("third", named(rule("", "secrets", "get"), "application"))},
 		{"a non-resource write", runtime.ProfileGateway, func(c *rbacCluster) {
 			c.nonResource = append(c.nonResource, authorization.NonResourceRule{Verbs: []string{"post"}, NonResourceURLs: []string{"/logs"}})
+		}},
+		{"a non-resource read outside discovery", runtime.ProfileGateway, func(c *rbacCluster) {
+			c.nonResource = append(c.nonResource, authorization.NonResourceRule{Verbs: []string{"get"}, NonResourceURLs: []string{"/metrics"}})
 		}},
 		{"a route write of the other profile", runtime.ProfileIngress, extra("fixture", rule("gateway.networking.k8s.io", "httproutes", "create"))},
 		{"a read of every Gateway in the Gateway namespace", runtime.ProfileGateway,
@@ -179,7 +206,7 @@ func TestConnectorReviewsItsOwnRBAC(t *testing.T) {
 	} {
 		cluster := chartRBAC(tc.profile)
 		tc.change(cluster)
-		if cluster.executor(tc.profile).restrictedRBAC(t.Context()) {
+		if cluster.executor(tc.profile).reviewNamespaceRules(t.Context(), snapshot(cluster)) == "" {
 			t.Errorf("%s passed as restricted RBAC", tc.name)
 		}
 	}
@@ -250,13 +277,13 @@ func TestConnectorProvesItsOwnEvidence(t *testing.T) {
 
 	permit := func(allowed bool) { api.mu.Lock(); defer api.mu.Unlock(); api.permissions = allowed }
 	permit(true)
-	if executor.proveEvidence(t.Context()).RestrictedRBAC {
+	if executor.proveEvidence(t.Context(), t.Context()).RestrictedRBAC {
 		t.Fatal("RBAC that allows a Secret read was proved restricted")
 	}
 	permit(false)
 	api.put("/apis/cert-manager.io/v1", `{"apiVersion":"v1","kind":"APIResourceList","groupVersion":"cert-manager.io/v1",
 		"resources":[{"name":"certificates"},{"name":"issuers"}]}`)
-	if executor.proveEvidence(t.Context()).CertificateReady {
+	if executor.proveEvidence(t.Context(), t.Context()).CertificateReady {
 		t.Fatal("cert-manager without cluster issuers was proved ready")
 	}
 	api.putObject(t, nsPath, &core.Namespace{TypeMeta: meta.TypeMeta{APIVersion: "v1", Kind: "Namespace"}, ObjectMeta: meta.ObjectMeta{
@@ -265,7 +292,7 @@ func TestConnectorProvesItsOwnEvidence(t *testing.T) {
 	}})
 	api.putObject(t, "/api/v1/nodes", &core.NodeList{TypeMeta: meta.TypeMeta{APIVersion: "v1", Kind: "NodeList"},
 		Items: []core.Node{*encryptionNode("server", true, fixtureEncryptionHash)}})
-	if !executor.proveEvidence(t.Context()).SecretsEncrypted {
+	if !executor.proveEvidence(t.Context(), t.Context()).SecretsEncrypted {
 		t.Fatal("an attested encryption configuration was not proved")
 	}
 

@@ -2,7 +2,7 @@
 
 `connector/`는 환경 네임스페이스에 제한 ServiceAccount와 프로필별 RBAC을 설치한다. 운영자가 만든 Gateway와 HTTPS listener는 `ClusterPlan`의 `gatewayName`·`gatewayNamespace`·`gatewayListener`로 지정한다. 커넥터의 listener 설정은 이 계획과 일치해야 한다. Gateway 네임스페이스의 Role은 지정한 Gateway 하나의 `get`과 이름 필터를 건 `watch`를 허용한다. Gateway와 TLS Secret은 운영자 네임스페이스에 둔다. Gateway가 환경 네임스페이스에 있으면 커넥터는 조회만 허용한다. Ingress 프로필의 TLS Secret은 환경 네임스페이스에 둔다.
 
-커넥터는 제한 RBAC 증거(`restricted_rbac`)를 자기 권한 검토로 만든다. 검토 범위는 환경·Gateway 네임스페이스, `default`·`kube-system`·`kube-public`·`kube-node-lease`, 그리고 전역 부여다. 부여는 객체 이름까지 차트와 대조한다. 커넥터는 네임스페이스 목록을 읽지 않는다. 그래서 그 밖의 네임스페이스에 커넥터 ServiceAccount를 묶은 RoleBinding은 증명하지 못한다. 운영자는 커넥터 ServiceAccount를 차트가 만든 바인딩 밖에서 묶지 않는다.
+커넥터는 네임스페이스를 `list`·`watch`하고 각 네임스페이스에서 자기 ServiceAccount의 SelfSubjectRulesReview를 요청한다. 전역 읽기, 환경의 승인 작업과 지정 Gateway 읽기를 객체 이름까지 차트와 대조한다. 금지 권한은 `rbac_permissions`, 목록·watch·권한 검토 실패는 `rbac_incomplete`, 증거 만료는 `evidence_expiry`로 표시하고 배포를 막는다. 네임스페이스 추가·삭제·재생성은 현재 증거를 무효화한다. RoleBinding 변경은 Namespace watch에 나타나지 않아 다음 전수 검사까지 탐지가 지연될 수 있다. 전수 검사는 회차 시작부터 10분마다 하고 증거는 15분에 만료된다.
 
 Kubernetes 지원 하한은 1.30이다. 운영자는 커넥터 차트와 함께 환경에 바인딩한 Deployment 및 Service ValidatingAdmissionPolicy를 설치한다. Deployment는 전용 워크로드 ServiceAccount와 토큰 자동 마운트 비활성화를 요구한다. 볼륨, 외부 환경 변수 참조, 노드 직접 배치, toleration, 이미지 풀 Secret을 거부한다. Service는 `ClusterIP`만 허용하며 `externalIPs`를 거부한다.
 
