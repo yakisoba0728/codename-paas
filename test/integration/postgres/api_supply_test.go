@@ -421,6 +421,17 @@ func (f *supplyFixture) checkSupplySource(t *testing.T) {
 	f.apply(t, f.plan(t, path+"/github/plan", input), map[string]string{}, "")
 	assertFixtureHookIndex(t, f.ctx, f.admin, f.org, source, input.ApprovedBranch)
 	f.checkWebhookSourceReads(t, source, "", keyVersion.String(), hookVersion.String())
+
+	// An installation that already binds a different locator keeps its URL on edit.
+	prior := newFixtureID(t)
+	f.exec(t, "UPDATE codename.source_hook_index SET hook_id=$3 WHERE org_id=$1 AND source_id=$2", f.org, source, prior)
+	input.BaseGeneration, input.ApprovedBranch = 2, "release"
+	f.apply(t, f.plan(t, path+"/github/plan", input), map[string]string{}, "")
+	var hook string
+	require(t, f.admin.QueryRow(f.ctx, "SELECT hook_id::text FROM codename.source_hook_index WHERE org_id=$1 AND source_id=$2", f.org, source).Scan(&hook))
+	if hook != prior.String() {
+		t.Fatalf("editing a source changed its existing hook from %s to %s", prior, hook)
+	}
 }
 
 func assertFixtureHookIndex(t *testing.T, ctx context.Context, admin *pgx.Conn, org, source work.ID, branch string) {
