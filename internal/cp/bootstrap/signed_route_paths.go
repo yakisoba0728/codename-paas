@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
@@ -81,7 +82,7 @@ func (p signedRoutePaths) agentPath(ctx context.Context, parent ports.ApprovedSt
 	}
 	key := parent.Key
 	key.Step = number
-	intent, err := p.store.EdgeWork(ctx, key)
+	intent, err := p.store.EdgeWork(ctx, key, agentwire.BindApprovedRouteBackends)
 	if err != nil {
 		return err
 	}

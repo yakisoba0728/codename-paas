@@ -337,14 +337,20 @@ func (s EdgeConfiguration) applyRouteSet(ctx context.Context, tx ports.TenantTx,
 	if state.subject.Generation == 0 {
 		return createApprovedRoute(ctx, db, target, input, state)
 	}
-	if s.RouteWork != nil && simpleManualRoute(input, state.subject) {
+	base := signedStepGeneration(uint64(plan.BaseGeneration))
+	direct := s.RouteWork != nil && simpleManualRoute(input, state.subject)
+	profileChange := state.subject.ExposureMode != input.Spec.Exposure.Mode
+	if err := s.checkRouteSet(ctx, db, target, base, profileChange, direct); err != nil {
+		return err
+	}
+	if direct {
 		return configurationWrite(db.queries.ApplyManualEdgeRoute(ctx, sqlgen.ApplyManualEdgeRouteParams{
-			OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: signedStepGeneration(uint64(plan.BaseGeneration)),
+			OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: base,
 			ApplicationID: postgresID(input.Spec.ApplicationRef), ServiceID: state.service, PortName: input.Spec.Port,
 			GroupID: postgresID(input.Spec.Routing.GroupRefs[0]),
 		}))
 	}
-	return stageRouteSet(ctx, db, plan.ID, target, signedStepGeneration(uint64(plan.BaseGeneration)), input, state)
+	return stageRouteSet(ctx, db, plan.ID, target, base, input, state)
 }
 
 func stageRouteSet(ctx context.Context, db *tenantTx, plan model.PlanID, target work.ID, generation int64,
@@ -403,6 +409,9 @@ func (s EdgeConfiguration) applyRouteDelete(ctx context.Context, tx ports.Tenant
 		return err
 	}
 	if err := lockEnvironmentConfiguration(ctx, db); err != nil {
+		return err
+	}
+	if err := checkRouteChange(ctx, db, meta.Resource.Resource.ID, signedStepGeneration(uint64(plan.BaseGeneration)), false, nil); err != nil {
 		return err
 	}
 	return configurationWrite(db.queries.StageApprovedRouteChange(ctx, sqlgen.StageApprovedRouteChangeParams{

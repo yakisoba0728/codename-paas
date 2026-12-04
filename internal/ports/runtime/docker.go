@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"crypto/sha256"
 	"net/netip"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,8 @@ const (
 )
 
 type DockerPlacement struct {
+	PlacementID    ID
+	Slot           uint32
 	InstallationID ID
 	OrganizationID ID
 	EnvironmentID  ID
@@ -55,6 +59,9 @@ type DockerVolume struct {
 }
 
 type DockerReplica struct {
+	InstanceID     string
+	PlacementID    ID
+	Slot           uint32
 	Resource       ResourceRef
 	RevisionID     ID
 	ImageDigest    Digest
@@ -184,3 +191,18 @@ func cloneDockerPlacement(input ResolvedPlacement) ResolvedPlacement {
 func (a DockerAction) Kind() work.ActionKind        { return a.kind }
 func (a DockerAction) Resource() ResourceRef        { return a.input.Resource }
 func (a DockerAction) Placement() ResolvedPlacement { return cloneDockerPlacement(a.input) }
+
+// DockerSpecDigest describes the immutable runtime specification shared by the worker and its verifier.
+func DockerSpecDigest(repository string, image Digest, port uint16, ordinal uint64, fixedPort uint16, volumes []DockerVolume) Digest {
+	fields := []string{repository + "@sha256:" + image.String(), strconv.Itoa(int(port))}
+	for _, volume := range volumes {
+		fields = append(fields, volume.ClaimID.String(), volume.MountPath)
+	}
+	if ordinal != 0 {
+		fields = append(fields, "restart_ordinal", strconv.FormatUint(ordinal, 10))
+	}
+	if fixedPort != 0 {
+		fields = append(fields, "fixed_port", strconv.Itoa(int(fixedPort)))
+	}
+	return sha256.Sum256([]byte(strings.Join(fields, "\x00")))
+}

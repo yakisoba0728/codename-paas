@@ -3,15 +3,16 @@ package runtime
 import "net/netip"
 
 type RouteWorkBackend struct {
-	Server  ID
-	Address netip.AddrPort
+	Server, Revision, Placement, Target ID
+	Address                             netip.AddrPort
 }
 
 type RouteWorkInput struct {
-	Route, Group  ID
-	Host, Profile string
-	Remove        bool
-	Backends      []RouteWorkBackend
+	Route, Group       ID
+	Host, Profile      string
+	Remove             bool
+	ExpectedTransition Digest
+	Backends           []RouteWorkBackend
 }
 
 type RouteWorkEncoder func(RouteWorkInput) ([]byte, error)

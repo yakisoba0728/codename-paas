@@ -20,8 +20,8 @@ type receiptScope struct {
 
 // settledReceipt returns a retained terminal node report once one of the keys
 // signed it and the work digest recomputed from the retained input matches.
-// A completion names the resource it observed. A rejection names none, so the
-// recomputed digest alone ties it to the resource.
+// A completion names the resource it observed. A rejection can omit that
+// resource, in which case the recomputed digest alone ties it to the work.
 func settledReceipt(scope receiptScope, keys [][ed25519.PublicKeySize]byte, input, signingBytes, signature []byte) (*agentwire.Receipt, bool) {
 	r, err := agentwire.DecodeCommittedReceipt(signingBytes, signature)
 	signed := func(key [ed25519.PublicKeySize]byte) bool { return ed25519.Verify(key[:], signingBytes, signature) }
@@ -35,7 +35,8 @@ func settledReceipt(scope receiptScope, keys [][ed25519.PublicKeySize]byte, inpu
 			return nil, false
 		}
 	case agentwire.Rejected:
-		if r.ObservedGeneration != 0 || len(r.ResourceIds) != 0 {
+		namedEdgeRoute := scope.Role == work.RoleEdge && slices.Equal(r.ResourceIds, []string{scope.Resource.String()})
+		if r.ObservedGeneration != 0 || len(r.ResourceIds) != 0 && !namedEdgeRoute {
 			return nil, false
 		}
 	case agentwire.UnspecifiedReceipt, agentwire.Accepted, agentwire.ResultUnknown:

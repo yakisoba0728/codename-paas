@@ -325,10 +325,16 @@ func (a agentAuthorityTx) confirmWritable(ctx context.Context, state postgres.Ag
 			return err
 		}
 	}
+	if a.isEdge() {
+		if err := a.tx.ConfirmEdgeRouteBinding(ctx, state.Session, slices.Contains(capabilities, agentwire.EdgeRouteBindingCapability)); err != nil {
+			return err
+		}
+	}
 	docker := slices.Equal(a.row.RoleNames, []string{"workload"}) && slices.Contains(capabilities, work.DockerRevisionCapability)
 	restart := (docker || a.isConnector()) && slices.Contains(capabilities, work.CapabilityRestart)
 	if docker || restart {
-		if err := a.tx.ConfirmWorkloadCapabilities(ctx, state.Session, docker, restart); err != nil {
+		if err := a.tx.ConfirmWorkloadCapabilities(ctx, state.Session, docker, restart,
+			docker && slices.Contains(capabilities, agentwire.DockerServingCapability)); err != nil {
 			return err
 		}
 	}
@@ -429,7 +435,7 @@ func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest, pre
 			return nil, err
 		}
 	}
-	if err := a.tx.RecordObservationWatermarks(ctx, req.Session, h.Sequence, marks); err != nil {
+	if err := a.tx.RecordObservationWatermarks(ctx, req.Session, h.Sequence, marks, expiry); err != nil {
 		return nil, err
 	}
 	return a.signSessionLease(lease, prepare)

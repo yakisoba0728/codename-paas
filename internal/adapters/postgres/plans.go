@@ -201,6 +201,8 @@ func (r *planRows) planPresentation(ctx context.Context, plan model.ChangePlan) 
 			return data, "Application", "rolling", err
 		}
 		return r.hierarchyReview.presentation(plan)
+	case r.stagedTransitionAdoption != nil:
+		return transitionPlanPresentation(r.stagedTransitionAdoption)
 	case r.stagedHeld != nil:
 		data, err := json.Marshal([]deploymentHold{*r.stagedHeld})
 		return data, "Operation", "instant", err
@@ -452,4 +454,28 @@ func (r *planRows) LockOrganizationForApply(ctx context.Context) error {
 	_, err := r.queries.LockOrganizationForApply(ctx, r.org())
 	r.applyingPlan = err == nil
 	return lookupError(err)
+}
+
+func transitionPlanPresentation(review *transitionAdoptionPlan) ([]byte, string, string, error) {
+	before := struct {
+		Operation, Agent, Revision work.ID
+		Generation, Fence          uint64
+		RouteGeneration            uint64      `json:",omitempty"`
+		RouteDigest                work.Digest `json:",omitzero"`
+	}{
+		Operation: review.Evidence.Operation, Agent: review.Evidence.PreviousAgent, Revision: review.Evidence.PreviousRevision,
+		Generation: review.Evidence.Generation, Fence: review.Evidence.Fence,
+		RouteGeneration: review.Evidence.PreviousRouteGeneration, RouteDigest: review.Evidence.PreviousRouteDigest,
+	}
+	old, err := json.Marshal(before)
+	if err != nil {
+		return nil, "", "", err
+	}
+	next, err := json.Marshal(review.Evidence)
+	if err != nil {
+		return nil, "", "", err
+	}
+	diff, err := json.Marshal([]ports.PlanDifferenceRecord{{Component: "transition-baseline",
+		Reference: review.Evidence.Resource, Change: "replace", Before: string(old), After: string(next)}})
+	return diff, "Operation", "instant", err
 }

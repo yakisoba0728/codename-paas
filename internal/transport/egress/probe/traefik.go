@@ -73,3 +73,39 @@ func TraefikRoute(read func() (string, error), request func() (int, error)) (int
 	}
 	return status, after, err
 }
+
+// LocalTraefikBackends reads the server URLs from one active File provider service.
+func LocalTraefikBackends(ctx context.Context, endpoint netip.AddrPort, host, name, revision string) ([]string, error) {
+	current, err := LocalTraefikRevision(ctx, endpoint, host)
+	if err != nil || current != revision || revision == "" {
+		return nil, ErrDestination
+	}
+	target := url.URL{Scheme: "http", Host: endpoint.String(), Path: "/api/http/services/" + name + "-" + revision + "@file"}
+	response, err := get(ctx, target, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != 200 {
+		return nil, errors.Join(ErrDestination, response.Body.Close())
+	}
+	var service struct {
+		Name, Status string
+		LoadBalancer *struct {
+			Servers []struct{ URL string }
+		}
+	}
+	err = json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&service)
+	if err = errors.Join(err, response.Body.Close()); err != nil {
+		return nil, err
+	}
+	current, err = LocalTraefikRevision(ctx, endpoint, host)
+	if err != nil || current != revision || service.Name != name+"-"+revision+"@file" ||
+		service.Status != "enabled" || service.LoadBalancer == nil || len(service.LoadBalancer.Servers) > 32 {
+		return nil, ErrDestination
+	}
+	backends := make([]string, 0, len(service.LoadBalancer.Servers))
+	for _, server := range service.LoadBalancer.Servers {
+		backends = append(backends, server.URL)
+	}
+	return backends, nil
+}

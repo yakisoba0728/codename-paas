@@ -50,8 +50,8 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 	if !exists {
 		return e.bindFirstRevision(ctx, nil, stamp, action)
 	}
-	if !allowedService(&active.Spec) {
-		return ErrBackend
+	if err := checkShiftService(active, stamp, action.Ref.ID); err != nil {
+		return err
 	}
 	if active.Annotations[initialBindingKey] != "" {
 		return e.bindFirstRevision(ctx, active, stamp, action)
@@ -95,6 +95,17 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 	}
 	route.Ref, route.RevisionID = action.Ref, action.RevisionID
 	return e.switchRevision(ctx, active, stamp, route, action.Replicas)
+}
+
+func checkShiftService(active *core.Service, stamp meta.ObjectMeta, resource runtime.ID) error {
+	if !allowedService(&active.Spec) {
+		return ErrBackend
+	}
+	if active.Annotations[initialBindingKey] == "" && active.Spec.Selector[revisionKey] != "" &&
+		!validSelector(resource, active.Spec.Selector, stamp.Labels) {
+		return ErrStaleResource
+	}
+	return nil
 }
 
 // bindFirstRevision gives a resource that has never served its stable Service.

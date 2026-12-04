@@ -21,6 +21,7 @@ management:
   - planAppDeploy
   - planReleaseRollback
   - planResolveHeldOperation
+  - planAdoptOperationTransition
   - getChangePlan
   - applyChangePlan
   - listApproval

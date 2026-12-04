@@ -1,13 +1,10 @@
 package bootstrap
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -21,10 +18,9 @@ import (
 )
 
 const (
-	connectorRole           = "cluster-connector"
-	connectorHistoryPage    = 64
-	connectorHistoryMax     = 16 * connectorHistoryPage
-	connectorObservationMax = 8
+	connectorRole        = "cluster-connector"
+	connectorHistoryPage = 64
+	connectorHistoryMax  = 16 * connectorHistoryPage
 )
 
 var (
@@ -100,7 +96,6 @@ type connectorSigner struct {
 type connectorLedger interface {
 	ConnectorIntents(ctx context.Context, step postgres.KubernetesStepEvidence, operation ports.ID, before uint64, limit int32) ([]postgres.ConnectorIntent, error)
 	CertifiedKeys(ctx context.Context, agent ports.ID, trust, enrollment uint64) ([][ed25519.PublicKeySize]byte, error)
-	ConnectorObservations(ctx context.Context, step postgres.KubernetesStepEvidence, limit int32) ([]postgres.SignedObservation, error)
 	ObservationFloor(ctx context.Context, step postgres.KubernetesStepEvidence) (ports.ID, uint64, uint64, error)
 	PlacedRevision(ctx context.Context, step postgres.KubernetesStepEvidence, revision ports.ID) (postgres.PlacedRevision, error)
 	ReadinessReports(ctx context.Context, prepared work.StepNumber, target ports.ID) ([]postgres.ReadinessReport, error)
@@ -157,7 +152,7 @@ func (h connectorHistory) approvedInput() (agentwire.SignerInput, []byte, error)
 			}
 		}
 		stage = runtime.KubernetesShift
-		if expected, err = h.servingRevision(); err != nil {
+		if expected, err = h.activeRevision(); err != nil {
 			return agentwire.SignerInput{}, nil, err
 		}
 	}
@@ -229,7 +224,7 @@ func (h connectorHistory) restoredRevision(own operationWork, selected work.ID) 
 // selector went back to that one, the approved revision.
 func (h connectorHistory) approvedRetirement(own operationWork) (agentwire.SignerInput, []byte, error) {
 	step := h.step
-	active, err := h.servingRevision()
+	active, err := h.activeRevision()
 	if err != nil {
 		return agentwire.SignerInput{}, nil, err
 	}
@@ -245,7 +240,7 @@ func (h connectorHistory) approvedRetirement(own operationWork) (agentwire.Signe
 
 func (h connectorHistory) approvedRestart() (agentwire.SignerInput, []byte, error) {
 	step := h.step
-	active, err := h.servingRevision()
+	active, err := h.activeRevision()
 	if err != nil {
 		return agentwire.SignerInput{}, nil, err
 	}
@@ -381,8 +376,23 @@ func (o *operationWork) recordServingCheck(fence uint64, report connectorReport)
 // another does not know what the other answered, so an open attempt above a
 // report of the former identity holds whatever that report says.
 func (h connectorHistory) activeRevision() (work.ID, error) {
+	active, unresolved, err := h.scanActiveRevision()
+	if unresolved != nil && (errors.Is(err, errSelectionPending) || errors.Is(err, errSelectionUnknown)) {
+		adopted, found, verifyErr := h.adoptedConnectorBaseline(*unresolved)
+		if verifyErr != nil {
+			return work.ID{}, verifyErr
+		}
+		if found {
+			return adopted, nil
+		}
+	}
+	return active, err
+}
+
+func (h connectorHistory) scanActiveRevision() (work.ID, *postgres.ConnectorIntent, error) {
 	var active work.ID
 	var open *connectorStep
+	var unresolved *postgres.ConnectorIntent
 	settled := map[connectorStep]bool{}
 	key := h.step.Lease.Key
 	err := h.each(work.ID{}, func(row postgres.ConnectorIntent, revision agentwire.ConnectorRevision) (bool, error) {
@@ -407,12 +417,16 @@ func (h connectorHistory) activeRevision() (work.ID, error) {
 			settled[at] = true
 			return false, nil
 		case reportOpen:
+			if unresolved == nil {
+				unresolved = &row
+			}
 			open = &at
 			return false, nil
 		case reportReplaced:
 			if open != nil {
 				return false, errSelectionPending
 			}
+			unresolved = &row
 			return false, errSelectionUnknown
 		case reportForged:
 			return false, trust.ErrDenied
@@ -423,91 +437,51 @@ func (h connectorHistory) activeRevision() (work.ID, error) {
 	if err == nil && open != nil {
 		err = errSelectionPending
 	}
-	return active, err
+	return active, unresolved, err
 }
 
-// servingRevision is the revision of the last shift that succeeded. When the
-// signed history cannot tell, the connector identity's own latest report of
-// the Service decides; without one the selection stays unknown.
-func (h connectorHistory) servingRevision() (work.ID, error) {
-	active, err := h.activeRevision()
-	if errors.Is(err, errSelectionUnknown) {
-		return h.observedRevision()
+func (h connectorHistory) adoptedConnectorBaseline(prior postgres.ConnectorIntent) (work.ID, bool, error) {
+	ledger, ok := h.ledger.(interface {
+		ConnectorBaseline(context.Context, postgres.KubernetesStepEvidence) (postgres.TransitionBaseline, error)
+		ConnectorBaselineReview(context.Context, postgres.KubernetesStepEvidence, postgres.TransitionBaseline) (postgres.TransitionReview, error)
+		UseTransitionBaseline(postgres.TransitionBaseline) error
+	})
+	if !ok {
+		return work.ID{}, false, nil
 	}
-	return active, err
-}
-
-// observedRevision reads the revision the stable Service selects from the
-// connector's latest report. The signer checks each stored report as the
-// gateway checked it when it took it, against its own record: signed by a key
-// certified for the step's identity, complete, fresh, bound to the session the
-// signer admitted for that identity, made no earlier than the journal entry
-// the signer last acknowledged for it, and of no later generation than the
-// step. A shift ends in such an entry, so a report from before the last
-// acknowledged shift cannot decide.
-// The report of the highest signed sequence decides unless another is of a
-// later journal entry, or of the same sequence with another entry or revision.
-// The rows the worker writes only locate the reports. A ledger that cannot be read holds the
-// work; it is not a missing observation.
-func (h connectorHistory) observedRevision() (work.ID, error) {
 	step := h.step
-	trustGeneration := uint64(step.Lease.Key.TrustGeneration)
-	stored, err := h.ledger.ConnectorObservations(h.ctx, step, connectorObservationMax+1)
-	if err != nil {
-		return work.ID{}, err
-	}
-	if len(stored) == 0 || len(stored) > connectorObservationMax {
-		return work.ID{}, errSelectionUnknown
-	}
-	keys, err := h.ledger.CertifiedKeys(h.ctx, step.Agent, trustGeneration, step.Enrollment)
-	if err != nil {
-		return work.ID{}, err
-	}
-	session, journal, floor, err := h.ledger.ObservationFloor(h.ctx, step)
-	if errors.Is(err, postgres.ErrNotFound) || err == nil && floor == 0 {
-		return work.ID{}, errSelectionUnknown
+	baseline, err := ledger.ConnectorBaseline(h.ctx, step)
+	if errors.Is(err, postgres.ErrNotFound) {
+		return work.ID{}, false, nil
 	}
 	if err != nil {
-		return work.ID{}, err
+		return work.ID{}, false, err
 	}
-	var reports []runtime.ResourceReport
-	now := time.Now()
-	for _, row := range stored {
-		if seen, ok := h.sessionObservation(row, keys, session, journal, now); ok {
-			reports = append(reports, seen)
-		}
+	e := baseline.Evidence
+	if e.Operation != prior.Operation || e.Fence != prior.Fence ||
+		e.PreviousAgent != prior.Agent || e.Generation != prior.Generation || e.PreviousWork != prior.Digest ||
+		e.Agent != step.Agent || e.Target != step.Target || e.Resource != step.Service ||
+		e.Application != step.Application || e.Placement != step.Placement ||
+		e.Scope.InstallationID != h.installation || e.Scope.OrganizationID != step.Lease.Key.OrganizationID ||
+		e.Scope.ProjectID != step.Project || e.Scope.EnvironmentID != step.Environment ||
+		e.Trust != uint64(step.Lease.Key.TrustGeneration) || e.Enrollment != step.Enrollment {
+		return work.ID{}, false, errSelectionUnknown
 	}
-	if len(reports) == 0 {
-		return work.ID{}, errSelectionUnknown
-	}
-	latest := slices.MaxFunc(reports, func(a, b runtime.ResourceReport) int { return cmp.Compare(a.Sequence, b.Sequence) })
-	if latest.Sequence < floor || latest.Revision == (work.ID{}) || slices.ContainsFunc(reports, func(other runtime.ResourceReport) bool {
-		return other.Counter > latest.Counter ||
-			other.Sequence == latest.Sequence && (other.Counter != latest.Counter || other.Revision != latest.Revision)
-	}) {
-		return work.ID{}, errSelectionUnknown
-	}
-	return latest.Revision, nil
-}
-
-// sessionObservation verifies one stored report of the step's Service.
-func (h connectorHistory) sessionObservation(stored postgres.SignedObservation, keys [][ed25519.PublicKeySize]byte,
-	session ports.ID, floor uint64, now time.Time) (runtime.ResourceReport, bool) {
-	signed := func(key [ed25519.PublicKeySize]byte) bool {
-		return ed25519.Verify(key[:], stored.SigningBytes, stored.Signature)
-	}
-	if !slices.ContainsFunc(keys, signed) {
-		return runtime.ResourceReport{}, false
-	}
-	report, err := agentwire.DecodeCommittedObservation(stored.SigningBytes, stored.Signature)
+	input, err := ledger.ConnectorBaselineReview(h.ctx, step, baseline)
 	if err != nil {
-		return runtime.ResourceReport{}, false
+		return work.ID{}, false, err
 	}
-	seen, err := agentwire.ParseResourceObservation(report, now)
-	challenge := work.SessionChallenge(seen.Session)
-	return seen, err == nil && seen.Agent == h.step.Agent && seen.Session == session && seen.Counter >= floor &&
-		seen.Resource == h.step.Service && bytes.Equal(report.GetReportProof().GetSessionChallenge(), challenge[:]) &&
-		uint64(seen.Generation) <= h.step.Generation
+	seen, err := verifyTransitionReview(input)
+	if err != nil || seen.Revision != e.Revision {
+		return work.ID{}, false, errSelectionUnknown
+	}
+	if _, err := h.ledger.PlacedRevision(h.ctx, step, e.Revision); err != nil {
+		return work.ID{}, false, err
+	}
+	if err := ledger.UseTransitionBaseline(baseline); err != nil {
+		return work.ID{}, false, err
+	}
+	return e.Revision, true, nil
 }
 
 func (h connectorHistory) each(operation work.ID, visit func(postgres.ConnectorIntent, agentwire.ConnectorRevision) (bool, error)) error {

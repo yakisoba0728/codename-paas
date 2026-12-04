@@ -149,6 +149,9 @@ func signingValue(t *testing.T, field protoreflect.FieldDescriptor, empty protor
 	case protoreflect.MessageKind:
 		return signingMessageValue(t, field, empty, changed, n-1)
 	case protoreflect.StringKind:
+		if field.FullName() == "codename.agent.v1.DockerServingRevision.instance_id" {
+			return protoreflect.ValueOfString(strings.Repeat(string(rune('a'+n)), 64))
+		}
 		if field.FullName() == "codename.agent.v1.RouteAddressEvidence.public_ips" {
 			return protoreflect.ValueOfString("192.0.2." + string(rune('0'+n)))
 		}

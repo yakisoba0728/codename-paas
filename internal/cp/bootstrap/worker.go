@@ -35,6 +35,7 @@ type WorkerConfig struct {
 	WebhookVerifier   *cpipc.Endpoint
 	LogIntake         *cpipc.Endpoint
 	EdgeRelay         *cpipc.Endpoint
+	edgeSigner        *cpipc.Endpoint
 	RouteCompletion   *cpipc.Endpoint
 	TailnetClaim      *cpipc.Endpoint
 	RecoveryProviders *RecoveryProviderRuntime
@@ -66,6 +67,7 @@ type WorkerDependencies struct {
 	NotificationCredential NotificationCredential
 	Signer                 cpipc.StepSigner
 	EdgeRoutes             EdgeWorkPublisher
+	edgeSigner             cpipc.StepSigner
 	FinalizeRoute          RouteFinalizer
 	ReleaseRouteWait       RouteWaitReleaser
 	RouteNetwork           RouteNetworkRuntime
@@ -227,6 +229,13 @@ func configuredWorkerSigner(endpoint cpipc.Endpoint, signer cpipc.StepSigner) (c
 }
 
 func configureRouteWorker(config WorkerConfig, deps *WorkerDependencies) error {
+	if config.edgeSigner != nil {
+		signer, err := cpipc.NewSignerClient(*config.edgeSigner)
+		if err != nil {
+			return err
+		}
+		deps.edgeSigner = signer
+	}
 	if config.EdgeRelay != nil {
 		if err := configureEdgeRelay(*config.EdgeRelay, deps); err != nil {
 			return err

@@ -126,8 +126,8 @@ func (r *Renderer) render(intent runtime.RouteIntent) (routeConfig, error) {
 		return routeConfig{}, err
 	}
 	return routeConfig{
-		Handle:   runtime.PreparedRoute{Resource: intent.Resource, Digest: sha256.Sum256(body)},
-		Hostname: intent.Hostname, Revision: revision, Document: body, Backends: intent.Backends,
+		Handle: runtime.PreparedRoute{Resource: intent.Resource, Digest: sha256.Sum256(body)},
+		Group:  intent.Group, Hostname: intent.Hostname, Revision: revision, Document: body, Backends: intent.Backends,
 	}, nil
 }
 

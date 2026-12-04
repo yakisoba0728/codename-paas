@@ -207,6 +207,8 @@ message ApplyRoute {
   string gateway_name = 8;
   string gateway_namespace = 9;
   string tls_secret_name = 10;
+  // 채택 기준에서 처음 전환할 때 쓰는 현재 전체 구성의 SHA-256이다. 일반 전환에서는 비운다.
+  bytes expected_route_transition_digest = 11;
 }
 
 message BackendEndpoint {
@@ -215,6 +217,10 @@ message BackendEndpoint {
   uint32 port = 3;
   string service_name = 4;
   BackendHealth health = 5;
+  // S-3: 세 값은 모두 있거나 모두 비운다. 비어 있는 기존 백엔드는 채택 근거가 되지 않는다.
+  string revision_id = 6;
+  string placement_id = 7;
+  string workload_target_id = 8;
 }
 
 message BackendHealth {

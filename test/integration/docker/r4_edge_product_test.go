@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/pki"
@@ -48,6 +49,7 @@ const (
 )
 
 type r4Edge struct {
+	replace          func(string)
 	workload, peer   string
 	listener, tunnel netip.AddrPort
 	key              ed25519.PublicKey
@@ -120,22 +122,51 @@ func (f *r2Fixture) startR4Edge(lab testkit.DinDNode, configured bool) r4Edge {
 		}
 		env = nil
 	}
+	stop := f.runR4Edge(config, env, root, "agent.log")
+	replace := func(agent string) {
+		stop()
+		public, private, err := ed25519.GenerateKey(nil)
+		check(f.t, err)
+		now := time.Now().UTC()
+		cert, _, err := issuer.Issue(ports.PeerIdentity{InstallationID: r2ID(r2Installation), OrganizationID: r2ID(r2Org),
+			AgentID: r2ID(agent), TargetID: r2ID(r4EdgeTarget)}, 2, 1, [32]byte(public), now.Add(-time.Minute), now.Add(time.Hour))
+		check(f.t, err)
+		leaf := must(x509.ParseCertificates(cert.ChainDER))[0]
+		f.sql("UPDATE agents SET revoked_at=now() WHERE id=$1", r4EdgeAgent)
+		f.seedR4EdgeIdentity(agent, public, leaf, cert.ChainDER)
+		f.write("r4-edge/replacement.pem", append(r2PEM("CERTIFICATE", leaf.Raw), r2PEM("CERTIFICATE", ca.Bytes)...), 0o600)
+		f.write("r4-edge/replacement.key", r2PEM("PRIVATE KEY", must(x509.MarshalPKCS8PrivateKey(private))), 0o600)
+		key := sha256.Sum256(public)
+		config["agentId"], config["journalPath"] = agent, root+"/replacement.db"
+		config["session"] = r2Config{"organizationId": r2Org, "enrollmentGeneration": 2, "trustGeneration": 1,
+			"certificateFile": root + "/replacement.pem", "keyFile": root + "/replacement.key",
+			"rootFile": f.root + "/ca.pem", "rootFingerprint": f.caDigest.String(), "cpKeyId": "work-test",
+			"cpPublicKey": hex.EncodeToString(workKey), "keyId": hex.EncodeToString(key[:]), "version": "0.3.0"}
+		f.runR4Edge(config, nil, root, "replacement.log")
+	}
+
+	roots := x509.NewCertPool()
+	roots.AddCert(rootCert)
+	return r4Edge{replace: replace, workload: address.String(), peer: peer.String(), listener: netip.MustParseAddrPort(listener),
+		tunnel: netip.MustParseAddrPort(tunnelListener), key: public, ca: roots}
+}
+
+func (f *r2Fixture) runR4Edge(config r2Config, env []string, root, logName string) func() {
+	f.t.Helper()
 	env = append(env, "CODENAME_AGENT_RUNTIME_CONFIG_JSON="+string(must(json.Marshal(config))), "SSL_CERT_FILE="+f.root+"/ca.pem")
-	logFile := must(os.Create(filepath.Join(root, "agent.log")))
+	logFile := must(os.Create(filepath.Join(root, logName)))
 	process, wait, err := execargv.StartProductFixtureAgent(f.ctx, filepath.Join(f.root, "codename-agent"), "https://"+f.gateway, env, logFile)
 	check(f.t, err)
-	f.t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		_ = process.Signal(os.Interrupt)
 		_ = wait()
 		check(f.t, logFile.Close())
 		if f.t.Failed() {
-			f.t.Logf("edge agent: %s", f.source(filepath.Join(root, "agent.log")))
+			f.t.Logf("edge agent: %s", f.source(filepath.Join(root, logName)))
 		}
 	})
-	roots := x509.NewCertPool()
-	roots.AddCert(rootCert)
-	return r4Edge{workload: address.String(), peer: peer.String(), listener: netip.MustParseAddrPort(listener),
-		tunnel: netip.MustParseAddrPort(tunnelListener), key: public, ca: roots}
+	f.t.Cleanup(stop)
+	return stop
 }
 
 func (edge r4Edge) status(ctx context.Context, host string) (int, error) {
@@ -195,15 +226,20 @@ func (f *r2Fixture) seedR4Edge(address string, public ed25519.PublicKey, leaf *x
 	f.sql("UPDATE servers SET private_address=$2 WHERE id=(SELECT server_id FROM targets WHERE id=$1)", r2Target, address)
 	f.sql("INSERT INTO servers (org_id,id,name,roles,network_provider) VALUES ($1,$2,'r4-edge','{edge}','byo')", r2Org, r4EdgeServer)
 	f.sql("INSERT INTO targets (org_id,id,runtime,server_id) VALUES ($1,$2,'docker',$3)", r2Org, r4EdgeTarget, r4EdgeServer)
-	f.sql(`INSERT INTO agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at)
-VALUES ($1,$2,$3,'{edge}',sha256($4),$4,2,1,now())`, r2Org, r4EdgeAgent, r4EdgeTarget, []byte(public))
-	f.sql("INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at) VALUES ($1,$2,$3,1,2,$4,$5,$6)",
-		r2Org, r4EdgeAgent, leaf.SerialNumber.Bytes(), chain, leaf.NotBefore, leaf.NotAfter)
-	f.sql("INSERT INTO agent_sealing_keys (org_id,agent_id,enrollment_generation,key_id,public_key) VALUES ($1,$2,2,sha256($3),$3)",
-		r2Org, r4EdgeAgent, []byte(public))
+	f.seedR4EdgeIdentity(r4EdgeAgent, public, leaf, chain)
 	f.sql("UPDATE placement_groups SET edge_server_id=$1 WHERE name='group-a'", r4EdgeServer)
 	f.sql(`INSERT INTO placement_group_targets(org_id,group_id,target_id,runtime)
 SELECT org_id,id,$1,'docker' FROM placement_groups WHERE name='group-a'`, r4EdgeTarget)
+}
+
+func (f *r2Fixture) seedR4EdgeIdentity(agent string, public ed25519.PublicKey, leaf *x509.Certificate, chain []byte) {
+	f.t.Helper()
+	f.sql(`INSERT INTO agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at)
+VALUES ($1,$2,$3,'{edge}',sha256($4),$4,2,1,now())`, r2Org, agent, r4EdgeTarget, []byte(public))
+	f.sql("INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at) VALUES ($1,$2,$3,1,2,$4,$5,$6)",
+		r2Org, agent, leaf.SerialNumber.Bytes(), chain, leaf.NotBefore, leaf.NotAfter)
+	f.sql("INSERT INTO agent_sealing_keys (org_id,agent_id,enrollment_generation,key_id,public_key) VALUES ($1,$2,2,sha256($3),$3)",
+		r2Org, agent, []byte(public))
 }
 
 func (f *r2Fixture) seedR4EdgeRoute(application, route, host string) {
@@ -394,4 +430,35 @@ WHERE agent_id=$1 AND target_id=$2 AND observation->>'resource_id'=$3`, r4EdgeAg
 		f.t.Fatal("the persisted edge observation did not bind the applied work and node signature")
 	}
 	return seen.Session.String()
+}
+
+func (f *r2Fixture) assertR4RouteTransitionBinding(edge r4Edge, operation, revision, placement string) {
+	f.t.Helper()
+	var input, signed, signature []byte
+	check(f.t, f.admin.QueryRow(f.ctx, `
+SELECT i.canonical_input,o.report_signing_bytes,o.report_signature
+FROM codename.step_signing_intents i
+JOIN codename.signed_envelopes s USING (org_id,operation_id,step_no,sequence_no)
+JOIN codename.resource_observations o ON (o.org_id,o.target_id,o.agent_id)=(i.org_id,i.target_id,i.agent_id)
+ AND o.observation->>'resource_id'=i.resource_id::text
+WHERE i.operation_id=$1 AND i.resource_id=$2 AND i.authorized_action='ApplyRoute'`, operation, r4EdgeRoute).
+		Scan(&input, &signed, &signature))
+	action := new(agentwire.WorkInput)
+	check(f.t, agentwire.Decode(input, action))
+	endpoints := action.GetApplyRoute().GetBackends()
+	if len(endpoints) != 1 || endpoints[0].GetRevisionId() != revision || endpoints[0].GetPlacementId() != placement ||
+		endpoints[0].GetWorkloadTargetId() != r2Target {
+		f.t.Fatal("the signed edge work does not bind the approved workload")
+	}
+	if !ed25519.Verify(edge.key, signed, signature) {
+		f.t.Fatal("the edge observation is missing a valid node signature")
+	}
+	observation := must(agentwire.DecodeCommittedObservation(signed, signature))
+	bound := observation.GetResources()[0].GetRouteTransitionEvidence()
+	backends := bound.GetBackends()
+	if len(backends) != 1 || backends[0].GetBackendId() != endpoints[0].GetUid() ||
+		backends[0].GetPrivateAddress() != endpoints[0].GetPrivateAddress() || backends[0].GetPort() != endpoints[0].GetPort() ||
+		backends[0].GetRevisionId() != revision || backends[0].GetPlacementId() != placement || backends[0].GetWorkloadTargetId() != r2Target {
+		f.t.Fatal("the edge report does not match the bound backend loaded by Traefik")
+	}
 }

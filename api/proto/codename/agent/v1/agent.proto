@@ -208,6 +208,8 @@ message ResourceObservation {
   // 세대와 applied_*는 저널의 마지막 성공 단계에서 가져온다.
   uint64 resource_generation = 18;
   bytes applied_work_digest = 19;
+  // 서비스의 현재 Docker 인스턴스를 하나의 서명 보고에 결속한다.
+  repeated DockerServingRevision docker_serving_revisions = 29;
   repeated ResourceCondition conditions = 20;
   string applied_operation_id = 21;
   optional uint32 applied_step = 22;
@@ -216,6 +218,26 @@ message ResourceObservation {
   google.protobuf.Timestamp public_ready_at = 25;
   repeated string ready_edge_backends = 26;
   optional uint64 restart_ordinal = 27;
+  // 현재 라우트의 전체 구성 증거다. 준비 부분집합은 ready_edge_backends에 남긴다.
+  RouteTransitionEvidence route_transition_evidence = 28;
+}
+
+message RouteTransitionEvidence {
+  string route_id = 1;
+  string group_id = 2;
+  uint64 route_generation = 3;
+  string hostname = 4;
+  // 준비 여부와 관계없이 전체 구성원을 backend_id 순으로 정규화한다.
+  repeated RouteTransitionBackend backends = 5;
+}
+
+message RouteTransitionBackend {
+  string backend_id = 1;
+  string private_address = 2;
+  uint32 port = 3;
+  string revision_id = 4;
+  string placement_id = 5;
+  string workload_target_id = 6;
 }
 
 message RouteAddressEvidence {
@@ -225,6 +247,25 @@ message RouteAddressEvidence {
   string resource_uid = 4;
   uint64 observed_generation = 5;
   repeated string public_ips = 6;
+}
+
+message DockerServingRevision {
+  string instance_id = 1;
+  string revision_id = 2;
+  uint64 applied_generation = 3;
+  optional uint64 restart_ordinal = 4;
+  string private_uplink = 5;
+  bytes image_digest = 6;
+  bytes spec_digest = 7;
+  DockerAppliedWorkRef applied_work = 8;
+  string placement_id = 9;
+  uint32 slot = 10;
+}
+
+message DockerAppliedWorkRef {
+  string operation_id = 1;
+  uint32 step = 2;
+  bytes work_digest = 3;
 }
 
 enum ResourceCondition {

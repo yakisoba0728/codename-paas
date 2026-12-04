@@ -80,7 +80,8 @@ func (r *Renderer) upgradeRoute(config routeConfig) (routeConfig, bool, error) {
 	if document.HTTP.Routers[name].Service != name {
 		return config, false, nil
 	}
-	next, err := r.render(runtime.RouteIntent{Resource: config.Handle.Resource, Hostname: config.Hostname, Backends: config.Backends})
+	next, err := r.render(config.intent())
+	next.Installation, next.Organization, next.Target = config.Installation, config.Organization, config.Target
 	return next, err == nil, err
 }
 

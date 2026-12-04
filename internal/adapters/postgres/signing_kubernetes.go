@@ -209,6 +209,8 @@ type ConnectorIntent struct {
 	Operation, Agent         ports.ID
 	Step                     uint32
 	Fence, Trust, Enrollment uint64
+	Generation               uint64
+	Digest                   work.Digest
 	Input                    []byte
 	Phase                    string
 	SigningBytes, Signature  []byte
@@ -219,7 +221,7 @@ type ConnectorIntent struct {
 func (tx *SigningStepTx) ConnectorIntents(ctx context.Context, step KubernetesStepEvidence, operation ports.ID, before uint64, limit int32) ([]ConnectorIntent, error) {
 	rows, err := tx.tx.Query(ctx, `
 SELECT prior.operation_id, prior.agent_id, prior.step_no, prior.resource_fence::bigint, prior.trust_generation::bigint,
-       prior.enrollment_generation::bigint, prior.canonical_input, coalesce(receipt.phase, ''),
+       prior.enrollment_generation::bigint, prior.resource_generation::bigint, prior.work_digest::bytea, prior.canonical_input, coalesce(receipt.phase, ''),
        receipt.report_signing_bytes, receipt.report_signature
 FROM step_signing_intents AS prior
 JOIN signed_envelopes AS signed USING (org_id, operation_id, step_no, sequence_no)
@@ -240,13 +242,15 @@ LIMIT $6`, postgresID(tx.key.OrganizationID), postgresID(step.Target), postgresI
 		var row ConnectorIntent
 		var operation, agent pgtype.UUID
 		var stepNo int32
-		var fence, trust, enrollment int64
-		if err := rows.Scan(&operation, &agent, &stepNo, &fence, &trust, &enrollment, &row.Input, &row.Phase,
+		var fence, trust, enrollment, generation int64
+		var digest []byte
+		if err := rows.Scan(&operation, &agent, &stepNo, &fence, &trust, &enrollment, &generation, &digest, &row.Input, &row.Phase,
 			&row.SigningBytes, &row.Signature); err != nil {
 			return nil, databaseError("could not read connector work", err)
 		}
 		row.Operation, row.Agent, row.Step = operation.Bytes, agent.Bytes, unsignedStepNumber(stepNo)
 		row.Fence, row.Trust, row.Enrollment = unsignedCounter(fence), unsignedCounter(trust), unsignedCounter(enrollment)
+		row.Generation, row.Digest = unsignedCounter(generation), digestValue(digest)
 		result = append(result, row)
 	}
 	return result, databaseError("could not finish connector work history", rows.Err())

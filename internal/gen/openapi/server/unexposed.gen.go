@@ -264,6 +264,14 @@ func (unexposedResponse) VisitGetOperationResponse(w http.ResponseWriter) error 
 	return writeUnexposed(w)
 }
 
+func (UnexposedStrictServer) PlanAdoptOperationTransition(context.Context, PlanAdoptOperationTransitionRequestObject) (PlanAdoptOperationTransitionResponseObject, error) {
+	return unexposedResponse{}, nil
+}
+
+func (unexposedResponse) VisitPlanAdoptOperationTransitionResponse(w http.ResponseWriter) error {
+	return writeUnexposed(w)
+}
+
 func (UnexposedStrictServer) PlanOperationCancel(context.Context, PlanOperationCancelRequestObject) (PlanOperationCancelResponseObject, error) {
 	return unexposedResponse{}, nil
 }

@@ -37,32 +37,42 @@ func (e *Executor) Observe(ctx context.Context, target work.TargetRef, resource 
 	if err != nil {
 		return runtime.Observation{}, err
 	}
+	return e.observeReplicas(ctx, target, resource.ID, applied, items)
+}
+
+func (e *Executor) observeReplicas(ctx context.Context, target work.TargetRef, resource work.ID,
+	applied runtime.AppliedResource, items []container.InspectResponse) (runtime.Observation, error) {
 	result := runtime.Observation{
 		Target: target, Applied: applied,
-		Resource: work.ResourceRef{ID: resource.ID, Generation: applied.Generation},
+		Resource: work.ResourceRef{ID: resource, Generation: applied.Generation},
 	}
 	for _, item := range items {
-		replica, err := observedReplica(resource.ID, item)
+		replica, err := observedReplica(resource, item)
 		if err != nil {
 			return runtime.Observation{}, err
 		}
-		replica.Resource = work.ResourceRef{ID: resource.ID}
-		replica.Uplink, err = e.observeUplink(ctx, item)
+		uplink, verified, err := e.observeUplink(ctx, item, replica)
 		if err != nil {
 			return runtime.Observation{}, err
 		}
-		if replica.RevisionID == applied.RevisionID && replica.RestartOrdinal == applied.RestartOrdinal {
-			replica.Resource.Generation = applied.Generation
+		replica.Uplink = uplink
+		if !verified {
+			replica.InstanceID = ""
+		}
+		if replica.RevisionID == applied.RevisionID && replica.RestartOrdinal == applied.RestartOrdinal && applied.Generation != 0 {
 			result.RevisionID = replica.RevisionID
 			if e.replicaReady(ctx, item, replica) {
 				result.Ready = true
 				result.Conditions = []work.ResourceCondition{work.ResourceReady, work.ResourceServing}
 			}
 		}
+		if applied.Generation == 0 && replica.Resource.Generation > result.Resource.Generation {
+			result.Resource.Generation = replica.Resource.Generation
+		}
 		result.Docker = append(result.Docker, replica)
 	}
 	sortReplicas(result.Docker, applied)
-	if result.RevisionID == (work.ID{}) && (applied.RevisionID != (work.ID{}) || applied.Generation == 0) {
+	if result.RevisionID == (work.ID{}) && (applied.Generation != 0 || len(result.Docker) == 0) {
 		result.Conditions = []work.ResourceCondition{work.ResourceMissing}
 	}
 	result.ObservedAt = time.Now()
@@ -159,7 +169,10 @@ func observedReplica(resource work.ID, item container.InspectResponse) (runtime.
 		len(digest) != len(work.Digest{}) || len(spec) != len(work.Digest{}) {
 		return runtime.DockerReplica{}, policy()
 	}
+	placement, _ := work.ParseID(labels[placementLabel])
+	slot, _ := strconv.ParseUint(labels[slotLabel], 10, 32)
 	replica := runtime.DockerReplica{
+		InstanceID: item.ID, PlacementID: placement, Slot: uint32(slot),
 		Resource:   work.ResourceRef{ID: resource, Generation: work.Generation(generation), Fence: work.ResourceFence(fence)},
 		RevisionID: revision, RestartOrdinal: ordinal, ImageDigest: work.Digest(digest), SpecDigest: work.Digest(spec), Port: uint16(port),
 		Running: item.State.Status == container.StateRunning,
@@ -189,4 +202,38 @@ func checkReplicas(items []container.InspectResponse, input runtime.ResolvedPlac
 		}
 	}
 	return nil
+}
+
+func (e *Executor) OwnedResources(ctx context.Context, target work.TargetRef) ([]runtime.ResourceRef, error) {
+	if err := e.checkTarget(target); err != nil {
+		return nil, err
+	}
+	root, lock, err := e.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close(); _ = lock.Close() }()
+	labels := map[string]string{ownerLabel: e.installation.String(), targetLabel: target.TargetID.String()}
+	list, err := e.engine.ContainerList(ctx, client.ContainerListOptions{Filters: labelFilters(labels).Add("label", resourceLabel)})
+	if err != nil {
+		return nil, unknown(ctx)
+	}
+	resources := make(map[work.ID]work.Generation)
+	for _, item := range list.Items {
+		if !labelsMatch(item.Labels, labels) {
+			continue
+		}
+		id, idErr := work.ParseID(item.Labels[resourceLabel])
+		generation, genErr := strconv.ParseUint(item.Labels[genLabel], 10, 64)
+		if idErr != nil || genErr != nil || id == (work.ID{}) || generation == 0 {
+			continue
+		}
+		resources[id] = max(resources[id], work.Generation(generation))
+	}
+	refs := make([]runtime.ResourceRef, 0, len(resources))
+	for id, generation := range resources {
+		refs = append(refs, runtime.ResourceRef{ID: id, Generation: generation})
+	}
+	slices.SortFunc(refs, func(a, b runtime.ResourceRef) int { return slices.Compare(a.ID[:], b.ID[:]) })
+	return refs, nil
 }

@@ -278,18 +278,8 @@ func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRec
 		}
 	}
 	switch {
-	case ports.IsSupplyPlan(action):
-		var differences []ports.PlanDifferenceRecord
-		if json.Unmarshal(raw, &differences) != nil || len(differences) != 1 {
-			return nil, errcode.PLATFORM001
-		}
-		return differences, nil
-	case hierarchySubject(action) != "" || model.FleetPlan(action) || IsBackupConfiguration(action) || plans.EdgeConfiguration(action):
-		var differences []ports.PlanDifferenceRecord
-		if err := json.Unmarshal(raw, &differences); err != nil {
-			return nil, errcode.PLATFORM001
-		}
-		return differences, nil
+	case reviewedPlanDifference(action):
+		return readPlanDifferences(raw, ports.IsSupplyPlan(action) || action == model.PlanTransitionAdoption)
 	case action == deploy.RestartAction:
 		return presentRestartDiff(raw)
 	case action == deploy.ResolveHeldAction:
@@ -426,4 +416,17 @@ func (s *Store) ApprovalOrganizations(ctx context.Context, install work.ID, acto
 		return databaseError("could not locate approval memberships", err)
 	})
 	return result, err
+}
+
+func reviewedPlanDifference(action model.Action) bool {
+	return ports.IsSupplyPlan(action) || action == model.PlanTransitionAdoption || hierarchySubject(action) != "" ||
+		model.FleetPlan(action) || IsBackupConfiguration(action) || plans.EdgeConfiguration(action)
+}
+
+func readPlanDifferences(raw []byte, singleton bool) ([]ports.PlanDifferenceRecord, error) {
+	var differences []ports.PlanDifferenceRecord
+	if json.Unmarshal(raw, &differences) != nil || (singleton && len(differences) != 1) {
+		return nil, errcode.PLATFORM001
+	}
+	return differences, nil
 }

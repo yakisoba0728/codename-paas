@@ -3574,6 +3574,70 @@ paths:
           $ref: '#/components/responses/Unavailable'
         default:
           $ref: '#/components/responses/Problem'
+  /api/v1/operations/{operationId}/adopt-transition/plan:
+    parameters:
+    - $ref: '#/components/parameters/OperationId'
+    post:
+      operationId: planAdoptOperationTransition
+      summary: 미결 전환에 현재 상태를 기준으로 채택하는 계획을 만든다.
+      x-stability: alpha
+      x-codename-cli:
+        command: operation adopt-transition
+        flow: plan-apply
+      x-codename-mcp:
+        exposure: excluded
+        reason: 운영자 채택 판단과 동작별 MFA
+      x-codename-risk: sensitive
+      x-codename-feature-ids:
+      - F-DEP-022
+      x-codename-policy: human-mfa
+      security:
+      - HumanBearer: []
+      description: >-
+        긴급 복구·신원 교체로 생긴 열린 전환 사건에 대해 한 자원·대상의 기준 채택을 계획한다.
+        경로의 Operation은 미결 전환을 식별한다. 서버가 현재 신원의 최신 서명 관측과 기존 펜스를 찾아 검토 차이에 표시하고 계획 digest에 결속한다.
+        계획은 현재 기준과 런타임을 바꾸지 않는다. 권한 있는 사람이 공통 change-plans 적용에 If-Match와 이 동작에 결속한 일회 MFA 증거를 보낸다.
+        같은 적용 멱등 키와 인수의 재시도는 기존 Operation을 반환한다. 이미 적용한 계획의 다른 키는 E-PLAN-005(409)다.
+        숨겨진 대상은 E-RES-001(404), 닫힌 사건은 E-RES-002(409), 기준 세대·펜스·세션·증거가 바뀐 계획은 E-PLAN-003(409)이다.
+        현재 증거가 없거나 이전 실행 주체가 차단되지 않았으면 E-RUN-002(422)다. 적용 MFA 누락·만료·재사용은 E-AUTH-003(403)이다.
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdoptOperationTransitionPlan'
+      responses:
+        '201':
+          $ref: '#/components/responses/PlanCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /api/v1/events:
     get:
       operationId: listEvents
@@ -3713,7 +3777,10 @@ paths:
       security:
       - HumanBearer: []
       - AutomationBearer: []
-      description: If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+      description: >-
+        If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+        운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다.
+        같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
       parameters:
       - $ref: '#/components/parameters/PlanDigest'
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -11971,6 +12038,30 @@ components:
             $ref: '#/components/schemas/Approval'
           minItems: 1
           maxItems: 10
+    AdoptOperationTransitionPlan:
+      type: object
+      additionalProperties: false
+      required:
+      - baseGeneration
+      - resourceRef
+      - targetRef
+      - reason
+      properties:
+        baseGeneration:
+          type: integer
+          minimum: 0
+          description: getOperation의 metadata.generation. 서버는 별도로 전환 자원의 세대와 펜스를 결속한다.
+        resourceRef:
+          $ref: '#/components/schemas/UID'
+          description: 기존 전환 의도가 결속한 안정 Service의 제품 자원 ID 또는 라우트 ID.
+        targetRef:
+          $ref: '#/components/schemas/UID'
+          description: 해당 의도가 결속한 전환 대상 ID. 다중 대상 작업에서도 요청마다 하나를 선택한다.
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: 새 기준을 채택하는 운영자 사유. 감사에 남긴다.
     ResolveHeldOperationPlan:
       type: object
       additionalProperties: false

@@ -24,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/lifecycle"
 	"github.com/codename-dev/codename/internal/platform/log"
@@ -384,6 +385,33 @@ func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) e
 	deps.BackupDestinationVerifier, err = configuredBackupProbe()
 	if err != nil {
 		return err
+	}
+	endpoint, err := routeRoleEndpoint(transitionSignerSocket, "CODENAME_TRANSITION_SIGNER_UID")
+	if err != nil {
+		return err
+	}
+	if endpoint != nil {
+		review, confirm := cpipc.NewTransitionReviewer(*endpoint), cpipc.NewTransitionConfirmer(*endpoint)
+		checkRoute := cpipc.NewRouteTransitionChecker(*endpoint)
+		releases.RouteTransition = func(ctx context.Context, request ports.RouteTransitionCheck) error {
+			if err := checkRoute(ctx, request); err != nil {
+				return errcode.RUN002
+			}
+			return nil
+		}
+		releases.TransitionConfirm = func(ctx context.Context, request ports.TransitionAdoptionConfirmation) error {
+			if err := confirm(ctx, request); err != nil {
+				return errcode.PLAN003
+			}
+			return nil
+		}
+		releases.TransitionReview = func(ctx context.Context, request ports.TransitionAdoptionRequest) (ports.TransitionAdoptionEvidence, error) {
+			evidence, err := review(ctx, request)
+			if err != nil {
+				return ports.TransitionAdoptionEvidence{}, errcode.RUN002
+			}
+			return evidence, nil
+		}
 	}
 	return configureEdgeChecks(deps, releases)
 }

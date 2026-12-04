@@ -42,7 +42,7 @@ func routeRoleEndpoint(pathEnv, uidEnv string) (*cpipc.Endpoint, error) {
 
 func runRouteSignerRole(ctx context.Context, output io.Writer) int {
 	endpoints, err := readSignerEndpoints()
-	if err == nil && endpoints.edge == nil && endpoints.recovery == nil && endpoints.gateway == nil {
+	if err == nil && endpoints.edge == nil && endpoints.recovery == nil && endpoints.gateway == nil && endpoints.transition == nil {
 		log.WaitForShutdown(ctx, output, "signer")
 		return 0
 	}
@@ -53,7 +53,7 @@ func runRouteSignerRole(ctx context.Context, output io.Writer) int {
 	return 0
 }
 
-type configuredSignerSockets struct{ edge, recovery, gateway *cpipc.Endpoint }
+type configuredSignerSockets struct{ edge, recovery, gateway, transition *cpipc.Endpoint }
 
 func readSignerEndpoints() (configuredSignerSockets, error) {
 	edge, err := routeRoleEndpoint(edgeSignerSocketEnv, "CODENAME_EDGE_SIGNER_WORKER_UID")
@@ -65,7 +65,11 @@ func readSignerEndpoints() (configuredSignerSockets, error) {
 		return configuredSignerSockets{}, err
 	}
 	gateway, err := routeRoleEndpoint(gatewaySignerSocketEnv, "CODENAME_GATEWAY_SIGNER_GATEWAY_UID")
-	return configuredSignerSockets{edge: edge, recovery: recovery, gateway: gateway}, err
+	if err != nil {
+		return configuredSignerSockets{}, err
+	}
+	transition, err := routeRoleEndpoint(transitionSignerSocket, "CODENAME_TRANSITION_SIGNER_API_UID")
+	return configuredSignerSockets{edge: edge, recovery: recovery, gateway: gateway, transition: transition}, err
 }
 
 func serveRouteSigner(ctx context.Context, sockets configuredSignerSockets) error {
@@ -115,6 +119,13 @@ func (s configuredSignerSockets) start(ctx context.Context, store *postgres.Stor
 		}
 		servers = append(servers, server)
 	}
+	if s.transition != nil {
+		server, err := startTransitionReview(ctx, *s.transition, store, installation)
+		if err != nil {
+			return servers, err
+		}
+		servers = append(servers, server)
+	}
 	return servers, nil
 }
 
@@ -135,7 +146,10 @@ func startEdgeSignerRole(ctx context.Context, endpoint cpipc.Endpoint, store *po
 	if err != nil {
 		return nil, err
 	}
-	signer := EdgeSigner{Store: store, Installation: installation, Key: key}
+	return startEdgeSigner(ctx, endpoint, EdgeSigner{Store: store, Installation: installation, Key: key})
+}
+
+func startEdgeSigner(ctx context.Context, endpoint cpipc.Endpoint, signer EdgeSigner) (*cpipc.Server, error) {
 	return cpipc.StartWorkSigner(ctx, endpoint, signer.SignApprovedStep, signer.SignLogGrant, cpipc.ConnectorSigning{Sign: signer.SignTunnelConnector, Reconnect: signer.SignConnectorReconnect})
 }
 

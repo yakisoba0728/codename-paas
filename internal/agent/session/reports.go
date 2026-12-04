@@ -145,20 +145,17 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 	}
 	frame := workcodec.Clone(observation)
 	workload := l.hello.GetTargetKind() == workcodec.ServerTarget && slices.Contains(l.hello.GetRoles(), workcodec.WorkloadRole)
-	if workload || (agentwire.KubernetesInventoryPeer(l.hello) && agentwire.IsConnectorCandidate(frame)) {
-		observed := frame.GetObservedAt()
-		if observed.CheckValid() != nil {
-			return nil
-		}
-		adjusted, safe := l.time.observationTime(observed.AsTime(), time.Now())
-		if !safe {
-			return nil
-		}
-		frame.ObservedAt = workcodec.Timestamp(adjusted)
-	}
+	candidate := agentwire.KubernetesInventoryPeer(l.hello) && agentwire.IsConnectorCandidate(frame)
 	head, err := l.Journal.Snapshot(ctx)
 	if err != nil {
 		return err
+	}
+	resource, change, ok := l.admitServingReport(frame, time.Now(), head.Counter, workload || candidate)
+	if !ok {
+		return nil
+	}
+	if (workload || candidate) && !l.adjustObservationTime(frame) {
+		return nil
 	}
 	frame.Sequence = l.sequence.Add(1)
 	if frame.KubernetesInventory != nil {
@@ -168,10 +165,81 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 	if err := l.sendReport(ctx, frame, frame.ReportProof); err != nil {
 		return err
 	}
-	for _, resource := range frame.GetResources() {
-		l.recordObservation(resource.GetResourceId(), frame.Sequence)
+	if candidate {
+		l.recordCandidateWatermark(frame)
+	} else {
+		for _, observed := range frame.GetResources() {
+			l.recordObservation(observed.GetResourceId(), frame.Sequence)
+		}
+	}
+	if resource != "" {
+		if l.servingReports == nil {
+			l.servingReports = make(map[string]servingReport)
+		}
+		l.servingReports[resource] = change
 	}
 	return nil
+}
+
+func (l *live) recordCandidateWatermark(frame *workcodec.Observation) {
+	item := frame.GetResources()[0]
+	service, serviceErr := work.ParseID(item.GetResourceId())
+	revision, revisionErr := work.ParseID(item.GetRevisionId())
+	if serviceErr == nil && revisionErr == nil && service != (work.ID{}) && revision != (work.ID{}) {
+		l.recordObservation(work.ConnectorCandidateWatermark(service, revision).String(), frame.Sequence)
+	}
+}
+
+func (l *live) adjustObservationTime(frame *workcodec.Observation) bool {
+	observed := frame.GetObservedAt()
+	if observed.CheckValid() != nil {
+		return false
+	}
+	adjusted, safe := l.time.observationTime(observed.AsTime(), time.Now())
+	if safe {
+		frame.ObservedAt = workcodec.Timestamp(adjusted)
+	}
+	return safe
+}
+
+type servingReport struct {
+	digest work.Digest
+	at     time.Time
+}
+
+// Match gateway admission before advancing the resource watermark.
+// The report cadence leaves time for queue and transport jitter.
+func (l *live) admitServingReport(frame *workcodec.Observation, now time.Time, counter uint64, readiness bool) (string, servingReport, bool) {
+	if agentwire.HasDockerServing(frame) && !slices.Contains(l.cp.Capabilities, workcodec.DockerServingCapability) {
+		frame.Resources[0].DockerServingRevisions = nil
+		if frame.Resources[0].AppliedOperationId == "" {
+			return "", servingReport{}, false
+		}
+	}
+	if readiness || len(frame.GetResources()) != 1 || frame.Resources[0] == nil {
+		return "", servingReport{}, true
+	}
+	item := frame.Resources[0]
+	if item.RouteTransitionEvidence != nil && !slices.Contains(l.cp.Capabilities, workcodec.EdgeRouteBindingCapability) {
+		item.RouteTransitionEvidence = nil
+		if item.AppliedOperationId == "" {
+			return "", servingReport{}, false
+		}
+	}
+	digest, err := agentwire.ResourceReportCadenceDigest(frame, counter)
+	if err != nil {
+		return "", servingReport{}, false
+	}
+	resource := item.GetResourceId()
+	previous := l.servingReports[resource]
+	wait := agentwire.ResourceObservationMinInterval
+	if previous.digest == digest {
+		wait = agentwire.ResourceObservationRefresh
+	}
+	if now.Before(previous.at.Add(wait + time.Second)) {
+		return "", servingReport{}, false
+	}
+	return resource, servingReport{digest: digest, at: now}, true
 }
 
 func (l *live) recordObservation(resource string, sequence uint64) {
@@ -191,6 +259,7 @@ func (l *live) recordObservation(resource string, sequence uint64) {
 			}
 		}
 		delete(l.observations, oldest)
+		delete(l.servingReports, oldest)
 	}
 	l.observations[resource] = sequence
 }

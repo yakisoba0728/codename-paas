@@ -129,19 +129,20 @@ func (l *live) signalReady(ctx context.Context) error {
 
 type live struct {
 	Session
-	stream       agentwire.Stream
-	hello        *workcodec.Hello
-	head         workcodec.JournalHead
-	cp           *workcodec.HelloResult
-	writable     bool
-	time         timeAnchor
-	leaseUntil   time.Time
-	sequence     atomic.Uint64
-	logReplay    <-chan struct{}
-	frames       <-chan workcodec.Message
-	pending      []workcodec.Message
-	reconciled   map[string]uint64
-	observations map[string]uint64
+	stream         agentwire.Stream
+	hello          *workcodec.Hello
+	head           workcodec.JournalHead
+	cp             *workcodec.HelloResult
+	writable       bool
+	time           timeAnchor
+	leaseUntil     time.Time
+	sequence       atomic.Uint64
+	logReplay      <-chan struct{}
+	frames         <-chan workcodec.Message
+	pending        []workcodec.Message
+	reconciled     map[string]uint64
+	observations   map[string]uint64
+	servingReports map[string]servingReport
 }
 
 func receive(ctx context.Context, cancel context.CancelFunc, stream agentwire.Stream) (<-chan workcodec.Message, <-chan struct{}) {
@@ -263,7 +264,7 @@ func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
 	received := time.Now()
 	action, err := workcodec.InputAction(w.Input)
 	if !l.writable || err != nil || !l.Actions[action].Allows(l.hello.AgentVersion, l.cp.Capabilities) ||
-		!workcodec.AllowsRestartInput(w, l.cp.Capabilities) {
+		!workcodec.AllowsRestartInput(w, l.cp.Capabilities) || !workcodec.AllowsRouteTransitionInput(w, l.cp.Capabilities) {
 		return nil
 	}
 	if err := l.time.validWork(w, received, received); err != nil {

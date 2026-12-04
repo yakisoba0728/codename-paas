@@ -9,13 +9,14 @@ import (
 )
 
 const (
-	ServerTarget   = agentv1.TargetKind_TARGET_KIND_SERVER
-	WorkloadRole   = agentv1.AgentRole_AGENT_ROLE_WORKLOAD
-	dockerRevision = work.DockerRevisionCapability
+	ServerTarget            = agentv1.TargetKind_TARGET_KIND_SERVER
+	WorkloadRole            = agentv1.AgentRole_AGENT_ROLE_WORKLOAD
+	dockerRevision          = work.DockerRevisionCapability
+	DockerServingCapability = "docker-serving-revisions"
 )
 
 func DockerCompatibility() Compatibility {
-	return Compatibility{Version: "0.1.0", Protocol: 1, MinProtocol: 1, JournalSchema: 1, Capabilities: []string{dockerRevision, work.CapabilityRestart}}
+	return Compatibility{Version: "0.1.0", Protocol: 1, MinProtocol: 1, JournalSchema: 1, Capabilities: []string{dockerRevision, work.CapabilityRestart, DockerServingCapability}}
 }
 
 func DockerActions() map[work.ActionKind]ActionRequirement {

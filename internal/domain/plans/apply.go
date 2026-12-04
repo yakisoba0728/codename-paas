@@ -47,7 +47,7 @@ func ApplyIntent(plan model.ChangePlan, metadata Metadata, approval work.ID) (po
 }
 
 func (s *Service) Apply(ctx context.Context, request ApplyRequest) (ApplyResult, error) {
-	ctx, err := s.prepareRouteApply(ctx, request)
+	ctx, err := s.prepareApply(ctx, request)
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -77,36 +77,64 @@ type RouteApplyPreparation interface {
 	PrepareRouteApply(context.Context, ports.TenantTx, model.ChangePlan, Metadata) (func(context.Context) context.Context, error)
 }
 
-func (s *Service) prepareRouteApply(ctx context.Context, request ApplyRequest) (context.Context, error) {
-	preparer, ok := s.registry.(RouteApplyPreparation)
-	if !ok || request.Scope.Kind() != work.ScopeEnvironment {
+type TransitionApplyPreparation interface {
+	ConfirmTransitionApply(context.Context, ports.TransitionAdoptionConfirmation) error
+}
+
+func (s *Service) prepareApply(ctx context.Context, request ApplyRequest) (context.Context, error) {
+	route, routeOK := s.registry.(RouteApplyPreparation)
+	adoption, adoptionOK := s.registry.(TransitionApplyPreparation)
+	if (!routeOK && !adoptionOK) || request.Scope.Kind() != work.ScopeEnvironment {
 		return ctx, nil
 	}
 	var observe func(context.Context) context.Context
+	var confirm ports.TransitionAdoptionConfirmation
 	err := s.transact(ctx, request.Scope, request.RequestID, applyAction, func(ctx context.Context, tx ports.TenantTx, rows Rows) error {
 		plan, err := tx.Plans().GetForApply(ctx, request.PlanID)
-		if err != nil || plan.Action != "planRouteSet" || plan.BaseGeneration != 0 ||
-			(plan.Phase != model.PlanReady && plan.Phase != model.PlanAwaitingApproval) {
+		if err != nil || !eligibleApplyPreparation(plan, routeOK, adoptionOK) {
 			return nil
 		}
-		input, err := parseApply(s.key, request)
-		if err != nil {
+		input, ready, err := s.reviewApplyPreparation(ctx, tx, rows, request)
+		if !ready || err != nil {
 			return err
 		}
-		if err := s.loadApplication(ctx, tx, rows, &input); err != nil {
-			return err
-		}
-		input.now = s.clock.Now()
-		if input.checkCurrent() != nil {
+		if plan.Action == model.PlanTransitionAdoption {
+			confirm = ports.TransitionAdoptionConfirmation{PlanID: plan.ID, Digest: plan.Digest}
 			return nil
 		}
-		observe, err = preparer.PrepareRouteApply(ctx, tx, input.plan, input.meta)
+		observe, err = route.PrepareRouteApply(ctx, tx, input.plan, input.meta)
 		return err
 	})
-	if observe == nil || err != nil {
+	if err != nil {
 		return ctx, err
 	}
-	return observe(ctx), nil
+	if confirm != (ports.TransitionAdoptionConfirmation{}) {
+		return ctx, adoption.ConfirmTransitionApply(ctx, confirm)
+	}
+	if observe != nil {
+		ctx = observe(ctx)
+	}
+	return ctx, nil
+}
+
+func eligibleApplyPreparation(plan model.ChangePlan, route, adoption bool) bool {
+	if plan.Phase != model.PlanReady && plan.Phase != model.PlanAwaitingApproval {
+		return false
+	}
+	return route && plan.Action == "planRouteSet" && plan.BaseGeneration == 0 ||
+		adoption && plan.Action == model.PlanTransitionAdoption
+}
+
+func (s *Service) reviewApplyPreparation(ctx context.Context, tx ports.TenantTx, rows Rows, request ApplyRequest) (application, bool, error) {
+	input, err := parseApply(s.key, request)
+	if err == nil {
+		err = s.loadApplication(ctx, tx, rows, &input)
+	}
+	if err != nil {
+		return input, false, err
+	}
+	input.now = s.clock.Now()
+	return input, input.checkCurrent() == nil, nil
 }
 
 type application struct {
@@ -225,11 +253,14 @@ func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows R
 	}
 	typedInput := metadata.Input
 	if plan.Phase == model.PlanApplied && (ports.IsSupplyPlan(plan.Action) ||
-		plan.Action == model.PlanAgentRevoke || model.FleetRemovalPlan(plan.Action)) {
+		plan.Action == model.PlanAgentRevoke || plan.Action == model.PlanTransitionAdoption || model.FleetRemovalPlan(plan.Action)) {
 		typedInput = nil
 	}
 	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, typedInput)
 	if err != nil {
+		if plan.Action == model.PlanTransitionAdoption && errors.Is(err, errcode.RUN002) {
+			return errcode.PLAN003
+		}
 		return err
 	}
 	if !handlerOK || metadata.Credential != boundary.Access.Credential {
@@ -356,9 +387,19 @@ func (s *Service) consumeFreshApplyEvidence(ctx context.Context, tx ports.Tenant
 	if err != nil {
 		return err
 	}
-	_, err = s.stepUp.ConsumeInTx(ctx, tx, input.request.Session, intent, input.request.StepUp)
-	if err != nil || input.requirement == policy.FreshMFA {
+	receipt, err := s.stepUp.ConsumeInTx(ctx, tx, input.request.Session, intent, input.request.StepUp)
+	if err != nil {
 		return err
+	}
+	if input.plan.Action == model.PlanTransitionAdoption {
+		recorder, ok := tx.(interface{ SetTransitionAdoptionMFA(ports.StepUpReceipt) })
+		if !ok {
+			return errcode.PLATFORM001
+		}
+		recorder.SetTransitionAdoptionMFA(receipt)
+	}
+	if input.requirement == policy.FreshMFA {
+		return nil
 	}
 	return consumeApproval(ctx, rows, input.plan, input.request.ApprovalID, s.clock)
 }

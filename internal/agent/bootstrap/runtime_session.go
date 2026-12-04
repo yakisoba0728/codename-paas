@@ -120,7 +120,7 @@ func (s runtimeSessionConfig) bindRuntimeExecutor(runner *session.Session, confi
 	engine := executor.Executor{Journal: components.Journal, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
 	if _, ok := components.Executor.(executor.EdgeRoutes); ok {
-		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability)
+		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability, workcodec.EdgeRouteBindingCapability)
 		runner.Actions[work.ActionApplyRoute] = workcodec.EdgeRouteRequirement()
 	}
 	if config.Role == work.RoleClusterConnector {
@@ -130,6 +130,9 @@ func (s runtimeSessionConfig) bindRuntimeExecutor(runner *session.Session, confi
 	pulls, canPull := components.Executor.(*imagePullRuntime)
 	if config.Role == work.RoleBuilder || canPull {
 		runner.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
+	}
+	if config.Role == work.RoleWorkload {
+		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.DockerServingCapability)
 	}
 	if config.Role == work.RoleWorkload || config.Role == work.RoleClusterConnector {
 		runner.Actions[work.ActionRetireRevision] = workcodec.ActionRequirement{Version: "0.1.0"}

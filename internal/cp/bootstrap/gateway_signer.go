@@ -217,7 +217,7 @@ func (s *GatewaySessionSigner) confirm(ctx context.Context, tx *postgres.Gateway
 	if tx.State.Head.Counter != p.offer.ExpectedJournalCounter || !bytes.Equal(tx.State.Head.Digest[:], p.offer.ExpectedJournalDigest) {
 		return cpipc.GatewaySessionResult{}, errcode.AGENT003
 	}
-	if err := tx.Confirm(ctx, req.Session, p.instance, p.schema); err != nil {
+	if err := tx.Confirm(ctx, req.Session, p.instance, p.schema, slices.Contains(p.offer.Capabilities, agentwire.EdgeRouteBindingCapability)); err != nil {
 		return cpipc.GatewaySessionResult{}, err
 	}
 	p.keyID = proof.ReportProof.KeyId
@@ -266,7 +266,7 @@ func (s *GatewaySessionSigner) lease(ctx context.Context, tx *postgres.GatewaySe
 	if err != nil {
 		return cpipc.GatewaySessionResult{}, errcode.AGENT003
 	}
-	if err := tx.RecordObservationWatermarks(ctx, beat.Sequence, marks); err != nil {
+	if err := tx.RecordObservationWatermarks(ctx, beat.Sequence, marks, until); err != nil {
 		return cpipc.GatewaySessionResult{}, err
 	}
 	frame.Signature, err = s.sign(frame)

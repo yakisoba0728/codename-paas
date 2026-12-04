@@ -151,37 +151,40 @@ func (s *GatewaySessionTx) ReadWatermarks(ctx context.Context) ([]GatewayWaterma
 	return result, gatewaySessionLookup(err)
 }
 
-func (s *GatewaySessionTx) Confirm(ctx context.Context, session, instance work.ID, schema uint32) error {
+func (s *GatewaySessionTx) Confirm(ctx context.Context, session, instance work.ID, schema uint32, edgeBinding bool) error {
 	if session == (work.ID{}) || instance == (work.ID{}) || schema == 0 || schema > math.MaxInt32 ||
 		(s.State.Head.Instance != (work.ID{}) && instance != s.State.Head.Instance) {
 		return errcode.AGENT003
 	}
 	n := s.node
 	rows, err := s.tx.Exec(ctx, `INSERT INTO agent_progress_checkpoints(org_id,agent_id,enrollment_generation,trust_generation,
-		journal_instance,counter,journal_digest,active_session_id,observed_at,journal_schema_version)
-		VALUES($1,$2,$3,$4,$5,0,decode(repeat('00',32),'hex'),$6,clock_timestamp(),$7)
+		journal_instance,counter,journal_digest,active_session_id,observed_at,journal_schema_version,edge_route_binding_capable)
+		VALUES($1,$2,$3,$4,$5,0,decode(repeat('00',32),'hex'),$6,clock_timestamp(),$7,$8)
 		ON CONFLICT (org_id,agent_id) DO UPDATE SET active_session_id=excluded.active_session_id, observed_at=excluded.observed_at,
 		  renewal_replay_session=NULL, renewal_replay_for=NULL, renewal_replay_until=NULL,
 		  renewal_replay_through=NULL, renewal_replay_after=NULL,
 		  observation_heartbeat_sequence=CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
 		    THEN agent_progress_checkpoints.observation_heartbeat_sequence ELSE 0 END,
+		  observation_lease_until=CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+		    THEN agent_progress_checkpoints.observation_lease_until END,
+		  edge_route_binding_capable=excluded.edge_route_binding_capable,
 		  journal_instance=excluded.journal_instance, enrollment_generation=excluded.enrollment_generation,
 		  trust_generation=excluded.trust_generation,journal_schema_version=excluded.journal_schema_version,
 		  counter=CASE WHEN agent_progress_checkpoints.trust_generation=$4 AND agent_progress_checkpoints.enrollment_generation=$3
 		    THEN agent_progress_checkpoints.counter ELSE excluded.counter END,
 		  journal_digest=CASE WHEN agent_progress_checkpoints.trust_generation=$4 AND agent_progress_checkpoints.enrollment_generation=$3
 		    THEN agent_progress_checkpoints.journal_digest ELSE excluded.journal_digest END`,
-		postgresID(n.Peer.OrganizationID), postgresID(n.Peer.AgentID), n.Enrollment, n.Generation, postgresID(instance), postgresID(session), schema)
+		postgresID(n.Peer.OrganizationID), postgresID(n.Peer.AgentID), n.Enrollment, n.Generation, postgresID(instance), postgresID(session), schema, edgeBinding)
 	if err != nil || rows.RowsAffected() != 1 {
 		return errors.Join(errcode.AGENT003, gatewaySessionLookup(err))
 	}
 	return nil
 }
 
-func (s *GatewaySessionTx) RecordObservationWatermarks(ctx context.Context, heartbeat uint64, marks []ObservationWatermark) error {
+func (s *GatewaySessionTx) RecordObservationWatermarks(ctx context.Context, heartbeat uint64, marks []ObservationWatermark, expires time.Time) error {
 	n := s.node.Peer
 	tx := AgentTx{tx: s.tx, scope: AgentScope{Installation: n.InstallationID, Org: n.OrganizationID, Agent: n.AgentID}}
-	return tx.RecordObservationWatermarks(ctx, s.State.Active, heartbeat, marks)
+	return tx.RecordObservationWatermarks(ctx, s.State.Active, heartbeat, marks, expires)
 }
 
 // Ack proves a worker-committed receipt and advances the signer-owned journal floor.

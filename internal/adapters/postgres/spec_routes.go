@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
@@ -15,6 +16,22 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
+
+// Lock existing rows in rollout approval order before staging numbered work.
+func (db *tenantTx) lockExistingSpecRoutes(ctx context.Context, changes []specChange) error {
+	var routes []pgtype.UUID
+	for _, change := range changes {
+		if change.change != "" && change.document.Kind == "Route" && change.current.ID != (work.ID{}) {
+			routes = append(routes, postgresID(change.current.ID))
+		}
+	}
+	if len(routes) == 0 {
+		return nil
+	}
+	_, err := db.raw.Exec(ctx, `SELECT id FROM routes WHERE org_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
+		db.org(), routes)
+	return databaseError("could not lock specification routes", err)
+}
 
 func reviewSpecRoute(ctx context.Context, db *tenantTx, doc plans.SpecificationDocument,
 	current ports.DeclarationRecord) (work.ID, routeChangeInput, routePlanState, error) {
@@ -37,18 +54,23 @@ func reviewSpecRoute(ctx context.Context, db *tenantTx, doc plans.SpecificationD
 	return target, input, state, err
 }
 
-func writeSpecRoute(ctx context.Context, db *tenantTx, plan model.PlanID, step int32, change specChange) error {
+func (s EdgeConfiguration) writeSpecRoute(ctx context.Context, db *tenantTx, plan model.PlanID, step int32, change specChange) error {
 	target, input, state, err := reviewSpecRoute(ctx, db, change.document, change.current)
 	if err != nil {
 		return err
 	}
-	base := state.subject.Generation
+	base := change.current.Generation
+	if base != state.subject.Generation {
+		return errcode.PLAN003
+	}
 	expected := base
 	if base == 0 {
 		if err := createApprovedRoute(ctx, db, target, input, state); err != nil {
 			return err
 		}
 		expected = 1
+	} else if err := s.checkRouteSet(ctx, db, target, base, state.subject.ExposureMode != input.Spec.Exposure.Mode, false); err != nil {
+		return err
 	}
 	if err := configurationWrite(db.queries.BindSpecRouteWork(ctx, sqlgen.BindSpecRouteWorkParams{
 		OrgID: db.org(), PlanID: postgresID(work.ID(plan)), RouteID: postgresID(target), StepNo: step,

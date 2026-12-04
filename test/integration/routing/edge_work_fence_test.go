@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/signer"
+	"github.com/codename-dev/codename/internal/domain/routing"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -33,18 +34,30 @@ func TestEdgeSigningFencesUnknownUnacknowledgedWork(t *testing.T) {
 	ref := ports.ApprovedStepRef{Key: key, Fence: fence}
 	_, err = authority.SignApprovedStep(db.ctx, ref)
 	requireRouteError(t, err, cpipc.ErrDenied)
-	check(t, store.PrepareEdgeWork(db.ctx, fence, intent))
+	check(t, store.PrepareEdgeWork(db.ctx, fence, intent, nil))
 	checkEdgeFenceResend(t, db, store, authority, ref)
 	assertExpiredEdgeWorkIsHeld(t, db, store, authority, ref)
+
+	next := db.applyRoute(2, backend, goodRoutePort, routing.DNSChallenge{}, false)
+	key.OperationID = ports.OperationID(next.op)
+	intent, fence = loadEdgeWorkFence(t, db, store, key)
+	check(t, store.PrepareEdgeWork(db.ctx, fence, intent, nil))
+	_, err = authority.SignApprovedStep(db.ctx, ports.ApprovedStepRef{Key: key, Fence: fence})
+	requireRouteError(t, err, errcode.RUN002)
+	var signed int
+	check(t, db.admin.QueryRow(db.ctx, "SELECT count(*) FROM signed_envelopes WHERE operation_id=$1", next.op).Scan(&signed))
+	if signed != 0 {
+		t.Fatal("an unresolved predecessor authorized new direct route work")
+	}
 }
 
 func loadEdgeWorkFence(t *testing.T, db *routeDatabase, store *postgres.Store, key ports.StepKey) (postgres.EdgeWork, ports.LeaseFence) {
 	t.Helper()
 	unknownStep := key
 	unknownStep.Step = 5
-	_, err := store.EdgeWork(db.ctx, unknownStep)
+	_, err := store.EdgeWork(db.ctx, unknownStep, nil)
 	requireRouteError(t, err, errcode.ROUTE002)
-	intent, err := store.EdgeWork(db.ctx, key)
+	intent, err := store.EdgeWork(db.ctx, key, nil)
 	check(t, err)
 	if intent == nil || intent.Binding.Operation != work.ID(key.OperationID) || intent.Binding.Agent != routeID(edgeAgent) {
 		t.Fatalf("worker did not load the approved edge route: %+v", intent)
@@ -56,10 +69,10 @@ func loadEdgeWorkFence(t *testing.T, db *routeDatabase, store *postgres.Store, k
 	check(t, err)
 	bad := fence
 	bad.Token++
-	requireRouteError(t, store.PrepareEdgeWork(db.ctx, bad, *intent), postgres.ErrFenceLost)
+	requireRouteError(t, store.PrepareEdgeWork(db.ctx, bad, *intent, nil), postgres.ErrFenceLost)
 	tampered := *intent
 	tampered.CanonicalInput = []byte{0}
-	requireRouteError(t, store.PrepareEdgeWork(db.ctx, fence, tampered), errcode.ROUTE002)
+	requireRouteError(t, store.PrepareEdgeWork(db.ctx, fence, tampered, nil), errcode.ROUTE002)
 	return *intent, fence
 }
 
@@ -101,7 +114,7 @@ func assertExpiredEdgeWorkIsHeld(t *testing.T, db *routeDatabase, store *postgre
 	check(t, store.HoldUnacknowledged(db.ctx, ref.Key.OrganizationID))
 	_, err := authority.SignApprovedStep(db.ctx, ref)
 	requireRouteError(t, err, cpipc.ErrDenied)
-	_, err = store.EdgeWork(db.ctx, ref.Key)
+	_, err = store.EdgeWork(db.ctx, ref.Key, nil)
 	requireRouteError(t, err, postgres.ErrAlreadyDone)
 	var phase, reason string
 	var signed, received int

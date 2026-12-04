@@ -163,9 +163,10 @@ type RouteReceipt struct {
 }
 
 type RouteObservation struct {
-	Resource ResourceRef
-	ReadyAt  time.Time
-	Backends []BackendObservation
+	Resource   ResourceRef
+	ReadyAt    time.Time
+	Backends   []BackendObservation
+	Transition *RouteIntent
 }
 
 type BackendObservation struct {

@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	resourceReportInterval = 5 * time.Second
-	resourceReportRefresh  = time.Minute
+	resourceReportInterval = agentwire.ResourceObservationMinInterval
+	resourceReportRefresh  = agentwire.ResourceObservationRefresh
 	resourceReportTracked  = 256
 )
 
@@ -57,15 +57,24 @@ func (g *Gateway) recordResourceObservation(ctx context.Context, s stream, l liv
 		return agentwire.Denied()
 	}
 	seen, err := agentwire.ParseResourceObservation(report, now)
-	if err != nil || (seen.Route != nil) != edgeObservationPeer(l) || l.mode != agentwire.Normal || l.resources == nil {
+	if err != nil || (seen.Route != nil || seen.RouteTransition != nil) != edgeObservationPeer(l) || l.mode != agentwire.Normal || l.resources == nil {
 		return nil
 	}
 	if !signedByPeer(s, report) {
 		return agentwire.Denied()
 	}
-	digest, digestErr := agentwire.ResourceObservationDigest(report)
+	digest, digestErr := agentwire.ResourceReportCadenceDigest(report, seen.Counter)
 	frame, frameErr := agentwire.ResourceObservationFrame(report)
-	if digestErr != nil || frameErr != nil || !l.resources.admit(seen.Resource, digest, now) {
+	if digestErr != nil || frameErr != nil {
+		return nil
+	}
+	admit := l.resources.admit
+	if seen.DockerServing {
+		admit = func(resource work.ID, digest work.Digest, now time.Time) bool {
+			return l.resources.admitAfter(resource, digest, now, 3*time.Second)
+		}
+	}
+	if !admit(seen.Resource, digest, now) {
 		return nil
 	}
 	return g.queueReport(ctx, l, frame)

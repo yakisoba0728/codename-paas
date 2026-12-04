@@ -75,7 +75,14 @@ JOIN revisions AS revision ON (revision.org_id,revision.application_id)=(applica
     OR (o.action='planReleaseRollback' AND revision.id=release.revision_id))`
 
 const connectorReleaseApproval = `
-  AND ((o.action='planAppDeploy' AND p.typed_input->'placementRefs' ? placement.id::text AND
+  AND ((o.action='planAppDeploy' AND (
+        p.typed_input->'placementRefs' ? placement.id::text OR (
+            coalesce(p.typed_input->'placementRefs','null'::jsonb) IN ('null'::jsonb,'[]'::jsonb) AND EXISTS (
+                SELECT FROM release_placements approved
+                WHERE (approved.org_id,approved.release_id,approved.placement_id)=(o.org_id,release.id,placement.id)
+            )
+        )
+    ) AND
     (p.typed_input ? 'revisionRef' OR (
         p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
         AND coalesce(p.typed_input->'oci'->>'registryRef', application.registry_id::text) = registry.id::text
@@ -315,6 +322,9 @@ type stepIntent struct {
 // after the node settled the holder, so two stages never overlap on one resource.
 func insertStepIntent(ctx context.Context, tx pgx.Tx, fence ports.LeaseFence, intent stepIntent, raw []byte) error {
 	key := fence.Key
+	if err := lockTransitionResource(ctx, tx, key.OrganizationID, intent.Target, intent.Resource); err != nil {
+		return err
+	}
 	var resourceFence int64
 	err := tx.QueryRow(ctx, `
 INSERT INTO resource_fences (org_id, target_id, resource_id, resource_generation, fence_token, work_digest)

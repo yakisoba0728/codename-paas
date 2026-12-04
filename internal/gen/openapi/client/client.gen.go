@@ -2921,6 +2921,21 @@ type AccessStatusManagementTlsTermination string
 // AccessStatusWriteLockReason defines model for AccessStatus.WriteLockReason.
 type AccessStatusWriteLockReason string
 
+// AdoptOperationTransitionPlan defines model for AdoptOperationTransitionPlan.
+type AdoptOperationTransitionPlan struct {
+	// BaseGeneration getOperation의 metadata.generation. 서버는 별도로 전환 자원의 세대와 펜스를 결속한다.
+	BaseGeneration int `json:"baseGeneration"`
+
+	// Reason 새 기준을 채택하는 운영자 사유. 감사에 남긴다.
+	Reason string `json:"reason"`
+
+	// ResourceRef 기존 전환 의도가 결속한 안정 Service의 제품 자원 ID 또는 라우트 ID.
+	ResourceRef UID `json:"resourceRef"`
+
+	// TargetRef 해당 의도가 결속한 전환 대상 ID. 다중 대상 작업에서도 요청마다 하나를 선택한다.
+	TargetRef UID `json:"targetRef"`
+}
+
 // Agent defines model for Agent.
 type Agent struct {
 	ApiVersion APIVersion           `json:"apiVersion"`
@@ -5911,6 +5926,15 @@ type GetOperationParams struct {
 	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
 }
 
+// PlanAdoptOperationTransitionParams defines parameters for PlanAdoptOperationTransition.
+type PlanAdoptOperationTransitionParams struct {
+	// IdempotencyKey 주체·범위·작업·입력에 결속한 키.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+
+	// AcceptLanguage 표시용 메시지 언어 선택.
+	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
+}
+
 // PlanOperationCancelParams defines parameters for PlanOperationCancel.
 type PlanOperationCancelParams struct {
 	// IdempotencyKey 주체·범위·작업·입력에 결속한 키.
@@ -6981,6 +7005,9 @@ type ApplyChangePlanJSONRequestBody = ApplyInput
 
 // ReceiveGitHubWebhookJSONRequestBody defines body for ReceiveGitHubWebhook for application/json ContentType.
 type ReceiveGitHubWebhookJSONRequestBody = ReceiveGitHubWebhookJSONBody
+
+// PlanAdoptOperationTransitionJSONRequestBody defines body for PlanAdoptOperationTransition for application/json ContentType.
+type PlanAdoptOperationTransitionJSONRequestBody = AdoptOperationTransitionPlan
 
 // PlanOperationCancelJSONRequestBody defines body for PlanOperationCancel for application/json ContentType.
 type PlanOperationCancelJSONRequestBody = BaseGeneration
@@ -9024,7 +9051,7 @@ type ClientInterface interface {
 
 	// ApplyChangePlanWithBody 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -9033,7 +9060,7 @@ type ClientInterface interface {
 
 	// ApplyChangePlan 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9072,6 +9099,24 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /api/v1/operations/{operationId} (the `GetOperation` operationId).
 	GetOperation(ctx context.Context, operationId OperationId, params *GetOperationParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PlanAdoptOperationTransitionWithBody 미결 전환에 현재 상태를 기준으로 채택하는 계획을 만든다.
+	//
+	// 긴급 복구·신원 교체로 생긴 열린 전환 사건에 대해 한 자원·대상의 기준 채택을 계획한다. 경로의 Operation은 미결 전환을 식별한다. 서버가 현재 신원의 최신 서명 관측과 기존 펜스를 찾아 검토 차이에 표시하고 계획 digest에 결속한다. 계획은 현재 기준과 런타임을 바꾸지 않는다. 권한 있는 사람이 공통 change-plans 적용에 If-Match와 이 동작에 결속한 일회 MFA 증거를 보낸다. 같은 적용 멱등 키와 인수의 재시도는 기존 Operation을 반환한다. 이미 적용한 계획의 다른 키는 E-PLAN-005(409)다. 숨겨진 대상은 E-RES-001(404), 닫힌 사건은 E-RES-002(409), 기준 세대·펜스·세션·증거가 바뀐 계획은 E-PLAN-003(409)이다. 현재 증거가 없거나 이전 실행 주체가 차단되지 않았으면 E-RUN-002(422)다. 적용 MFA 누락·만료·재사용은 E-AUTH-003(403)이다.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/operations/{operationId}/adopt-transition/plan (the `PlanAdoptOperationTransition` operationId).
+	PlanAdoptOperationTransitionWithBody(ctx context.Context, operationId OperationId, params *PlanAdoptOperationTransitionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PlanAdoptOperationTransition 미결 전환에 현재 상태를 기준으로 채택하는 계획을 만든다.
+	//
+	// 긴급 복구·신원 교체로 생긴 열린 전환 사건에 대해 한 자원·대상의 기준 채택을 계획한다. 경로의 Operation은 미결 전환을 식별한다. 서버가 현재 신원의 최신 서명 관측과 기존 펜스를 찾아 검토 차이에 표시하고 계획 digest에 결속한다. 계획은 현재 기준과 런타임을 바꾸지 않는다. 권한 있는 사람이 공통 change-plans 적용에 If-Match와 이 동작에 결속한 일회 MFA 증거를 보낸다. 같은 적용 멱등 키와 인수의 재시도는 기존 Operation을 반환한다. 이미 적용한 계획의 다른 키는 E-PLAN-005(409)다. 숨겨진 대상은 E-RES-001(404), 닫힌 사건은 E-RES-002(409), 기준 세대·펜스·세션·증거가 바뀐 계획은 E-PLAN-003(409)이다. 현재 증거가 없거나 이전 실행 주체가 차단되지 않았으면 E-RUN-002(422)다. 적용 MFA 누락·만료·재사용은 E-AUTH-003(403)이다.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/operations/{operationId}/adopt-transition/plan (the `PlanAdoptOperationTransition` operationId).
+	PlanAdoptOperationTransition(ctx context.Context, operationId OperationId, params *PlanAdoptOperationTransitionParams, body PlanAdoptOperationTransitionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PlanOperationCancelWithBody 대기·실행 작업의 취소 또는 조정 가능 범위를 계획한다.
 	//
@@ -10693,7 +10738,7 @@ func (c *Client) GetChangePlan(ctx context.Context, planId PlanId, params *GetCh
 
 // ApplyChangePlanWithBody 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -10712,7 +10757,7 @@ func (c *Client) ApplyChangePlanWithBody(ctx context.Context, planId PlanId, par
 
 // ApplyChangePlan 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -10802,6 +10847,44 @@ func (c *Client) ListOperations(ctx context.Context, params *ListOperationsParam
 // Corresponds with GET /api/v1/operations/{operationId} (the `GetOperation` operationId).
 func (c *Client) GetOperation(ctx context.Context, operationId OperationId, params *GetOperationParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetOperationRequest(c.Server, operationId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PlanAdoptOperationTransitionWithBody 미결 전환에 현재 상태를 기준으로 채택하는 계획을 만든다.
+//
+// 긴급 복구·신원 교체로 생긴 열린 전환 사건에 대해 한 자원·대상의 기준 채택을 계획한다. 경로의 Operation은 미결 전환을 식별한다. 서버가 현재 신원의 최신 서명 관측과 기존 펜스를 찾아 검토 차이에 표시하고 계획 digest에 결속한다. 계획은 현재 기준과 런타임을 바꾸지 않는다. 권한 있는 사람이 공통 change-plans 적용에 If-Match와 이 동작에 결속한 일회 MFA 증거를 보낸다. 같은 적용 멱등 키와 인수의 재시도는 기존 Operation을 반환한다. 이미 적용한 계획의 다른 키는 E-PLAN-005(409)다. 숨겨진 대상은 E-RES-001(404), 닫힌 사건은 E-RES-002(409), 기준 세대·펜스·세션·증거가 바뀐 계획은 E-PLAN-003(409)이다. 현재 증거가 없거나 이전 실행 주체가 차단되지 않았으면 E-RUN-002(422)다. 적용 MFA 누락·만료·재사용은 E-AUTH-003(403)이다.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/operations/{operationId}/adopt-transition/plan (the `PlanAdoptOperationTransition` operationId).
+func (c *Client) PlanAdoptOperationTransitionWithBody(ctx context.Context, operationId OperationId, params *PlanAdoptOperationTransitionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanAdoptOperationTransitionRequestWithBody(c.Server, operationId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PlanAdoptOperationTransition 미결 전환에 현재 상태를 기준으로 채택하는 계획을 만든다.
+//
+// 긴급 복구·신원 교체로 생긴 열린 전환 사건에 대해 한 자원·대상의 기준 채택을 계획한다. 경로의 Operation은 미결 전환을 식별한다. 서버가 현재 신원의 최신 서명 관측과 기존 펜스를 찾아 검토 차이에 표시하고 계획 digest에 결속한다. 계획은 현재 기준과 런타임을 바꾸지 않는다. 권한 있는 사람이 공통 change-plans 적용에 If-Match와 이 동작에 결속한 일회 MFA 증거를 보낸다. 같은 적용 멱등 키와 인수의 재시도는 기존 Operation을 반환한다. 이미 적용한 계획의 다른 키는 E-PLAN-005(409)다. 숨겨진 대상은 E-RES-001(404), 닫힌 사건은 E-RES-002(409), 기준 세대·펜스·세션·증거가 바뀐 계획은 E-PLAN-003(409)이다. 현재 증거가 없거나 이전 실행 주체가 차단되지 않았으면 E-RUN-002(422)다. 적용 MFA 누락·만료·재사용은 E-AUTH-003(403)이다.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/operations/{operationId}/adopt-transition/plan (the `PlanAdoptOperationTransition` operationId).
+func (c *Client) PlanAdoptOperationTransition(ctx context.Context, operationId OperationId, params *PlanAdoptOperationTransitionParams, body PlanAdoptOperationTransitionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanAdoptOperationTransitionRequest(c.Server, operationId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -15323,6 +15406,77 @@ func NewGetOperationRequest(server string, operationId OperationId, params *GetO
 			}
 
 			req.Header.Set("Accept-Language", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPlanAdoptOperationTransitionRequest calls the generic PlanAdoptOperationTransition builder with application/json body
+func NewPlanAdoptOperationTransitionRequest(server string, operationId OperationId, params *PlanAdoptOperationTransitionParams, body PlanAdoptOperationTransitionJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPlanAdoptOperationTransitionRequestWithBody(server, operationId, params, "application/json", bodyReader)
+}
+
+// NewPlanAdoptOperationTransitionRequestWithBody constructs an http.Request for the PlanAdoptOperationTransition method, with any body, and a specified content type
+func NewPlanAdoptOperationTransitionRequestWithBody(server string, operationId OperationId, params *PlanAdoptOperationTransitionParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "operationId", operationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/operations/" + pathParam0 + "/adopt-transition/plan"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam0)
+
+		if params.AcceptLanguage != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Accept-Language", *params.AcceptLanguage, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Accept-Language", headerParam1)
 		}
 
 	}
@@ -23993,7 +24147,7 @@ type ClientWithResponsesInterface interface {
 
 	// ApplyChangePlanWithBodyWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -24002,7 +24156,7 @@ type ClientWithResponsesInterface interface {
 
 	// ApplyChangePlanWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -24047,6 +24201,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/v1/operations/{operationId} (the `GetOperation` operationId).
 	GetOperationWithResponse(ctx context.Context, operationId OperationId, params *GetOperationParams, reqEditors ...RequestEditorFn) (*GetOperationResponse, error)
+
+	// PlanAdoptOperationTransitionWithBodyWithResponse 미결 전환에 현재 상태를 기준으로 채택하는 계획을 만든다.
+	//
+	// 긴급 복구·신원 교체로 생긴 열린 전환 사건에 대해 한 자원·대상의 기준 채택을 계획한다. 경로의 Operation은 미결 전환을 식별한다. 서버가 현재 신원의 최신 서명 관측과 기존 펜스를 찾아 검토 차이에 표시하고 계획 digest에 결속한다. 계획은 현재 기준과 런타임을 바꾸지 않는다. 권한 있는 사람이 공통 change-plans 적용에 If-Match와 이 동작에 결속한 일회 MFA 증거를 보낸다. 같은 적용 멱등 키와 인수의 재시도는 기존 Operation을 반환한다. 이미 적용한 계획의 다른 키는 E-PLAN-005(409)다. 숨겨진 대상은 E-RES-001(404), 닫힌 사건은 E-RES-002(409), 기준 세대·펜스·세션·증거가 바뀐 계획은 E-PLAN-003(409)이다. 현재 증거가 없거나 이전 실행 주체가 차단되지 않았으면 E-RUN-002(422)다. 적용 MFA 누락·만료·재사용은 E-AUTH-003(403)이다.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/operations/{operationId}/adopt-transition/plan (the `PlanAdoptOperationTransition` operationId).
+	PlanAdoptOperationTransitionWithBodyWithResponse(ctx context.Context, operationId OperationId, params *PlanAdoptOperationTransitionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanAdoptOperationTransitionResponse, error)
+
+	// PlanAdoptOperationTransitionWithResponse 미결 전환에 현재 상태를 기준으로 채택하는 계획을 만든다.
+	//
+	// 긴급 복구·신원 교체로 생긴 열린 전환 사건에 대해 한 자원·대상의 기준 채택을 계획한다. 경로의 Operation은 미결 전환을 식별한다. 서버가 현재 신원의 최신 서명 관측과 기존 펜스를 찾아 검토 차이에 표시하고 계획 digest에 결속한다. 계획은 현재 기준과 런타임을 바꾸지 않는다. 권한 있는 사람이 공통 change-plans 적용에 If-Match와 이 동작에 결속한 일회 MFA 증거를 보낸다. 같은 적용 멱등 키와 인수의 재시도는 기존 Operation을 반환한다. 이미 적용한 계획의 다른 키는 E-PLAN-005(409)다. 숨겨진 대상은 E-RES-001(404), 닫힌 사건은 E-RES-002(409), 기준 세대·펜스·세션·증거가 바뀐 계획은 E-PLAN-003(409)이다. 현재 증거가 없거나 이전 실행 주체가 차단되지 않았으면 E-RUN-002(422)다. 적용 MFA 누락·만료·재사용은 E-AUTH-003(403)이다.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/operations/{operationId}/adopt-transition/plan (the `PlanAdoptOperationTransition` operationId).
+	PlanAdoptOperationTransitionWithResponse(ctx context.Context, operationId OperationId, params *PlanAdoptOperationTransitionParams, body PlanAdoptOperationTransitionJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanAdoptOperationTransitionResponse, error)
 
 	// PlanOperationCancelWithBodyWithResponse 대기·실행 작업의 취소 또는 조정 가능 범위를 계획한다.
 	//
@@ -28715,6 +28887,168 @@ func (r GetOperationResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetOperationResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PlanAdoptOperationTransitionResponse201Headers the declared response headers of an HTTP 201 response for PlanAdoptOperationTransition
+type PlanAdoptOperationTransitionResponse201Headers struct {
+	CacheControl *string
+	ETag         *string
+	Location     *string
+}
+
+// PlanAdoptOperationTransitionResponse401Headers the declared response headers of an HTTP 401 response for PlanAdoptOperationTransition
+type PlanAdoptOperationTransitionResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+// PlanAdoptOperationTransitionResponse429Headers the declared response headers of an HTTP 429 response for PlanAdoptOperationTransition
+type PlanAdoptOperationTransitionResponse429Headers struct {
+	RetryAfter *int
+}
+
+// PlanAdoptOperationTransitionResponse503Headers the declared response headers of an HTTP 503 response for PlanAdoptOperationTransition
+type PlanAdoptOperationTransitionResponse503Headers struct {
+	RetryAfter *int
+}
+
+type PlanAdoptOperationTransitionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *PlanCreated
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
+	ApplicationproblemJSON410 *Gone
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *TooLarge
+	// ApplicationproblemJSON415 the response for an HTTP 415 `application/problem+json` response
+	ApplicationproblemJSON415 *UnsupportedMediaType
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *Problem
+	// Headers201 the parsed response headers for an HTTP 201 response
+	Headers201 *PlanAdoptOperationTransitionResponse201Headers
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *PlanAdoptOperationTransitionResponse401Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *PlanAdoptOperationTransitionResponse429Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *PlanAdoptOperationTransitionResponse503Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r PlanAdoptOperationTransitionResponse) GetJSON201() *PlanCreated {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON410() *Gone {
+	return r.ApplicationproblemJSON410
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON413() *TooLarge {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON415 returns the response for an HTTP 415 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON415() *UnsupportedMediaType {
+	return r.ApplicationproblemJSON415
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r PlanAdoptOperationTransitionResponse) GetApplicationproblemJSONDefault() *Problem {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r PlanAdoptOperationTransitionResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PlanAdoptOperationTransitionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PlanAdoptOperationTransitionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PlanAdoptOperationTransitionResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -42018,7 +42352,7 @@ func (c *ClientWithResponses) GetChangePlanWithResponse(ctx context.Context, pla
 
 // ApplyChangePlanWithBodyWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -42033,7 +42367,7 @@ func (c *ClientWithResponses) ApplyChangePlanWithBodyWithResponse(ctx context.Co
 
 // ApplyChangePlanWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -42113,6 +42447,36 @@ func (c *ClientWithResponses) GetOperationWithResponse(ctx context.Context, oper
 		return nil, err
 	}
 	return ParseGetOperationResponse(rsp)
+}
+
+// PlanAdoptOperationTransitionWithBodyWithResponse 미결 전환에 현재 상태를 기준으로 채택하는 계획을 만든다.
+//
+// 긴급 복구·신원 교체로 생긴 열린 전환 사건에 대해 한 자원·대상의 기준 채택을 계획한다. 경로의 Operation은 미결 전환을 식별한다. 서버가 현재 신원의 최신 서명 관측과 기존 펜스를 찾아 검토 차이에 표시하고 계획 digest에 결속한다. 계획은 현재 기준과 런타임을 바꾸지 않는다. 권한 있는 사람이 공통 change-plans 적용에 If-Match와 이 동작에 결속한 일회 MFA 증거를 보낸다. 같은 적용 멱등 키와 인수의 재시도는 기존 Operation을 반환한다. 이미 적용한 계획의 다른 키는 E-PLAN-005(409)다. 숨겨진 대상은 E-RES-001(404), 닫힌 사건은 E-RES-002(409), 기준 세대·펜스·세션·증거가 바뀐 계획은 E-PLAN-003(409)이다. 현재 증거가 없거나 이전 실행 주체가 차단되지 않았으면 E-RUN-002(422)다. 적용 MFA 누락·만료·재사용은 E-AUTH-003(403)이다.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/operations/{operationId}/adopt-transition/plan (the `PlanAdoptOperationTransition` operationId).
+func (c *ClientWithResponses) PlanAdoptOperationTransitionWithBodyWithResponse(ctx context.Context, operationId OperationId, params *PlanAdoptOperationTransitionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanAdoptOperationTransitionResponse, error) {
+	rsp, err := c.PlanAdoptOperationTransitionWithBody(ctx, operationId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanAdoptOperationTransitionResponse(rsp)
+}
+
+// PlanAdoptOperationTransitionWithResponse 미결 전환에 현재 상태를 기준으로 채택하는 계획을 만든다.
+//
+// 긴급 복구·신원 교체로 생긴 열린 전환 사건에 대해 한 자원·대상의 기준 채택을 계획한다. 경로의 Operation은 미결 전환을 식별한다. 서버가 현재 신원의 최신 서명 관측과 기존 펜스를 찾아 검토 차이에 표시하고 계획 digest에 결속한다. 계획은 현재 기준과 런타임을 바꾸지 않는다. 권한 있는 사람이 공통 change-plans 적용에 If-Match와 이 동작에 결속한 일회 MFA 증거를 보낸다. 같은 적용 멱등 키와 인수의 재시도는 기존 Operation을 반환한다. 이미 적용한 계획의 다른 키는 E-PLAN-005(409)다. 숨겨진 대상은 E-RES-001(404), 닫힌 사건은 E-RES-002(409), 기준 세대·펜스·세션·증거가 바뀐 계획은 E-PLAN-003(409)이다. 현재 증거가 없거나 이전 실행 주체가 차단되지 않았으면 E-RUN-002(422)다. 적용 MFA 누락·만료·재사용은 E-AUTH-003(403)이다.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/operations/{operationId}/adopt-transition/plan (the `PlanAdoptOperationTransition` operationId).
+func (c *ClientWithResponses) PlanAdoptOperationTransitionWithResponse(ctx context.Context, operationId OperationId, params *PlanAdoptOperationTransitionParams, body PlanAdoptOperationTransitionJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanAdoptOperationTransitionResponse, error) {
+	rsp, err := c.PlanAdoptOperationTransition(ctx, operationId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanAdoptOperationTransitionResponse(rsp)
 }
 
 // PlanOperationCancelWithBodyWithResponse 대기·실행 작업의 취소 또는 조정 가능 범위를 계획한다.
@@ -47643,6 +48007,180 @@ func ParseGetOperationResponse(rsp *http.Response) (*GetOperationResponse, error
 			headers.RetryAfter = &value
 		}
 		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePlanAdoptOperationTransitionResponse parses an HTTP response from a PlanAdoptOperationTransitionWithResponse call
+func ParsePlanAdoptOperationTransitionResponse(rsp *http.Response) (*PlanAdoptOperationTransitionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PlanAdoptOperationTransitionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest PlanCreated
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
+		var dest Gone
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON410 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest TooLarge
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest UnsupportedMediaType
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 201:
+		var headers PlanAdoptOperationTransitionResponse201Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "uri-reference"}); err != nil {
+				return nil, err
+			}
+			headers.Location = &value
+		}
+		response.Headers201 = &headers
+	case rsp.StatusCode == 401:
+		var headers PlanAdoptOperationTransitionResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	case rsp.StatusCode == 429:
+		var headers PlanAdoptOperationTransitionResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 503:
+		var headers PlanAdoptOperationTransitionResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
 	}
 
 	return response, nil

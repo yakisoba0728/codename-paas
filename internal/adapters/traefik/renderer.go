@@ -13,6 +13,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 var (
@@ -35,6 +36,7 @@ type Options struct {
 	Target               runtime.TargetRef
 	Installation         runtime.ID
 	BackendProbe         BackendProbe
+	LoadedBackends       LoadedBackends
 	PublicProbe          Probe
 	ConfirmRolloutPublic bool
 	EntryPoint           string
@@ -59,6 +61,7 @@ type Renderer struct {
 	recoveryCandidate    routeConfig
 	recoveryPrior        confirmedRoute
 	backendProbe         BackendProbe
+	loadedBackends       LoadedBackends
 	stopHealth           context.CancelFunc
 	healthDone           chan struct{}
 	mu                   sync.Mutex
@@ -97,7 +100,7 @@ func New(ctx context.Context, directory string, probe Probe, options Options) (*
 		probe: probe, publicProbe: options.PublicProbe, confirmRolloutPublic: options.ConfirmRolloutPublic, probeTimeout: options.ProbeTimeout, reserved: reserved,
 		owners: make(map[runtime.ApprovedHostname]runtime.ID),
 	}
-	renderer.backendProbe = options.BackendProbe
+	renderer.backendProbe, renderer.loadedBackends = options.BackendProbe, options.LoadedBackends
 	if renderer.backendProbe == nil {
 		renderer.backendProbe = backendProbe
 	}
@@ -213,6 +216,10 @@ func (r *Renderer) boundConfig(envelope runtime.VerifiedEnvelope, prepared runti
 	if config.Handle != prepared {
 		return routeConfig{}, fmt.Errorf("%w: candidate differs from verified intent", ErrRoute)
 	}
+	if config.Group != (runtime.ID{}) {
+		key := envelope.Key()
+		config.Installation, config.Organization, config.Target = key.InstallationID, key.OrganizationID, key.TargetID
+	}
 	return config, nil
 }
 
@@ -225,6 +232,11 @@ func (r *Renderer) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope,
 	defer r.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return runtime.RouteReceipt{}, err
+	}
+	if action, ok := envelope.Action().(work.EdgeRouteAction); ok && action.ExpectedTransition != (work.Digest{}) {
+		if err := r.compareRouteTransition(ctx, envelope.Key().OrganizationID, action); err != nil {
+			return runtime.RouteReceipt{}, err
+		}
 	}
 	if r.recoveryRequired {
 		if err := r.restore(ctx, r.recoveryCandidate, r.recoveryPrior); err != nil {
@@ -375,6 +387,10 @@ func (r *Renderer) observe(ctx context.Context, ref runtime.ResourceRef, public 
 			Endpoint: endpoint, Ready: ready[backendURL(endpoint)], Weak: endpoint.Health.IsWeak(),
 		})
 	}
+	if err := r.transitionBackends(ctx, known); err == nil {
+		intent := known.intent()
+		observation.Transition = &intent
+	}
 	observation.ReadyAt, err = r.waitForRoute(ctx, known.Hostname, known.Revision)
 	if err == nil && public && r.publicProbe != nil {
 		observation.ReadyAt = r.publicReadyAt(ctx, known.Hostname)
@@ -408,4 +424,22 @@ func matches(response ProbeResponse, revision string) bool {
 		return response.StatusCode == 404
 	}
 	return response.StatusCode >= 200 && response.StatusCode < 500
+}
+
+// LoadedBackends reads the active File provider service from the local management API.
+type LoadedBackends func(context.Context, runtime.ResourceRef, runtime.ApprovedHostname, string) ([]string, error)
+
+func (r *Renderer) compareRouteTransition(ctx context.Context, organization runtime.ID, action work.EdgeRouteAction) error {
+	known, err := r.known(action.Resource())
+	if err != nil || known.Organization != organization || known.Group != action.Intent.Group {
+		return ErrRoute
+	}
+	if err := r.transitionBackends(ctx, known); err != nil {
+		return err
+	}
+	digest, err := workcodec.RouteTransitionDigest(workcodec.RouteTransition(known.intent()))
+	if err != nil || digest != action.ExpectedTransition {
+		return ErrRoute
+	}
+	return nil
 }

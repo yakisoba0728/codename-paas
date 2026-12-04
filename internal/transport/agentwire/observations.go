@@ -33,6 +33,7 @@ func RuntimeObservation(ref runtime.ResourceRef, seen runtime.Observation, appli
 		}
 	}
 	addDockerObservation(result, seen.Docker, applied)
+	result.DockerServingRevisions = dockerServingRevisions(seen.Docker, applied)
 	addRouteObservation(result, seen.Edge)
 	addClusterRouteAddress(result, seen.RouteAddress)
 	now := seen.ObservedAt
@@ -46,7 +47,7 @@ func RuntimeObservation(ref runtime.ResourceRef, seen runtime.Observation, appli
 func addDockerObservation(result *agentv1.ResourceObservation, replicas []runtime.DockerReplica, applied runtime.AppliedResource) {
 	for _, replica := range replicas {
 		if replica.RevisionID != applied.RevisionID || replica.RestartOrdinal != applied.RestartOrdinal ||
-			replica.Resource.Generation != applied.Generation || !replica.Running {
+			applied.Generation == 0 || !replica.Running {
 			continue
 		}
 		result.ImageDigest, result.SpecDigest = replica.ImageDigest[:], replica.SpecDigest[:]
@@ -63,6 +64,12 @@ func addRouteObservation(result *agentv1.ResourceObservation, route *runtime.Rou
 		return
 	}
 	result.RouteGeneration = new(uint64(route.Resource.Generation))
+	if route.Transition != nil {
+		evidence := workcodec.RouteTransition(*route.Transition)
+		if _, err := workcodec.RouteTransitionDigest(evidence); err == nil {
+			result.RouteTransitionEvidence = evidence
+		}
+	}
 	if !route.ReadyAt.IsZero() {
 		result.PublicReadyAt = timestamppb.New(route.ReadyAt)
 	}

@@ -48,13 +48,14 @@ type SigningStepTx struct {
 	installation ports.ID
 	key          ports.StepKey
 	builder      *PendingBuildEvidence
+	adoption     work.ID
 }
 
 func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, key ports.StepKey, run func(*SigningStepTx) error) error {
 	if store.role != Signer || installation == (ports.ID{}) || key.OrganizationID == (ports.ID{}) {
 		return ErrTenantScope
 	}
-	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	return store.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		q := sqlgen.New(tx)
 		if err := q.BindWorkerScope(ctx, sqlgen.BindWorkerScopeParams{
 			OrgID: postgresID(key.OrganizationID), InstallationID: postgresID(installation),
@@ -317,7 +318,10 @@ func (tx *SigningStepTx) StoreSignature(ctx context.Context, sequence uint64, ke
 	_, err := tx.tx.Exec(ctx, `INSERT INTO signed_envelopes (org_id, operation_id, step_no, sequence_no, key_id, signature)
 VALUES ($1,$2,$3,$4,$5,$6)`, postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)),
 		signedStepNumber(uint32(tx.key.Step)), signedStepGeneration(sequence), key, signature)
-	return databaseError("could not persist signed envelope", err)
+	if err != nil {
+		return databaseError("could not persist signed envelope", err)
+	}
+	return tx.recordTransitionUse(ctx, sequence)
 }
 
 // ReadinessReports returns the stored ready reports of the candidate a step of this operation prepared, newest first.

@@ -114,12 +114,16 @@ func workerRuntimeDispatch(config WorkerConfig, deps WorkerDependencies, store *
 		}
 	}
 	if deps.EdgeRoutes != nil {
+		edgeSigner := deps.edgeSigner
+		if edgeSigner == nil {
+			edgeSigner = signer
+		}
 		linked := deps.RouteNetwork.withDefaults()
 		if linked.Paths == nil && linked.Connector != nil {
-			linked.Paths = signedRoutePaths{store: store, signer: signer, publish: deps.EdgeRoutes, connector: linked.Connector}
+			linked.Paths = signedRoutePaths{store: store, signer: edgeSigner, publish: deps.EdgeRoutes, connector: linked.Connector}
 		}
 		network := routeNetworkDispatch{store: store, installation: config.Installation, runtime: linked, finalize: deps.FinalizeRoute}
-		dispatch = edgeDispatch(store, work.ID(config.Principal), signer, deps.EdgeRoutes, deps.FinalizeRoute, network, dispatch)
+		dispatch = edgeDispatch(store, work.ID(config.Principal), edgeSigner, deps.EdgeRoutes, deps.FinalizeRoute, network, dispatch)
 	}
 	return dispatch, nil
 }
