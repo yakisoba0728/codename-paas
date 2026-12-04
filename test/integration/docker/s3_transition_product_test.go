@@ -303,7 +303,7 @@ func (f *r2Fixture) assertS3FailedTakeover(application, previous, adoption strin
 	scope := must(model.NewTenantScope(principal, work.ScopeEnvironment, model.ScopeRef{
 		InstallationID: installation, OrganizationID: r2ID(r2Org), ProjectID: r2ID(project), EnvironmentID: r2ID(environment),
 	}))
-	worker := must(postgres.OpenWorker(f.ctx, f.dsns["worker"], installation, 1, postgres.DefaultLeaseTTL))
+	worker := must(postgres.OpenWorker(f.ctx, f.dsns["worker"], installation, 2, postgres.DefaultLeaseTTL))
 	defer worker.Close()
 	const checkpoint = `SELECT payload FROM domain_events WHERE source='application/'||$1
 AND event_type='example.codename.release.checkpoint' ORDER BY occurred_at DESC,id DESC LIMIT 1`

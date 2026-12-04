@@ -111,9 +111,16 @@ func (b *imageBinding) checkAdoptedAppAdmission(t *testing.T, path string, gener
 			ApplicationRef: server.UID(b.web), Service: "web", Key: "APP_SERIALIZED_SECRET", Delivery: "file", Version: 1,
 			BaseGeneration: server.Generation(generation),
 		}), parent, true)
+		const resolutions = `SELECT count(*) FROM codename.operations WHERE (org_id,subject_id)=($1,$2) AND action='planResolveHeldOperation'`
+		var before, after int
+		require(t, b.admin.QueryRow(b.ctx, resolutions, b.org, parent).Scan(&before))
 		b.refused(t, "/api/v1/operations/"+parent.String()+"/resolve-held/plan", map[string]any{
 			"baseGeneration": 1, "resolution": "skip", "reason": "already adopted",
 		}, 409, "E-RES-002")
+		require(t, b.admin.QueryRow(b.ctx, resolutions, b.org, parent).Scan(&after))
+		if before != after {
+			t.Fatal("resolving an adopted incident wrote a new operation")
+		}
 	})
 
 	queued := b.concurrentAdoptedDeployments(t, [2]server.ChangePlan{deployment(t), deployment(t)})
@@ -121,6 +128,9 @@ func (b *imageBinding) checkAdoptedAppAdmission(t *testing.T, path string, gener
 	cancelPath := "/api/v1/operations/" + work.ID(queued.Metadata.Uid).String() + "/cancel/plan"
 	b.accepted(t, b.planned(t, cancelPath, server.BaseGeneration{BaseGeneration: 1}))
 	requireAdoptionHold(t, b.ctx, b.admin, b.org, parent)
+	retry := b.accepted(t, deployment(t))
+	requireAdoptionHold(t, b.ctx, b.admin, b.org, parent)
+	finishFixtureRelease(t, b.ctx, b.admin, b.org, work.ID(retry.Metadata.Uid), "Cancelled")
 	// The cancelled operation did not take over the adoption. A new rollback can still do so.
 	_, base := b.application(t, "web")
 	if base != generation {
