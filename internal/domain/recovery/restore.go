@@ -142,7 +142,7 @@ func (r *Recovery) Replay(ctx context.Context, installation work.ID, expected He
 			return err
 		}
 		for _, entry := range entries {
-			if entry.Kind == TrustAdvanced || entry.Kind == DestinationMoved {
+			if !entry.IsDenial() {
 				continue
 			}
 			subject, err := ParseSubjectRef(string(entry.Subject))

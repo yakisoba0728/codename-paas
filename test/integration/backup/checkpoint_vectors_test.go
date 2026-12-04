@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -11,6 +12,19 @@ import (
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
+
+type checkpointVector struct {
+	Sequence   uint64
+	Generation work.Generation
+	Kind       recovery.EventKind
+	Subject    recovery.SubjectRef `json:"subject_ref"`
+	At         time.Time           `json:"occurred_at"`
+	Previous   string              `json:"previous_digest"`
+	Digest     string              `json:"sha256"`
+	Signature  string              `json:"ed25519"`
+	Accepted   bool
+	PublicKey  string `json:"public_key"`
+}
 
 func TestBlueprintCheckpointVectors(t *testing.T) {
 	var vectors struct {
@@ -29,15 +43,10 @@ func TestBlueprintCheckpointVectors(t *testing.T) {
 			NewEndpoint          string `json:"new_endpoint"`
 			NewBucket            string `json:"new_bucket"`
 		}
-		Entries []struct {
-			Sequence   uint64
-			Generation work.Generation
-			Kind       recovery.EventKind
-			Subject    recovery.SubjectRef `json:"subject_ref"`
-			At         time.Time           `json:"occurred_at"`
-			Previous   string              `json:"previous_digest"`
-			Digest     string              `json:"sha256"`
-			Signature  string              `json:"ed25519"`
+		Entries    []checkpointVector
+		Delegation struct {
+			Seed    string `json:"delegated_seed_hex"`
+			Entries []checkpointVector
 		}
 	}
 	raw, err := os.ReadFile("testdata/checkpoint-preimages.json")
@@ -77,6 +86,60 @@ func TestBlueprintCheckpointVectors(t *testing.T) {
 	must(t, err)
 	if hex.EncodeToString(intent.Signature) != vector.Signature || !intent.Verify(vectors.Installation, intent.Source, public) {
 		t.Fatal("handover vector differs")
+	}
+	t.Run("delegation", func(t *testing.T) {
+		testCheckpointDelegation(t, vectors.Installation, key, vectors.Delegation.Seed, vectors.Delegation.Entries)
+	})
+}
+
+func testCheckpointDelegation(t *testing.T, installation work.ID, root ed25519.PrivateKey, encodedSeed string, vectors []checkpointVector) {
+	seed, err := hex.DecodeString(encodedSeed)
+	must(t, err)
+	if len(seed) != ed25519.SeedSize || len(vectors) != 3 || !vectors[0].Accepted || !vectors[1].Accepted || vectors[2].Accepted {
+		t.Fatal("unexpected delegation vectors")
+	}
+	online := ed25519.NewKeyFromSeed(seed)
+	t.Cleanup(func() { clear(seed); clear(online) })
+	public := online.Public().(ed25519.PublicKey)
+	verify, err := recovery.NewCheckpointVerifier(installation, recovery.Head{}, root.Public().(ed25519.PublicKey))
+	must(t, err)
+	onlineSign := func(raw []byte) ([]byte, error) { return ed25519.Sign(online, raw), nil }
+	rootSign := func(raw []byte) ([]byte, error) { return ed25519.Sign(root, raw), nil }
+	for _, vector := range vectors {
+		var entry recovery.Checkpoint
+		if vector.Kind == recovery.CheckpointKeyDelegated {
+			entry, err = recovery.SignCheckpointDelegation(verify.Head(), installation, vector.Generation, public, vector.At, rootSign)
+			must(t, err)
+			invalid := entry
+			invalid.PublicKey = hex.EncodeToString(root.Public().(ed25519.PublicKey))
+			if !errors.Is(verify.Accept(invalid), recovery.ErrCheckpoint) {
+				t.Fatal("accepted a public key that differs from the signed key ID")
+			}
+		} else {
+			entry, err = recovery.SignCheckpoint(verify.Head(), installation, vector.Generation, vector.Kind, vector.Subject, vector.At, onlineSign)
+			must(t, err)
+		}
+		if entry.Sequence != vector.Sequence || entry.Subject != vector.Subject || entry.PublicKey != vector.PublicKey ||
+			entry.Previous.String() != vector.Previous || entry.Digest.String() != vector.Digest ||
+			hex.EncodeToString(entry.Signature) != vector.Signature {
+			t.Fatalf("checkpoint vector differs at %s (%d)", vector.Kind, vector.Sequence)
+		}
+		err = verify.Accept(entry)
+		if vector.Accepted {
+			must(t, err)
+		} else if !errors.Is(err, recovery.ErrCheckpoint) {
+			t.Fatalf("accepted %s signed by the online key", vector.Kind)
+		}
+	}
+	advanced := vectors[2]
+	entry, err := recovery.SignCheckpoint(verify.Head(), installation, advanced.Generation, advanced.Kind, advanced.Subject, advanced.At, rootSign)
+	must(t, err)
+	must(t, verify.Accept(entry))
+	node := vectors[1]
+	entry, err = recovery.SignCheckpoint(verify.Head(), installation, advanced.Generation, node.Kind, node.Subject, advanced.At, onlineSign)
+	must(t, err)
+	if len(verify.OnlineKey()) != 0 || !errors.Is(verify.Accept(entry), recovery.ErrCheckpoint) {
+		t.Fatal("accepted an earlier generation's delegation")
 	}
 }
 
