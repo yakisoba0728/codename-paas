@@ -28,13 +28,18 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 binary="$work/docker.test"
+module=github.com/codename-dev/codename
+# Instrumenting main installs Go's process coverage flush hook.
+agent_packages="$module/cmd/codename-agent,$module/internal/agent/executor,$module/internal/agent/session"
+agent_packages+=",$module/internal/transport/agentwire,$module/internal/transport/egress,$module/internal/transport/egress/probe"
 mkdir -p "$coverage"
 chmod 0770 "$coverage"
 
 product_coverage() {
     (
         cd test/integration/docker
-        CN_TEST_R2_COVERAGE_DIR="$coverage" CODENAME_TEST_R2_PRODUCT=1 CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1 \
+        CN_TEST_R2_COVERAGE_DIR="$coverage" CN_TEST_R2_AGENT_COVERPKG="$agent_packages" GOCOVERDIR="$coverage" \
+            CODENAME_TEST_R2_PRODUCT=1 CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1 \
             CODENAME_TEST_DIND=1 TESTCONTAINERS_RYUK_DISABLED=true \
             "$binary" -test.count=1 -test.timeout=10m -test.v -test.run "$1"
     ) |
@@ -43,20 +48,43 @@ product_coverage() {
 
 phase_time r2.coverage.build go test -tags integration -c -o "$binary" ./test/integration/docker
 : >"$evidence/r2-process.log"
+phase_time r2.coverage.private-image-pull product_coverage '^TestR4ProductPrivateImagePull$'
 phase_time r2.coverage.enrollment product_coverage '^TestR2(AgentEnrollmentCommand|RegistrationProcesses|SignerEnrollmentIndex)$'
 phase_time r2.coverage.product product_coverage \
     '^Test(R2(ProductProcesses|WorkerRecoversAfterPostgresOutage|ProductRetriesExpiredUnsignedStep|ProductIssuesStageOne|LockedSessionReportsWithoutLeaseRenewal|IdentityQuarantineSurvivesGatewayRestart|GatewayRejectsPublicTLSKey)|R4Product(RecordsVerifiedPrepareReceipt|BindsRestartOrdinalToNodeReceipt))$'
 phase_time r2.coverage.node-lifecycle product_coverage \
     '^TestR2(NodeRevocationClosesProductStream|NonWorkloadSessionCertificateRenewal|ReturnedTunnelEdgeRestartsWithoutItsOldKey)$'
-phase_time r2.coverage.return-and-route product_coverage '^Test(R2ReturnApprovalOverREST|R4ProductDockerLifecycle|R4ProductPrivateImagePull)$'
+phase_time r2.coverage.return-and-route product_coverage '^Test(R2ReturnApprovalOverREST|R4ProductDockerLifecycle)$'
+phase_time r2.coverage.transition product_coverage '^TestS3Product(Direct)?DockerTransitionAdoption$'
 
 if grep -E '^[[:space:]]*--- SKIP:|warning: no tests to run' "$evidence/r2-process.log"; then
     printf '%s\n' 'R2 실환경 시험을 건너뛰었습니다.' >&2
     exit 1
 fi
 
-go tool covdata textfmt -i="$coverage" -o="$evidence/r2-product-coverage.out"
-test -s "$evidence/r2-product-coverage.out"
+go tool covdata textfmt -i="$coverage" -o="$work/r2-process.out"
+awk -v packages="$agent_packages" -v agent="$evidence/r2-agent-coverage.out" -v product="$evidence/r2-product-coverage.out" '
+    BEGIN { split(packages, selected, ","); for (i in selected) include[selected[i]] = 1 }
+    NR == 1 { print > agent; print > product; next }
+    {
+        package = $1
+        sub(/\/[^/]+$/, "", package)
+        if (package in include) {
+            print > agent
+            if ($3 > 0) hit[package] = 1
+        } else print > product
+    }
+    END {
+        for (package in include) {
+            if (!(package in hit)) {
+                print "R2 프로세스 커버리지 미수집: " package > "/dev/stderr"
+                missing = 1
+            }
+        }
+        exit missing
+    }
+' "$work/r2-process.out"
+test "$(wc -l < "$evidence/r2-product-coverage.out")" -gt 1
 
 phase_time r2.coverage.roles go test -race -tags integration -count=1 -covermode=atomic \
     -coverpkg=./internal/cp/gateway,./internal/cp/signer,./internal/cp/worker,./internal/transport/cpipc \

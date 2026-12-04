@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/pki"
@@ -155,18 +154,7 @@ func (f *r2Fixture) runR4Edge(config r2Config, env []string, root, logName strin
 	f.t.Helper()
 	env = append(env, "CODENAME_AGENT_RUNTIME_CONFIG_JSON="+string(must(json.Marshal(config))), "SSL_CERT_FILE="+f.root+"/ca.pem")
 	logFile := must(os.Create(filepath.Join(root, logName)))
-	process, wait, err := execargv.StartProductFixtureAgent(f.ctx, filepath.Join(f.root, "codename-agent"), "https://"+f.gateway, env, logFile)
-	check(f.t, err)
-	stop := sync.OnceFunc(func() {
-		_ = process.Signal(os.Interrupt)
-		_ = wait()
-		check(f.t, logFile.Close())
-		if f.t.Failed() {
-			f.t.Logf("edge agent: %s", f.source(filepath.Join(root, logName)))
-		}
-	})
-	f.t.Cleanup(stop)
-	return stop
+	return f.startAgentProcess(logFile, env)
 }
 
 func (edge r4Edge) status(ctx context.Context, host string) (int, error) {

@@ -151,6 +151,9 @@ func buildR2Binaries(t *testing.T, packages ...string) string {
 		const module = "github.com/codename-dev/codename/"
 		covered := []string{module + "cmd/codename-server", module + "internal/adapters/postgres",
 			module + "internal/cp/gateway", module + "internal/cp/signer", module + "internal/cp/worker", module + "internal/transport/cpipc"}
+		if agentPackages := os.Getenv("CN_TEST_R2_AGENT_COVERPKG"); agentPackages != "" {
+			covered = append(covered, strings.Split(agentPackages, ",")...)
+		}
 		buildArgs = append(buildArgs, "-cover", "-covermode=atomic", "-coverpkg="+strings.Join(covered, ","))
 	}
 	runR2Build(t, append(buildArgs, packages...)...)
@@ -502,14 +505,26 @@ func (f *r2Fixture) runAgent(session string, runtime r2Config, log string, extra
 	env := []string{"CODENAME_AGENT_SESSION_CONFIG=" + session,
 		"CODENAME_AGENT_RUNTIME_CONFIG_JSON=" + string(must(json.Marshal(runtime)))}
 
-	process, wait, err := execargv.StartProductFixtureAgent(f.ctx, filepath.Join(f.root, "codename-agent"), "https://"+f.gateway, append(env, extraEnv...), logFile)
+	return f.startAgentProcess(logFile, append(env, extraEnv...))
+}
+
+func (f *r2Fixture) startAgentProcess(logFile *os.File, env []string) func() {
+	f.t.Helper()
+	ctx := f.ctx
+	if os.Getenv("CN_TEST_R2_AGENT_COVERPKG") != "" {
+		// The test context is canceled before cleanup. Let the agent flush coverage on interrupt.
+		ctx = context.WithoutCancel(ctx)
+	}
+	process, wait, err := execargv.StartProductFixtureAgent(ctx, filepath.Join(f.root, "codename-agent"), "https://"+f.gateway, env, logFile)
 	check(f.t, err)
 	stop := sync.OnceFunc(func() {
+		timer := time.AfterFunc(5*time.Second, func() { _ = process.Kill() })
+		defer timer.Stop()
 		_ = process.Signal(os.Interrupt)
 		_ = wait()
 		check(f.t, logFile.Close())
 		if f.t.Failed() {
-			f.t.Logf("codename-agent: %s", f.source(log))
+			f.t.Logf("codename-agent: %s", f.source(logFile.Name()))
 		}
 	})
 	f.t.Cleanup(stop)
