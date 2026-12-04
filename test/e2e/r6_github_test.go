@@ -40,6 +40,7 @@ ADD shell.tar.gz /
 ADD loader.tar.gz /
 COPY hello.txt /hello.txt
 EXPOSE 8080
+HEALTHCHECK --interval=1s --timeout=2s CMD ["/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
 ENTRYPOINT ["/bin/busybox", "nc", "-lk", "-p", "8080", "-e", "/reply"]
 `
 	r6BuildInput = "codename R6 fixture\n"

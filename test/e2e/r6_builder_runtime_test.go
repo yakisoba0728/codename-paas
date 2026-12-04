@@ -1,0 +1,257 @@
+//go:build linux && integration
+
+package e2e
+
+import (
+	"archive/tar"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/client"
+	"golang.org/x/crypto/bcrypt"
+)
+
+func (r *r6Lab) startRegistryPullProxy(ctx context.Context, dir string) {
+	r.t.Helper()
+	backend := r.startContainer(ctx, "registry", r.hostAddress("registry"), &container.Config{
+		Image: testkit.AuthenticatedRegistryImage,
+		Env: []string{"REGISTRY_HTTP_ADDR=127.0.0.1:5001", "REGISTRY_HTTP_DEBUG_ADDR=127.0.0.1:5002", "REGISTRY_HTTP_RELATIVEURLS=true",
+			"REGISTRY_LOG_ACCESSLOG_DISABLED=true"},
+	}, &container.HostConfig{})
+	name := r.name + "-registry-tls"
+	created, err := r.docker.ContainerCreate(ctx, client.ContainerCreateOptions{Name: name,
+		Config: &container.Config{Image: testkit.OCIImage, Entrypoint: []string{"/proxy"},
+			Cmd: []string{"-test.run=^TestR6RegistryProxy$"}, Env: []string{"CODENAME_E2E_R6_REGISTRY_PROXY=1"},
+			Labels: r.labels},
+		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode("container:" + backend),
+			Mounts: []mount.Mount{r6Bind(r.peerBinary, "/proxy", true), r6Bind(dir, "/peer", true)}},
+	})
+	require(r.t, err)
+	r.t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		require(r.t, removeStackContainer(cleanup, r.docker, created.ID))
+	})
+	_, err = r.docker.ContainerStart(ctx, created.ID, client.ContainerStartOptions{})
+	require(r.t, err)
+}
+
+// TestR6RegistryProxy exposes TLS and requires the fixture's write credential for all registry mutations.
+func TestR6RegistryProxy(t *testing.T) {
+	if os.Getenv("CODENAME_E2E_R6_REGISTRY_PROXY") != "1" {
+		t.Skip("TLS registry peer for the R6 workload pull")
+	}
+	raw, err := os.ReadFile("/peer/htpasswd")
+	require(t, err)
+	user, hash, ok := strings.Cut(strings.TrimSpace(string(raw)), ":")
+	if !ok {
+		t.Fatal("registry write credential verifier is missing")
+	}
+	proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "127.0.0.1:5001"})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet && req.Method != http.MethodHead {
+			name, password, present := req.BasicAuth()
+			if !present || name != user || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+				w.Header().Set("WWW-Authenticate", `Basic realm="r6"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		}
+		req.Header.Del("Authorization")
+		proxy.ServeHTTP(w, req)
+	})
+	peer := &http.Server{Addr: ":" + r6RegistryPort, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	require(t, peer.ListenAndServeTLS("/peer/server.pem", "/peer/server-key.pem"))
+}
+
+func (r *r6Installation) connectR6Registry(t *testing.T, daemon testkit.DinDNode) {
+	t.Helper()
+	_, err := r.engine.NetworkConnect(r.ctx, r.lab.name, client.NetworkConnectOptions{Container: daemon.Name})
+	require(t, err)
+	ca := strings.ReplaceAll(string(pemBlock("CERTIFICATE", r.lab.ca.Raw)), "\n", "\\n")
+	host := r.lab.host("registry") + ":" + r6RegistryPort
+	r.docker("exec", daemon.Name, "sh", "-ec", `mkdir -p "/etc/docker/certs.d/$1"; printf '%b' "$2" > "/etc/docker/certs.d/$1/ca.crt"`,
+		"install-lab-ca", host, ca)
+}
+
+func (r *r6Installation) startEnrolledBuilder(t *testing.T) {
+	t.Helper()
+	node := r.builder
+	artifacts := filepath.Join(r.peers.builderDir, "artifacts")
+	checkouts := filepath.Join(r.peers.builderDir, "checkouts")
+	require(t, os.Mkdir(artifacts, 0o700))
+	require(t, os.Mkdir(checkouts, 0o700))
+	cfg, err := json.Marshal(map[string]any{
+		"role": "builder", "runtime": "docker", "installationId": r.installation, "targetId": node.target,
+		"dockerSocket": r.peers.builderSocket, "enrollmentFile": filepath.Join(node.dir, "session.json"),
+		"builder": map[string]any{"dockerPath": "/usr/local/bin/docker", "artifactDir": artifacts, "resourcePrefix": "cn-r6-release-",
+			"egress": map[string]any{"dns": "1.1.1.1", "protected": []string{"127.0.0.0/8", r.lab.subnet.String()}}},
+	})
+	require(t, err)
+	dockerCLI := r.stageBuilderCLI(t)
+	r.startBuilderGatewayRelay(t)
+	const role = "r6-builder-agent"
+	r.removeOnCleanup(role)
+	opts := []string{"-d", "--name", r.container(role), "--network", "container:" + r.peers.builderContainer,
+		"--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "SETPCAP",
+		"--security-opt", "no-new-privileges", "--tmpfs", "/var/lib/postgresql",
+		"-v", node.dir + ":" + node.dir, "-v", r.peers.builderDir + ":" + r.peers.builderDir,
+		"-v", dockerCLI + ":/usr/local/bin/docker:ro",
+		// Docker resolves the checkout bind mount from the dedicated daemon, so both processes must see it.
+		"-e", "TMPDIR=" + checkouts,
+		"-v", r.binary("codename-agent") + ":/codename-agent:ro", "-e", "CODENAME_AGENT_RUNTIME_CONFIG_JSON=" + string(cfg)}
+	opts = append(opts, r.lab.trust()...)
+	// The shipped unit grants NET_ADMIN to its non-root agent to monitor its own daemon's firewall.
+	r.run(append(opts, "--entrypoint", "/usr/bin/setpriv", verifyPeerImage,
+		"--reuid", strconv.Itoa(os.Geteuid()), "--regid", strconv.Itoa(os.Getegid()), "--clear-groups",
+		"--inh-caps=+net_admin", "--ambient-caps=+net_admin", "--bounding-set=-setuid,-setgid,-setpcap",
+		"--no-new-privs", "/codename-agent", "--gateway", "https://"+r.gateway())...)
+	r.wait("the enrolled builder's first checkpoint", role, func() bool { return node.checkpoints(t) > 0 })
+	r.wait("the enrolled builder's verified isolation", role, func() bool {
+		return strings.Contains(string(r.logs(role)), "builder isolation verified")
+	})
+}
+
+func (r *r6Installation) stageBuilderCLI(t *testing.T) string {
+	t.Helper()
+	const dockerPath = "/usr/local/bin/docker"
+	copy, err := r.engine.CopyFromContainer(r.ctx, r.peers.builderContainer,
+		client.CopyFromContainerOptions{SourcePath: dockerPath})
+	require(t, err)
+	defer func() { require(t, copy.Content.Close()) }()
+	archive := tar.NewReader(copy.Content)
+	info, err := archive.Next()
+	require(t, err)
+	if info.Name != "docker" || info.Typeflag != tar.TypeReg || info.Size <= 0 || info.Size > 64<<20 {
+		t.Fatal("the pinned DinD image did not return its Docker CLI")
+	}
+	destination := filepath.Join(r.peers.builderDir, "docker")
+	file, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
+	require(t, err)
+	_, copyErr := io.Copy(file, archive)
+	closeErr := file.Close()
+	require(t, copyErr)
+	require(t, closeErr)
+	return destination
+}
+
+func (r *r6Installation) startBuilderGatewayRelay(t *testing.T) {
+	t.Helper()
+	const role = "r6-builder-gateway"
+	r.removeOnCleanup(role)
+	r.run("-d", "--name", r.container(role), "--network", "container:"+r.peers.builderContainer,
+		"--user", strconv.Itoa(os.Geteuid())+":"+strconv.Itoa(os.Getegid()), "--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges", "-v", r.peers.peerBinary+":/peer:ro",
+		"-v", filepath.Join(r.dir, "run", "net", "gateway.sock")+":/gateway.sock:ro",
+		"-v", r.peers.builderDir+":/relay", "-e", "CN_R6_GATEWAY_RELAY="+r.gateway(), "--entrypoint", "/peer",
+		testkit.OCIImage, "-test.run=^TestR6BuilderGatewayRelay$")
+	r.wait("the builder gateway relay", role, func() bool {
+		_, err := os.Stat(filepath.Join(r.peers.builderDir, "gateway-ready"))
+		return err == nil
+	})
+}
+
+func TestR6BuilderGatewayRelay(t *testing.T) {
+	address := os.Getenv("CN_R6_GATEWAY_RELAY")
+	if address == "" {
+		t.Skip("gateway relay in the builder namespace")
+	}
+	ctx := fixtureContext(t)
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", address)
+	require(t, err)
+	defer listener.Close()
+	go relayEntry(ctx, listener, "/gateway.sock")
+	require(t, os.WriteFile("/relay/gateway-ready", nil, 0o600))
+	<-ctx.Done()
+}
+
+func TestBuilderAdvisories(t *testing.T) {
+	if os.Getenv("CODENAME_TEST_BUILDKIT") != "1" {
+		t.Skip("set CODENAME_TEST_BUILDKIT=1 to run the enrolled builder")
+	}
+	r := startR6Installation(t, true)
+	r.registerGit(t)
+	r.configureDeployment(t, true)
+	r.startEnrolledBuilder(t)
+	app := r.declareGitApp(t, "r6-app", "https://github.com/"+r6Repo)
+	r.enableGitWorker(t)
+
+	// Observing the approved branch creates the release through the worker's GitHub trigger. Observe that operation
+	// so a concurrent manual request does not contend with it for the approved builder.
+	var operation string
+	r.wait("the GitHub-triggered release operation", "worker", func() bool {
+		err := r.admin.QueryRow(r.ctx, `
+SELECT id::text FROM codename.operations
+WHERE org_id=$1 AND subject_id=$2 AND authority='github-trigger' AND action='planAppDeploy'`, r.org, app).Scan(&operation)
+		return err == nil
+	})
+	defer func() {
+		if t.Failed() {
+			var receipts string
+			err := r.admin.QueryRow(r.ctx, `
+SELECT coalesce(string_agg(step_no::text || ' ' || phase || ' ' || coalesce(result_code,''), ', ' ORDER BY committed_at), '')
+FROM codename.work_receipts WHERE org_id=$1 AND operation_id=$2`, r.org, operation).Scan(&receipts)
+			if err != nil {
+				t.Logf("read the operation's receipt codes: %s", redacted(err.Error()))
+			} else {
+				t.Logf("the operation's receipt phases and result codes: %s", redacted(receipts))
+			}
+		}
+	}()
+	path := "/api/v1/operations/" + operation
+	timer := time.NewTimer(3 * time.Minute)
+	defer timer.Stop()
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
+	var state server.Operation
+	for {
+		decode(t, r.api.call(t, http.MethodGet, path, r.owner.session, nil, nil), http.StatusOK, "read Git release operation", &state)
+		status := state.Status
+		if status != nil {
+			if status.Phase == server.OperationPhaseSucceeded {
+				break
+			}
+			switch status.Phase {
+			case server.OperationPhaseFailed, server.OperationPhaseHeld, server.OperationPhasePartiallyApplied:
+				raw, err := json.Marshal(status)
+				require(t, err)
+				t.Fatalf("the Git release stopped: %s", redacted(raw))
+			}
+		}
+		select {
+		case <-timer.C:
+			raw, err := json.Marshal(status)
+			require(t, err)
+			t.Fatalf("the Git release did not succeed: %s", redacted(raw))
+		case <-poll.C:
+		}
+	}
+	r.checkBuilderAdvisories(t, app, parseID(t, operation))
+	t.Log("출시 빌더가 RunBuild를 완료했고 출시 워크로드 에이전트의 Git 리비전이 배포됐다")
+	builderLog := r.logs("r6-builder-agent")
+	leaks := append(r.leakedCanaries(t), r.leaksIn("builder log", builderLog)...)
+	for _, log := range [][]byte{builderLog, r.logs("worker"), r.logs("api"), r.logs("gateway"), r.logs("signer")} {
+		if githubToken.Match(log) {
+			t.Error("a GitHub installation token appears in role logs")
+			break
+		}
+	}
+	if len(leaks) != 0 {
+		t.Fatalf("credential appears on %v", leaks)
+	}
+}

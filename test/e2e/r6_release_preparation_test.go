@@ -12,9 +12,11 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/codename-dev/codename/internal/adapters/buildkit"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 const r6Intake = "/run/codename/r6-supply/intake.sock"
@@ -25,13 +27,21 @@ type r6Installation struct {
 	orgPath, environment         string
 	source, registry, keyVersion work.ID
 	pool, group                  work.ID
+	workload, builder            *stackNode
 }
 
-func startR6Installation(t *testing.T) *r6Installation {
+func startR6Installation(t *testing.T, release bool) *r6Installation {
 	t.Helper()
 	r := &r6Installation{}
 	r.fullStack = startFullStack(t, func(s *fullStack) {
-		r.peers = startR6Peers(s.ctx, s.lab)
+		r.peers = startR6PeersWithPull(s.ctx, s.lab, release)
+		if release {
+			r.peers.startBuilder(s.ctx, true)
+			s.docker("exec", r.peers.builderContainer, "/usr/local/bin/docker", "--host=unix://"+r.peers.builderSocket,
+				"container", "run", "--rm", "-i", "--pull=never", "--network=host", "--cap-drop=ALL", "--cap-add=NET_ADMIN",
+				"--security-opt=no-new-privileges", "--read-only", "--pids-limit=16", "--entrypoint=/usr/sbin/iptables",
+				buildkit.NetworkImage, "-w", "-S")
+		}
 		dir := filepath.Join(s.dir, "run", "r6-supply")
 		require(t, os.Mkdir(dir, 0o750))
 		require(t, os.Chmod(dir, os.ModeSetgid|0o750))
@@ -161,7 +171,7 @@ func (s *fullStack) supplyUID(t *testing.T, path, name string) work.ID {
 	return work.ID{}
 }
 
-func (r *r6Installation) configureDeployment(t *testing.T) {
+func (r *r6Installation) configureDeployment(t *testing.T, release bool) {
 	t.Helper()
 	r.planApply(t, r.orgPath+"/projects/plan", map[string]any{"name": "r6-project", "baseGeneration": 0})
 	project := r.namedUID(t, r.orgPath+"/projects", "r6-project")
@@ -170,17 +180,27 @@ func (r *r6Installation) configureDeployment(t *testing.T) {
 	env := r.namedUID(t, projectPath+"/environments", "r6-env")
 	r.environment = projectPath + "/environments/" + env.String()
 
-	builder := newServerPlan("r6-builder")
-	spec := maps.Clone(builder["spec"].(map[string]any))
-	spec["roles"] = []string{"builder"}
-	builder["spec"] = spec
-	r.planApply(t, r.orgPath+"/servers/plan", builder)
-	builderID := r.namedUID(t, r.orgPath+"/servers", "r6-builder")
+	var builderID work.ID
+	if release {
+		r.builder = r.registerNode(t, "r6-builder", testkit.DinDNode{}, "builder")
+		builderID = r.builder.server
+	} else {
+		builder := newServerPlan("r6-builder")
+		spec := maps.Clone(builder["spec"].(map[string]any))
+		spec["roles"] = []string{"builder"}
+		builder["spec"] = spec
+		r.planApply(t, r.orgPath+"/servers/plan", builder)
+		builderID = r.namedUID(t, r.orgPath+"/servers", "r6-builder")
+	}
 	r.planApply(t, r.orgPath+"/build-pools/plan", map[string]any{"name": "r6-pool", "baseGeneration": 0,
 		"spec": map[string]any{"serverRefs": []work.ID{builderID}, "architecture": runtime.GOARCH, "maxConcurrent": 1}})
 	r.pool = r.namedUID(t, r.orgPath+"/build-pools", "r6-pool")
-	node := r.enrollNode(t, "r6-workload", r.daemons()[0])
-	group := groupPlan("r6-group", node.server.String())
+	daemon := r.daemons()[0]
+	if release {
+		r.connectR6Registry(t, daemon)
+	}
+	r.workload = r.enrollNode(t, "r6-workload", daemon)
+	group := groupPlan("r6-group", r.workload.server.String())
 	r.applyDeclaration(t, r.environment, "PlacementGroup", "r6-group", group["spec"])
 	r.group = r.namedUID(t, r.orgPath+"/placement-groups", "r6-group")
 }
@@ -223,9 +243,9 @@ func TestR6ReleasePreparation(t *testing.T) {
 	if os.Getenv("CODENAME_TEST_BUILDKIT") != "1" {
 		t.Skip("set CODENAME_TEST_BUILDKIT=1 to prepare the R6 release installation")
 	}
-	r := startR6Installation(t)
+	r := startR6Installation(t, false)
 	r.registerGit(t)
-	r.configureDeployment(t)
+	r.configureDeployment(t, false)
 	app := r.declareGitApp(t, "r6-app", "https://github.com/"+r6Repo)
 	r.enableGitWorker(t)
 	r.plan(t, r.environment+"/applications/"+app.String()+"/releases/plan", map[string]any{
