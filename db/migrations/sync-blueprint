@@ -86,6 +86,6 @@ for i in "${!sources[@]}"; do
 done
 
 if [[ $mode == sync ]]; then
-    sha256sum -- "${targets[@]}" > "$manifest"
+    sha256sum -- "${targets[@]}" db/verification/db-equivalence-extra.sql > "$manifest"
 fi
 sha256sum --check --strict "$manifest"
