@@ -26,9 +26,12 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/execargv"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -68,16 +71,21 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 		Type: "cloudflare", AccountId: fakeCFAccount, CredentialRef: server.UID(credential),
 	}}
 	priorConnect := f.planned(t, connectPath, connect)
+	newProvider := connect
+	newProvider.Name, newProvider.BaseGeneration = "provider-created-after-backup", 0
+	createProvider := f.planned(t, connectPath, newProvider)
+	newAccount := work.ID(createProvider.Spec.SubjectRef.Uid)
 	f.call(t, false, "POST", "/api/v1/auth/login", "", map[string]string{"account": "retiring-user", "password": f.password}, 200, nil)
 	_, _, node := seedRevocableNode(t, f, true)
 	restore := cloneCheckpointSnapshot(t, ctx, cli, dsn, dsns["recovery"])
+	f.applied(t, createProvider, f.applyStepUp(t, createProvider))
 	cli.run(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "key", "rotate", "--recovery-key", "/tmp/cn-root-seed")
 	rotated, err := worker.ReadCheckpointHead(ctx, installation)
 	require(t, err)
 	providerPath := f.orgPath + "/provider-accounts/" + account.String() + "/revoke/plan"
 	userPath := f.orgPath + "/users/" + person.String() + "/delete/plan"
 	body := server.RevocationSourcePlan{Reason: "retire fixture identity"}
-	for _, path := range []string{providerPath, userPath} {
+	for _, path := range []string{providerPath, f.orgPath + "/provider-accounts/" + newAccount.String() + "/revoke/plan", userPath} {
 		plan := f.planned(t, path, body)
 		if !stepUpRequired(plan) {
 			t.Fatal("destructive plan lacks step-up obligation")
@@ -138,7 +146,7 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 		t.Fatal("checkpoint recorder failed on a restart without pending work")
 	}
 	batch := cli.export(t, ctx)
-	expect := []recovery.EventKind{recovery.CheckpointKeyDelegated, recovery.CheckpointKeyDelegated, recovery.ProviderRevoked, recovery.AccountDisabled,
+	expect := []recovery.EventKind{recovery.CheckpointKeyDelegated, recovery.CheckpointKeyDelegated, recovery.ProviderRevoked, recovery.ProviderRevoked, recovery.AccountDisabled,
 		recovery.AccountDeleted, recovery.CertificateRevoked, recovery.CertificateRevoked}
 	if len(batch) != len(expect) {
 		t.Fatalf("unexpected checkpoint chain length %d", len(batch))
@@ -152,8 +160,68 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 		batch, root.Public().(ed25519.PublicKey)))
 	restore.reapply(t, ctx, installation, root.Public().(ed25519.PublicKey), base, batch[1:])
 	restore.assertReapplied(t, ctx, f.org, account, person, node)
+	t.Run("ReplayedProviderWithoutAccount", func(t *testing.T) {
+		restore.assertProviderCannotReconnect(t, ctx, dsns["api"], f, newAccount, newProvider)
+	})
 	assertCheckpointUserCannotReactivate(t, ctx, restore.db, installation, person)
 	cli.fenceRestoredCheckpoint(t, ctx, restore, batch)
+}
+
+func (s checkpointSnapshot) assertProviderCannotReconnect(t *testing.T, ctx context.Context, apiDSN string,
+	f *imageBinding, account work.ID, input server.ProviderAccountPlan,
+) {
+	t.Helper()
+	var tombstoneOnly bool
+	require(t, s.db.QueryRow(ctx, `SELECT EXISTS (SELECT FROM codename.provider_account_revocations
+		WHERE (installation_id,org_id,account_id)=($1,$2,$3) AND replay_sequence IS NOT NULL)
+		AND NOT EXISTS (SELECT FROM codename.provider_accounts WHERE (org_id,id)=($2,$3))`,
+		f.installation, f.org, account).Scan(&tombstoneOnly))
+	if !tombstoneOnly {
+		t.Fatal("the restored database does not contain a standalone provider revocation")
+	}
+	dsn, err := url.Parse(apiDSN)
+	require(t, err)
+	dsn.Path = "/" + s.db.Config().Database
+	api, err := postgres.Open(ctx, dsn.String(), postgres.API, 2)
+	require(t, err)
+	defer api.Close()
+	key := secretvalue.New(make([]byte, 32))
+	defer key.Destroy()
+	identity, err := postgres.NewIdentityStore(api, f.installation, key)
+	require(t, err)
+	edge := postgres.EdgeConfiguration{Plans: postgres.NewPlanStore(identity, nil)}
+	principal, err := model.NewSubject(model.SubjectID(f.subject), model.SubjectHuman)
+	require(t, err)
+	scope, err := model.NewTenantScope(principal, work.ScopeOrganization, model.ScopeRef{
+		InstallationID: f.installation, OrganizationID: f.org,
+	})
+	require(t, err)
+	raw, err := json.Marshal(input)
+	require(t, err)
+	resource := ports.ScopedResource{Scope: scope.Ref(), Resource: work.ResourceRef{ID: account}}
+	for _, tc := range []struct {
+		name string
+		code errcode.Code
+	}{{"Plan", errcode.RES002}, {"Apply", errcode.PLAN003}} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := api.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+				if tc.name == "Apply" {
+					rows, err := edge.Plans.InTenant(tx)
+					if err != nil {
+						return err
+					}
+					if err := rows.LockOrganizationForApply(ctx); err != nil {
+						return err
+					}
+				}
+				_, err := edge.Evaluate(ctx, tx, "planProviderAccountConnect", resource, raw)
+				return err
+			})
+			if !errors.Is(err, tc.code) {
+				t.Fatalf("reconnect without a provider row returned %v, want %v", err, tc.code)
+			}
+		})
+	}
 }
 
 func assertCheckpointUserCannotReactivate(t *testing.T, ctx context.Context, db *pgx.Conn, installation, user work.ID) {

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
-	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -43,11 +42,11 @@ func archivedCheckpointKey(ctx context.Context, tx pgx.Tx) (*ports.BackupCheckpo
 func VerifyArchivedCheckpointKey(ctx context.Context, dsn string, installation work.ID,
 	root ed25519.PublicKey,
 ) (CheckpointKeyRef, error) {
-	return verifyArchivedCheckpointKey(ctx, dsn, installation, root, false)
+	return verifyArchivedCheckpointKey(ctx, dsn, installation, root, false, nil)
 }
 
-func VerifyRehearsedCheckpointKey(ctx context.Context, dsn, reader, passfile string, installation work.ID,
-	root ed25519.PublicKey,
+func VerifyRehearsedBackup(ctx context.Context, dsn, reader, passfile string, installation work.ID,
+	root ed25519.PublicKey, expected ports.BackupDatabaseEvidence,
 ) (CheckpointKeyRef, error) {
 	connection := dsn
 	if reader != "" {
@@ -60,23 +59,26 @@ func VerifyRehearsedCheckpointKey(ctx context.Context, dsn, reader, passfile str
 	if err != nil {
 		return CheckpointKeyRef{}, err
 	}
-	return verifyArchivedCheckpointKey(ctx, connection, installation, root, reader != "")
+	return verifyArchivedCheckpointKey(ctx, connection, installation, root, reader != "", &expected)
 }
 
 func verifyArchivedCheckpointKey(ctx context.Context, dsn string, installation work.ID,
-	root ed25519.PublicKey, recoveryLogin bool,
+	root ed25519.PublicKey, backupLogin bool, expected *ports.BackupDatabaseEvidence,
 ) (CheckpointKeyRef, error) {
+	timeout := 20 * time.Second
+	if expected != nil {
+		timeout = 20 * time.Minute
+	}
 	var ref CheckpointKeyRef
-	err := onExternalDatabase(ctx, dsn, 20*time.Second, func(ctx context.Context, conn *pgx.Conn) error {
+	err := onExternalDatabase(ctx, dsn, timeout, func(ctx context.Context, conn *pgx.Conn) error {
 		return pgx.BeginTxFunc(ctx, conn, databaseEvidenceSnapshot, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `SET LOCAL search_path=codename,pg_catalog`); err != nil {
-				return err
-			}
-			if recoveryLogin {
-				if _, err := tx.Exec(ctx, `SET LOCAL ROLE codename_recovery`); err != nil {
+			if backupLogin {
+				if _, err := tx.Exec(ctx, `SET LOCAL ROLE codename_backup`); err != nil {
 					return err
 				}
-				if err := sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)); err != nil {
+			}
+			if expected != nil {
+				if err := verifyRestoredDatabaseEvidence(ctx, tx, *expected); err != nil {
 					return err
 				}
 			}
@@ -91,6 +93,9 @@ func verifyArchivedCheckpointKey(ctx context.Context, dsn string, installation w
 func readVerifiedArchiveCheckpoint(ctx context.Context, tx pgx.Tx, installation work.ID,
 	root ed25519.PublicKey,
 ) (CheckpointKeyRef, error) {
+	if _, err := tx.Exec(ctx, `SET LOCAL search_path=codename,pg_catalog`); err != nil {
+		return CheckpointKeyRef{}, err
+	}
 	key, err := archivedCheckpointKey(ctx, tx)
 	if err != nil || key == nil {
 		return CheckpointKeyRef{}, err

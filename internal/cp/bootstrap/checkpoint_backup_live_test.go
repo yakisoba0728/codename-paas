@@ -52,14 +52,15 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 	passwordless, passfile := checkpointFixtureConnection(t, backupLogin)
 	dump := checkpointBackupTool(t, passwordless, passfile)
 
-	create := func(wrapped []byte) backup.Manifest {
+	createWithoutKeyFiles := func(tool *backup.Postgres) backup.Manifest {
 		t.Helper()
-		if wrapped == nil {
-			manifest, err := archive.CreateForOrganization(ctx, dump, installation, org, now, recipient, sign)
-			requireKeyTest(t, err)
-			return manifest
-		}
-		manifest, err := archive.CreateForOrganizationWithKeyFiles(ctx, dump.WithSnapshotEvidence(postgres.CaptureBackupEvidence),
+		manifest, err := archive.CreateForOrganization(ctx, tool, installation, org, now, recipient, sign)
+		requireKeyTest(t, err)
+		return manifest
+	}
+	create := func(tool *backup.Postgres, wrapped []byte) backup.Manifest {
+		t.Helper()
+		manifest, err := archive.CreateForOrganizationWithKeyFiles(ctx, tool,
 			installation, org, now, recipient, sign, func(context.Context) (backup.KeyFiles, error) {
 				return backup.KeyFiles{Wrapped: []byte("{}"), Recipients: []byte("{}"), CheckpointSigning: wrapped}, nil
 			})
@@ -67,7 +68,9 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		return manifest
 	}
 
-	legacy := create(nil)
+	legacy := createWithoutKeyFiles(dump)
+	withEvidence := dump.WithSnapshotEvidence(postgres.CaptureBackupEvidence)
+	beforeDelegation := createWithoutKeyFiles(withEvidence)
 	_, online, err := ed25519.GenerateKey(rand.Reader)
 	requireKeyTest(t, err)
 	t.Cleanup(func() { clear(online) })
@@ -95,16 +98,25 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 	defer clear(seed)
 	wrapped, err := backup.WrapCheckpointKey(archiveCheckpointRef(ref), seed, recipient)
 	requireKeyTest(t, err)
-	valid := create(wrapped)
-	missing := create(nil)
+	valid := create(withEvidence, wrapped)
+	missing := createWithoutKeyFiles(dump.WithSnapshotEvidence(func(ctx context.Context, dsn string, capture func(context.Context, string) error) (ports.BackupDatabaseEvidence, error) {
+		evidence, err := postgres.CaptureBackupEvidence(ctx, dsn, capture)
+		evidence.CheckpointSigning = nil
+		return evidence, err
+	}))
+	wrongRows := create(dump.WithSnapshotEvidence(func(ctx context.Context, dsn string, capture func(context.Context, string) error) (ports.BackupDatabaseEvidence, error) {
+		evidence, err := postgres.CaptureBackupEvidence(ctx, dsn, capture)
+		evidence.Rows[0] ^= 1
+		return evidence, err
+	}), wrapped)
 
 	wrongRef := ref
 	wrongRef.Generation++
 	wrongWrap, err := backup.WrapCheckpointKey(archiveCheckpointRef(wrongRef), seed, recipient)
 	requireKeyTest(t, err)
-	mismatched := create(wrongWrap)
+	mismatched := create(withEvidence, wrongWrap)
 	migrator := checkpointFixtureLogin(t, ctx, source, "migrator")
-	reader := checkpointFixtureLogin(t, ctx, source, "recovery")
+	reader := backupLogin
 
 	for _, tc := range []struct {
 		name     string
@@ -112,12 +124,14 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		root     ed25519.PublicKey
 		want     error
 	}{
-		{"legacy", legacy, nil, nil},
+		{"legacy", legacy, nil, errcode.BACKUP001},
+		{"before-delegation", beforeDelegation, nil, nil},
 		{"valid", valid, root, nil},
 		{"wrong-root", valid, public, errcode.BACKUP001},
 		{"missing-root", valid, nil, errcode.BACKUP001},
 		{"missing-wrap", missing, root, errcode.BACKUP001},
 		{"wrong-generation", mismatched, root, errcode.BACKUP001},
+		{"wrong-rows", wrongRows, root, errcode.BACKUP001},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database := "checkpoint_" + strings.ReplaceAll(tc.name, "-", "_")
@@ -125,7 +139,7 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			target := *source
 			target.Path = "/" + database
 			checkpointFixtureSQL(t, ctx, &target, testkit.PostgresRoleSQL(t, "../../../db", database, false))
-			checkpointFixtureSQL(t, ctx, &target, "GRANT CONNECT ON DATABASE "+database+" TO rehearsal_migrator,rehearsal_recovery;")
+			checkpointFixtureSQL(t, ctx, &target, "GRANT CONNECT ON DATABASE "+database+" TO rehearsal_migrator,rehearsal_backup;")
 			migrator.Path, reader.Path = target.Path, target.Path
 			dsn, passfile := checkpointFixtureConnection(t, migrator)
 			readerDSN, readerPassfile := checkpointFixtureConnection(t, reader)
@@ -141,8 +155,8 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 				rehearse: func(ctx context.Context, restore func(context.Context) error) error {
 					return postgres.OnEmptyBackupTarget(ctx, dsn, passfile, restore)
 				},
-				checkpoint: func(ctx context.Context, installation work.ID) (postgres.CheckpointKeyRef, error) {
-					return postgres.VerifyRehearsedCheckpointKey(ctx, dsn, readerDSN, passfile, installation, tc.root)
+				checkpoint: func(ctx context.Context, installation work.ID, expected ports.BackupDatabaseEvidence) (postgres.CheckpointKeyRef, error) {
+					return postgres.VerifyRehearsedBackup(ctx, dsn, readerDSN, passfile, installation, tc.root, expected)
 				},
 				keys: func(context.Context, backup.KeyFiles) error {
 					copiedKeys = true
@@ -158,9 +172,16 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			if copiedKeys != (tc.want == nil && tc.manifest.KeyFiles != nil) {
 				t.Fatal("rehearsal copied storage keys without valid checkpoint evidence or omitted verified keys")
 			}
+			if tc.name == "legacy" {
+				empty := checkpointFixtureSQL(t, ctx, &target, "SELECT to_regnamespace('codename') IS NULL;")
+				if empty != "t" {
+					t.Fatal("rehearsal applied a dump without signed database evidence")
+				}
+				return
+			}
 			delegationPresent := checkpointFixtureSQL(t, ctx, &target, `SELECT EXISTS (SELECT FROM codename.recovery_checkpoint_entries
 				WHERE event_kind='checkpoint-key-delegated');`)
-			if (delegationPresent == "t") != (tc.name != "legacy") {
+			if (delegationPresent == "t") != (tc.name != "before-delegation") {
 				t.Fatal("rehearsal did not inspect the expected archive after restoring PostgreSQL")
 			}
 		})

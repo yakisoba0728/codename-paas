@@ -18,6 +18,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -84,7 +85,7 @@ type archiveVerification struct {
 	archive    *backup.Archive
 	restore    backup.RestoreTarget
 	rehearse   func(context.Context, func(context.Context) error) error
-	checkpoint func(context.Context, work.ID) (postgres.CheckpointKeyRef, error)
+	checkpoint func(context.Context, work.ID, ports.BackupDatabaseEvidence) (postgres.CheckpointKeyRef, error)
 	public     ed25519.PublicKey
 	recovery   secretvalue.Value
 	keys       backup.KeyFileTarget
@@ -98,7 +99,7 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 	if err != nil {
 		return ports.BackupArchiveResult{}, verificationFailure(err)
 	}
-	if manifest.Organization == nil || *manifest.Organization != input.Organization || manifest.EncryptedDigest != input.Manifest {
+	if manifest.Database == nil || manifest.Organization == nil || *manifest.Organization != input.Organization || manifest.EncryptedDigest != input.Manifest {
 		return ports.BackupArchiveResult{}, errcode.BACKUP001
 	}
 	var staged backup.KeyFiles
@@ -120,9 +121,9 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 		if err != nil {
 			return err
 		}
-		key, err := r.checkpoint(ctx, input.Installation)
+		key, err := r.checkpoint(ctx, input.Installation, *manifest.Database)
 		if err != nil {
-			return backup.ErrIntegrity
+			return err
 		}
 		if err := verifyArchivedCheckpointWrap(key, r.recovery, staged.CheckpointSigning); err != nil {
 			return err
@@ -142,7 +143,8 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 }
 
 func verificationFailure(err error) error {
-	if errors.Is(err, backup.ErrManifest) || errors.Is(err, backup.ErrIntegrity) {
+	if errors.Is(err, backup.ErrManifest) || errors.Is(err, backup.ErrIntegrity) ||
+		errors.Is(err, postgres.ErrRestoreEvidence) || errors.Is(err, recovery.ErrCheckpoint) {
 		return errcode.BACKUP001
 	}
 	return errcode.WORK002
@@ -184,7 +186,7 @@ func parseArchiveArguments(args []string, useSocket bool) (archiveCommand, error
 		flags.StringVar(&c.key, "recovery-key-file", "", "offline age recovery identity for this rehearsal")
 		flags.StringVar(&c.recipient, "verification-key-file", "", "Ed25519 public key in hexadecimal")
 		flags.StringVar(&c.checkpointKey, "checkpoint-verification-key-file", "", "offline recovery checkpoint public key in hexadecimal")
-		flags.StringVar(&c.checkpointDSN, "checkpoint-dsn-file", "", "passwordless recovery login DSN file for the same isolated database")
+		flags.StringVar(&c.checkpointDSN, "checkpoint-dsn-file", "", "passwordless backup reader DSN file for the same isolated database")
 	} else {
 		flags.StringVar(&c.key, "signing-key-file", "", "Ed25519 signing key in hexadecimal")
 		flags.StringVar(&c.recipient, "recipient", "", "backup age recipient for backup run")
@@ -343,8 +345,8 @@ func (c archiveCommand) verifyExecutor(archive *backup.Archive, tool *backup.Pos
 		rehearse: func(ctx context.Context, run func(context.Context) error) error {
 			return postgres.OnEmptyBackupTarget(ctx, dsn, c.passfile, run)
 		},
-		checkpoint: func(ctx context.Context, installation work.ID) (postgres.CheckpointKeyRef, error) {
-			return postgres.VerifyRehearsedCheckpointKey(ctx, dsn, reader, c.passfile, installation, checkpoint)
+		checkpoint: func(ctx context.Context, installation work.ID, expected ports.BackupDatabaseEvidence) (postgres.CheckpointKeyRef, error) {
+			return postgres.VerifyRehearsedBackup(ctx, dsn, reader, c.passfile, installation, checkpoint, expected)
 		},
 	}
 	if c.keyTarget != "" && c.masterKit != "" && c.keyAPI > 0 {

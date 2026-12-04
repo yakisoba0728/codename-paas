@@ -215,11 +215,14 @@ func evaluateProviderAccount(ctx context.Context, tx *tenantTx, req providerConf
 		return configurationSubject{}, err
 	}
 	subject, err := edgeConfigurationSubject(ctx, tx, "planProviderAccountConnect", req.Name)
-	if err != nil || subject.generation == 0 {
+	if err != nil {
 		return subject, err
 	}
 	if err := tx.checkProviderReconnect(ctx, subject.id); err != nil {
 		return subject, err
+	}
+	if subject.generation == 0 {
+		return subject, nil
 	}
 	if subject.providerType != spec.Type || subject.externalAccount != spec.AccountID {
 		return subject, errcode.REQ006

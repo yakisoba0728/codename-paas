@@ -54,22 +54,26 @@ var databaseEvidenceSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, Acces
 func checkRestoredDatabaseEvidence(ctx context.Context, dsn string, expected ports.BackupDatabaseEvidence) error {
 	return onExternalDatabase(ctx, dsn, 20*time.Minute, func(ctx context.Context, conn *pgx.Conn) error {
 		return pgx.BeginTxFunc(ctx, conn, databaseEvidenceSnapshot, func(tx pgx.Tx) error {
-			if err := checkRestoredTenantBoundaries(ctx, tx); err != nil {
-				return err
-			}
-			actual, err := readDatabaseEvidence(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if actual.Catalog != expected.Catalog {
-				return fmt.Errorf("%w: schema or object ACLs, RLS or FORCE RLS", ErrRestoreEvidence)
-			}
-			if actual.Rows != expected.Rows {
-				return fmt.Errorf("%w: organization row counts", ErrRestoreEvidence)
-			}
-			return nil
+			return verifyRestoredDatabaseEvidence(ctx, tx, expected)
 		})
 	})
+}
+
+func verifyRestoredDatabaseEvidence(ctx context.Context, tx pgx.Tx, expected ports.BackupDatabaseEvidence) error {
+	if err := checkRestoredTenantBoundaries(ctx, tx); err != nil {
+		return err
+	}
+	actual, err := readDatabaseEvidence(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if actual.Catalog != expected.Catalog {
+		return fmt.Errorf("%w: schema or object ACLs, RLS or FORCE RLS", ErrRestoreEvidence)
+	}
+	if actual.Rows != expected.Rows {
+		return fmt.Errorf("%w: organization row counts", ErrRestoreEvidence)
+	}
+	return nil
 }
 
 func checkRestoredTenantBoundaries(ctx context.Context, tx pgx.Tx) error {
