@@ -64,6 +64,10 @@ func (b *imageBinding) checkGitApplication(t *testing.T) {
 	sourcePlan.BaseGeneration = 2
 	b.checkBoundGitSource(t, sourcePlan)
 	b.seedDeferredGitBinding(t, app, source, "refs/heads/release")
+	sourcePlan.PrivateKeyRef = server.UID(b.seedSupplyVersion(t, "GIT_BINDING_ROTATED_KEY", "source-key"))
+	b.accepted(t, b.planned(t, sourcePath, sourcePlan))
+	b.requireDeferredGitBinding(t, app, 1, "source key rotation on the same branch")
+	sourcePlan.BaseGeneration++
 	sourcePlan.ApprovedBranch = "stable"
 	b.accepted(t, b.planned(t, sourcePath, sourcePlan))
 	b.requireDeferredGitBinding(t, app, 0, "branch change")
@@ -80,6 +84,10 @@ func (b *imageBinding) checkGitApplication(t *testing.T) {
 	b.planned(t, release, deploy)
 
 	b.seedDeferredGitBinding(t, app, source, "refs/heads/stable")
+	service := current["spec"].(map[string]any)["services"].(map[string]any)["web"].(map[string]any)
+	service["ports"].([]map[string]any)[0]["port"] = 8081
+	b.applySpec(t, current)
+	b.requireDeferredGitBinding(t, app, 1, "spec reapply with the same source")
 	b.applySpec(t, imageApplication(application, bindingImage+":v1", b.group))
 	b.requireDeferredGitBinding(t, app, 0, "source change")
 	b.requireBinding(t, app, b.registry)
