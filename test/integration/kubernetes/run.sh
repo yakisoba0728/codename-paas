@@ -95,12 +95,21 @@ if [[ -n ${CODENAME_K3S_TMPFS_BYTES:-} ]]; then
   [[ $CODENAME_K3S_TMPFS_BYTES =~ ^[1-9][0-9]*$ ]]
   storage=(--tmpfs "/var/lib/rancher/k3s:size=$CODENAME_K3S_TMPFS_BYTES,mode=0700")
 fi
+archives=
+archive_mount=()
+archive_path=/codename-fixtures/images
+if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
+  archives=$(realpath -e "$CODENAME_K3S_IMAGE_ARCHIVE_DIR")
+  [[ -d "$archives" ]]
+  archive_mount=(--mount "type=bind,src=$archives,dst=$archive_path,readonly")
+fi
 ports=(-p 127.0.0.1::6443)
 if [[ -n ${R3B_PREBUILT_TEST_DIR:-} ]]; then
   ports+=(-p 127.0.0.1::30443)
   if [[ "$profile" == gateway ]]; then ports+=(-p 127.0.0.1::30080 -p 127.0.0.1::30444); fi
 fi
-id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" "${ports[@]}" "${storage[@]}" \
+id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" \
+  "${ports[@]}" "${storage[@]}" "${archive_mount[@]}" \
   "$k3s_image" server "${node_flags[@]}" \
   --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller \
   --node-name="$name" --tls-san="$name" --snapshotter="$snapshotter" --cluster-cidr="10.68.$subnet.0/24" \
@@ -168,8 +177,7 @@ if [[ "$profile" == inventory ]]; then
   )
   exit
 fi
-if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
-  archives=$(realpath -e "$CODENAME_K3S_IMAGE_ARCHIVE_DIR")
+if [[ -n "$archives" ]]; then
   shopt -s nullglob
   files=("$archives"/*.tar)
   (( ${#files[@]} > 0 ))
@@ -177,8 +185,9 @@ if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
   import_flags=(--local --platform "$platform" --snapshotter "$snapshotter")
   if [[ "$snapshotter" == overlayfs ]]; then import_flags+=(--no-unpack); fi
   for archive in "${files[@]}"; do
-    docker exec -i "$id" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
-      images import "${import_flags[@]}" - < "$archive"
+    printf 'k3s OCI 아카이브 불러오기 %s\n' "${archive##*/}"
+    docker exec "$id" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
+      images import "${import_flags[@]}" "$archive_path/${archive##*/}"
   done
   if [[ ${CN_PERF_K3S:-} == 1 ]]; then
     repo=${CN_PERF_K3S_IMAGE:?}
