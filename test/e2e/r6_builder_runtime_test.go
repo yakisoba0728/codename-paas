@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
-	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -185,13 +184,18 @@ func TestBuilderAdvisories(t *testing.T) {
 	r.registerGit(t)
 	r.configureDeployment(t, true)
 	r.startEnrolledBuilder(t)
-	r.enableGitWorker(t)
 	app := r.declareGitApp(t, "r6-app", "https://github.com/"+r6Repo)
+	r.enableGitWorker(t)
 
-	accepted := r.planApply(t, r.environment+"/applications/"+app.String()+"/releases/plan", map[string]any{
-		"baseGeneration": 1, "git": map[string]any{"sourceSha": r6Commit, "buildPoolRef": r.pool},
+	// Observing the approved branch creates the release through the worker's GitHub trigger. Observe that operation
+	// so a concurrent manual request does not contend with it for the approved builder.
+	var operation string
+	r.wait("the GitHub-triggered release operation", "worker", func() bool {
+		err := r.admin.QueryRow(r.ctx, `
+SELECT id::text FROM codename.operations
+WHERE org_id=$1 AND subject_id=$2 AND authority='github-trigger' AND action='planAppDeploy'`, r.org, app).Scan(&operation)
+		return err == nil
 	})
-	operation := work.ID(accepted.Metadata.Uid)
 	defer func() {
 		if t.Failed() {
 			var receipts string
@@ -205,7 +209,7 @@ FROM codename.work_receipts WHERE org_id=$1 AND operation_id=$2`, r.org, operati
 			}
 		}
 	}()
-	path := "/api/v1/operations/" + operation.String()
+	path := "/api/v1/operations/" + operation
 	timer := time.NewTimer(3 * time.Minute)
 	defer timer.Stop()
 	poll := time.NewTicker(time.Second)
@@ -233,7 +237,7 @@ FROM codename.work_receipts WHERE org_id=$1 AND operation_id=$2`, r.org, operati
 		case <-poll.C:
 		}
 	}
-	r.checkBuilderAdvisories(t, app, operation)
+	r.checkBuilderAdvisories(t, app, parseID(t, operation))
 	t.Log("출시 빌더가 RunBuild를 완료했고 출시 워크로드 에이전트의 Git 리비전이 배포됐다")
 	builderLog := r.logs("r6-builder-agent")
 	leaks := append(r.leakedCanaries(t), r.leaksIn("builder log", builderLog)...)

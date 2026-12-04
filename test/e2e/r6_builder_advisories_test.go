@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/moby/moby/client"
 )
@@ -17,7 +18,10 @@ import (
 func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, operation work.ID) {
 	t.Helper()
 	own := caller{"owner", r.owner.session, r.api}
-	releasePlan := r.environment + "/applications/" + application.String() + "/releases/plan"
+	appPath := r.environment + "/applications/" + application.String()
+	releasePlan := appPath + "/releases/plan"
+	var deployed server.Application
+	decode(t, own.get(t, "read Git deployment", appPath), http.StatusOK, "deployed Git application", &deployed)
 	check := func(t *testing.T, id string, assertion func(*testing.T)) {
 		t.Helper()
 		t.Run(id, func(t *testing.T) {
@@ -34,7 +38,7 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 	t.Run("E2E-06", func(t *testing.T) {
 		check(t, "GHSA-h67g-mpq5-6ph5", func(t *testing.T) {
 			reply := own.plan(t, "unobserved commit", releasePlan, map[string]any{
-				"baseGeneration": 1, "git": map[string]any{"sourceSha": strings.Repeat("a", 40), "buildPoolRef": r.pool},
+				"baseGeneration": deployed.Metadata.Generation, "git": map[string]any{"sourceSha": strings.Repeat("a", 40), "buildPoolRef": r.pool},
 			})
 			refused(t, reply, http.StatusUnprocessableEntity, "E-RUN-002")
 		})
