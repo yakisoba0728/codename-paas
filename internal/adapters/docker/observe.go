@@ -51,9 +51,13 @@ func (e *Executor) observeReplicas(ctx context.Context, target work.TargetRef, r
 		if err != nil {
 			return runtime.Observation{}, err
 		}
-		replica.Uplink, err = e.observeUplink(ctx, item)
+		uplink, verified, err := e.observeUplink(ctx, item, replica)
 		if err != nil {
 			return runtime.Observation{}, err
+		}
+		replica.Uplink = uplink
+		if !verified {
+			replica.InstanceID = ""
 		}
 		if replica.RevisionID == applied.RevisionID && replica.RestartOrdinal == applied.RestartOrdinal && applied.Generation != 0 {
 			result.RevisionID = replica.RevisionID

@@ -17,6 +17,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/egress/uplink"
 	"github.com/moby/moby/api/types/container"
@@ -205,15 +206,55 @@ func (e *Executor) findUplink(ctx context.Context, name string, labels map[strin
 	return container.InspectResponse{}, nil
 }
 
-func (e *Executor) observeUplink(ctx context.Context, item container.InspectResponse) (netip.AddrPort, error) {
+func (e *Executor) observeUplink(ctx context.Context, item container.InspectResponse, replica runtime.DockerReplica) (netip.AddrPort, bool, error) {
 	if e.uplink == nil || item.State.Status != container.StateRunning {
-		return netip.AddrPort{}, nil
+		return netip.AddrPort{}, false, nil
 	}
 	relay, err := e.relayFor(ctx, item)
 	if err != nil {
-		return netip.AddrPort{}, err
+		return netip.AddrPort{}, false, err
 	}
-	return publishedUplink(relay, e.uplink.Address), nil
+	published := publishedUplink(relay, e.uplink.Address)
+	return published, published.IsValid() && e.verifyServingInstance(ctx, item, relay, replica), nil
+}
+
+func (e *Executor) verifyServingInstance(ctx context.Context, item, relay container.InspectResponse, replica runtime.DockerReplica) bool {
+	if replica.PlacementID == (work.ID{}) || replica.Slot == 0 || item.NetworkSettings == nil || len(item.NetworkSettings.Networks) != 1 {
+		return false
+	}
+	labels := item.Config.Labels
+	org, orgErr := work.ParseID(labels[orgLabel])
+	app, appErr := work.ParseID(labels[appLabel])
+	env, envErr := work.ParseID(labels[envLabel])
+	if orgErr != nil || appErr != nil || envErr != nil {
+		return false
+	}
+	input := runtime.ResolvedPlacement{ApplicationID: app, Target: e.target, Docker: &runtime.DockerPlacement{
+		InstallationID: e.installation, OrganizationID: org, EnvironmentID: env,
+	}}
+	network, err := e.inspectNetwork(ctx, input)
+	if err != nil || network.ID == "" {
+		return false
+	}
+	destination, err := workloadEndpoint(ctx, item, network.ID, replica.Port)
+	if err != nil {
+		return false
+	}
+	args := []string{"runtime-uplink", destination.String()}
+	for _, peer := range e.uplink.Peers {
+		args = append(args, peer.String())
+	}
+	if !validUplinkConfig(relay, network.ID, args) {
+		return false
+	}
+	image, err := e.engine.ImageInspect(ctx, item.Image)
+	if err != nil || image.ID != item.Image {
+		return false
+	}
+	return slices.ContainsFunc(image.RepoDigests, func(ref string) bool {
+		_, digest, found := strings.Cut(ref, "@sha256:")
+		return found && digest == replica.ImageDigest.String()
+	})
 }
 
 func (e *Executor) relayFor(ctx context.Context, item container.InspectResponse) (container.InspectResponse, error) {
