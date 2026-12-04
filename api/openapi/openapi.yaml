@@ -11646,7 +11646,7 @@ components:
         eligibleNodeCount:
           type: integer
           minimum: 0
-          description: 렌더한 제약을 만족하는 관측 노드 수. 그룹의 클러스터 후보가 적격일 때 필수 라벨이 같고 Ready이며 스케줄 가능하고 NoSchedule·NoExecute taint가 없는 노드다(알파는 toleration을 렌더하지 않는다). 클러스터 후보가 탈락하면 0이다.
+          description: 렌더한 제약을 만족하는 관측 노드 수. 필수 라벨이 같고 Ready이며 스케줄 가능하고 NoSchedule·NoExecute taint가 없는 노드다(알파는 toleration을 렌더하지 않는다).
         nodes:
           type: array
           maxItems: 500
@@ -11706,7 +11706,7 @@ components:
         available:
           type: integer
           minimum: 0
-          description: 적격 슬롯 수. K는 그룹의 클러스터 후보가 적격일 때 렌더한 제약을 만족하는 관측 노드 수이고(후보가 탈락하면 0) delegation.eligibleNodeCount와 같다.
+          description: 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수이며 delegation.eligibleNodeCount와 같다.
         runtime:
           type: string
           enum: [docker, kubernetes, swarm]

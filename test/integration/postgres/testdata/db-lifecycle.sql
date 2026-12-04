@@ -219,14 +219,13 @@ SELECT qa4.expect_rows('L-3 signer 이력 역행 잠금 기록',
 SELECT qa4.expect_denied('L-4 signer 잠금 해제 거부',
     'UPDATE installations SET issuance_locked=false,issuance_lock_reason=NULL');
 SELECT qa4.expect_denied('I-15 signer 수신함 삭제 거부', 'DELETE FROM receipt_inbox');
-SELECT qa4.expect_denied('G-1 signer의 TLS/라우트 관측 읽기 거부', 'SELECT tls_termination,observed_generation FROM routes');
-SELECT qa4.expect_denied('G-2 signer의 터널 원격 ID 읽기 거부', 'SELECT remote_id FROM tunnels');
-SELECT qa4.expect_denied('G-3 signer의 터널 단계 읽기 거부', 'SELECT phase FROM tunnels');
-SELECT qa4.expect_denied('G-4 signer의 터널 관측 세대 읽기 거부', 'SELECT observed_generation FROM tunnels');
-SELECT qa4.expect_denied('G-5 signer의 할당 관측 읽기 거부', 'SELECT retired_at FROM assignments');
-SELECT qa4.expect_denied('G-6 signer의 격리 관측 읽기 거부', 'SELECT isolation_degraded FROM servers');
-SELECT qa4.expect_rows('G-7 signer의 클러스터 폐기 열 조회', 'SELECT id, decommissioned_at FROM clusters WHERE false', 0);
-SELECT qa4.expect_denied('G-7 signer의 등록되지 않은 클러스터 속성 조회 거부', 'SELECT api_identity FROM clusters');
+SELECT qa4.expect_denied('G-1 worker의 TLS/라우트 관측 읽기 거부', 'SELECT tls_termination,observed_generation FROM routes');
+SELECT qa4.expect_denied('G-2 worker의 터널 원격 ID 읽기 거부', 'SELECT remote_id FROM tunnels');
+SELECT qa4.expect_denied('G-3 worker의 터널 단계 읽기 거부', 'SELECT phase FROM tunnels');
+SELECT qa4.expect_denied('G-4 worker의 터널 관측 세대 읽기 거부', 'SELECT observed_generation FROM tunnels');
+SELECT qa4.expect_denied('G-5 worker의 할당 관측 읽기 거부', 'SELECT retired_at FROM assignments');
+SELECT qa4.expect_denied('G-6 worker의 격리 관측 읽기 거부', 'SELECT isolation_degraded FROM servers');
+SELECT qa4.expect_denied('G-7 cluster 비등록 읽기 거부', 'SELECT id FROM clusters');
 SELECT qa4.expect_rows('G-8 release 선언 읽기', 'SELECT revision_id FROM releases', 1);
 SELECT qa4.expect_rows('G-9 환경 정책 읽기', 'SELECT protected,policy_generation FROM environments', 1);
 COMMIT;
