@@ -51,12 +51,7 @@ func planResponse(ctx context.Context, planner Planner, request plans.CreateRequ
 }
 
 func (s PlanOperations) Get(ctx context.Context, actor ports.Principal, req server.GetChangePlanRequestObject) (server.GetChangePlanResponseObject, error) {
-	id := model.PlanID(req.PlanId)
-	scope, err := s.Reader.PlanScope(ctx, s.Installation, actor, id)
-	if err != nil {
-		return nil, err
-	}
-	plan, err := s.Service.Get(ctx, scope, ports.RequestIDFromContext(ctx), id)
+	plan, scope, err := s.read(ctx, actor, model.PlanID(req.PlanId))
 	if err != nil {
 		return nil, err
 	}
@@ -64,6 +59,21 @@ func (s PlanOperations) Get(ctx context.Context, actor ports.Principal, req serv
 	return server.GetChangePlan200JSONResponse{Body: body, Headers: server.GetChangePlan200ResponseHeaders{
 		ETag: new(plans.ETag(plan.Digest)),
 	}}, err
+}
+
+// OriginalAction uses the same ownership, credential and scope checks as plan review.
+func (s PlanOperations) OriginalAction(ctx context.Context, actor ports.Principal, id model.PlanID) (model.Action, error) {
+	plan, _, err := s.read(ctx, actor, id)
+	return plan.Action, err
+}
+
+func (s PlanOperations) read(ctx context.Context, actor ports.Principal, id model.PlanID) (model.ChangePlan, ports.TenantScope, error) {
+	scope, err := s.Reader.PlanScope(ctx, s.Installation, actor, id)
+	if err != nil {
+		return model.ChangePlan{}, scope, err
+	}
+	plan, err := s.Service.Get(ctx, scope, ports.RequestIDFromContext(ctx), id)
+	return plan, scope, err
 }
 
 func (s PlanOperations) Apply(ctx context.Context, actor ports.Principal, session ports.HumanSession,

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -124,9 +123,21 @@ func TestSecurity_PromptInjectionAndStepUp(t *testing.T) {
 	}
 
 	rejectPolicyArguments(t, session)
-	session.call("plan_apply", applyArgs()).requireError(t, rpcInvalidParams, "E-MCP-001")
+	proof := strings.Repeat("A", 43)
+	for field, value := range (object{"Codename-Step-Up": proof, "Codename-Confirmation": "cdn_cf_" + proof,
+		"body": object{"approvalRef": uid}}) {
+		args := applyArgs()
+		args[field] = value
+		session.call("plan_apply", args).requireError(t, rpcInvalidParams, "E-MCP-001")
+	}
 	if logRequests.Load() != 1 || applyRequests.Load() != 0 {
-		t.Fatal("불허 자격이나 도구가 REST에 도달함")
+		t.Fatal("불허 자격이 REST에 도달함")
+	}
+	apply := session.call("plan_apply", applyArgs()).toolResult(t)
+	var denied object
+	apply.structured(t, &denied)
+	if !apply.IsError || denied["code"] != "E-AUTH-003" || applyRequests.Load() != 1 {
+		t.Fatal("적용 요청에 대한 REST의 MFA 요구가 보존되지 않음")
 	}
 }
 
@@ -262,30 +273,27 @@ func logRESTResponse(t *testing.T, w http.ResponseWriter, mode int32) {
 	}
 }
 
-// D-063 4 fallback gate: no delegation registers a write tool, and calls never reach REST. The arguments
-// make a valid project_create request, so only the missing registration can refuse it.
-func TestStdioWriteToolsDisabled(t *testing.T) {
-	var calls atomic.Int32
+// The read-only profile keeps every write off the wire. Each write tool must also stay
+// unregistered when a different, nonmatching set is selected.
+func TestStdioToolsetDenials(t *testing.T) {
+	spec := specJSON(t)
+	catalog := readCatalog(t)
 	api := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		t.Errorf("[mutation assertion] 쓰기 도구가 REST에 도달: %s %s", r.Method, r.URL.Path)
+		t.Errorf("비활성 도구가 REST에 도달: %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusInternalServerError)
 	})
-	names := writeToolNames(readCatalog(t))
-	if len(names) != 36 || !slices.Contains(names, "plan_apply") ||
-		!slices.Contains(names, "cluster_remove") || slices.Contains(names, "agent_revoke") {
-		t.Fatalf("쓰기 도구 목록: %d", len(names))
-	}
-	for _, sets := range [][]string{nil, {"deploy"}, {"config"}, allSets} {
-		session := start(t, specJSON(t), api, sets)
-		session.startSession()
-		for _, name := range names {
-			session.call(name, object{"orgId": uid, "Idempotency-Key": "contract-write-tools",
-				"body": object{"name": "test-project", "baseGeneration": 0}}).requireError(t, rpcInvalidParams, "E-MCP-001")
-		}
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("쓰기 REST 호출 %d건", calls.Load())
+	for _, set := range allSets {
+		t.Run(set, func(t *testing.T) {
+			sets := []string{set}
+			want := catalogNames(catalog, sets)
+			session := start(t, spec, api, sets)
+			checkCatalog(t, session, want)
+			for _, op := range catalog {
+				if op.MCP.Exposure == "tool" && want[op.MCP.Name] == "" {
+					session.call(op.MCP.Name, object{}).requireError(t, rpcInvalidParams, "E-MCP-001")
+				}
+			}
+		})
 	}
 }
 

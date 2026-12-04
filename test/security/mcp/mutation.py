@@ -32,11 +32,9 @@ RESULT = "internal/client/mcp/result.go"
 
 # (name, file, [(old, new), ...] applied in order, [(package, test, expected assertion), ...])
 MUTANTS = [
-    ("D-063 읽기 도구만 등록", "internal/client/mcp/catalog.go",
-     [('return op.Risk == "read" && slices.ContainsFunc(', "return slices.ContainsFunc(")],
-     [(MCP, "TestCatalogRegistersReadToolsOnly", "묶음에 쓰기 도구 등록"),
-      (CONTRACT_MCP, "TestStdioCatalog", "도구 수 = "),
-      (CONTRACT_MCP, "TestStdioWriteToolsDisabled", "쓰기 도구가 REST에 도달")]),
+    ("D-063 읽기 묶음으로 쓰기 도구 선택 차단", "internal/client/mcp/catalog.go",
+     [("return slices.ContainsFunc(op.MCP.Toolset,", 'return op.Risk != "read" || slices.ContainsFunc(op.MCP.Toolset,')],
+     [(CONTRACT_MCP, "TestStdioToolsetDenials", "도구 수 = ")]),
     ("SEC-REQ-024 모든 문자열 정제", RESULT,
      [("if !validSchema(t.output, payload) || !sanitize(payload) {", "if !validSchema(t.output, payload) {")],
      [(MCP, "TestResultSanitizesEveryString", "정제되지 않은 출력")]),

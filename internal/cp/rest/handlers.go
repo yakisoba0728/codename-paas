@@ -6,6 +6,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/cp/rest/release"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -78,6 +79,7 @@ func (d Dependencies) validate() error {
 }
 
 type strictServer struct {
+	mcpOperations           []model.Action
 	authenticationSummaries *authenticationSummaries
 	server.UnexposedStrictServer
 	config               Config

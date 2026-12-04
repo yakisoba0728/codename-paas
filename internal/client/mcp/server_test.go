@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
@@ -147,7 +148,12 @@ func TestServeStdioEOF(t *testing.T) {
 		os.Stdin = previous
 		_ = in.Close()
 	})
-	api, err := openapi.NewClientWithResponses("http://localhost")
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Codename-MCP-Toolsets", "deploy")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	api, err := openapi.NewClientWithResponses(backend.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +181,7 @@ func TestToolResults(t *testing.T) {
 		return apiResponse{status: 200, media: jsonMedia, body: []byte(`{"items":[],"truncated":false}`)}, nil
 	}
 	api := new(openapi.ClientWithResponses)
-	handler := logs.handler(api, problem)
+	handler := logs.handler(api, problem, planScope{})
 	req := &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{}}
 	requireRPC(t, handler, req, jsonrpc.CodeInvalidParams)
 	req.Params.Arguments = []byte(`{"orgId":"00000000-0000-4000-8000-000000000001","projectId":"00000000-0000-4000-8000-000000000001","environmentId":"00000000-0000-4000-8000-000000000001","appId":"00000000-0000-4000-8000-000000000001","limit":1}`)
@@ -360,27 +366,6 @@ func TestTextBudgetKeepsSourceLabels(t *testing.T) {
 	for i, source := range []string{"github.branch", "server-label", "build"} {
 		if blocks[i]["source"] != source || blocks[i]["untrusted"] != true {
 			t.Errorf("[mutation assertion] 출처 변경: %v → %v", source, blocks[i]["source"])
-		}
-	}
-}
-
-func TestCatalogRegistersReadToolsOnly(t *testing.T) {
-	spec := testSpec(t)
-	for mask := 1; mask < 1<<len(knownSets); mask++ {
-		var sets []string
-		for i, set := range knownSets {
-			if mask&(1<<i) != 0 {
-				sets = append(sets, set)
-			}
-		}
-		tools, _, err := loadCatalog(bytes.NewReader(spec), sets)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, tool := range tools {
-			if tool.Risk != "read" {
-				t.Fatalf("[mutation assertion] %v 묶음에 쓰기 도구 등록: %s", sets, tool.MCP.Name)
-			}
 		}
 	}
 }

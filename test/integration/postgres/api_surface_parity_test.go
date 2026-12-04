@@ -117,6 +117,7 @@ func TestSurfaceParity(t *testing.T) {
 		t.Run("EnrollmentToken", func(t *testing.T) { s.enrollmentToken(t, dsns["signer"]) })
 		t.Run("ProductionVerification", s.productionVerification)
 		t.Run("MCPToolsets", s.mcpToolsets)
+		t.Run("MCPWriteTools", s.mcpWriteTools)
 		t.Run("ManagementAccess", func(t *testing.T) { s.managementAccess(t, false) })
 		t.Run("PlanReplayAndEventIDs", s.planReplay)
 		t.Run("OperationStream", s.operationStream)
@@ -679,8 +680,8 @@ func (m *mcpSession) tools() map[string]bool {
 	for {
 		reply := m.rpc("tools/list", map[string]any{"cursor": cursor})
 		for _, tool := range reply.Result.Tools {
-			if names[tool.Name] || !tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint {
-				m.t.Fatalf("중복 또는 쓰기 주석 도구: %s", tool.Name)
+			if names[tool.Name] || tool.Annotations.ReadOnlyHint == tool.Annotations.DestructiveHint {
+				m.t.Fatalf("도구 중복 또는 주석 불일치: %s", tool.Name)
 			}
 			names[tool.Name] = true
 		}
@@ -709,10 +710,10 @@ func (s *surfaces) newReader(t *testing.T, toolsets []string) string {
 }
 
 // Every MCP tool answers like REST and the CLI with the same AI read credential and leaves the same audit
-// trail; each read gives its listed answer (readExpectations). Write tools stay unregistered.
+// trail; each read gives its listed answer (readExpectations). This comparison uses the read-only profile.
 func (s *surfaces) readTools(t *testing.T) {
 	token := s.newReader(t, allToolsets)
-	session := s.mcp(t, token, allToolsets)
+	session := s.mcp(t, token, []string{"read"})
 	registered := session.tools()
 	until := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
 	expected := expectedCodes(readExpectations)
@@ -741,7 +742,7 @@ func (s *surfaces) readTools(t *testing.T) {
 		}
 		if len(observed) == 35 {
 			token = s.newReader(t, allToolsets)
-			session = s.mcp(t, token, allToolsets)
+			session = s.mcp(t, token, []string{"read"})
 		}
 		before := s.effects(t)
 		restResult, status := s.rest(t, op, token, body, "")

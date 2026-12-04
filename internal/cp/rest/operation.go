@@ -113,7 +113,7 @@ func (h *IdentityHandlers) countAIRequest(ctx context.Context, operation string,
 func aiRequestBudget(operation string) (ports.RequestBudget, bool) {
 	rule, known := policy.Lookup(model.Action(operation))
 	switch {
-	case known && rule.Risk == model.RiskRead:
+	case operation == mcpToolGrantOperation || known && rule.Risk == model.RiskRead:
 		return ports.RequestBudget{Purpose: "ai-read", Limit: 120, Window: time.Minute}, true
 	case strings.HasPrefix(operation, "plan"):
 		return ports.RequestBudget{Purpose: "ai-plan", Limit: 20, Window: time.Minute}, true
