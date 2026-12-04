@@ -93,7 +93,7 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 		!work.DockerPullRetry(fence.Key.Step) && receipt.Result.Outcome == runtime.OutcomeRejected &&
 		receipt.Result.Code == string(errcode.RUN002) {
 		release.state.Run.Current.Receipt = nil
-		if err := clearStepLease(ctx, tx.queries, fence, true); err != nil {
+		if err := tx.finishVerifiedStep(ctx, fence, true); err != nil {
 			return err
 		}
 		if err := enqueueRolloutStep(ctx, tx, &release.state, fence.Key, logical); err != nil {
@@ -109,7 +109,7 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 	if err != nil {
 		return err
 	}
-	if err := clearStepLease(ctx, tx.queries, fence, result.Effect != releases.Unknown); err != nil {
+	if err := tx.finishVerifiedStep(ctx, fence, result.Effect != releases.Unknown); err != nil {
 		return err
 	}
 	if cmd.Restart {

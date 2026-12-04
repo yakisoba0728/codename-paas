@@ -155,3 +155,17 @@ INSERT INTO operation_steps (org_id, operation_id, step_no, work_digest, target_
 VALUES (sqlc.arg(org_id), sqlc.arg(operation_id), sqlc.arg(step_no), sqlc.arg(digest)::bytea,
     sqlc.narg(target_id), sqlc.narg(agent_id))
 ON CONFLICT (org_id, operation_id, step_no) DO NOTHING;
+
+-- name: FinishVerifiedStep :execrows
+UPDATE operation_steps AS s
+SET completed_at = CASE WHEN sqlc.arg(finished)::boolean THEN clock_timestamp() END,
+    lease_holder = NULL, lease_expires_at = NULL
+WHERE s.org_id = sqlc.arg(org_id) AND s.operation_id = sqlc.arg(operation_id) AND s.step_no = sqlc.arg(step_no)
+    AND s.lease_fence = sqlc.arg(fence)::bigint AND s.attempt = sqlc.arg(attempt)
+    AND s.work_digest = sqlc.arg(digest)::bytea AND s.completed_at IS NULL
+    AND (s.lease_expires_at IS NOT NULL OR EXISTS (
+        SELECT FROM work_receipts r
+        WHERE (r.org_id, r.operation_id, r.step_no, r.attempt, r.work_digest)
+            = (s.org_id, s.operation_id, s.step_no, s.attempt, s.work_digest)
+            AND r.phase IN ('Completed', 'Rejected')
+    ));

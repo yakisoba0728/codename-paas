@@ -184,6 +184,47 @@ func (q *Queries) FinishStep(ctx context.Context, arg FinishStepParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const finishVerifiedStep = `-- name: FinishVerifiedStep :execrows
+UPDATE operation_steps AS s
+SET completed_at = CASE WHEN $1::boolean THEN clock_timestamp() END,
+    lease_holder = NULL, lease_expires_at = NULL
+WHERE s.org_id = $2 AND s.operation_id = $3 AND s.step_no = $4
+    AND s.lease_fence = $5::bigint AND s.attempt = $6
+    AND s.work_digest = $7::bytea AND s.completed_at IS NULL
+    AND (s.lease_expires_at IS NOT NULL OR EXISTS (
+        SELECT FROM work_receipts r
+        WHERE (r.org_id, r.operation_id, r.step_no, r.attempt, r.work_digest)
+            = (s.org_id, s.operation_id, s.step_no, s.attempt, s.work_digest)
+            AND r.phase IN ('Completed', 'Rejected')
+    ))
+`
+
+type FinishVerifiedStepParams struct {
+	Finished    bool
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+	StepNo      int32
+	Fence       int64
+	Attempt     int32
+	Digest      []byte
+}
+
+func (q *Queries) FinishVerifiedStep(ctx context.Context, arg FinishVerifiedStepParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishVerifiedStep,
+		arg.Finished,
+		arg.OrgID,
+		arg.OperationID,
+		arg.StepNo,
+		arg.Fence,
+		arg.Attempt,
+		arg.Digest,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const incrementExecutorWait = `-- name: IncrementExecutorWait :exec
 UPDATE operations SET executor_wait_count=executor_wait_count+1 WHERE org_id=$1 AND id=$2
 `

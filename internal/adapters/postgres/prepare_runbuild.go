@@ -209,7 +209,7 @@ func (tx *tenantTx) finishBuildReceipt(ctx context.Context, key ports.StepKey, f
 
 	code := receipt.Result.Code
 	completed := receipt.Result.Outcome == runtime.OutcomeObserved
-	if err := clearStepLease(ctx, tx.queries, fence, completed); err != nil {
+	if err := tx.finishVerifiedStep(ctx, fence, completed); err != nil {
 		return true, err
 	}
 	if code == "" || code == string(errcode.RUN002) {

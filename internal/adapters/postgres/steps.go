@@ -177,10 +177,14 @@ func lockStepWithOperation(ctx context.Context, q *sqlgen.Queries, key ports.Ste
 		return step, false, false, errcode.RES001
 	case err != nil:
 		return step, false, false, databaseError("could not lock work step", err)
+	case report && (state.ReportsOnly ||
+		(state.Phase == sqlgen.OperationPhaseHeld && state.Reason.String == "result-unknown") ||
+		(state.FinishedAt.Valid && (state.Phase == sqlgen.OperationPhaseCancelled || state.Phase == sqlgen.OperationPhasePartiallyApplied))):
+		return step, cancelling, state.ReportsOnly || state.FinishedAt.Valid, nil
 	case step.CompletedAt.Valid:
 		return step, false, false, ErrAlreadyDone
-	case (cancelling && receipt) || (report && state.ReportsOnly):
-		return step, cancelling, report && state.ReportsOnly, nil
+	case cancelling && receipt:
+		return step, true, false, nil
 	default:
 		return step, false, false, runnableOperation(state)
 	}
@@ -333,6 +337,10 @@ func finishStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, 
 	if err := clearStepLease(ctx, q, fence, outcome == runtime.OutcomeObserved); err != nil {
 		return err
 	}
+	return settleStepResult(ctx, q, key, outcome, cancelling)
+}
+
+func settleStepResult(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, outcome runtime.Outcome, cancelling bool) error {
 	switch {
 	case cancelling:
 		return nil
