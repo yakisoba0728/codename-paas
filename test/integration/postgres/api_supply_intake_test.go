@@ -368,7 +368,8 @@ func (f deploymentSupplyFixture) checkSupplyWorkerPolicyChange(t *testing.T, wor
 	t.Helper()
 	ref := f.apply(t, input)
 	t.Cleanup(func() {
-		finishFixtureRelease(t, f.ctx, f.admin, ref.Organization, work.ID(ref.Operation), model.OperationCancelled)
+		f.exec(t, `UPDATE codename.operations SET phase='Cancelled', reason=NULL, finished_at=clock_timestamp()
+WHERE (org_id,id)=($1,$2)`, ref.Organization, ref.Operation)
 	})
 	worker, err := postgres.OpenWorker(f.ctx, workerDSN, f.scope.Ref().InstallationID, 2, time.Minute)
 	require(t, err)
