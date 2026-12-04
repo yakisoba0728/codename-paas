@@ -359,20 +359,17 @@ func (s *fullStack) placeBackupInputs(j *backupJourney, rehearsal string, writer
 
 // rehearsalDatabase prepares the empty database a backup verification restores into and returns its passwordless DSN
 // with the libpq passfile that holds the password. The database is in the stack's PostgreSQL server, the lab's only
-// one: PUBLIC has neither CONNECT nor TEMPORARY on it and codename_migrator, as which pg_restore restores, may create in
-// it. Its session login is the server's administrator: the installation's codename_migrator already has its one login,
-// and the product's preflight admits one login per base role, so a login of the rehearsal's own would fail that check;
-// the administrator may SET ROLE codename_migrator without being a member. The database is dropped when the test ends.
+// one. The shipped database preparation revokes PUBLIC access to the target database and public schema, and grants
+// CREATE to codename_migrator for pg_restore. Its session login is the server's administrator, which may SET ROLE
+// codename_migrator. The installation already uses the sole migrator membership allowed by the product's preflight.
+// The database is dropped when the test ends.
 func (s *fullStack) rehearsalDatabase(name string) (dsn, passfile []byte) {
 	s.t.Helper()
 	config := s.admin.Config()
 	s.canary("database administrator password", []byte(config.Password))
 	database := pgx.Identifier{name}.Sanitize()
-	for _, statement := range []string{"CREATE DATABASE " + database, "REVOKE ALL ON DATABASE " + database + " FROM PUBLIC",
-		"GRANT CREATE ON DATABASE " + database + " TO codename_migrator"} {
-		_, err := s.admin.Exec(s.ctx, statement)
-		require(s.t, err)
-	}
+	_, err := s.admin.Exec(s.ctx, "CREATE DATABASE "+database+" TEMPLATE template0")
+	require(s.t, err)
 	s.t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -381,6 +378,12 @@ func (s *fullStack) rehearsalDatabase(name string) (dsn, passfile []byte) {
 		}
 	})
 	target := s.server
+	target.User, target.Path = url.UserPassword(config.User, config.Password), "/"+name
+	conn, err := pgx.Connect(s.ctx, target.String())
+	require(s.t, err)
+	defer func() { _ = conn.Close(context.Background()) }()
+	_, err = conn.Exec(s.ctx, testkit.PostgresRoleSQL(s.t, "../../db", name, false))
+	require(s.t, err)
 	target.User, target.Path = url.User(config.User), "/"+name
 	// The passfile line is the one the database preparation writes for the backup login: libpq's escapes, port 5432
 	// when the address names none.
