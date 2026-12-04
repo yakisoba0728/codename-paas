@@ -228,12 +228,47 @@ VALUES ($1,$2,$3,$4,'transition-test',$5)`, ref.OrganizationID, evidence.Operati
 	}
 	assertAdoptionUse(t, ctx, admin, adoption, operations, work.ID{})
 
+	winner := operations[competeForAdoptionUse(t, ctx, func(i int, barrier func() error) error {
+		return sign(i, barrier, nil)
+	})]
+	assertAdoptionUse(t, ctx, admin, adoption, operations, winner)
+	checkAdoptionSuccessorReceipts(t, ctx, admin, adoption, operations, winner, func() error { return sign(2, nil, nil) })
+	assertAdoptionUsePrivileges(t, ctx, admin, ref.OrganizationID)
+}
+
+func checkAdoptionSuccessorReceipts(t *testing.T, ctx context.Context, admin *pgx.Conn, adoption work.ID,
+	operations [3]work.ID, winner work.ID, attempt func() error,
+) {
+	t.Helper()
+	for _, phase := range []string{"Rejected", "Completed"} {
+		t.Run(phase, func(t *testing.T) {
+			_, err := admin.Exec(ctx, `
+INSERT INTO codename.work_receipts(org_id,operation_id,step_no,work_digest,sequence_no,attempt,agent_id,target_id,
+ phase,observed_generation,result_code,report_counter,report_content_digest,report_digest,report_signing_bytes,report_key_id,report_signature)
+SELECT org_id,operation_id,step_no,work_digest,sequence_no,attempt,agent_id,target_id,$2,resource_generation,'E-RUN-002',1,
+ sha256('receipt'),sha256('receipt'),'receipt','fixture',$3 FROM codename.step_signing_intents WHERE operation_id=$1`, winner, phase, make([]byte, 64))
+			requireOK(t, err)
+			t.Cleanup(func() {
+				_, err := admin.Exec(ctx, `DELETE FROM codename.work_receipts WHERE operation_id=$1 AND phase=$2`, winner, phase)
+				requireOK(t, err)
+			})
+			if err := attempt(); !errors.Is(err, errcode.RUN002) {
+				t.Fatalf("a signed successor with %s receipt permitted another signature: %v", phase, err)
+			}
+			assertAdoptionUse(t, ctx, admin, adoption, operations, winner)
+		})
+	}
+}
+
+func competeForAdoptionUse(t *testing.T, ctx context.Context, attempt func(int, func() error) error) int {
+	t.Helper()
 	ready := make(chan struct{}, 2)
 	start := make(chan struct{})
-	results := make(chan struct {
+	type result struct {
 		index int
 		err   error
-	}, 2)
+	}
+	results := make(chan result, 2)
 	barrier := func() error {
 		ready <- struct{}{}
 		select {
@@ -244,12 +279,7 @@ VALUES ($1,$2,$3,$4,'transition-test',$5)`, ref.OrganizationID, evidence.Operati
 		}
 	}
 	for i := range 2 {
-		go func() {
-			results <- struct {
-				index int
-				err   error
-			}{i, sign(i, barrier, nil)}
-		}()
+		go func() { results <- result{i, attempt(i, barrier)} }()
 	}
 	for range 2 {
 		select {
@@ -260,34 +290,19 @@ VALUES ($1,$2,$3,$4,'transition-test',$5)`, ref.OrganizationID, evidence.Operati
 		}
 	}
 	close(start)
-	var winner work.ID
+	winner := -1
 	for range 2 {
 		result := <-results
-		if result.err == nil && winner == (work.ID{}) {
-			winner = operations[result.index]
+		if result.err == nil && winner < 0 {
+			winner = result.index
 		} else if !errors.Is(result.err, errcode.RUN002) {
 			t.Fatalf("second signature accepted or returned an unexpected error: %v (%v)", result.err, errors.Unwrap(result.err))
 		}
 	}
-	if winner == (work.ID{}) {
+	if winner < 0 {
 		t.Fatal("both competing signatures were denied")
 	}
-	assertAdoptionUse(t, ctx, admin, adoption, operations, winner)
-	for _, phase := range []string{"Rejected", "Completed"} {
-		t.Run(phase, func(t *testing.T) {
-			_, err := admin.Exec(ctx, `
-INSERT INTO codename.work_receipts(org_id,operation_id,step_no,work_digest,sequence_no,attempt,agent_id,target_id,
- phase,observed_generation,result_code,report_counter,report_content_digest,report_digest,report_signing_bytes,report_key_id,report_signature)
-SELECT org_id,operation_id,step_no,work_digest,sequence_no,attempt,agent_id,target_id,$2,resource_generation,'E-RUN-002',1,
- sha256('receipt'),sha256('receipt'),'receipt','fixture',$3 FROM codename.step_signing_intents WHERE operation_id=$1`, winner, phase, signature)
-			requireOK(t, err)
-			if err := sign(2, nil, nil); !errors.Is(err, errcode.RUN002) {
-				t.Fatalf("a signed successor with %s receipt permitted another signature: %v", phase, err)
-			}
-			assertAdoptionUse(t, ctx, admin, adoption, operations, winner)
-		})
-	}
-	assertAdoptionUsePrivileges(t, ctx, admin, ref.OrganizationID)
+	return winner
 }
 
 func seedAdoptionIntent(t *testing.T, ctx context.Context, admin *pgx.Conn, evidence ports.TransitionAdoptionEvidence,
