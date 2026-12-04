@@ -209,7 +209,10 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 			f.call(t, false, "POST", path, f.human, input, 200, &explanation)
 			return explanation
 		}
-		storeFresh := func(serial []byte, at time.Time) {
+		storeFresh := func(serial []byte) {
+			var at time.Time
+			require(t, f.admin.QueryRow(f.ctx, `SELECT greatest(clock_timestamp(), observed_at + interval '1 microsecond')
+				FROM codename.kubernetes_node_inventory WHERE org_id=$1 AND target_id=$2`, org, hello.TargetId).Scan(&at))
 			fresh.ObservedAt = workcodec.Timestamp(at)
 			resign(t, fresh)
 			process(t, fleetInventoryFrame(t, serial, fresh), nil)
@@ -217,7 +220,7 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 				t.Fatalf("valid inventory from the current certificate: %+v", explanation)
 			}
 		}
-		storeFresh(serial, observed.Add(time.Second))
+		storeFresh(serial)
 
 		_, err := f.admin.Exec(f.ctx, `UPDATE codename.agent_certificates SET revoked_at=now()
 			WHERE org_id=$1 AND agent_id=$2 AND serial=$3`, org, hello.AgentId, serial)
@@ -226,7 +229,7 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 		assertInventoryUnverified(t, explain())
 
 		replacement := f.seedFleetInventoryCertificate(t, hello.AgentId, private, 24)
-		storeFresh(replacement, observed.Add(2*time.Second))
+		storeFresh(replacement)
 		_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET revoked_at=now() WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
 		require(t, err)
 		process(t, fleetInventoryFrame(t, replacement, fresh), errcode.AGENT003)
