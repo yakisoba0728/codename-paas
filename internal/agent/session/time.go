@@ -93,22 +93,43 @@ func withinRange(h *workcodec.Hello, cp *workcodec.HelloResult) bool {
 	return cp.ProtocolVersion >= h.MinProtocolVersion && cp.ProtocolVersion <= h.ProtocolVersion
 }
 
+func (l *live) firstLease(ctx context.Context) error {
+	if !l.RequireWorkLease {
+		return l.lease(ctx)
+	}
+	prepared, err := l.requestLease(ctx, nil)
+	if err != nil || prepared == nil {
+		return err
+	}
+	bounded, cancel := context.WithDeadline(ctx, l.leaseUntil)
+	defer cancel()
+	_, err = l.requestLease(bounded, prepared.Signature)
+	return err
+}
+
 func (l *live) lease(ctx context.Context) error {
+	_, err := l.requestLease(ctx, nil)
+	return err
+}
+
+func (l *live) requestLease(ctx context.Context, renewalSignature []byte) (*workcodec.SessionLease, error) {
 	// A failed renewal must not leave an earlier lease usable.
 	l.leaseUntil = time.Time{}
 	head, err := l.Journal.Snapshot(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	seq := l.sequence.Add(1)
 	now := time.Now()
 	h := &workcodec.Heartbeat{SessionId: l.cp.SessionId, Sequence: seq, SentAt: workcodec.Timestamp(now),
 		TrustGeneration: l.hello.TrustGeneration, EnrollmentGeneration: l.hello.EnrollmentGeneration,
-		Writable: true, ReportProof: l.reportProof(head.Counter, seq), ObservationWatermarks: l.observationWatermarks()}
+		Writable: true, ReportProof: l.reportProof(head.Counter, seq), ObservationWatermarks: l.observationWatermarks(),
+		RenewalLeaseSignature: renewalSignature}
 	if err := l.sendReport(ctx, h, h.ReportProof); err != nil {
-		return err
+		return nil, err
 	}
-	return l.await(ctx, func(m workcodec.Message) (bool, error) {
+	var granted *workcodec.SessionLease
+	err = l.await(ctx, func(m workcodec.Message) (bool, error) {
 		if problem, ok := m.(*workcodec.ProtocolProblem); ok && problem.Code == "observe-only" {
 			return true, l.problem(problem)
 		}
@@ -116,8 +137,10 @@ func (l *live) lease(ctx context.Context) error {
 		if !ok {
 			return false, nil
 		}
+		granted = lease
 		return true, l.verifyLease(ctx, lease, seq, now)
 	})
+	return granted, err
 }
 
 func (l *live) verifyLease(ctx context.Context, lease *workcodec.SessionLease, seq uint64, sent time.Time) error {

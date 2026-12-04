@@ -91,7 +91,7 @@ func (s Session) Run(parent context.Context) error {
 		if err := l.replay(ctx); err != nil {
 			return err
 		}
-		if err := l.lease(ctx); err != nil {
+		if err := l.firstLease(ctx); err != nil {
 			return err
 		}
 	}

@@ -67,6 +67,8 @@ func TestR2ReturnApprovalOverREST(t *testing.T) {
 	stop()
 	t.Log("출시 codename-agent enroll -> REST 승인 -> 인증서 수령 -> 7443 세션과 signer 체크포인트")
 
+	f.captureReplayAtReturn(agent.String())
+
 	// The node's certificate and the seeded agent's expire. The seeded agent's return request is another agent's.
 	peer := r2Peer{agent: agent.String(), certificate: filepath.Join(node.dir, "node.pem"), key: filepath.Join(node.dir, "node.key"),
 		journal: filepath.Join(node.dir, "journal.db"), enrollment: 1}
@@ -116,6 +118,7 @@ func TestR2ReturnApprovalOverREST(t *testing.T) {
 	}
 	f.waitSession("returned node reconnects on the next generation", agent, 2)
 	f.assertReturned(node, agent, request, intent, expired, 2)
+	f.assertReplayClearedAtReturn(agent.String())
 	f.assertIdentity(agent.String(), 2, 2)
 	t.Log("출시 api REST 복귀 승인(step-up 의도 = EnrollmentApprovalDigest) -> 출시 signer 발급 -> 에이전트가 세대 2 인증서로 7443 재연결, 시드 없음")
 
@@ -314,5 +317,33 @@ WHERE ap.id=$1 AND m.action='approveEnrollment'`, &consumed, slot)
 	if len(pair.Certificate) != 2 || sha256.Sum256(pair.Certificate[1]) != f.caDigest || len(pair.Leaf.URIs) != 1 ||
 		pair.Leaf.URIs[0].String() != uri || !time.Now().Before(pair.Leaf.NotAfter) {
 		f.t.Fatal("the returned node holds no certificate of the next generation")
+	}
+}
+
+// Capture the return update itself, before the new stream confirms its checkpoint.
+func (f *r2Fixture) captureReplayAtReturn(agent string) {
+	f.t.Helper()
+	f.sql(`CREATE TABLE return_replay_evidence (agent_id uuid, replay_cleared boolean);
+CREATE FUNCTION codename.capture_return_replay() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=codename,pg_catalog AS $$
+BEGIN
+  INSERT INTO return_replay_evidence VALUES (NEW.agent_id, num_nonnulls(NEW.renewal_replay_session,
+    NEW.renewal_replay_for, NEW.renewal_replay_until, NEW.renewal_replay_through, NEW.renewal_replay_after)=0);
+  RETURN NEW;
+END; $$;
+CREATE TRIGGER capture_return_replay AFTER UPDATE ON agent_progress_checkpoints
+FOR EACH ROW WHEN (OLD.enrollment_generation <> NEW.enrollment_generation)
+EXECUTE FUNCTION codename.capture_return_replay()`)
+	f.sql(`UPDATE agent_progress_checkpoints SET renewal_replay_session=gen_random_uuid(),
+renewal_replay_for=active_session_id, renewal_replay_until=now()+interval '1 hour',
+renewal_replay_through=2, renewal_replay_after=0 WHERE agent_id=$1`, agent)
+}
+
+func (f *r2Fixture) assertReplayClearedAtReturn(agent string) {
+	f.t.Helper()
+	var cleared bool
+	f.query("SELECT replay_cleared FROM return_replay_evidence WHERE agent_id=$1", &cleared, agent)
+	if !cleared {
+		f.t.Fatal("return carried the previous session's replay authorization")
 	}
 }

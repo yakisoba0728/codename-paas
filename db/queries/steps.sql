@@ -101,6 +101,7 @@ WHERE i.org_id = sqlc.arg(org_id) AND i.operation_id = sqlc.arg(operation_id) AN
     AND (p.active_session_id = sqlc.arg(session_id) OR (
         p.renewal_replay_session = sqlc.arg(session_id) AND p.renewal_replay_for = p.active_session_id
         AND p.renewal_replay_until > statement_timestamp()
+        AND sqlc.arg(report_counter)::bigint > p.renewal_replay_after
         AND sqlc.arg(report_counter)::bigint <= p.renewal_replay_through
     ))
     AND p.trust_generation = i.trust_generation

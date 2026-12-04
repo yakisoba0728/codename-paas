@@ -16,6 +16,7 @@ const (
 	AgentCheckWork           SessionVerb = "/v1/agent/check-work"
 	AgentLease               SessionVerb = "/v1/agent/lease"
 	AgentClusterVerification SessionVerb = "/v1/agent/cluster-verification"
+	AgentClearRenewalReplay  SessionVerb = "/v1/agent/clear-renewal-replay"
 	AgentAck                 SessionVerb = "/v1/agent/ack"
 	AgentRotationBegin       SessionVerb = "/v1/agent/rotation/begin"
 	AgentRotationFinish      SessionVerb = "/v1/agent/rotation/finish"
@@ -24,7 +25,7 @@ const (
 )
 
 var sessionVerbs = [...]SessionVerb{
-	AgentAuthenticate, AgentCheckpoint, AgentConfirm, AgentCheck, AgentCheckWork, AgentLease, AgentAck, AgentRenew, AgentWork, AgentRotationBegin, AgentRotationFinish, AgentClusterVerification,
+	AgentAuthenticate, AgentCheckpoint, AgentConfirm, AgentCheck, AgentCheckWork, AgentLease, AgentClearRenewalReplay, AgentAck, AgentRenew, AgentWork, AgentRotationBegin, AgentRotationFinish, AgentClusterVerification,
 }
 
 type AgentRequest struct {
@@ -36,6 +37,8 @@ type AgentRequest struct {
 	Frame, Checkpoint   []byte
 	JournalProof        []byte
 	RenewalReplay       bool
+	PreviousSession     ports.ID
+	PreparedLease       []byte
 }
 
 func StartAgentGateway(ctx context.Context, endpoint Endpoint, handle func(context.Context, SessionVerb, AgentRequest) ([]byte, error),

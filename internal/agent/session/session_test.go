@@ -222,7 +222,7 @@ func TestReplacementSignalsReadyOnlyWithAWorkLease(t *testing.T) {
 				if tc.downgraded {
 					p.recv <- &workcodec.ProtocolProblem{Code: "observe-only"}
 				} else {
-					p.recv <- testLease(cp, h)
+					confirmTestRenewal(t, p, cp, h)
 				}
 			}
 			if err := receiveTest(t, result); !errors.Is(err, tc.want) {
@@ -246,7 +246,7 @@ func TestReplacementStopsIfLeaseExpiresDuringReadiness(t *testing.T) {
 		p.recv <- cp
 		receiveTest(t, p.out)
 		h := receiveTest(t, p.out).(*workcodec.Heartbeat)
-		p.recv <- testLease(cp, h)
+		confirmTestRenewal(t, p, cp, h)
 		reports <- &workcodec.Observation{}
 		select {
 		case out := <-p.out:
@@ -259,6 +259,17 @@ func TestReplacementStopsIfLeaseExpiresDuringReadiness(t *testing.T) {
 			t.Fatal("replacement did not stop after the lease expired")
 		}
 	})
+}
+
+func confirmTestRenewal(t *testing.T, p *pipe, cp *workcodec.HelloResult, first *workcodec.Heartbeat) {
+	t.Helper()
+	prepared := testLease(cp, first)
+	p.recv <- prepared
+	confirm, ok := receiveTest(t, p.out).(*workcodec.Heartbeat)
+	if !ok || confirm.Sequence != first.Sequence+1 || !bytes.Equal(confirm.RenewalLeaseSignature, prepared.Signature) {
+		t.Fatal("candidate did not confirm receipt of the prepared lease")
+	}
+	p.recv <- testLease(cp, confirm)
 }
 
 func TestCheckpointRejectsAuthorityAndReportsRegression(t *testing.T) {
@@ -401,36 +412,39 @@ func TestInvalidLeaseCannotActivateWork(t *testing.T) {
 	}
 }
 
-func TestRenewalPausesPriorSessionUntilReplacement(t *testing.T) {
-	s, p, j, r, _ := fakeSession()
-	j.counter = 0
-	next := make(chan Renewal, 1)
-	s.Renewals = next
-	cp, result, cancel := startTest(t, s, p)
-	p.recv <- cp
-	receiveTest(t, p.out)
-	h := receiveTest(t, p.out).(*workcodec.Heartbeat)
-	p.recv <- testLease(cp, h)
-	installed := make(chan struct{}, 1)
-	next <- Renewal{
-		Request: &workcodec.CertificateRenewal{EnrollmentGeneration: 1, TrustGeneration: 1},
-		Install: func(context.Context, *workcodec.CertificateResult) error { installed <- struct{}{}; return nil },
-	}
-	if _, ok := receiveTest(t, p.out).(*workcodec.CertificateRenewal); !ok {
-		t.Fatal("renewal was not sent")
-	}
-	p.recv <- &workcodec.CertificateResult{EnrollmentGeneration: 1, TrustGeneration: 1,
-		CertificateChainDer: [][]byte{{1}}, ExpiresAt: workcodec.Timestamp(time.Now().Add(time.Hour))}
-	receiveTest(t, installed)
-	p.recv <- &workcodec.SignedEnvelope{}
-	cancel()
-	if err := receiveTest(t, result); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	if len(r.applied) != 0 {
-		t.Fatal("old connection stayed writable during renewal")
-	}
-	l := &live{Session: s, hello: s.Identity}
+func TestRenewalKeepsPriorSessionWritableUntilReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p, j, _, _ := fakeSession()
+		j.counter = 0
+		next := make(chan Renewal, 1)
+		s.Renewals = next
+		cp, result, cancel := startTest(t, s, p)
+		defer cancel()
+		p.recv <- cp
+		receiveTest(t, p.out)
+		h := receiveTest(t, p.out).(*workcodec.Heartbeat)
+		p.recv <- testLease(cp, h)
+		installed := make(chan struct{}, 1)
+		next <- Renewal{
+			Request: &workcodec.CertificateRenewal{EnrollmentGeneration: 1, TrustGeneration: 1},
+			Install: func(context.Context, *workcodec.CertificateResult) error { installed <- struct{}{}; return nil },
+		}
+		if _, ok := receiveTest(t, p.out).(*workcodec.CertificateRenewal); !ok {
+			t.Fatal("renewal was not sent")
+		}
+		p.recv <- &workcodec.CertificateResult{EnrollmentGeneration: 1, TrustGeneration: 1,
+			CertificateChainDer: [][]byte{{1}}, ExpiresAt: workcodec.Timestamp(time.Now().Add(time.Hour))}
+		receiveTest(t, installed)
+		time.Sleep(15 * time.Second)
+		if _, ok := receiveTest(t, p.out).(*workcodec.Heartbeat); !ok {
+			t.Fatal("previous session did not renew its work lease")
+		}
+		cancel()
+		if err := receiveTest(t, result); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+	l := &live{}
 	if err := l.renewCertificate(t.Context(), Renewal{}); !errors.Is(err, ErrAuthority) {
 		t.Fatal(err)
 	}

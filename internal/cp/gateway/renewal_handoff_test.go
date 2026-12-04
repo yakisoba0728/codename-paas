@@ -73,7 +73,7 @@ func testGatewayRenewalLeaseHandoff(t *testing.T, tc handoffCase) {
 			ReportProof: &agentwire.ReportProof{AgentId: hello.AgentId, SessionId: checkpoint.SessionId, ReportSequence: 1},
 		})
 	}
-	wire := &handoffWire{fixtureWire: fixtureWire{in: append(frames, heartbeat)}, readEnd: readEnd}
+	wire := &handoffWire{fixtureWire: fixtureWire{in: append(frames, tc.heartbeats(heartbeat)...)}, readEnd: readEnd}
 	candidateCtx, stopCandidate := context.WithCancel(t.Context())
 	defer stopCandidate()
 	wire.beforeSend = func(message agentwire.Message) error {
@@ -114,6 +114,16 @@ func testGatewayRenewalLeaseHandoff(t *testing.T, tc handoffCase) {
 	}
 }
 
+func (tc handoffCase) heartbeats(first *agentwire.Heartbeat) []agentwire.Message {
+	if !tc.grant || tc.send != nil || tc.closed || tc.eof {
+		return []agentwire.Message{first}
+	}
+	return []agentwire.Message{first, &agentwire.Heartbeat{
+		SessionId: first.SessionId, Sequence: 2, TrustGeneration: first.TrustGeneration,
+		EnrollmentGeneration: first.EnrollmentGeneration, RenewalLeaseSignature: []byte{1},
+	}}
+}
+
 func checkHandoffResult(t *testing.T, tc handoffCase, err error, previousClosed bool) {
 	t.Helper()
 	if wantClosed := tc.grant && tc.send == nil && !tc.closed && !tc.eof; previousClosed != wantClosed {
@@ -151,9 +161,12 @@ func (a *handoffAuthority) Lease(context.Context, Peer, *agentwire.HelloResult, 
 }
 
 func (a *handoffAuthority) LeaseRenewal(_ context.Context, _ Peer, _ *agentwire.HelloResult,
-	proof *agentwire.JournalProof, _ *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
+	proof *agentwire.JournalProof, heartbeat *agentwire.Heartbeat, _ string, prepared *agentwire.SessionLease) (*agentwire.SessionLease, error) {
 	if proof == nil {
 		return nil, errors.New("missing replacement journal proof")
+	}
+	if prepared != nil {
+		return &agentwire.SessionLease{Sequence: heartbeat.Sequence, ExpiresAt: prepared.ExpiresAt}, nil
 	}
 	return a.lease, nil
 }

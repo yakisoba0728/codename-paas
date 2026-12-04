@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -126,8 +128,7 @@ func TestR2RenewalPreservesPreviousLeaseWhenSignerRejectsCandidate(t *testing.T)
 
 	replacement, next, nextHead := f.authenticatedPeerStream(ctx, peer)
 	defer func() { _ = replacement.CloseResponse() }()
-	f.sendRenewalHeartbeat(replacement, next, nextHead.Counter, 1, true)
-	check(t, validateRenewalLease(replacement, next.SessionId, 1))
+	f.confirmRenewalLease(replacement, next, nextHead.Counter)
 	if _, err := previous.Receive(); err == nil || ctx.Err() != nil {
 		t.Fatalf("previous stream did not close after a valid replacement lease: %v", err)
 	}
@@ -156,11 +157,194 @@ func TestR2RenewalReplaysReceiptBeforeReplacingPreviousLease(t *testing.T) {
 	f.sendRenewalHeartbeat(previous, old, nextHead.Counter, 2, true)
 	check(t, validateRenewalLease(previous, old.SessionId, 2))
 
-	f.sendRenewalHeartbeat(candidate, next, nextHead.Counter, 1, true)
-	check(t, validateRenewalLease(candidate, next.SessionId, 1))
+	f.confirmRenewalLease(candidate, next, nextHead.Counter)
 	if _, err := previous.Receive(); err == nil || ctx.Err() != nil {
 		t.Fatalf("previous stream did not close after replay and a valid replacement lease: %v", err)
 	}
+}
+
+func TestR2RenewalKeepsPreviousLeaseAfterPreparedCandidateEOF(t *testing.T) {
+	f := r2RecoveryFixture(t)
+	peer := f.pendingRenewalPeer()
+	ctx, cancel := context.WithTimeout(f.ctx, 25*time.Second)
+	defer cancel()
+	previous, old, oldHead := f.authenticatedStream(ctx)
+	defer func() { _ = previous.CloseResponse() }()
+	f.sendRenewalHeartbeat(previous, old, oldHead.Counter, 1, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 1))
+
+	candidate, next, nextHead := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = candidate.CloseResponse() }()
+	f.sendRenewalHeartbeat(candidate, next, nextHead.Counter, 1, true)
+	check(t, validateRenewalLease(candidate, next.SessionId, 1))
+	f.sendRenewalHeartbeat(previous, old, oldHead.Counter, 2, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 2))
+	check(t, candidate.CloseRequest())
+	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("unconfirmed candidate did not close after EOF: %v", err)
+	}
+	f.sendRenewalHeartbeat(previous, old, oldHead.Counter, 3, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 3))
+}
+
+func TestR2RenewalEOFCancelsReceiptBeforeWorkerCommit(t *testing.T) {
+	f := r2RecoveryFixture(t)
+	previous, _, peer, ctx := f.previousRenewalSession(t)
+	envelope := must(receiveAgent[*agentwire.SignedEnvelope](previous))
+	receipt := f.unconfirmedReceipt(ctx, peer, envelope)
+	candidate, next, _ := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = candidate.CloseResponse() }()
+
+	// Drive the same worker receipt transaction with a barrier after its write.
+	// The product worker is paused only after it publishes the signed envelope.
+	engine, worker := f.roleEngine(), f.roles["worker"]
+	must(engine.ContainerPause(ctx, worker, client.ContainerPauseOptions{}))
+	defer func() {
+		_, err := engine.ContainerUnpause(context.WithoutCancel(ctx), worker, client.ContainerUnpauseOptions{})
+		check(t, err)
+	}()
+	f.sendRenewalReplay(candidate, next, receipt)
+	written, release, done := f.holdRenewalReceiptBeforeCommit(ctx)
+	defer release()
+	select {
+	case <-written:
+	case err := <-done:
+		t.Fatalf("receipt transaction exited before the barrier: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	check(t, candidate.CloseRequest())
+	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("candidate EOF did not cancel replay: %v", err)
+	}
+	var cleared bool
+	f.query("SELECT renewal_replay_session IS NULL FROM agent_progress_checkpoints WHERE agent_id=$1", &cleared, r2Agent)
+	if !cleared {
+		t.Fatal("candidate replay remains admitted after EOF")
+	}
+	release()
+	check(t, <-done)
+	var rejected bool
+	f.query("SELECT EXISTS (SELECT FROM audit_events WHERE action='agent.receipt' AND result='denied')", &rejected)
+	if !rejected {
+		t.Fatal("worker did not reject the revoked replay")
+	}
+	var committed int
+	f.query("SELECT count(*) FROM work_receipts", &committed)
+	if committed != 0 {
+		t.Fatal("revoked replay committed after EOF")
+	}
+}
+
+func (f *r2Fixture) holdRenewalReceiptBeforeCommit(ctx context.Context) (<-chan struct{}, func(), <-chan error) {
+	f.t.Helper()
+	installation, org := r2ID(r2Installation), r2ID(r2Org)
+	worker := must(postgres.OpenWorker(ctx, f.dsns["worker"], installation, 2, postgres.DefaultLeaseTTL))
+	actor := must(model.NewSubject(model.SubjectID(r2ID("00000000-0000-4000-8000-000000000031")), model.SubjectSystem))
+	scope := must(model.NewTenantScope(actor, work.ScopeOrganization, model.ScopeRef{InstallationID: installation, OrganizationID: org}))
+	written, unblock, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		defer worker.Close()
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			processed, err := worker.WithReceipt(ctx, scope, func(ctx context.Context, tx ports.TenantTx, frame []byte) error {
+				if err := recordRenewalReceipt(ctx, tx, org, frame); err != nil {
+					return err
+				}
+				close(written)
+				select {
+				case <-unblock:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			if err != nil || processed {
+				done <- err
+				return
+			}
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+				done <- ctx.Err()
+				return
+			}
+		}
+	}()
+	return written, sync.OnceFunc(func() { close(unblock) }), done
+}
+
+func recordRenewalReceipt(ctx context.Context, tx ports.TenantTx, org work.ID, frame []byte) error {
+	verified, err := (signing.NodeReceipts{Authorities: tx.(ports.ReceiptAuthorities)}).VerifyReceipt(ctx, org, frame)
+	if err != nil {
+		return err
+	}
+	return tx.(interface {
+		RecordNodeReceipt(context.Context, ports.LeaseFence, ports.StepReceipt, ports.VerifiedReport,
+			ports.ID, string, uint64, uint64, string, []byte, []byte) error
+	}).RecordNodeReceipt(ctx, verified.Fence, verified.Receipt, verified.Report, verified.TargetID, verified.Phase,
+		verified.EnvelopeSequence, verified.Counter, verified.KeyID, verified.SigningBytes, verified.Signature)
+}
+
+func TestR2RenewalRejectsReceiptAlreadyConfirmedInHello(t *testing.T) {
+	f := r2RecoveryFixture(t)
+	previous, old, peer, ctx := f.previousRenewalSession(t)
+	envelope := must(receiveAgent[*agentwire.SignedEnvelope](previous))
+	receipt := f.unconfirmedReceipt(ctx, peer, envelope)
+	f.sendRenewalReplay(previous, old, receipt)
+	checkAck := must(receiveAgent[*agentwire.ReceiptAck](previous))
+	if checkAck.CommittedReportSequence != 1 {
+		t.Fatal("first receipt was not confirmed by the previous session")
+	}
+	unconfirmed := f.finishUnconfirmedReceipt(ctx, peer, envelope, receipt)
+
+	candidate, next, head := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = candidate.CloseResponse() }()
+	if next.ExpectedJournalCounter != 1 || head.Counter != 2 {
+		t.Fatal("candidate does not have a confirmed and an unconfirmed receipt")
+	}
+	f.sendRenewalReplay(candidate, next, unconfirmed)
+	if ack := must(receiveAgent[*agentwire.ReceiptAck](candidate)); ack.CommittedReportSequence != 2 {
+		t.Fatal("candidate did not receive acknowledgment for its unconfirmed receipt")
+	}
+	f.sendRenewalReplay(candidate, next, receipt)
+	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("receipt at the checkpoint lower bound was acknowledged: %v", err)
+	}
+}
+
+func (f *r2Fixture) previousRenewalSession(t *testing.T) (agentwire.Stream, *agentwire.HelloResult, r2Peer, context.Context) {
+	t.Helper()
+	peer := f.pendingRenewalPeer()
+	f.publish()
+	ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
+	t.Cleanup(cancel)
+	previous, old, oldHead := f.authenticatedStream(ctx)
+	t.Cleanup(func() { _ = previous.CloseResponse() })
+	f.sendRenewalHeartbeat(previous, old, oldHead.Counter, 1, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 1))
+	return previous, old, peer, ctx
+}
+
+func (f *r2Fixture) finishUnconfirmedReceipt(ctx context.Context, peer r2Peer, envelope *agentwire.SignedEnvelope, accepted *agentwire.Receipt) *agentwire.Receipt {
+	f.t.Helper()
+	j := must(journal.Open(ctx, peer.journal, peer.agent))
+	defer func() { check(f.t, j.Close()) }()
+	finished := workcodec.Clone(accepted)
+	finished.ReceiptPhase, finished.Code = workcodec.Rejected, string(errcode.RUN002)
+	key := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
+	check(f.t, j.Finish(ctx, envelope, finished, hex.EncodeToString(key[:])))
+	return finished
+}
+
+func (f *r2Fixture) confirmRenewalLease(wire agentwire.Stream, cp *agentwire.HelloResult, counter uint64) {
+	f.t.Helper()
+	f.sendRenewalHeartbeat(wire, cp, counter, 1, true)
+	prepared := must(receiveAgent[*agentwire.SessionLease](wire))
+	f.sendRenewalHeartbeat(wire, cp, counter, 2, true, prepared.Signature)
+	check(f.t, validateRenewalLease(wire, cp.SessionId, 2))
 }
 
 func (f *r2Fixture) pendingRenewalPeer() r2Peer {
@@ -197,13 +381,16 @@ func (f *r2Fixture) sendRenewalReplay(wire agentwire.Stream, cp *agentwire.Hello
 	check(f.t, wire.Send(receipt))
 }
 
-func (f *r2Fixture) sendRenewalHeartbeat(wire agentwire.Stream, cp *agentwire.HelloResult, counter, sequence uint64, valid bool) {
+func (f *r2Fixture) sendRenewalHeartbeat(wire agentwire.Stream, cp *agentwire.HelloResult, counter, sequence uint64, valid bool, signatures ...[]byte) {
 	f.t.Helper()
 	digest := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
 	proof := &agentwire.ReportProof{AgentId: r2Agent, SessionId: cp.SessionId, SessionChallenge: cp.SessionChallenge,
 		KeyId: hex.EncodeToString(digest[:]), ReportSequence: sequence, JournalCounter: counter}
 	beat := &agentwire.Heartbeat{SessionId: cp.SessionId, Sequence: sequence, TrustGeneration: cp.TrustGeneration,
 		EnrollmentGeneration: cp.EnrollmentGeneration, SentAt: agentwire.Timestamp(time.Now()), Writable: true, ReportProof: proof}
+	if len(signatures) != 0 {
+		beat.RenewalLeaseSignature = signatures[0]
+	}
 	proof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(beat)))
 	if !valid {
 		proof.Signature[0] ^= 1

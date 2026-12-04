@@ -89,6 +89,9 @@ func (tx *tenantTx) processInboxFrame(ctx context.Context, frame []byte, process
 	scoped.raw, scoped.queries = savepoint, tx.queries.WithTx(savepoint)
 	processErr := process(ctx, &scoped, frame)
 	if processErr == nil {
+		processErr = scoped.recheckRenewalReceipt(ctx)
+	}
+	if processErr == nil {
 		return databaseError("could not release receipt savepoint", savepoint.Commit(ctx))
 	}
 	if err := savepoint.Rollback(ctx); err != nil {

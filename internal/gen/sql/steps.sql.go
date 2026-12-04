@@ -403,6 +403,7 @@ WHERE i.org_id = $9 AND i.operation_id = $10 AND i.step_no = $11
     AND (p.active_session_id = $20 OR (
         p.renewal_replay_session = $20 AND p.renewal_replay_for = p.active_session_id
         AND p.renewal_replay_until > statement_timestamp()
+        AND $4::bigint > p.renewal_replay_after
         AND $4::bigint <= p.renewal_replay_through
     ))
     AND p.trust_generation = i.trust_generation

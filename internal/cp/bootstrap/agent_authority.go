@@ -47,6 +47,9 @@ type agentAuthorityTx struct {
 
 func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req cpipc.AgentRequest) ([]byte, error) {
 	scope := postgres.AgentScope{Installation: a.installation, Org: req.Org, Agent: req.Agent}
+	if verb == cpipc.AgentClearRenewalReplay {
+		return nil, a.store.ClearRenewalReplay(ctx, scope, req.Session)
+	}
 	var outgoing []byte
 	err := a.store.InAgentTx(ctx, scope, verb == cpipc.AgentConfirm || renewalLease(verb, req), func(tx *postgres.AgentTx) error {
 		loadIdentity := tx.Identity
@@ -54,7 +57,7 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 		case cpipc.AgentAuthenticate, cpipc.AgentCheckpoint, cpipc.AgentConfirm, cpipc.AgentCheck, cpipc.AgentAck:
 			loadIdentity = tx.ReportingIdentity
 		case cpipc.AgentLease, cpipc.AgentWork, cpipc.AgentCheckWork, cpipc.AgentRenew, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish,
-			cpipc.AgentClusterVerification:
+			cpipc.AgentClusterVerification, cpipc.AgentClearRenewalReplay:
 		}
 		identity, err := loadIdentity(ctx)
 		if err != nil {
@@ -91,7 +94,7 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 
 func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, req cpipc.AgentRequest) ([]byte, error) {
 	if renewalLease(verb, req) {
-		return a.leaseRenewal(ctx, req)
+		return a.handleRenewalLease(ctx, req)
 	}
 	if verb == cpipc.AgentConfirm && req.RenewalReplay {
 		return a.confirmRenewalReplay(ctx, req)
@@ -123,6 +126,8 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 		return a.checkpoint(ctx, req)
 	case cpipc.AgentConfirm:
 		return a.confirm(ctx, req)
+	case cpipc.AgentClearRenewalReplay:
+		return nil, cpipc.ErrDenied
 	case cpipc.AgentLease:
 		return a.lease(ctx, req)
 	case cpipc.AgentClusterVerification:
@@ -459,7 +464,7 @@ func (a agentAuthorityTx) ackCheckpoint(ctx context.Context, req cpipc.AgentRequ
 	if err != nil {
 		return postgres.AgentCheckpointRow{}, err
 	}
-	replaying := a.replaysRenewal(state, req.Session) && req.Sequence <= state.ReplayThrough
+	replaying := a.replaysRenewal(state, req.Session) && req.Sequence > state.ReplayAfter && req.Sequence <= state.ReplayThrough
 	if (state.Session != req.Session && !replaying) || req.Sequence > state.Counter+1 {
 		return postgres.AgentCheckpointRow{}, cpipc.ErrDenied
 	}

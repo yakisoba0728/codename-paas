@@ -65,7 +65,7 @@ func (g *Gateway) connect(parent context.Context, wire agentwire.AgentReceiver) 
 		}
 	}
 	active := live{peer: peer, hello: hello, connection: conn, checkpoint: handshake.checkpoint,
-		mode: handshake.mode, renewalProof: handshake.renewalProof}
+		mode: handshake.mode, renewalProof: handshake.renewalProof, previousSession: g.bindSession(conn, handshake.checkpoint.SessionId)}
 	return g.relay(ctx, s, active)
 }
 
@@ -174,15 +174,16 @@ func (g *Gateway) check(ctx context.Context, peer Peer, session string) error {
 }
 
 type live struct {
-	connection   *connection
-	peer         Peer
-	hello        *agentwire.Hello
-	checkpoint   *agentwire.HelloResult
-	mode         agentwire.ObservationMode
-	renewalProof *agentwire.JournalProof
-	inputClosed  <-chan struct{}
-	inventory    *inventorySession
-	resources    *resourceReports
+	connection      *connection
+	peer            Peer
+	hello           *agentwire.Hello
+	checkpoint      *agentwire.HelloResult
+	mode            agentwire.ObservationMode
+	renewalProof    *agentwire.JournalProof
+	previousSession string
+	inputClosed     <-chan struct{}
+	inventory       *inventorySession
+	resources       *resourceReports
 }
 
 func (l live) scope() Scope {
@@ -190,7 +191,7 @@ func (l live) scope() Scope {
 	return Scope{h.InstallationId, h.OrgId, h.AgentId, l.checkpoint.SessionId, h.EnrollmentGeneration, h.TrustGeneration}
 }
 
-func receive(ctx context.Context, s stream, inputClosed chan<- struct{}) (<-chan incoming, <-chan struct{}) {
+func receive(ctx context.Context, s stream, inputClosed chan<- struct{}, onReadEnd func(error)) (<-chan incoming, <-chan struct{}) {
 	frames := make(chan incoming)
 	stopped := make(chan struct{})
 	go func() {
@@ -200,6 +201,7 @@ func receive(ctx context.Context, s stream, inputClosed chan<- struct{}) (<-chan
 			frame, err := s.Receive()
 			if err != nil {
 				close(inputClosed)
+				onReadEnd(err)
 			}
 			select {
 			case frames <- incoming{frame, err}:
@@ -215,21 +217,47 @@ func receive(ctx context.Context, s stream, inputClosed chan<- struct{}) (<-chan
 }
 
 type relayState struct {
-	work           <-chan *agentwire.SignedEnvelope
-	logs           <-chan *agentwire.DataStreamGrant
-	started        bool
-	replayAdmitted bool
-	leaseSequence  uint64
-	inventory      inventorySession
-	resources      resourceReports
+	work            <-chan *agentwire.SignedEnvelope
+	logs            <-chan *agentwire.DataStreamGrant
+	started         bool
+	replayAdmitted  bool
+	preparedLease   *agentwire.SessionLease
+	renewalDeadline <-chan time.Time
+	leaseSequence   uint64
+	inventory       inventorySession
+	resources       resourceReports
+}
+
+func (g *Gateway) relayReader(ctx context.Context, cancel context.CancelFunc, s stream, l live,
+	inputClosed chan struct{}) (<-chan incoming, <-chan struct{}, func()) {
+	eof := make(chan struct{})
+	frames, stopped := receive(ctx, s, inputClosed, func(err error) {
+		if errors.Is(err, io.EOF) {
+			close(eof)
+		}
+		if l.renewalProof != nil {
+			cancel()
+			g.clearRenewalReplay(ctx, l)
+		}
+	})
+	stop := func() {
+		cancel()
+		_ = s.transport.stopRead()
+		<-stopped
+		// Admission can race the read-side cleanup. Repeat after handlers exit.
+		if l.renewalProof != nil {
+			g.clearRenewalReplay(ctx, l)
+		}
+	}
+	return frames, eof, stop
 }
 
 func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 	ctx, cancel := context.WithCancel(ctx)
 	inputClosed := make(chan struct{})
 	l.inputClosed = inputClosed
-	frames, stopped := receive(ctx, s, inputClosed)
-	defer func() { cancel(); _ = s.transport.stopRead(); <-stopped }()
+	frames, eof, stop := g.relayReader(ctx, cancel, s, l, inputClosed)
+	defer stop()
 	var state relayState
 	l.inventory, l.resources = &state.inventory, &state.resources
 	defer g.flushInventoryDrops(ctx, l, &state.inventory)
@@ -243,7 +271,7 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return agentwire.Denied()
+			return relayEnd(eof)
 		case input, open := <-frames:
 			if !open || errors.Is(input.err, io.EOF) {
 				return nil
@@ -251,6 +279,8 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 			if err := g.relayInput(ctx, s, l, &state, input); err != nil {
 				return err
 			}
+		case <-state.renewalDeadline:
+			return agentwire.Denied()
 		case now := <-auditExpiry:
 			g.flushInventoryAudits(ctx, l, &state.inventory, now, false)
 		case grant, open := <-state.logs:
@@ -269,22 +299,24 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 	}
 }
 
+func relayEnd(eof <-chan struct{}) error {
+	select {
+	case <-eof:
+		return nil
+	default:
+		return agentwire.Denied()
+	}
+}
+
 func (g *Gateway) relayInput(ctx context.Context, s stream, l live, state *relayState, in incoming) error {
 	if in.err != nil {
 		return in.err
 	}
 	if l.renewalProof != nil && !state.started {
-		if err := g.admitRenewalInput(ctx, l, state, in.message); err != nil {
+		if err := g.relayRenewalInput(ctx, s, l, state, in.message); err != nil {
 			return err
 		}
-	}
-	if report, ok := in.message.(*agentwire.Observation); ok && report.KubernetesInventory != nil {
-		allowed, err := g.admitInventory(ctx, l, &state.inventory)
-		if !allowed {
-			return err
-		}
-	}
-	if err := g.handle(ctx, s, l, in.message, &state.leaseSequence); err != nil {
+	} else if err := g.relayEstablishedInput(ctx, s, l, state, in.message); err != nil {
 		return err
 	}
 	if !state.started && state.leaseSequence > 0 {
@@ -298,30 +330,103 @@ func (g *Gateway) relayInput(ctx context.Context, s stream, l live, state *relay
 	return nil
 }
 
-func (g *Gateway) admitRenewalInput(ctx context.Context, l live, state *relayState, message agentwire.Message) error {
-	switch message.(type) {
+func (g *Gateway) relayEstablishedInput(ctx context.Context, s stream, l live, state *relayState, message agentwire.Message) error {
+	if report, ok := message.(*agentwire.Observation); ok && report.KubernetesInventory != nil {
+		allowed, err := g.admitInventory(ctx, l, &state.inventory)
+		if !allowed {
+			return err
+		}
+	}
+	return g.handle(ctx, s, l, message, &state.leaseSequence)
+}
+
+func (g *Gateway) relayRenewalInput(ctx context.Context, s stream, l live, state *relayState, message agentwire.Message) error {
+	switch message := message.(type) {
 	case *agentwire.Heartbeat:
-		return nil
+		return g.renewalHeartbeat(ctx, s, l, state, message)
 	case *agentwire.Receipt:
-		if state.replayAdmitted {
-			return nil
-		}
-		authority, ok := g.Authority.(interface {
-			ConfirmRenewalReplay(context.Context, Peer, *agentwire.HelloResult, *agentwire.JournalProof) error
-		})
-		if !ok {
+		if state.preparedLease != nil {
 			return agentwire.Denied()
 		}
-		bounded, cancel := context.WithTimeout(ctx, checkTimeout)
-		defer cancel()
-		if err := authority.ConfirmRenewalReplay(bounded, l.peer, l.checkpoint, l.renewalProof); err != nil {
-			return agentwire.Denied()
+		if err := g.admitRenewalReplay(ctx, l, state); err != nil {
+			return err
 		}
-		state.replayAdmitted = true
-		return nil
+		return g.handle(ctx, s, l, message, &state.leaseSequence)
 	default:
 		return agentwire.Denied()
 	}
+}
+
+func (g *Gateway) admitRenewalReplay(ctx context.Context, l live, state *relayState) error {
+	if state.replayAdmitted {
+		return nil
+	}
+	authority, ok := g.Authority.(interface {
+		ConfirmRenewalReplay(context.Context, Peer, *agentwire.HelloResult, *agentwire.JournalProof) error
+	})
+	if !ok {
+		return agentwire.Denied()
+	}
+	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	if err := authority.ConfirmRenewalReplay(bounded, l.peer, l.checkpoint, l.renewalProof); err != nil {
+		return agentwire.Denied()
+	}
+	state.replayAdmitted = true
+	return nil
+}
+
+func (g *Gateway) clearRenewalReplay(ctx context.Context, l live) {
+	authority, ok := g.Authority.(interface {
+		ClearRenewalReplay(context.Context, Peer, string) error
+	})
+	if !ok {
+		return
+	}
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
+	defer cancel()
+	_ = authority.ClearRenewalReplay(bounded, l.peer, l.checkpoint.SessionId)
+}
+
+func (g *Gateway) renewalHeartbeat(ctx context.Context, s stream, l live, state *relayState, h *agentwire.Heartbeat) error {
+	if !validHeartbeat(l, h, 0) || g.check(ctx, l.peer, l.checkpoint.SessionId) != nil {
+		return agentwire.Denied()
+	}
+	authority, ok := g.Authority.(interface {
+		LeaseRenewal(context.Context, Peer, *agentwire.HelloResult, *agentwire.JournalProof, *agentwire.Heartbeat, string, *agentwire.SessionLease) (*agentwire.SessionLease, error)
+	})
+	if !ok {
+		return agentwire.Denied()
+	}
+	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	lease, err := authority.LeaseRenewal(bounded, l.peer, l.checkpoint, l.renewalProof, h, l.previousSession, state.preparedLease)
+	if err != nil || bounded.Err() != nil {
+		return agentwire.Denied()
+	}
+	if lease == nil {
+		return s.Send(&agentwire.ProtocolProblem{Code: "observe-only"})
+	}
+	if !validLease(lease, h) {
+		return agentwire.Denied()
+	}
+	if err := s.Send(lease); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return agentwire.Denied()
+	}
+	if state.preparedLease == nil {
+		state.preparedLease = lease
+		state.renewalDeadline = time.After(time.Until(lease.ExpiresAt.AsTime()))
+		return nil
+	}
+	if !g.activate(l.connection, lease.ExpiresAt.AsTime(), l.inputClosed) {
+		return agentwire.Denied()
+	}
+	state.renewalDeadline = nil
+	state.leaseSequence = h.Sequence
+	return nil
 }
 
 func (g *Gateway) dispatchLogGrant(ctx context.Context, s stream, l live, state *relayState, grant *agentwire.DataStreamGrant, open bool) error {
@@ -403,10 +508,18 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 	}
 }
 
+func validHeartbeat(l live, h *agentwire.Heartbeat, last uint64) bool {
+	return l.mode == agentwire.Normal && h.Sequence > last &&
+		h.SessionId == l.checkpoint.SessionId && h.TrustGeneration == l.checkpoint.TrustGeneration &&
+		h.EnrollmentGeneration == l.checkpoint.EnrollmentGeneration
+}
+
+func validLease(lease *agentwire.SessionLease, h *agentwire.Heartbeat) bool {
+	return lease.Sequence == h.Sequence && lease.ExpiresAt.CheckValid() == nil && time.Now().Before(lease.ExpiresAt.AsTime())
+}
+
 func (g *Gateway) lease(ctx context.Context, s stream, l live, h *agentwire.Heartbeat, last *uint64) error {
-	if l.mode != agentwire.Normal || h.Sequence <= *last ||
-		h.SessionId != l.checkpoint.SessionId || h.TrustGeneration != l.checkpoint.TrustGeneration ||
-		h.EnrollmentGeneration != l.checkpoint.EnrollmentGeneration {
+	if !validHeartbeat(l, h, *last) {
 		return agentwire.Denied()
 	}
 	if err := g.check(ctx, l.peer, l.checkpoint.SessionId); err != nil {
@@ -414,41 +527,21 @@ func (g *Gateway) lease(ctx context.Context, s stream, l live, h *agentwire.Hear
 	}
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	lease, err := g.requestLease(bounded, l, h, *last == 0)
+	lease, err := g.Authority.Lease(bounded, l.peer, l.checkpoint, h)
 	if err != nil || bounded.Err() != nil {
 		return agentwire.Denied()
 	}
 	if lease == nil {
 		return s.Send(&agentwire.ProtocolProblem{Code: "observe-only"})
 	}
-	if lease.Sequence != h.Sequence || lease.ExpiresAt.CheckValid() != nil {
-		return agentwire.Denied()
-	}
-	leaseUntil := lease.ExpiresAt.AsTime()
-	if !time.Now().Before(leaseUntil) {
+	if !validLease(lease, h) {
 		return agentwire.Denied()
 	}
 	if err := s.Send(lease); err != nil {
 		return err
 	}
-	if *last == 0 && l.renewalProof != nil && (ctx.Err() != nil || !g.activate(l.connection, leaseUntil, l.inputClosed)) {
-		return agentwire.Denied()
-	}
 	*last = h.Sequence
 	return nil
-}
-
-func (g *Gateway) requestLease(ctx context.Context, l live, heartbeat *agentwire.Heartbeat, first bool) (*agentwire.SessionLease, error) {
-	if first && l.renewalProof != nil {
-		authority, ok := g.Authority.(interface {
-			LeaseRenewal(context.Context, Peer, *agentwire.HelloResult, *agentwire.JournalProof, *agentwire.Heartbeat) (*agentwire.SessionLease, error)
-		})
-		if !ok {
-			return nil, agentwire.Denied()
-		}
-		return authority.LeaseRenewal(ctx, l.peer, l.checkpoint, l.renewalProof, heartbeat)
-	}
-	return g.Authority.Lease(ctx, l.peer, l.checkpoint, heartbeat)
 }
 
 func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentwire.Receipt) error {

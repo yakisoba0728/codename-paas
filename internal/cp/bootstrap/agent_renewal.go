@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -43,7 +44,7 @@ func (a agentAuthorityTx) admitRenewalReplay(ctx context.Context, session work.I
 	if cp.ObservationMode != agentwire.Normal || counter <= state.Counter || counter > math.MaxInt64 {
 		return nil, cpipc.ErrDenied
 	}
-	return []byte{byte(agentwire.Normal)}, a.tx.AdmitRenewalReplay(ctx, session, cp.CheckpointProof.ExpiresAt.AsTime(), counter)
+	return []byte{byte(agentwire.Normal)}, a.tx.AdmitRenewalReplay(ctx, session, cp.CheckpointProof.ExpiresAt.AsTime(), cp.ExpectedJournalCounter, counter)
 }
 
 func (a agentAuthorityTx) replaysRenewal(state postgres.AgentCheckpointRow, session work.ID) bool {
@@ -59,7 +60,22 @@ func (a agentAuthorityTx) matchesConfirmation(req cpipc.AgentRequest, state post
 	return state.Counter == cp.ExpectedJournalCounter && bytes.Equal(state.Digest[:], cp.ExpectedJournalDigest)
 }
 
-// leaseRenewal confirms the replacement and issues its first lease in the same transaction.
+func (a agentAuthorityTx) handleRenewalLease(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	if len(req.PreparedLease) != 0 {
+		return a.leaseRenewal(ctx, req)
+	}
+	var lease []byte
+	err := a.tx.PreviewRenewal(ctx, func(preview *postgres.AgentTx) error {
+		a.tx = preview
+		var err error
+		lease, err = a.leaseRenewal(ctx, req)
+		return err
+	})
+	return lease, err
+}
+
+// The first lease is signed in a transaction that the caller rolls back.
+// Only a heartbeat echoing that signed lease may commit the takeover.
 func (a agentAuthorityTx) leaseRenewal(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
 	cert, err := a.sessionCertificate(ctx, cpipc.AgentAuthenticate, req.Fingerprint)
 	if err != nil {
@@ -69,6 +85,13 @@ func (a agentAuthorityTx) leaseRenewal(ctx context.Context, req cpipc.AgentReque
 		return nil, cpipc.ErrDenied
 	}
 	a.cert = cert
+	state, err := a.tx.Checkpoint(ctx, a.row)
+	if err != nil {
+		return nil, err
+	}
+	if req.PreviousSession == (work.ID{}) || state.Session != req.PreviousSession || !a.validRenewalHeartbeat(req) {
+		return nil, cpipc.ErrDenied
+	}
 	confirm := req
 	confirm.Frame = req.JournalProof
 	mode, err := a.confirm(ctx, confirm)
@@ -79,6 +102,26 @@ func (a agentAuthorityTx) leaseRenewal(ctx context.Context, req cpipc.AgentReque
 		return nil, cpipc.ErrDenied
 	}
 	return a.lease(ctx, req)
+}
+
+func (a agentAuthorityTx) validRenewalHeartbeat(req cpipc.AgentRequest) bool {
+	h := new(agentwire.Heartbeat)
+	if agentwire.Decode(req.Frame, h) != nil {
+		return false
+	}
+	if len(req.PreparedLease) == 0 {
+		return len(h.RenewalLeaseSignature) == 0
+	}
+	lease := new(agentwire.SessionLease)
+	if agentwire.Decode(req.PreparedLease, lease) != nil || lease.Sequence == 0 || lease.Sequence >= math.MaxInt64 ||
+		h.Sequence != lease.Sequence+1 || !bytes.Equal(h.RenewalLeaseSignature, lease.Signature) ||
+		lease.KeyId != a.key.ID || lease.PolicyGeneration != a.row.Policy ||
+		!a.sameBinding(lease.AgentId, lease.SessionId, lease.TrustGeneration, lease.EnrollmentGeneration, req.Session) ||
+		lease.ExpiresAt.CheckValid() != nil || !a.now.Before(lease.ExpiresAt.AsTime()) {
+		return false
+	}
+	body, err := agentwire.SigningInput(lease)
+	return err == nil && ed25519.Verify(a.key.Public[:], body, lease.Signature)
 }
 
 func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.SessionVerb, fingerprint work.Digest) (sessionCertificate, error) {
@@ -107,7 +150,7 @@ func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.Ses
 		if err != nil || !pending.expires.IsZero() {
 			return pending, err
 		}
-	case cpipc.AgentLease, cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish, cpipc.AgentClusterVerification:
+	case cpipc.AgentLease, cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish, cpipc.AgentClusterVerification, cpipc.AgentClearRenewalReplay:
 	}
 	if verb == cpipc.AgentCheck || verb == cpipc.AgentLease {
 		cert, err := a.overlappingCertificate(ctx)
