@@ -48,7 +48,7 @@ func TestR4ProductBindsRestartOrdinalToNodeReceipt(t *testing.T) {
 	f.wait("initial release has a real node receipt", func() bool {
 		return f.countWorkReceipt(r2Operation) == 1
 	})
-	f.wait("the initial release has finished serving", func() bool {
+	f.wait("the initial rollout is serving", func() bool {
 		var phase string
 		f.query("SELECT phase::text FROM operations WHERE id=$1", &phase, r2Operation)
 		return phase == "Succeeded"
@@ -104,7 +104,7 @@ SELECT jsonb_build_object(
         FROM operations WHERE id IN ($1,$2)),
     'outbox', (SELECT jsonb_agg(jsonb_build_array(operation_id, event_kind, published_at IS NOT NULL))
         FROM outbox WHERE operation_id IN ($1,$2)),
-    'river', (SELECT jsonb_agg(jsonb_build_array(args->>'operation_id', args->>'step', kind, state, attempt,
+    'river', (SELECT jsonb_agg(jsonb_build_array(args->>'operation_id', args->>'step_no', kind, state, attempt,
         ARRAY(SELECT coalesce(substring(item->>'error' FROM 'E-[A-Z]+-[0-9]+'),
             substring(item->>'error' FROM 'SQLSTATE [0-9A-Z]+')) FROM unnest(errors) item)))
         FROM codename_queue.river_job WHERE args->>'operation_id' IN ($1::uuid::text,$2::uuid::text)),
@@ -124,7 +124,7 @@ SELECT jsonb_build_object(
 func (f *r2Fixture) countWorkReceipt(operation string) int {
 	f.t.Helper()
 	var count int
-	f.query("SELECT count(*) FROM work_receipts WHERE operation_id=$1 AND phase='Completed' AND result_code IS NULL", &count, operation)
+	f.query("SELECT count(*) FROM work_receipts WHERE operation_id=$1 AND step_no=0 AND phase='Completed' AND result_code IS NULL", &count, operation)
 	return count
 }
 
