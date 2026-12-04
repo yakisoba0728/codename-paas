@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 
@@ -106,16 +107,21 @@ func publish(base, tag, agent, layerPath, directory string) error {
 }
 
 func writeAgentLayer(agent, path string) (err error) {
-	in, err := os.Open(agent)
+	in, err := os.OpenInRoot(filepath.Dir(agent), filepath.Base(agent))
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { err = errors.Join(err, in.Close()) }()
 	stat, err := in.Stat()
 	if err != nil {
 		return err
 	}
-	out, err := os.Create(path)
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	out, err := root.OpenFile(filepath.Base(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
