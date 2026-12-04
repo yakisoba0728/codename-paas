@@ -462,13 +462,11 @@ var gatewayHostAdvisories = []gatewayAdvisory{
 			http.StatusUnprocessableEntity, "E-REQ-006")
 	}, nil},
 	{"CT-EDGE-01", "GHSA-5qmc-4xhw-j6vp",
-		"D: Traefik 렌더러 예약 호스트(traefik.Options.ReservedHosts) = 첫 권고 고유 검사(노드); K: 대응 상태는 운영자 HTTPRoute·Gateway 리스너 허용 호스트(AllowsKubernetesHostname)이나 v0.1 K 라우트 발급이 없음; (가) 런타임 상태 공격, K 미노출 증거 미제출 → partial",
+		"D: Traefik 렌더러 예약 호스트(traefik.Options.ReservedHosts) = 첫 권고 고유 검사(노드); K: 대응 상태는 운영자 Gateway 리스너 호스트, K 어댑터 checkGateway(capabilities.go:187-188)가 읽고 applyVerified → AllowsKubernetesHostname(executor.go:213-214)이 쓰기 전에 거부 = K 첫 권고 고유 검사(노드). v0.1 배선은 이 경로에 닿지 않음(CP는 클러스터 커넥터에 라우트 작업을 서명하지 않고 커넥터 바인더는 EnsureRevision·RetireRevision만 받음, agent/executor/kubernetes.go:29-34); (가) 런타임 상태 공격, D·K 각 런타임 상태로 관측",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, d.edge.last, hostnameAttack("management.edge.test"))
 		}, func(t *testing.T, g *gatewayLab) string {
-			g.serve("admin.example.test", http.StatusNotFound)
-			t.Log("K Gateway 리스너가 승인되지 않은 호스트 admin.example.test를 서빙하지 않음(HTTP 404). K 라우트 발급이 없어 권고 고유 검사 관측은 아님")
-			return ""
+			return g.listenerHostPair(t, "admin.example.test")
 		}, nil},
 }
 
@@ -522,15 +520,14 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 			}), http.StatusNotFound, "E-RES-001")
 		}, nil},
 	{"CT-EDGE-01", "GHSA-j6qq-xg73-ghqg",
-		"D: 에지 바인더·Traefik 렌더러의 작업 종류 검사 = 첫 권고 고유 검사(노드); CP 입력으로 작업 종류를 바꿀 수 없음(종류는 CP 코드가 정함); K: 커넥터 작업 카탈로그(EnsureRevision·RetireRevision) 미노출 증거 미제출 → (가) partial",
+		"D: 에지 바인더·Traefik 렌더러의 작업 종류 검사 = 첫 권고 고유 검사(노드); CP 입력으로 작업 종류를 바꿀 수 없음(종류는 CP 코드가 정함); K: 커넥터 바인더의 작업 키 입력 action·input 일치(CheckEnvelopeDigests → WorkKeyInput, workcodec/signing.go:90-97, 공용 에이전트 코어) → K 어댑터 Apply의 작업 타입 분기(adapters/kubernetes/executor.go:177-197) = K 쪽 작업 종류 검사; (가) D·K 각 노드 검사로 관측",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refuseApply(t, func(t *testing.T, _ string, next runtime.RouteIntent) *runtime.VerifiedEnvelope {
 				envelope := d.edge.boundRoute(t, next, work.ActionRunBuild)
 				return &envelope
 			})
 		}, func(t *testing.T, g *gatewayLab) string {
-			t.Log("K Gateway: 작업 종류 혼동은 CP 입력으로 만들 수 없고 K 미노출 증거를 아직 내지 않아 관측으로 세지 않음")
-			return ""
+			return g.kindPair(t)
 		}, nil},
 }
 
@@ -670,7 +667,10 @@ func runGatewayAdvisories(t *testing.T, cells []gatewayAdvisory, prepare ...func
 				before, now := sha256.Sum256([]byte(strings.Join(cluster, "\n"))), sha256.Sum256([]byte(strings.Join(after, "\n")))
 				t.Logf("runtime effect K Gateway: control=%s signed=%d refused=%s cluster=%x=%x work=%s=%s",
 					control, signed, code, before, now, issued, reissued)
-				t.Log("runtime dispatch: issuance=0 adapter_calls=0")
+				// Only a cell whose first check is the CP stops before any adapter; a (가) cell reaches the node checks.
+				if strings.Contains(tc.defense, "(나)") {
+					t.Log("runtime dispatch: issuance=0 adapter_calls=0")
+				}
 			}
 			if tc.after != nil {
 				tc.after(t, g)

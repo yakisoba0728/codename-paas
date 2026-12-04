@@ -118,6 +118,9 @@ func deployedInputCases(own *deployTenant) []deployCase {
 	plain := func(mutate func(map[string]any)) func(*deployTenant) (func(map[string]any), string) {
 		return func(*deployTenant) (func(map[string]any), string) { return mutate, "" }
 	}
+	// command lists the cells of SEC-REQ-001 (managed input becomes a host command or its options). The closed schema
+	// refusal of their attack is a generic refusal; commandUnexposed observes that v0.1 has no such surface (다).
+	command := []string{"GHSA-9932-qg8x-pr32", "GHSA-qqrq-r9h4-x6wp"}
 	for _, tc := range []struct {
 		id     string
 		attack func(*deployTenant) (func(map[string]any), string)
@@ -152,6 +155,9 @@ func deployedInputCases(own *deployTenant) []deployCase {
 			reply := denySpec(t, own, "refuse a workload declaration outside the fixed execution boundary", mutate)
 			if secret != "" {
 				absentFromAgent(t, own.node, secret, reply)
+			}
+			if slices.Contains(command, tc.id) {
+				commandUnexposed(t, own, secret)
 			}
 		}})
 	}
