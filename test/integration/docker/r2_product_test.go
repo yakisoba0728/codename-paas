@@ -43,7 +43,11 @@ import (
 	"github.com/moby/moby/client"
 )
 
-const roleImage = "docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+const (
+	roleImageRepository = "docker.io/library/busybox"
+	roleImageDigest     = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+	roleImage           = roleImageRepository + ":1.37.0@" + roleImageDigest
+)
 
 const (
 	r2Installation = "00000000-0000-4000-8000-000000000001"
@@ -53,6 +57,8 @@ const (
 	r2App          = "00000000-0000-4000-8000-0000000000a8"
 	r2Operation    = "00000000-0000-4000-8000-0000000000f1"
 	r2Session      = "00000000-0000-4000-8000-0000000000f2"
+	r2WorkerUID    = 21001
+	r2APIUID       = 21003
 )
 
 type r2Config map[string]any
@@ -290,7 +296,7 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string, apiOpt
 	if signerUID == 0 {
 		f.t.Fatal("non-root host UID required")
 	}
-	workerUID, gatewayUID, apiUID := 21001, 21002, 21003
+	workerUID, gatewayUID, apiUID := r2WorkerUID, 21002, r2APIUID
 	f.mkdir("ipc", os.ModeSetgid|0o750)
 	f.mkdir("backup-probe", os.ModeSetgid|0o750)
 	f.mkdir("enrollment-lookup", os.ModeSetgid|0o750)

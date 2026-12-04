@@ -97,16 +97,18 @@ func TestR2NonWorkloadSessionCertificateRenewal(t *testing.T) {
 
 func (f *r2Fixture) waitForCertificateActivation(peer r2Peer, previous work.Digest) {
 	f.t.Helper()
-	f.wait("the next mTLS session activates the renewed certificate", func() bool {
-		current := f.peerFingerprint(peer)
-		if current == previous {
-			return false
-		}
-		leaf := must(tls.LoadX509KeyPair(peer.certificate, peer.key)).Leaf
-		var activated bool
-		f.query(`SELECT EXISTS (SELECT FROM agent_certificates
+	f.wait("the next mTLS session activates the renewed certificate", func() bool { return f.certificateActivated(peer, previous) })
+}
+
+func (f *r2Fixture) certificateActivated(peer r2Peer, previous work.Digest) bool {
+	f.t.Helper()
+	if f.peerFingerprint(peer) == previous {
+		return false
+	}
+	leaf := must(tls.LoadX509KeyPair(peer.certificate, peer.key)).Leaf
+	var activated bool
+	f.query(`SELECT EXISTS (SELECT FROM agent_certificates
 WHERE agent_id=$1 AND enrollment_generation=$2 AND trust_generation=1 AND serial=$3 AND activated_at IS NOT NULL)`,
-			&activated, peer.agent, peer.enrollment, leaf.SerialNumber.Bytes())
-		return activated
-	})
+		&activated, peer.agent, peer.enrollment, leaf.SerialNumber.Bytes())
+	return activated
 }

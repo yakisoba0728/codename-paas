@@ -62,7 +62,10 @@ func TestK3sConnectorEnrollmentProduct(t *testing.T) {
 	previous := f.peerFingerprint(peer)
 	stop := f.serveEnrolledConnector(node, target, namespace, gateway)
 	defer stop()
-	f.waitForCertificateActivation(peer, previous)
+	// The released connector completes its live RBAC and NetworkPolicy probes before opening mTLS.
+	f.waitWithin(2*time.Minute, "the next mTLS session activates the renewed certificate", func() bool {
+		return f.certificateActivated(peer, previous)
+	})
 	f.waitWithin(2*time.Minute, "the registered connector holds a signed session lease", func() bool {
 		var valid bool
 		f.query(`SELECT EXISTS (SELECT FROM agent_progress_checkpoints c JOIN agents a ON (a.org_id,a.id)=(c.org_id,c.agent_id)
@@ -159,11 +162,31 @@ func (f *r2Fixture) assertMismatchedGatewayBinding(node *r2EnrollingNode, agent,
 
 func (f *r2Fixture) startConnectorEnrollmentRoles() {
 	f.t.Helper()
+	apiUID, workerUID := strconv.Itoa(r2APIUID), strconv.Itoa(r2WorkerUID)
 	f.write("api-enrollment.key", f.tokenKey[:], 0o400)
 	f.write("api-enrollment-ca.pem", must(os.ReadFile(filepath.Join(f.root, "ca.pem"))), 0o400)
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
-		"21003", "/lab/api-enrollment.key", "/lab/api-enrollment-ca.pem")
-	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil,
+		apiUID, "/lab/api-enrollment.key", "/lab/api-enrollment-ca.pem")
+	f.mkdir("secret-keys", 0o700)
+	// Run the shipped initializer as root, then copy only the role inputs with their original owners and modes.
+	const initKeys = `umask 077; /codename-server init --api-uid "$1" --worker-uid "$2" --keys-dir /keys ` +
+		`--recovery-kit-file /keys/recovery-master.age; cp -p /keys/secret-master.age /keys/secret-keys.json /keys/secret-recipients.json /out/`
+	f.docker("run", "--rm", "--network", "none", "--user", "0:0", "--tmpfs", "/keys:mode=0700",
+		"-v", f.root+"/codename-server:/codename-server:ro", "-v", f.root+"/secret-keys:/out",
+		"--entrypoint", "/bin/sh", roleImage, "-ec", initKeys, "init-keys", apiUID, workerUID)
+	f.mkdir("registry-inspection", os.ModeSetgid|0o750)
+	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+		workerUID, "/lab/registry-inspection")
+	const inspection = "CODENAME_REGISTRY_INSPECTION_SOCKET=/inspection/worker.sock"
+	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, []string{
+		"-v", f.root + "/secret-keys/secret-master.age:/secret-master.age:ro",
+		"-v", f.root + "/secret-keys/secret-keys.json:/secret-keys.json:ro",
+		"-v", f.root + "/registry-inspection:/inspection",
+		"-e", "CODENAME_SECRET_MASTER_KEY_FILE=/secret-master.age", "-e", "CODENAME_SECRET_KEYS_FILE=/secret-keys.json",
+		"-e", inspection, "-e", "CODENAME_REGISTRY_INSPECTION_API_UID=" + apiUID,
+	},
+		"-v", f.root+"/secret-keys/secret-recipients.json:/secret-recipients.json:ro", "-v", f.root+"/registry-inspection:/inspection:ro",
+		"-e", "CODENAME_SECRET_RECIPIENTS_FILE=/secret-recipients.json", "-e", inspection, "-e", "CODENAME_REGISTRY_INSPECTION_WORKER_UID="+workerUID,
 		"-v", f.root+"/api-enrollment.key:/enrollment.key:ro", "-v", f.root+"/api-enrollment-ca.pem:/node-ca.pem:ro",
 		"-e", "CODENAME_ENROLLMENT_URL=https://"+f.enrollment, "-e", "CODENAME_ENROLLMENT_TOKEN_KEY_FILE=/enrollment.key",
 		"-e", "CODENAME_ENROLLMENT_CA_FILE=/node-ca.pem")
@@ -262,7 +285,8 @@ func (f *r2Fixture) serveEnrolledConnector(node *r2EnrollingNode, target work.ID
 			"serviceAccount": r2Config{"server": adminREST.Host, "caFile": path, "tokenFile": token},
 			"routing": r2Config{"Namespace": namespace, "Profile": "gateway", "Class": namespace,
 				"Controller": "traefik.io/gateway-controller", "gatewayName": "r3b-gateway", "gatewayNamespace": gateway,
-				"gatewayListener": "websecure", "listener": "websecure", "TLSSecret": "r3b-tls", "networkProbeImage": roleImage},
+				"gatewayListener": "websecure", "listener": "websecure", "TLSSecret": "r3b-tls",
+				"networkProbeImage": roleImageRepository + "@" + roleImageDigest},
 		},
 	}
 	return f.runAgent("", rt, filepath.Join(node.dir, "runtime.log"))
