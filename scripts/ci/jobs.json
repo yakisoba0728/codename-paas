@@ -10,7 +10,7 @@
   {"id":"unit-race-3","class":"plain","shard":3,"files":["unit.test.jsonl","unit-coverage.out"]},
   {"id":"postgres","class":"lab","lab":"docker","timeout":45,"gates":["test-migrations-database","test-postgres-smoke"],"files":["postgres-adapter-coverage.out","postgres-integration-coverage.out","postgres-api-coverage.out","postgres.lab.json"]},
   {"id":"postgres-backup","class":"lab","lab":"docker","timeout":30,"gates":["test-migrations-backup"],"files":["postgres-backup-coverage.out","postgres-restore-coverage.out"]},
-  {"id":"postgres-routing","class":"lab","lab":"docker","timeout":25,"gates":["test-migrations-routing"],"files":["postgres-routing-coverage.out"]},
+  {"id":"postgres-routing","class":"lab","lab":"docker","timeout":25,"gates":["test-migrations-routing"],"files":["postgres-routing-coverage.out","routing-core-coverage.out"]},
   {"id":"postgres-queue","class":"lab","lab":"docker","timeout":20,"gates":["test-migrations-queue"],"files":["postgres-queue-coverage.out"]},
   {"id":"postgres-r2","class":"lab","lab":"docker","timeout":45,"gates":["test-migrations-r2"],"files":["postgres-r2-coverage.out"]},
   {"id":"docker-dind","class":"lab","lab":"docker","gates":["test-dind-smoke"],"files":["dind.lab.json"]},

@@ -153,6 +153,8 @@ class ParallelTest(unittest.TestCase):
                 results[name].mkdir()
                 for file in files:
                     (results[name] / file).write_text("mode: atomic\n")
+            routing_job = next(job for job in jobs if job["id"] == "postgres-routing")
+            self.assertIn("routing-core-coverage.out", routing_job["files"])
 
             src = CI["MODULE"] + "/internal/adapters/postgres/receipt.go"
             gateway = CI["MODULE"] + "/internal/cp/gateway/gateway.go"
