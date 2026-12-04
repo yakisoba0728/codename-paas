@@ -187,6 +187,112 @@ func TestR2RenewalKeepsPreviousLeaseAfterPreparedCandidateEOF(t *testing.T) {
 	check(t, validateRenewalLease(previous, old.SessionId, 3))
 }
 
+func TestR2RenewalWithoutLocalPredecessorRequiresConfirmation(t *testing.T) {
+	testR2RenewalAcrossGatewayState(t, false)
+}
+
+func TestR2RenewalAcrossTwoGatewaysRequiresConfirmation(t *testing.T) {
+	testR2RenewalAcrossGatewayState(t, true)
+}
+
+func testR2RenewalAcrossGatewayState(t *testing.T, twoGateways bool) {
+	t.Helper()
+	f := r2RecoveryFixture(t)
+	peer := f.pendingRenewalPeer()
+	address := f.gateway
+	if twoGateways {
+		address = f.startSecondRenewalGateway()
+	}
+	ctx, cancel := context.WithTimeout(f.ctx, 25*time.Second)
+	defer cancel()
+	previous, old, head := f.authenticatedStream(ctx)
+	defer func() { _ = previous.CloseResponse() }()
+	f.sendRenewalHeartbeat(previous, old, head.Counter, 1, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 1))
+	if !twoGateways {
+		closeRenewalStream(t, previous)
+	}
+	prior := f.renewalState()
+	if prior.session != old.SessionId || prior.lease == "" || prior.activations != 0 {
+		t.Fatalf("previous session lacks a confirmed lease: %+v", prior)
+	}
+
+	candidate, next, nextHead := f.authenticatedPeerStreamAt(ctx, peer, address)
+	defer func() { _ = candidate.CloseResponse() }()
+	f.sendRenewalHeartbeat(candidate, next, nextHead.Counter, 1, true)
+	prepared := must(receiveAgent[*agentwire.SessionLease](candidate))
+	if got := f.renewalState(); got != prior {
+		t.Fatalf("preparation changed the active certificate, session or lease: before %+v, after %+v", prior, got)
+	}
+	f.verifyRenewalLeasePurpose(prepared, true)
+
+	f.sendRenewalHeartbeat(candidate, next, nextHead.Counter, 2, true, prepared.Signature)
+	final := must(receiveAgent[*agentwire.SessionLease](candidate))
+	f.verifyRenewalLeasePurpose(final, false)
+	confirmed := f.renewalState()
+	if confirmed.serial == prior.serial || confirmed.session != next.SessionId ||
+		confirmed.lease == "" || confirmed.activations != 1 {
+		t.Fatalf("confirmation did not switch exactly once: %+v", confirmed)
+	}
+
+	closeRenewalStream(t, candidate)
+	rejoined, resumed, resumedHead := f.authenticatedPeerStreamAt(ctx, peer, address)
+	defer func() { _ = rejoined.CloseResponse() }()
+	f.sendRenewalHeartbeat(rejoined, resumed, resumedHead.Counter, 1, true)
+	f.verifyRenewalLeasePurpose(must(receiveAgent[*agentwire.SessionLease](rejoined)), false)
+	if got := f.renewalState(); got.serial != confirmed.serial || got.session != resumed.SessionId || got.activations != 1 {
+		t.Fatalf("reconnecting repeated certificate activation: %+v", got)
+	}
+}
+
+func closeRenewalStream(t *testing.T, wire agentwire.Stream) {
+	t.Helper()
+	check(t, wire.CloseRequest())
+	if _, err := wire.Receive(); err == nil {
+		t.Fatal("closed renewal stream returned another frame")
+	}
+}
+
+type renewalState struct {
+	serial, session, lease string
+	activations            int
+}
+
+func (f *r2Fixture) renewalState() renewalState {
+	f.t.Helper()
+	var state renewalState
+	check(f.t, f.admin.QueryRow(f.ctx, `SELECT
+ (SELECT encode(serial,'hex') FROM agent_certificates WHERE agent_id=$1 AND activated_at IS NOT NULL ORDER BY activated_at DESC LIMIT 1),
+ active_session_id::text, coalesce(docker_workload_lease_until::text,''),
+ (SELECT count(*) FROM audit_events WHERE action='agent.certificate.renewal' AND safe_fields->>'event'='activated')
+FROM agent_progress_checkpoints WHERE agent_id=$1`, r2Agent).Scan(&state.serial, &state.session, &state.lease, &state.activations))
+	return state
+}
+
+func (f *r2Fixture) verifyRenewalLeasePurpose(lease *agentwire.SessionLease, prepared bool) {
+	f.t.Helper()
+	public := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
+	preparation := must(agentwire.RenewalLeasePrepareInput(lease))
+	ordinary := must(agentwire.SigningInput(lease))
+	if ed25519.Verify(public, preparation, lease.Signature) != prepared ||
+		ed25519.Verify(public, ordinary, lease.Signature) == prepared {
+		f.t.Fatalf("wrong signature domain for prepared=%t", prepared)
+	}
+}
+
+func (f *r2Fixture) startSecondRenewalGateway() string {
+	f.t.Helper()
+	address := r2Address(f.t)
+	f.startRoleInstance("gateway", "gateway-secondary", 21002, os.Getegid(), r2Config{
+		"Listen": address, "EnrollmentListen": r2Address(f.t), "NodeCA": "/ca.pem",
+		"TLSKey": "/gateway.key", "TLSCertificate": "/gateway.pem",
+		"GatewaySocket": r2Endpoint("/sockets/agent.sock", os.Geteuid()),
+	}, "-v", f.root+"/ipc:/sockets:ro", "-v", f.root+"/ca.pem:/ca.pem:ro",
+		"-v", f.root+"/gateway.key:/gateway.key:ro", "-v", f.root+"/gateway.pem:/gateway.pem:ro")
+	f.waitGatewayAt(address)
+	return address
+}
+
 func TestR2RenewalRejoinsAfterCommittedLeaseResponseIsLost(t *testing.T) {
 	f := r2RecoveryFixture(t)
 	peer := f.pendingRenewalPeer()
@@ -680,10 +786,15 @@ func (f *r2Fixture) roleEngine() *client.Client {
 
 func (f *r2Fixture) waitGateway() {
 	f.t.Helper()
+	f.waitGatewayAt(f.gateway)
+}
+
+func (f *r2Fixture) waitGatewayAt(address string) {
+	f.t.Helper()
 	client := &http.Client{Timeout: time.Second}
 	defer client.CloseIdleConnections()
 	f.wait("gateway listener", func() bool {
-		req := must(http.NewRequestWithContext(f.ctx, http.MethodGet, "http://"+f.gateway, nil))
+		req := must(http.NewRequestWithContext(f.ctx, http.MethodGet, "http://"+address, nil))
 		res, err := client.Do(req)
 		if err != nil {
 			return false

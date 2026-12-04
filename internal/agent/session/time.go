@@ -100,17 +100,21 @@ type preparedRenewal struct {
 }
 
 func (l *live) firstLease(ctx context.Context) error {
-	if !l.RequireWorkLease {
-		return l.lease(ctx)
-	}
+	// A node can restart with a certificate that the signer has yet to activate.
+	// Only the first response can establish that this is a renewal candidate.
 	prepared, err := l.requestLease(ctx, nil, true)
 	if err != nil || prepared == nil {
 		return err
 	}
 	bounded, cancel := context.WithDeadline(ctx, prepared.deadline)
 	defer cancel()
-	_, err = l.requestLease(bounded, prepared.signature, false)
-	return err
+	if _, err := l.requestLease(bounded, prepared.signature, false); err != nil {
+		return err
+	}
+	if !l.writable || !time.Now().Before(l.leaseUntil) {
+		return ErrAuthority
+	}
+	return nil
 }
 
 func (l *live) lease(ctx context.Context) error {
@@ -143,13 +147,14 @@ func (l *live) requestLease(ctx context.Context, renewalSignature []byte, allowP
 		if !ok {
 			return false, nil
 		}
-		if allowPrepare {
+		err := l.verifyLease(ctx, lease, seq, now)
+		if err != nil && allowPrepare {
 			prepared = l.verifyPreparedRenewal(ctx, lease, seq, now)
 			if prepared != nil {
 				return true, nil
 			}
 		}
-		return true, l.verifyLease(ctx, lease, seq, now)
+		return true, err
 	})
 	return prepared, err
 }

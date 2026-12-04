@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"math"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
@@ -20,10 +22,11 @@ import (
 )
 
 type sessionCertificate struct {
-	pending          postgres.AgentCertificateRow
-	replaces         work.Digest
-	expires          time.Time
-	renewalCommitted bool
+	pending            postgres.AgentCertificateRow
+	pendingFingerprint work.Digest
+	replaces           work.Digest
+	expires            time.Time
+	renewalCommitted   bool
 }
 
 func (a agentAuthorityTx) confirmRenewalReplay(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
@@ -31,11 +34,11 @@ func (a agentAuthorityTx) confirmRenewalReplay(ctx context.Context, req cpipc.Ag
 	if err != nil {
 		return nil, err
 	}
-	if cert.replaces == (work.Digest{}) {
+	if len(cert.pending.Serial) == 0 {
 		return nil, cpipc.ErrDenied
 	}
 	a.cert = cert
-	return a.confirm(ctx, req)
+	return a.confirm(ctx, req, false)
 }
 
 // Admit only receipt sequences covered by the signed journal proof, leaving the
@@ -53,8 +56,14 @@ func (a agentAuthorityTx) replaysRenewal(state postgres.AgentCheckpointRow, sess
 }
 
 func (a agentAuthorityTx) matchesConfirmation(req cpipc.AgentRequest, state postgres.AgentCheckpointRow,
-	cp *agentwire.HelloResult, proof *agentwire.JournalProof) bool {
-	if len(req.JournalProof) != 0 && a.replaysRenewal(state, req.Session) {
+	cp *agentwire.HelloResult, proof *agentwire.JournalProof, renewing bool) bool {
+	if len(a.cert.pending.Serial) != 0 {
+		expected, err := a.checkpointSessionID(state, cp.CheckpointProof.ClientNonce, cp.ServerTime.AsTime())
+		if err != nil || expected != req.Session {
+			return false
+		}
+	}
+	if renewing && a.replaysRenewal(state, req.Session) {
 		return state.Counter == state.ReplayThrough && state.Counter == proof.ReportProof.JournalCounter &&
 			bytes.Equal(state.Digest[:], proof.JournalDigest)
 	}
@@ -82,27 +91,54 @@ func (a agentAuthorityTx) leaseRenewal(ctx context.Context, req cpipc.AgentReque
 	if err != nil {
 		return nil, err
 	}
-	if cert.replaces == (work.Digest{}) {
+	if len(cert.pending.Serial) == 0 {
 		return nil, cpipc.ErrDenied
 	}
 	a.cert = cert
-	state, err := a.tx.Checkpoint(ctx, a.row)
-	if err != nil {
-		return nil, err
-	}
-	if req.PreviousSession == (work.ID{}) || state.Session != req.PreviousSession || !a.validRenewalHeartbeat(req) {
+	if !a.validRenewalHeartbeat(req) {
 		return nil, cpipc.ErrDenied
 	}
 	confirm := req
 	confirm.Frame = req.JournalProof
-	mode, err := a.confirm(ctx, confirm)
+	mode, err := a.confirm(ctx, confirm, true)
 	if err != nil {
 		return nil, err
 	}
 	if len(mode) != 1 || mode[0] != byte(agentwire.Normal) {
 		return nil, cpipc.ErrDenied
 	}
-	return a.lease(ctx, req, len(req.PreparedLease) == 0)
+	preparing := len(req.PreparedLease) == 0
+	lease, err := a.lease(ctx, req, preparing)
+	if err != nil || preparing {
+		return lease, err
+	}
+	return lease, a.activateRenewal(ctx, req.Session)
+}
+
+const renewalCheckpointVersion = 8
+
+func isRenewalCheckpoint(session work.ID) bool {
+	return session[6]>>4 == renewalCheckpointVersion
+}
+
+// The signed checkpoint's custom UUID binds renewal offers to the DB predecessor.
+// Both heartbeats recompute the binding from the current checkpoint, not a gateway hint.
+func (a agentAuthorityTx) checkpointSessionID(state postgres.AgentCheckpointRow, nonce []byte, serverTime time.Time) (work.ID, error) {
+	if len(a.cert.pending.Serial) == 0 {
+		return (id.Random{}).New()
+	}
+	if state.Session == (work.ID{}) {
+		return work.ID{}, cpipc.ErrDenied
+	}
+	material := append([]byte("codename.renewal-session/1\x00"), state.Session[:]...)
+	material = append(material, a.cert.pendingFingerprint[:]...)
+	material = append(material, nonce...)
+	material = binary.BigEndian.AppendUint64(material, uint64(serverTime.UnixNano()))
+	digest := sha256.Sum256(material)
+	candidate := work.ID(digest[:16])
+	candidate[6] = candidate[6]&0x0f | renewalCheckpointVersion<<4
+	candidate[8] = candidate[8]&0x3f | 0x80
+	return candidate, nil
 }
 
 func (a agentAuthorityTx) validRenewalHeartbeat(req cpipc.AgentRequest) bool {
@@ -180,7 +216,7 @@ func (a agentAuthorityTx) pendingSessionCertificate(ctx context.Context, fingerp
 		a.now.Before(pending.IssuedAt) || !a.now.Before(pending.ExpiresAt) {
 		return sessionCertificate{}, nil
 	}
-	return sessionCertificate{pending: row, replaces: current, expires: pending.ExpiresAt}, nil
+	return sessionCertificate{pending: row, pendingFingerprint: pending.Fingerprint, replaces: current, expires: pending.ExpiresAt}, nil
 }
 
 func (a agentAuthorityTx) overlappingCertificate(ctx context.Context) (trust.Certificate, error) {
@@ -325,16 +361,6 @@ func (a agentAuthorityTx) recordRenewal(ctx context.Context, node trust.Identity
 	}
 	if state.Session == (work.ID{}) {
 		return trust.ErrDenied
-	}
-	if event == signer.RenewalActivated {
-		a.cert.pending, err = a.tx.PendingCertificate(ctx, a.row)
-		if err != nil {
-			return err
-		}
-		if len(a.cert.pending.Serial) == 0 {
-			return trust.ErrDenied
-		}
-		return a.activateRenewal(ctx, state.Session)
 	}
 	cert := node.Pending
 	chain, err := x509.ParseCertificates(cert.ChainDER)

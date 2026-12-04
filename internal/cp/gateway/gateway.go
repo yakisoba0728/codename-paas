@@ -39,6 +39,10 @@ type Peer struct {
 	RenewalCommitted bool
 }
 
+func (p Peer) pendingRenewal() bool {
+	return p.Replaces != ([32]byte{}) && !p.RenewalCommitted
+}
+
 type Scope struct {
 	Installation, Organization, Agent     string
 	Session                               string
@@ -100,7 +104,6 @@ type connection struct {
 	cancel           context.CancelFunc
 	previous         *connection
 	logSession       string
-	session          string
 }
 
 func (g *Gateway) Operations(certificate tls.Certificate, clientCA *x509.CertPool) (*http.Server, error) {
@@ -193,16 +196,6 @@ func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelF
 	}
 	g.active[identity] = current
 	return current, nil
-}
-
-func (g *Gateway) bindSession(conn *connection, session string) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	conn.session = session
-	if conn.previous == nil {
-		return ""
-	}
-	return conn.previous.session
 }
 
 func (g *Gateway) release(conn *connection) {

@@ -359,17 +359,22 @@ func r2Endpoint(path string, peer int) r2Config { return r2Config{"Path": path, 
 
 func (f *r2Fixture) startRole(role string, uid, group int, cfg r2Config, options ...string) {
 	f.t.Helper()
-	f.write(role+".dsn", []byte(f.dsns[role]), 0o400)
-	files := []string{"/lab/" + role + ".dsn"}
-	name := f.prefix + "-" + role
+	f.startRoleInstance(role, role, uid, group, cfg, options...)
+}
+
+func (f *r2Fixture) startRoleInstance(role, instance string, uid, group int, cfg r2Config, options ...string) {
+	f.t.Helper()
+	f.write(instance+".dsn", []byte(f.dsns[role]), 0o400)
+	files := []string{"/lab/" + instance + ".dsn"}
+	name := f.prefix + "-" + instance
 	args := []string{"run", "-d", "--name", name, "--network", "host", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--user", fmt.Sprintf("%d:%d", uid, uid), "--group-add", strconv.Itoa(group),
-		"-v", f.root + "/codename-server:/codename-server:ro", "-v", f.root + "/" + role + ".dsn:/database:ro"}
+		"-v", f.root + "/codename-server:/codename-server:ro", "-v", f.root + "/" + instance + ".dsn:/database:ro"}
 	if cfg != nil {
 		cfg["Installation"], cfg["DatabaseDSNFile"] = r2Installation, "/database"
-		f.write(role+".config", must(json.Marshal(cfg)), 0o400)
-		files = append(files, "/lab/"+role+".config")
-		args = append(args, "-e", "CODENAME_ROLE_CONFIG=/config", "-v", f.root+"/"+role+".config:/config:ro")
+		f.write(instance+".config", must(json.Marshal(cfg)), 0o400)
+		files = append(files, "/lab/"+instance+".config")
+		args = append(args, "-e", "CODENAME_ROLE_CONFIG=/config", "-v", f.root+"/"+instance+".config:/config:ro")
 	}
 	if uid != os.Getuid() {
 		chown := []string{"run", "--rm", "--network", "none", "-v", f.root + ":/lab", "--entrypoint", "/bin/chown", roleImage, strconv.Itoa(uid)}
@@ -391,7 +396,7 @@ func (f *r2Fixture) startRole(role string, uid, group int, cfg r2Config, options
 		_, _ = execargv.RunProductFixtureDocker(ctx, "rm", "-f", name)
 	})
 	f.docker(args...)
-	f.roles[role] = name
+	f.roles[instance] = name
 }
 
 func (f *r2Fixture) rejectRevokedApprover() {

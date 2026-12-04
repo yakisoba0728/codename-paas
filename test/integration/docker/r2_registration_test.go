@@ -241,7 +241,12 @@ func (f *r2Fixture) authenticatedStream(ctx context.Context) (agentwire.Stream, 
 // authenticatedPeerStream opens a session of the node and proves its journal, as the agent does after Hello.
 func (f *r2Fixture) authenticatedPeerStream(ctx context.Context, peer r2Peer) (agentwire.Stream, *agentwire.HelloResult, workcodec.JournalHead) {
 	f.t.Helper()
-	wire, head := f.openPeerHello(ctx, peer)
+	return f.authenticatedPeerStreamAt(ctx, peer, f.gateway)
+}
+
+func (f *r2Fixture) authenticatedPeerStreamAt(ctx context.Context, peer r2Peer, address string) (agentwire.Stream, *agentwire.HelloResult, workcodec.JournalHead) {
+	f.t.Helper()
+	wire, head := f.openPeerHelloAt(ctx, peer, address)
 	cp, ok := must(wire.Receive()).(*agentwire.HelloResult)
 	if !ok {
 		f.t.Fatal("expected signer checkpoint")
@@ -269,12 +274,17 @@ func (f *r2Fixture) openHelloWithHead(ctx context.Context) (agentwire.Stream, wo
 
 func (f *r2Fixture) openPeerHello(ctx context.Context, peer r2Peer) (agentwire.Stream, workcodec.JournalHead) {
 	f.t.Helper()
+	return f.openPeerHelloAt(ctx, peer, f.gateway)
+}
+
+func (f *r2Fixture) openPeerHelloAt(ctx context.Context, peer r2Peer, address string) (agentwire.Stream, workcodec.JournalHead) {
+	f.t.Helper()
 	j := must(journal.Open(ctx, peer.journal, peer.agent))
 	head := must(j.Snapshot(ctx))
 	check(f.t, j.Close())
 	cert := must(tls.LoadX509KeyPair(peer.certificate, peer.key))
 	root := must(x509.ParseCertificate(cert.Certificate[1]))
-	pipe := must(agentwire.NewClient("https://"+f.gateway, root, f.caDigest, cert))
+	pipe := must(agentwire.NewClient("https://"+address, root, f.caDigest, cert))
 	f.t.Cleanup(pipe.CloseIdleConnections)
 	wire := pipe.Open(ctx)
 	nonce := make([]byte, 32)

@@ -37,7 +37,6 @@ type AgentRequest struct {
 	Frame, Checkpoint   []byte
 	JournalProof        []byte
 	RenewalReplay       bool
-	PreviousSession     ports.ID
 	PreparedLease       []byte
 }
 

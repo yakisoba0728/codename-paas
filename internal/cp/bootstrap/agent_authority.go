@@ -16,7 +16,6 @@ import (
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
@@ -129,7 +128,7 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 	case cpipc.AgentCheckpoint:
 		return a.checkpoint(ctx, req)
 	case cpipc.AgentConfirm:
-		return a.confirm(ctx, req)
+		return a.confirm(ctx, req, false)
 	case cpipc.AgentClearRenewalReplay:
 		return nil, cpipc.ErrDenied
 	case cpipc.AgentLease:
@@ -235,7 +234,8 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 	if err != nil {
 		return nil, err
 	}
-	sessionID, err := (id.Random{}).New()
+	serverTime := agentwire.Timestamp(a.now)
+	sessionID, err := a.checkpointSessionID(state, h.ClientNonce, serverTime.AsTime())
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +247,7 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 	response := &agentwire.HelloResult{
 		ProtocolVersion: version, Capabilities: capabilities, SessionId: sessionID.String(), AgentId: a.scope.Agent.String(),
 		TrustGeneration: a.row.Trust, EnrollmentGeneration: a.row.Enrollment, PolicyGeneration: a.row.Policy,
-		ServerTime: agentwire.Timestamp(a.now), HeartbeatIntervalSeconds: 15, ObservationMode: mode,
+		ServerTime: serverTime, HeartbeatIntervalSeconds: 15, ObservationMode: mode,
 		ExpectedJournalCounter: state.Counter, ExpectedJournalDigest: state.Digest[:], SessionChallenge: challenge[:],
 		LastReceiptSequence: state.Counter, ResourceWatermarks: marks,
 		CheckpointProof: &agentwire.CheckpointProof{
@@ -257,7 +257,7 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 	return a.sign(response, &response.CheckpointProof.Signature)
 }
 
-func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest, renewing bool) ([]byte, error) {
 	cp, proof := new(agentwire.HelloResult), new(agentwire.JournalProof)
 	if agentwire.Decode(req.Checkpoint, cp) != nil || agentwire.Decode(req.Frame, proof) != nil ||
 		!a.validCheckpoint(cp, req.Session) || !a.verifyReport(proof, proof.ReportProof, req.Session) ||
@@ -266,7 +266,7 @@ func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) (
 		return nil, cpipc.ErrDenied
 	}
 	if proof.HistoryRegression != nil {
-		if req.RenewalReplay {
+		if req.RenewalReplay || renewing {
 			return nil, cpipc.ErrDenied
 		}
 		return a.regression(ctx, req)
@@ -275,7 +275,7 @@ func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) (
 	if err != nil {
 		return nil, err
 	}
-	if !a.matchesConfirmation(req, state, cp, proof) {
+	if !a.matchesConfirmation(req, state, cp, proof, renewing) {
 		return nil, cpipc.ErrDenied
 	}
 	instance, err := work.ParseID(proof.JournalInstance)
@@ -293,7 +293,7 @@ func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) (
 	switch cp.ObservationMode {
 	case agentwire.Normal:
 		state.Instance, state.Session = instance, req.Session
-		if err := a.confirmWritable(ctx, state, cp.Capabilities); err != nil {
+		if err := a.confirmWritable(ctx, state, cp.Capabilities, renewing); err != nil {
 			return nil, err
 		}
 		return []byte{byte(agentwire.Normal)}, nil
@@ -306,7 +306,10 @@ func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) (
 	}
 }
 
-func (a agentAuthorityTx) confirmWritable(ctx context.Context, state postgres.AgentCheckpointRow, capabilities []string) error {
+func (a agentAuthorityTx) confirmWritable(ctx context.Context, state postgres.AgentCheckpointRow, capabilities []string, renewing bool) error {
+	if !renewing && (len(a.cert.pending.Serial) != 0 || isRenewalCheckpoint(state.Session)) {
+		return cpipc.ErrDenied
+	}
 	if err := a.tx.SaveCheckpoint(ctx, a.row, state); err != nil {
 		return err
 	}
@@ -329,7 +332,7 @@ func (a agentAuthorityTx) confirmWritable(ctx context.Context, state postgres.Ag
 			return err
 		}
 	}
-	return a.activateRenewal(ctx, state.Session)
+	return nil
 }
 
 func (a agentAuthorityTx) validCheckpoint(cp *agentwire.HelloResult, session work.ID) bool {

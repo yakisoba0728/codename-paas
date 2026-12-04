@@ -100,13 +100,9 @@ func (s gatewaySessions) Lease(ctx context.Context, peer gateway.Peer, checkpoin
 }
 
 func (s gatewaySessions) LeaseRenewal(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult,
-	proof *agentwire.JournalProof, heartbeat *agentwire.Heartbeat, previous string, prepared *agentwire.SessionLease) (*agentwire.SessionLease, error) {
+	proof *agentwire.JournalProof, heartbeat *agentwire.Heartbeat, prepared *agentwire.SessionLease) (*agentwire.SessionLease, error) {
 	req := agentPeerRequest(peer, checkpoint.SessionId)
 	var err error
-	req.PreviousSession, err = work.ParseID(previous)
-	if err != nil {
-		return nil, cpipc.ErrDenied
-	}
 	if prepared != nil {
 		req.PreparedLease, err = agentwire.Encode(prepared)
 		if err != nil {

@@ -208,6 +208,7 @@ func TestReplacementSignalsReadyOnlyWithAWorkLease(t *testing.T) {
 			s, p, j, _, _ := fakeSession()
 			j.counter = 0
 			s.RequireWorkLease = true
+			s.Verify = verifyTestRenewalSignature
 			s.Ready = func(context.Context) error { return ready }
 			cp, result, _ := startTest(t, s, p)
 			if tc.observeOnly {
@@ -237,6 +238,7 @@ func TestReplacementStopsIfLeaseExpiresDuringReadiness(t *testing.T) {
 		s, p, j, _, reports := fakeSession()
 		j.counter = 0
 		s.RequireWorkLease = true
+		s.Verify = verifyTestRenewalSignature
 		s.Ready = func(context.Context) error {
 			time.Sleep(31 * time.Second)
 			return nil
@@ -264,12 +266,21 @@ func TestReplacementStopsIfLeaseExpiresDuringReadiness(t *testing.T) {
 func confirmTestRenewal(t *testing.T, p *pipe, cp *workcodec.HelloResult, first *workcodec.Heartbeat) {
 	t.Helper()
 	prepared := testLease(cp, first)
+	prepared.Signature[0] = 1
 	p.recv <- prepared
 	confirm, ok := receiveTest(t, p.out).(*workcodec.Heartbeat)
 	if !ok || confirm.Sequence != first.Sequence+1 || !bytes.Equal(confirm.RenewalLeaseSignature, prepared.Signature) {
 		t.Fatal("candidate did not confirm receipt of the prepared lease")
 	}
 	p.recv <- testLease(cp, confirm)
+}
+
+func verifyTestRenewalSignature(_ context.Context, _ string, input, signature []byte) error {
+	prepared := bytes.HasPrefix(input, []byte("codename.agent.v1/renewal-lease-prepare/1\x00"))
+	if prepared != (signature[0] == 1) {
+		return ErrAuthority
+	}
+	return nil
 }
 
 func TestCheckpointRejectsAuthorityAndReportsRegression(t *testing.T) {

@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"testing"
 	"time"
 
@@ -75,5 +76,50 @@ func testRenewalConfirmation(t *testing.T, authority agentAuthorityTx, private e
 	}
 	if got := authority.validRenewalHeartbeat(cpipc.AgentRequest{Session: session, Frame: frame, PreparedLease: prepared}); got != tc.accept {
 		t.Fatalf("confirmation accepted = %t, want %t", got, tc.accept)
+	}
+}
+
+func TestPendingRenewalCheckpointIsBoundToDBPredecessor(t *testing.T) {
+	a := agentAuthorityTx{cert: sessionCertificate{pending: postgres.AgentCertificateRow{Serial: []byte{1}}, pendingFingerprint: work.Digest{1}}}
+	state := postgres.AgentCheckpointRow{Session: work.ID{1}}
+	nonce := make([]byte, 32)
+	now := time.Now()
+	session, err := a.checkpointSessionID(state, nonce, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := &agentwire.HelloResult{SessionId: session.String(), ServerTime: agentwire.Timestamp(now),
+		ExpectedJournalDigest: state.Digest[:], CheckpointProof: &agentwire.CheckpointProof{ClientNonce: nonce}}
+	req := cpipc.AgentRequest{Session: session}
+	if !a.matchesConfirmation(req, state, cp, nil, true) {
+		t.Fatal("unchanged predecessor did not match")
+	}
+	state.Session = work.ID{2}
+	if a.matchesConfirmation(req, state, cp, nil, true) {
+		t.Fatal("candidate matched a different DB predecessor")
+	}
+}
+
+func TestPendingRenewalCannotUseOrdinaryWritableConfirmation(t *testing.T) {
+	pending := agentAuthorityTx{cert: sessionCertificate{pending: postgres.AgentCertificateRow{Serial: []byte{1}}}}
+	state := postgres.AgentCheckpointRow{Session: work.ID{1}}
+	candidate, err := pending.checkpointSessionID(state, make([]byte, 32), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		authority agentAuthorityTx
+		session   work.ID
+	}{
+		{name: "pending certificate", authority: pending, session: state.Session},
+		{name: "pending checkpoint presented as current", session: candidate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.authority.confirmWritable(t.Context(), postgres.AgentCheckpointRow{Session: tc.session}, nil, false)
+			if !errors.Is(err, cpipc.ErrDenied) {
+				t.Fatalf("unsigned renewal takeover returned %v", err)
+			}
+		})
 	}
 }

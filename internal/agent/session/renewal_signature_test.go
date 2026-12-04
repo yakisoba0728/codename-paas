@@ -69,3 +69,19 @@ func TestReplacementAcceptsFinalLeaseOnReconnect(t *testing.T) {
 		t.Fatalf("reconnected session did not use its ordinary lease: %v", err)
 	}
 }
+
+func TestInitialSessionConfirmsPendingCertificateAfterRestart(t *testing.T) {
+	s, p, j, _, _ := fakeSession()
+	j.counter = 0
+	s.Verify = verifyTestRenewalSignature
+	ready := errors.New("ready after initial renewal")
+	s.Ready = func(context.Context) error { return ready }
+	cp, result, _ := startTest(t, s, p)
+	p.recv <- cp
+	receiveTest(t, p.out)
+	first := receiveTest(t, p.out).(*workcodec.Heartbeat)
+	confirmTestRenewal(t, p, cp, first)
+	if err := receiveTest(t, result); !errors.Is(err, ready) {
+		t.Fatalf("initial session did not complete renewal: %v", err)
+	}
+}

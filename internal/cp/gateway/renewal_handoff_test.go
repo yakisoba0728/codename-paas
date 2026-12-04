@@ -167,7 +167,7 @@ func (a *handoffAuthority) Lease(context.Context, Peer, *agentwire.HelloResult, 
 }
 
 func (a *handoffAuthority) LeaseRenewal(_ context.Context, _ Peer, _ *agentwire.HelloResult,
-	proof *agentwire.JournalProof, heartbeat *agentwire.Heartbeat, _ string, prepared *agentwire.SessionLease) (*agentwire.SessionLease, error) {
+	proof *agentwire.JournalProof, heartbeat *agentwire.Heartbeat, prepared *agentwire.SessionLease) (*agentwire.SessionLease, error) {
 	if proof == nil {
 		return nil, errors.New("missing replacement journal proof")
 	}
