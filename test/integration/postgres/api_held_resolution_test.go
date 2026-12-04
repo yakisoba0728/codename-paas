@@ -222,9 +222,13 @@ func (f *apiFixture) assertResolvedHeld(t *testing.T, token string, original mod
 }
 
 func seedHeldDockerRoute(t *testing.T, ctx context.Context, admin *pgx.Conn, ref model.ScopeRef, app work.ID) work.ID {
+	t.Helper()
 	org := ref.OrganizationID
-
 	edge, target, route := newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	var previousEdge *string
+	require(t, admin.QueryRow(ctx, `SELECT g.edge_server_id::text
+FROM codename.placements p JOIN codename.placement_groups g ON (g.org_id,g.id)=(p.org_id,p.group_id)
+WHERE (p.org_id,p.application_id,p.name)=($1,$2,'default')`, org, app).Scan(&previousEdge))
 	inserted, err := admin.Exec(ctx, `
 WITH p AS (SELECT pl.org_id,pl.project_id,pl.environment_id,pl.application_id,pl.service_id,pl.group_id
            FROM codename.placements pl JOIN codename.placement_groups g ON (g.org_id,g.id)=(pl.org_id,pl.group_id)
@@ -242,5 +246,21 @@ SELECT org_id,project_id,environment_id,application_id,service_id,$5,'held-route
 	if inserted.RowsAffected() != 1 {
 		t.Fatal("Docker route fixture was not inserted")
 	}
+	t.Cleanup(func() {
+		_, err := admin.Exec(ctx, `
+WITH reservation AS (
+    DELETE FROM codename.host_reservations WHERE (org_id,route_id)=($1,$2)
+), route AS (
+    DELETE FROM codename.routes WHERE (org_id,id)=($1,$2)
+), placement_group AS (
+    UPDATE codename.placement_groups SET edge_server_id=$5 WHERE (org_id,edge_server_id)=($1,$3)
+), membership AS (
+    DELETE FROM codename.placement_group_targets WHERE (org_id,target_id)=($1,$4)
+), target AS (
+    DELETE FROM codename.targets WHERE (org_id,id)=($1,$4)
+)
+DELETE FROM codename.servers WHERE (org_id,id)=($1,$3)`, org, route, edge, target, previousEdge)
+		require(t, err)
+	})
 	return route
 }
