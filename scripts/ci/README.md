@@ -47,7 +47,7 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 
 계획 잡은 Go 빌드 캐시를 복원하지 않는다. 계약 잡은 공통 집계에서 요구하는 생성물 잡과 재생성 검사를 나누어 실행한다. 계획은 기준 SHA, Go 버전, 도구 핀, 잡 목록과 단위 race 샤드를 기록한다. 네 샤드는 이전 통과 실행의 패키지별 p75 소요 시간으로 배정하고 각 패키지를 한 번씩 실행한다. 시험 수·atomic 커버리지와 PostgreSQL 및 k3s 증거는 `ci-required`에서 합친다. 실패·취소·미실행·증거 누락과 다른 시도의 증거를 허용하지 않는다. GitHub에서 재시도할 때는 모든 잡을 다시 실행한다.
 
-`ci-aggregate-<시도>` 아티팩트의 `results.json`에 개별 게이트 실행 시간이 들어 있다. 체크아웃·러너 준비·캐시·증거 업로드를 포함한 벽시계는 Actions 잡 타임라인에 있다. 각 잡의 `phase-timings.jsonl`과 랩 프로세스 증거에서 내부 병목을 구분할 수 있다.
+같은 Actions 실행의 계획·잡·빌드 산출물은 실행 ID로 이름을 고정한다. 실패 잡만 재실행하면 그 잡의 증거를 교체하고, 집계기는 이전에 통과한 잡의 증거를 같은 계획 해시와 커밋에 대조한다. `ci-aggregate-<시도>` 아티팩트의 `results.json`에 개별 게이트 실행 시간이 들어 있다. 체크아웃·러너 준비·캐시·증거 업로드를 포함한 벽시계는 Actions 잡 타임라인에 있다. 각 잡의 `phase-timings.jsonl`과 랩 프로세스 증거에서 내부 병목을 구분할 수 있다.
 
 PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API), `postgres-backup`, `postgres-routing`, `postgres-queue`와 `postgres-r2`(역할·출시 프로세스)에서 따로 보존한다. RunBuild 및 CP 제품 검사도 같은 집계에 PostgreSQL 프로필을 제공한다. 라우팅 시험은 에지 전용 gateway·signer 경로도 계측한다. `ci-required`는 등록된 모든 PostgreSQL atomic 프로필을 합쳐 기존 80% 기준을 적용하고 PostgreSQL 어댑터·gateway·signer의 증거가 모두 있는지 확인한다. `make test-migrations`는 직렬로 같은 시험과 기준을 적용한다.
 

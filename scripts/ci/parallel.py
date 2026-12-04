@@ -300,13 +300,13 @@ def aggregate(args):
     results = {}
     summary = []
     identity = identify(reference)
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    artifact_suffix = f"-{run_id}" if run_id else ""
     for path in found:
         result = read(path)
         name = result["job"]
-        attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
-        name_from_path = (path.parent.name.removeprefix("ci-job-").removesuffix(f"-{attempt}")
-                          if args.artifacts else path.parent.name)
-        if (name_from_path != name or name not in expected or name in results or result["plan"] != identity
+        expected_directory = f"ci-job-{name}{artifact_suffix}" if args.artifacts else name
+        if (path.parent.name != expected_directory or name not in expected or name in results or result["plan"] != identity
                 or result["commit"] != reference["commit"]):
             raise RuntimeError(f"잡 증거 중복 또는 불일치: {name}")
         results[name] = path.parent

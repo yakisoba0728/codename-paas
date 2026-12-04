@@ -33,17 +33,17 @@ runs:
         node-version: '26.13.1'
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
-        name: ci-plan-${{ github.run_attempt }}
+        name: ci-plan-${{ github.run_id }}
         path: dist/ci-parallel
     - if: inputs.job == 'sbom'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
-        name: ci-job-build-boot-${{ github.run_attempt }}
+        name: ci-job-build-boot-${{ github.run_id }}
         path: dist/ci-parallel/jobs/build-boot
     - if: inputs.job == 'sbom'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
-        name: ci-binaries-${{ github.run_attempt }}
+        name: ci-binaries-${{ github.run_id }}
         path: dist/ci-parallel/jobs/build-boot/bin
     - id: k3s-images
       if: inputs.lab == 'isolated'
@@ -67,7 +67,8 @@ runs:
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       if: always()
       with:
-        name: ci-job-${{ inputs.job }}-${{ github.run_attempt }}
+        name: ci-job-${{ inputs.job }}-${{ github.run_id }}
+        overwrite: true
         path: |
           dist/ci-parallel/jobs/${{ inputs.job }}/
           !dist/ci-parallel/jobs/${{ inputs.job }}/bin/
@@ -75,7 +76,8 @@ runs:
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       if: inputs.job == 'build-boot'
       with:
-        name: ci-binaries-${{ github.run_attempt }}
+        name: ci-binaries-${{ github.run_id }}
+        overwrite: true
         path: dist/ci-parallel/jobs/build-boot/bin/
         if-no-files-found: error
         compression-level: 0
