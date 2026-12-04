@@ -4,12 +4,14 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -91,6 +93,7 @@ func TestTransitionReviewRequiresCurrentServingProof(t *testing.T) {
 }
 
 func TestRouteTransitionRejectsMissingOrUnboundWorkloadEvidence(t *testing.T) {
+	const backendPort = 80
 	ref := work.ResourceRef{ID: work.ID{18}, Generation: 2, Fence: 3}
 	approved := work.RouteIntent{Resource: ref, Group: work.ID{19}, Hostname: "app.example.test",
 		Backends: []work.ApprovedEndpoint{{Host: "10.2.0.1", Port: 33000,
@@ -101,40 +104,46 @@ func TestRouteTransitionRejectsMissingOrUnboundWorkloadEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	proof := routeWorkloadFixture(t, approved.Backends[0], now)
 	report := &runtime.RouteTransitionReport{Group: approved.Group, Hostname: string(approved.Hostname), Digest: digest}
 	for _, scenario := range []struct {
-		name   string
-		change func(*postgres.RouteBackendReview, *runtime.RouteTransitionReport)
+		name     string
+		port     uint32
+		accepted bool
+		change   func(*postgres.RouteBackendReview, *runtime.RouteTransitionReport)
 	}{
-		{name: "matching current workload proof"},
-		{name: "tampered workload signature", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) {
+		{name: "matching current workload proof", port: backendPort, accepted: true},
+		{name: "tampered workload signature", port: backendPort, change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) {
 			p.Reports = []postgres.SignedObservation{{SigningBytes: p.Reports[0].SigningBytes, Signature: make([]byte, 64)}}
 		}},
-		{name: "missing backend evidence", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Reports = nil }},
-		{name: "newer workload watermark", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Floor++ }},
-		{name: "different workload target", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Node.Target = work.ID{99} }},
-		{name: "out-of-range backend port", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) {
-			p.Placed.Port = 65536
-		}},
-		{name: "different route configuration", change: func(_ *postgres.RouteBackendReview, r *runtime.RouteTransitionReport) { r.Digest[0]++ }},
+		{name: "missing backend evidence", port: backendPort, change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Reports = nil }},
+		{name: "newer workload watermark", port: backendPort, change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Floor++ }},
+		{name: "different workload target", port: backendPort, change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Node.Target = work.ID{99} }},
+		{name: "zero backend port", port: 0},
+		{name: "backend port above uint16", port: 65536},
+		{name: "different route configuration", port: backendPort, change: func(_ *postgres.RouteBackendReview, r *runtime.RouteTransitionReport) { r.Digest[0]++ }},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			p, current := proof, *report
+			p, current := routeWorkloadFixture(t, approved.Backends[0], now, scenario.port), *report
 			if scenario.change != nil {
 				scenario.change(&p, &current)
 			}
 			result, err := validateEdgeTransition(postgres.TransitionReview{
 				CheckBackend: func(work.ApprovedEndpoint) (postgres.RouteBackendReview, error) { return p, nil },
 			}, approved, &current, now)
-			if (scenario.change == nil) != (err == nil && result.Digest == digest) {
-				t.Fatalf("route verification = %v, error %v", result, err)
+			if scenario.accepted {
+				if err != nil || result.Digest != digest {
+					t.Fatalf("route verification = %v, error %v", result, err)
+				}
+				return
+			}
+			if !errors.Is(err, errcode.RUN002) {
+				t.Fatalf("route verification = %v, error %v, want %v", result, err, errcode.RUN002)
 			}
 		})
 	}
 }
 
-func routeWorkloadFixture(t *testing.T, endpoint work.ApprovedEndpoint, now time.Time) postgres.RouteBackendReview {
+func routeWorkloadFixture(t *testing.T, endpoint work.ApprovedEndpoint, now time.Time, port uint32) postgres.RouteBackendReview {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -142,7 +151,7 @@ func routeWorkloadFixture(t *testing.T, endpoint work.ApprovedEndpoint, now time
 	}
 	proof := postgres.RouteBackendReview{Agent: work.ID{24}, Session: work.ID{25}, Service: work.ID{27}, Slot: 1,
 		Floor: 4, Journal: 3, LeaseUntil: now.Add(time.Minute),
-		Placed: postgres.PlacedRevision{ID: endpoint.Binding.Revision, Repository: "docker.io/library/nginx", ImageDigest: work.Digest{2}, Port: 80},
+		Placed: postgres.PlacedRevision{ID: endpoint.Binding.Revision, Repository: "docker.io/library/nginx", ImageDigest: work.Digest{2}, Port: port},
 		Node: postgres.AgentIdentityRow{Target: endpoint.Binding.Target, PublicKey: [32]byte(public),
 			KeyFingerprint: sha256.Sum256(public), ExpiresAt: now.Add(time.Minute)}}
 	_, input, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
@@ -162,8 +171,9 @@ func routeWorkloadFixture(t *testing.T, endpoint work.ApprovedEndpoint, now time
 	serving := runtime.DockerReplica{Resource: runtime.ResourceRef{ID: proof.Service, Generation: 2},
 		InstanceID: strings.Repeat("a", 64), PlacementID: endpoint.Binding.Placement, Slot: 1,
 		RevisionID: endpoint.Binding.Revision, Running: true, ImageDigest: proof.Placed.ImageDigest,
-		Uplink:     netip.AddrPortFrom(netip.MustParseAddr(endpoint.Host), endpoint.Port),
-		SpecDigest: runtime.DockerSpecDigest(proof.Placed.Repository, proof.Placed.ImageDigest, 80, 0, 0, nil)}
+		Uplink: netip.AddrPortFrom(netip.MustParseAddr(endpoint.Host), endpoint.Port),
+		// The runtime digest accepts a uint16; reflect the value that narrowing this port would yield.
+		SpecDigest: runtime.DockerSpecDigest(proof.Placed.Repository, proof.Placed.ImageDigest, uint16(port), 0, 0, nil)}
 	candidate := serving
 	candidate.Resource, candidate.InstanceID, candidate.RevisionID = resource, strings.Repeat("b", 64), work.ID{29}
 	candidate.Uplink = netip.AddrPortFrom(serving.Uplink.Addr(), serving.Uplink.Port()+1)
