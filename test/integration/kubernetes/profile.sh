@@ -58,6 +58,9 @@ cleanup() {
   trap '' INT TERM
   set +e
   if [[ -n "$forward" ]]; then kill "$forward" 2>/dev/null; wait "$forward" 2>/dev/null; fi
+  if (( rc != 0 )) && [[ -f "$tmp/forward" ]]; then
+    sed '/^Handling connection for /d' "$tmp/forward" >&2
+  fi
   if [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 ]]; then
     # The job owns the entire cluster. Its launcher removes the container and volumes.
     if (( rc != 0 )); then
@@ -220,27 +223,42 @@ if [[ "$profile" == gateway ]]; then
 fi
 connector="$ns-runtime"
 helm install "$connector" "$fixtures/connector" -n "$ns" --set-string "profile=$profile,className=$ns,gatewayName=r3b-gateway,gatewayNamespace=$edge_ns"
-ports=(:443)
-if [[ "$profile" == gateway ]]; then ports+=(:80 :444); fi
-kubectl -n "$edge_ns" port-forward --address 127.0.0.1 "svc/$edge_service" "${ports[@]}" > "$tmp/forward" 2>&1 &
-forward=$!
-forwarded_port() {
-  awk -v target="$1" '$1 == "Forwarding" && $NF == target {split($3,a,":"); print a[2]; exit}' "$tmp/forward"
-}
-port=
-http_port=
-alternate_port=
-for ((attempt=0; attempt<100; attempt++)); do
-  port=$(forwarded_port 8443)
-  if [[ "$profile" == gateway ]]; then
-    http_port=$(forwarded_port 8000)
-    alternate_port=$(forwarded_port 8444)
-  fi
-  if [[ -n "$port" ]] && { [[ "$profile" != gateway ]] || [[ -n "$http_port" && -n "$alternate_port" ]]; }; then break; fi
-  kill -0 "$forward" 2>/dev/null
-  sleep .1
-done
-(( attempt < 100 )) || { cat "$tmp/forward" >&2; exit 1; }
+if [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 && -n ${R3B_NODEPORT_HTTPS:-} ]]; then
+  # Keep the edge Service intact and give the VM a stable fixture transport.
+  published='{"443":30443}'
+  if [[ "$profile" == gateway ]]; then published='{"80":30080,"443":30443,"444":30444}'; fi
+  operator get "svc/$edge_service" -o json |
+    jq --argjson published "$published" '
+      {apiVersion:"v1",kind:"Service",metadata:{name:"r3b-loopback"},
+       spec:{type:"NodePort",selector:.spec.selector,
+             ports:[.spec.ports[] | select($published[.port|tostring]) | .nodePort=$published[.port|tostring]]}}' |
+    operator create -f -
+  port=$R3B_NODEPORT_HTTPS
+  http_port=${R3B_NODEPORT_HTTP:-}
+  alternate_port=${R3B_NODEPORT_ALTERNATE:-}
+else
+  ports=(:443)
+  if [[ "$profile" == gateway ]]; then ports+=(:80 :444); fi
+  kubectl -n "$edge_ns" port-forward --address 127.0.0.1 "svc/$edge_service" "${ports[@]}" > "$tmp/forward" 2>&1 &
+  forward=$!
+  forwarded_port() {
+    awk -v target="$1" '$1 == "Forwarding" && $NF == target {split($3,a,":"); print a[2]; exit}' "$tmp/forward"
+  }
+  port=
+  http_port=
+  alternate_port=
+  for ((attempt=0; attempt<100; attempt++)); do
+    port=$(forwarded_port 8443)
+    if [[ "$profile" == gateway ]]; then
+      http_port=$(forwarded_port 8000)
+      alternate_port=$(forwarded_port 8444)
+    fi
+    if [[ -n "$port" ]] && { [[ "$profile" != gateway ]] || [[ -n "$http_port" && -n "$alternate_port" ]]; }; then break; fi
+    kill -0 "$forward" 2>/dev/null
+    sleep .1
+  done
+  (( attempt < 100 )) || exit 1
+fi
 if [[ ${CN_PERF_K3S:-} == 1 ]]; then
   python3 -E -B test/e2e/k3s_revision.py "$profile" "$ns" "$edge_ns" "$port" "$tmp/ca.pem"
   exit

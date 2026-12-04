@@ -95,7 +95,12 @@ if [[ -n ${CODENAME_K3S_TMPFS_BYTES:-} ]]; then
   [[ $CODENAME_K3S_TMPFS_BYTES =~ ^[1-9][0-9]*$ ]]
   storage=(--tmpfs "/var/lib/rancher/k3s:size=$CODENAME_K3S_TMPFS_BYTES,mode=0700")
 fi
-id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 "${storage[@]}" \
+ports=(-p 127.0.0.1::6443)
+if [[ -n ${R3B_PREBUILT_TEST_DIR:-} ]]; then
+  ports+=(-p 127.0.0.1::30443)
+  if [[ "$profile" == gateway ]]; then ports+=(-p 127.0.0.1::30080 -p 127.0.0.1::30444); fi
+fi
+id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" "${ports[@]}" "${storage[@]}" \
   "$k3s_image" server "${node_flags[@]}" \
   --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller \
   --node-name="$name" --tls-san="$name" --snapshotter="$snapshotter" --cluster-cidr="10.68.$subnet.0/24" \
@@ -103,6 +108,21 @@ id=$(docker create --privileged --cgroupns private --name "$name" --label "$labe
 volumes=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$id")
 docker start "$id" >/dev/null
 listen=$(docker port "$id" 6443/tcp)
+loopback_port() {
+  local address
+  address=$(docker port "$id" "$1/tcp")
+  [[ $address =~ ^127\.0\.0\.1:([0-9]+)$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+if [[ -n ${R3B_PREBUILT_TEST_DIR:-} ]]; then
+  R3B_NODEPORT_HTTPS=$(loopback_port 30443)
+  export R3B_NODEPORT_HTTPS
+  if [[ "$profile" == gateway ]]; then
+    R3B_NODEPORT_HTTP=$(loopback_port 30080)
+    R3B_NODEPORT_ALTERNATE=$(loopback_port 30444)
+    export R3B_NODEPORT_HTTP R3B_NODEPORT_ALTERNATE
+  fi
+fi
 printf '일회용 k3s 프로필=%s 실행=%s 네트워크=%s API=%s snapshotter=%s\n' \
   "$profile" "$name" "$net" "$listen" "$snapshotter"
 export KUBECONFIG="$tmp/kubeconfig" R3B_DISPOSABLE_PROFILE=1
