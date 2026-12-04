@@ -38,7 +38,7 @@ func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningSte
 	prepare.Resource, prepare.Target, prepare.Agent = e.Service, item.Target, item.Agent
 	prepare.Fence, prepare.Enrollment = item.Fence+1, item.Enrollment
 	prepared, ok := verifyPriorWork(s.installation, prepare, node.PublicKey, item.Receipt)
-	step := postgres.RolloutStep(e.LogicalStep, postgres.StagePrepare)
+	step := postgres.DockerPreparedStep(e.LogicalStep, e.PullVersion)
 	if !ok || prepared.Operation != work.ID(e.Lease.Key.OperationID) || prepared.Step != step || prepared.Fence != item.Fence || prepared.Generation != item.Generation ||
 		!ensuresRevision(prepared, e, e.RestartOrdinal) ||
 		!bytes.Equal(prepared.Input.GetEnsureRevision().GetImage().GetDigest(), e.ImageDigest[:]) {

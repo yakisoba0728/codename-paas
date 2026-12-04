@@ -51,6 +51,9 @@ func (store *Store) BindRolloutReceipt(ctx context.Context, scope model.TenantSc
 }
 
 func (tx *tenantTx) lockRolloutReceipt(ctx context.Context, key ports.StepKey) (*rolloutReceipt, error) {
+	if _, delivery, pull := work.DockerPullStep(key.Step); pull && delivery {
+		return nil, nil
+	}
 	ref := tx.session.Scope().Ref()
 	row, err := tx.queries.ReadProductRolloutApplication(ctx, sqlgen.ReadProductRolloutApplicationParams{
 		OrgID: tx.org(), ID: postgresID(work.ID(key.OperationID)), InstallationID: postgresID(ref.InstallationID),
@@ -107,7 +110,7 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 func (release *rolloutReceipt) advance(ctx context.Context, tx *tenantTx, key ports.StepKey,
 	cmd releases.Command, result releases.Result,
 ) (work.StepNumber, error) {
-	logical := key.Step
+	logical, _, _ := work.DockerPullStep(key.Step)
 	if cmd.Token.Target.Kind == work.RuntimeDocker && cmd.Token.Phase == releases.Shift && result.Effect == releases.Succeeded {
 		var more bool
 		var err error

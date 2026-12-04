@@ -103,7 +103,7 @@ func (s SupplyIntake) supplyArtifact(ctx context.Context, db *tenantTx, approved
 
 func (s SupplyIntake) activateSupplyRelease(ctx context.Context, db *tenantTx, approved approvedSupply, revision work.ID) error {
 	job, row := approved.job, approved.row
-	intent := deploymentIntent{Revision: revision, Placements: approved.review.Intent.Placements}
+	intent := deploymentIntent{Revision: revision, Placements: approved.review.Intent.Placements, Pull: approved.review.Intent.Pull}
 	plan := model.ChangePlan{ID: model.PlanID(row.PlanID.Bytes), Scope: job.Scope, BaseGeneration: work.Generation(unsignedCounter(row.PlanBaseGeneration))}
 	if err := db.insertRelease(ctx, plan, job.Application, intent); err != nil {
 		return err

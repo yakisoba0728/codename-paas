@@ -1,7 +1,6 @@
 package ociregistry
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -23,7 +22,6 @@ var (
 	ErrManifest  = errors.New("invalid registry manifest response")
 	ErrNotFound  = errors.New("registry manifest was not found")
 	tag          = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
-	bearer       = regexp.MustCompile(`^[A-Za-z0-9_.~+/-]+=*$`)
 )
 
 const (
@@ -181,19 +179,14 @@ func Request(ctx context.Context, send Call, method, address string, header map[
 }
 
 func registryAuthorization(value []byte) ([]byte, error) {
-	if len(value) == 0 || len(value) > 8192 {
-		return nil, ErrReference
+	credential, err := validate.ParseRegistryCredential(value)
+	if err != nil {
+		return nil, err
 	}
-	if user, password, basic := bytes.Cut(value, []byte(":")); basic {
-		if len(user) == 0 || len(password) == 0 || bytes.ContainsAny(value, "\r\n\x00") {
-			return nil, ErrReference
-		}
-		return base64.StdEncoding.AppendEncode([]byte("Basic "), value), nil
+	if len(credential.Token) != 0 {
+		return append([]byte("Bearer "), credential.Token...), nil
 	}
-	if !bearer.Match(value) {
-		return nil, ErrReference
-	}
-	return append([]byte("Bearer "), value...), nil
+	return base64.StdEncoding.AppendEncode([]byte("Basic "), value), nil
 }
 
 func validManifest(header string, data []byte) bool {

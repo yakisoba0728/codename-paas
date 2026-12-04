@@ -30,6 +30,7 @@ type deploymentIntent struct {
 	Revision   work.ID
 	Placements []pgtype.UUID
 	Source     *ports.DeploymentSource `json:",omitempty"`
+	Pull       registryPullApproval    `json:",omitzero"`
 }
 
 type storedDeployment struct {
@@ -222,6 +223,10 @@ func (db *tenantTx) deploymentSnapshot(ctx context.Context, app, revision work.I
 	if err != nil {
 		return deploy.Snapshot{}, err
 	}
+	pull, err := db.reviewPrivatePull(ctx, placements, artifacts, source)
+	if err != nil {
+		return deploy.Snapshot{}, err
+	}
 	fingerprint, err := json.Marshal(struct {
 		AppDigest  []byte
 		Revision   work.ID
@@ -229,7 +234,8 @@ func (db *tenantTx) deploymentSnapshot(ctx context.Context, app, revision work.I
 		Targets    []sqlgen.ReadDeployTargetVersionsRow
 		Artifacts  []sqlgen.ResolveDeployRevisionRow
 		Source     *ports.DeploymentSource `json:",omitempty"`
-	}{lock.SpecDigest, revision, placements, targets, artifacts, source})
+		Pull       registryPullApproval    `json:",omitzero"`
+	}{lock.SpecDigest, revision, placements, targets, artifacts, source, pull})
 	if err != nil {
 		return deploy.Snapshot{}, err
 	}
@@ -242,7 +248,7 @@ func (db *tenantTx) deploymentSnapshot(ctx context.Context, app, revision work.I
 		}
 		steps = append(steps, step)
 	}
-	db.deploymentIntent = deploymentIntent{Revision: revision, Placements: selected, Source: source}
+	db.deploymentIntent = deploymentIntent{Revision: revision, Placements: selected, Source: source, Pull: pull}
 	return deploy.Snapshot{Generation: work.Generation(lock.Generation), Base: current, Desired: desired, Steps: steps}, nil
 }
 
@@ -400,7 +406,7 @@ func (s DeploymentStore) AcceptDeployment(ctx context.Context, tx ports.TenantTx
 }
 
 func sameDeploymentIntent(a, b deploymentIntent) bool {
-	if a.Revision != b.Revision || !sameDeploymentSource(a.Source, b.Source) || len(a.Placements) != len(b.Placements) {
+	if a.Revision != b.Revision || a.Pull != b.Pull || !sameDeploymentSource(a.Source, b.Source) || len(a.Placements) != len(b.Placements) {
 		return false
 	}
 	for i, id := range a.Placements {
@@ -449,6 +455,9 @@ func (db *tenantTx) insertReleaseForSubject(ctx context.Context, plan model.Chan
 	}
 	count, err = db.queries.AttachAcceptedRelease(ctx, sqlgen.AttachAcceptedReleaseParams{OrgID: org, ID: op.ID, ReleaseID: op.ID})
 	if err := affected("could not link the release to its operation", count, err); err != nil {
+		return err
+	}
+	if err := db.approveRegistryPull(ctx, op.ID, intent.Pull); err != nil {
 		return err
 	}
 	if err := db.approveDockerPlacementMembers(ctx, op.ID); err != nil {

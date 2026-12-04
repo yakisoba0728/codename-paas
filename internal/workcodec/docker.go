@@ -27,6 +27,7 @@ type DockerRevision = agentv1.EnsureRevision
 type WorkloadSettings = agentv1.WorkloadSettings
 
 type DockerRevisionInput struct {
+	PullVersion                               work.ID
 	Application, Service, Revision, Placement work.ID
 	Slot                                      uint32
 	Repository                                string
@@ -42,6 +43,9 @@ func PrepareDockerRevision(input DockerRevisionInput) (SignerInput, []byte, erro
 		Image: &agentv1.ImageReference{Repository: input.Repository, Digest: input.ImageDigest[:]},
 		Ports: []*agentv1.ServicePort{{Name: "http", Port: input.Port, Protocol: "tcp"}},
 	}}}
+	if input.PullVersion != (work.ID{}) {
+		message.GetEnsureRevision().GetImage().CredentialVersionId = input.PullVersion.String()
+	}
 	raw, err := Canonical(message)
 	if err != nil {
 		return SignerInput{}, nil, err

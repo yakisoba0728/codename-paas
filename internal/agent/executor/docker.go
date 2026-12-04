@@ -25,6 +25,9 @@ func (b DockerRevisionBinder) Bind(ctx context.Context, wire *workcodec.SignedEn
 	if err != nil {
 		return runtime.VerifiedEnvelope{}, err
 	}
+	if wire.GetInput().GetDeliverSecret() != nil {
+		return workcodec.BindImagePullDelivery(wire)
+	}
 	var action runtime.DockerAction
 	if wire.GetInput().GetRetireRevision() != nil {
 		action, err = b.retirement(wire, key)
@@ -44,7 +47,7 @@ func (b DockerRevisionBinder) revision(wire *workcodec.SignedEnvelope, key work.
 	resource := wire.GetResourceId()
 	legacy := b.LegacyApplicationResource && input.GetApplicationId() == resource
 	if input == nil || (input.GetServiceId() != resource && !legacy) || len(ports) != 1 ||
-		len(image.GetDigest()) != len(work.Digest{}) || image.GetCredentialVersionId() != "" ||
+		len(image.GetDigest()) != len(work.Digest{}) ||
 		input.GetKubernetesStage() != workcodec.KubernetesStageUnspecified || input.GetExpectedActiveRevisionId() != "" ||
 		len(input.GetSecrets()) != 0 || len(input.GetVolumes()) != 0 || unsupportedDockerSettings(wire) {
 		return runtime.DockerAction{}, workcodec.ErrWorkDenied
@@ -64,7 +67,27 @@ func (b DockerRevisionBinder) revision(wire *workcodec.SignedEnvelope, key work.
 	placement.Docker.Repository = image.GetRepository()
 	placement.Docker.Port = port
 	placement.Docker.Replicas = 1
+	pull, err := dockerImagePull(wire, placement)
+	if err != nil {
+		return runtime.DockerAction{}, err
+	}
+	placement.Docker.Pull = pull
 	return runtime.NewDockerAction(placement)
+}
+
+func dockerImagePull(wire *workcodec.SignedEnvelope, placement runtime.ResolvedPlacement) (runtime.DockerImagePull, error) {
+	credential := wire.GetInput().GetEnsureRevision().GetImage().GetCredentialVersionId()
+	if credential == "" {
+		return runtime.DockerImagePull{}, nil
+	}
+	version, versionErr := work.ParseID(credential)
+	project, projectErr := work.ParseID(wire.GetProjectId())
+	digest, err := workcodec.PullImageDigest(placement.Docker.Repository, placement.ImageDigest, version)
+	if versionErr != nil || projectErr != nil || err != nil || wire.Step == 0 || placement.Resource.ID.String() != wire.GetInput().GetEnsureRevision().GetServiceId() {
+		return runtime.DockerImagePull{}, workcodec.ErrWorkDenied
+	}
+	return runtime.DockerImagePull{Project: project, Version: version, ImageReference: digest,
+		Trust: work.Generation(wire.TrustGeneration), Enrollment: work.Generation(wire.EnrollmentGeneration)}, nil
 }
 
 func (b DockerRevisionBinder) retirement(wire *workcodec.SignedEnvelope, key work.WorkKey) (runtime.DockerAction, error) {

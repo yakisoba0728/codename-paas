@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/moby/moby/client"
@@ -124,6 +125,16 @@ func (e *Executor) checkTarget(target work.TargetRef) error {
 }
 
 func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
+	return e.applyWork(ctx, envelope, secretvalue.Value{}, false)
+}
+
+func (e *Executor) ApplyWithRegistryCredential(ctx context.Context, envelope runtime.VerifiedEnvelope,
+	credential secretvalue.Value) (runtime.Receipt, error) {
+	return e.applyWork(ctx, envelope, credential, true)
+}
+
+func (e *Executor) applyWork(ctx context.Context, envelope runtime.VerifiedEnvelope, credential secretvalue.Value,
+	authenticated bool) (runtime.Receipt, error) {
 	if envelope.Action() == nil {
 		return receipt(work.ResourceRef{}, policy())
 	}
@@ -138,6 +149,9 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 		return receipt(work.ResourceRef{}, errcode.RUN001)
 	}
 	input := action.Placement()
+	if authenticated != (input.Docker.Pull.Version != (work.ID{})) || authenticated && credential == (secretvalue.Value{}) {
+		return receipt(input.Resource, errcode.RUN002)
+	}
 	key := envelope.Key()
 	if input.Target != e.target {
 		return receipt(input.Resource, errcode.AGENT003)
@@ -152,7 +166,7 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 		return receipt(input.Resource, err)
 	}
 	defer func() { _ = root.Close(); _ = lock.Close() }()
-	if err := e.apply(ctx, root, input); err != nil {
+	if err := e.apply(ctx, root, input, credential); err != nil {
 		return receipt(input.Resource, err)
 	}
 	if e.appliedReader == nil {
@@ -161,7 +175,7 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 	return receipt(input.Resource, nil)
 }
 
-func (e *Executor) apply(ctx context.Context, root *os.Root, input runtime.ResolvedPlacement) error {
+func (e *Executor) apply(ctx context.Context, root *os.Root, input runtime.ResolvedPlacement, credential secretvalue.Value) error {
 	caps, err := e.Capabilities(ctx, e.target)
 	if err != nil {
 		return err
@@ -185,7 +199,7 @@ func (e *Executor) apply(ctx context.Context, root *os.Root, input runtime.Resol
 		if err != nil {
 			return err
 		}
-		return e.ensureRevision(ctx, input, applied)
+		return e.ensureRevision(ctx, input, applied, credential)
 	case runtime.DockerRetire:
 		return e.retire(ctx, input)
 	default:

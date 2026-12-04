@@ -35,7 +35,7 @@ WHERE (i.org_id,i.operation_id,i.step_no,i.resource_id,i.trust_generation)=($1,$
   AND s.private_address IS NOT NULL AND s.decommissioned_at IS NULL
   AND (p.server_pin IS NULL OR p.server_pin=s.id)
 ORDER BY i.sequence_no DESC LIMIT 1`, postgresID(tx.key.OrganizationID), postgresID(work.ID(tx.key.OperationID)),
-		signedStepNumber(uint32(RolloutStep(e.LogicalStep, StagePrepare))), postgresID(e.Service),
+		signedStepNumber(uint32(DockerPreparedStep(e.LogicalStep, e.PullVersion))), postgresID(e.Service),
 		signedStepGeneration(uint64(tx.key.TrustGeneration)), postgresID(e.Placement)).
 		Scan(&agent, &target, &server, &enrollment, &gen, &fence, &item.Address,
 			&item.Receipt.Input, &item.Receipt.SigningBytes, &item.Receipt.Signature)

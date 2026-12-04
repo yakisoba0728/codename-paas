@@ -139,7 +139,7 @@ func drainEvidence(installation work.ID, step postgres.ManagedStepEvidence, publ
 		return retiredInstance{}, false
 	}
 	prepared, ok := verifyPriorWork(installation, step, publicKey, receipts[0])
-	prepareStep := postgres.RolloutStep(step.Lease.Key.Step, postgres.StagePrepare)
+	prepareStep := postgres.DockerPreparedStep(step.Lease.Key.Step, step.PullVersion)
 	if !ok || prepared.Operation != work.ID(step.Lease.Key.OperationID) || prepared.Step != prepareStep ||
 		!ensuresRevision(prepared, step, step.RestartOrdinal) ||
 		!bytes.Equal(prepared.Input.GetEnsureRevision().GetImage().GetDigest(), step.ImageDigest[:]) {

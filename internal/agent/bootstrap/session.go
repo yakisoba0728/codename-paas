@@ -15,6 +15,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/agent/journal"
+	"github.com/codename-dev/codename/internal/agent/secretfiles"
 	"github.com/codename-dev/codename/internal/agent/session"
 	"github.com/codename-dev/codename/internal/agent/spool"
 	"github.com/codename-dev/codename/internal/platform/config"
@@ -92,9 +93,19 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 	if err != nil {
 		return err
 	}
-	// The workload session takes no sealed deliveries.
-	clear(node.sealingKey)
+	defer clear(node.sealingKey)
 	c, cert, private := node.config, node.certificate, node.identity
+	pulls, err := newImagePullRuntime(rt, secretfiles.Identity{
+		InstallationID: c.InstallationID, OrganizationID: c.OrganizationID, AgentID: c.AgentID,
+		EnrollmentGeneration: work.Generation(c.EnrollmentGeneration),
+	}, c.ReturnDirectory, node.sealingKey)
+	if err != nil {
+		return err
+	}
+	if pulls != nil {
+		defer pulls.release()
+		rt = pulls
+	}
 	client, err := c.client(gateway, cert)
 	if err != nil {
 		return errcode.New(errcode.AGENT001, err)
@@ -103,6 +114,9 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 	s, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream := c.session(client, j, rt, private)
+	if pulls != nil {
+		stream.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
+	}
 	stream.Renewals = c.renewals(s, cancel, cert, private)
 	stream.Reports = (runtimeReportSource{journal: j, executor: rt,
 		target: work.TargetRef{Kind: work.RuntimeDocker, TargetID: c.TargetID, AgentID: c.AgentID}}).start(s)
