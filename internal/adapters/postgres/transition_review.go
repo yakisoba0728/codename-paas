@@ -157,11 +157,11 @@ func readTransitionReview(ctx context.Context, tx pgx.Tx, request ports.Transiti
 	var result TransitionReview
 	result.Evidence.TransitionAdoptionRequest = request
 	var active, previous, application, placement, group pgtype.UUID
-	var generation, fence int64
+	var generation, fence, candidates int64
 	var digest []byte
 	err := tx.QueryRow(ctx, `
 SELECT current.id,prior.agent_id,resource.application,resource.placement,f.resource_generation::bigint,
-    f.fence_token::bigint,f.work_digest::bytea,prior.role::text,prior.canonical_input,resource.route_group,resource.host
+    f.fence_token::bigint,f.work_digest::bytea,prior.role::text,prior.canonical_input,resource.route_group,resource.host,count(*) OVER ()
 FROM operations o
 JOIN organizations org ON (org.id,org.installation_id)=(o.org_id,$2)
 JOIN installations inst ON inst.id=org.installation_id
@@ -206,12 +206,15 @@ WHERE (o.org_id,o.project_id,o.environment_id,o.id)=($1,$3,$4,$5)
       AND open.expires_at>statement_timestamp()
   )`, postgresID(key.OrganizationID), postgresID(key.InstallationID), postgresID(key.ProjectID), postgresID(key.EnvironmentID),
 		postgresID(request.Operation), postgresID(request.Target), postgresID(request.Resource)).
-		Scan(&active, &previous, &application, &placement, &generation, &fence, &digest, &result.Role, &result.PreviousInput, &group, &result.RouteHostname)
+		Scan(&active, &previous, &application, &placement, &generation, &fence, &digest, &result.Role, &result.PreviousInput, &group, &result.RouteHostname, &candidates)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, errcode.RUN002
 	}
 	if err != nil {
 		return result, databaseError("could not locate the held transition", err)
+	}
+	if candidates != 1 {
+		return result, errcode.RUN002
 	}
 	e := &result.Evidence
 	e.Agent, e.PreviousAgent, e.Application, e.Placement = active.Bytes, previous.Bytes, application.Bytes, placement.Bytes
