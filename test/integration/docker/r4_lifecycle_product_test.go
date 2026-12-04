@@ -98,6 +98,11 @@ func TestR4ProductDockerLifecycle(t *testing.T) {
 
 func startR4DockerRollout(t *testing.T, configuredEdge bool) (*r2Fixture, r4Edge, *client.Client, work.Digest, work.Digest) {
 	t.Helper()
+	return startR4DockerFixture(t, configuredEdge, false)
+}
+
+func startR4DockerFixture(t *testing.T, configuredEdge, directRoute bool) (*r2Fixture, r4Edge, *client.Client, work.Digest, work.Digest) {
+	t.Helper()
 	if os.Getenv("CODENAME_TEST_R4_WORKER") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
 		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
 	}
@@ -125,6 +130,7 @@ func startR4DockerRollout(t *testing.T, configuredEdge bool) (*r2Fixture, r4Edge
 		t.Fatal("the two revisions need distinct image digests")
 	}
 	f := r2Setup(t, ctx, root, first)
+	f.directRoutes = directRoute
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)

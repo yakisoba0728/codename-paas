@@ -58,6 +58,7 @@ const (
 type r2Config map[string]any
 
 type r2Fixture struct {
+	directRoutes               bool
 	t                          *testing.T
 	ctx                        context.Context
 	root, prefix, gateway, api string
@@ -289,13 +290,24 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string, apiOpt
 		strconv.Itoa(apiUID), "/lab/enrollment-lookup")
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
 		strconv.Itoa(workerUID), "/lab/backup-probe")
+	var signerEdge, workerEdge, gatewayEdge []string
+	if f.directRoutes {
+		f.mkdir("edge-ipc", os.ModeSetgid|0o750)
+		f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+			strconv.Itoa(gatewayUID), "/lab/edge-ipc")
+		signerEdge = []string{"-e", "CODENAME_EDGE_SIGNER_SOCKET=/sockets/edge-sign.sock", "-e", "CODENAME_EDGE_SIGNER_WORKER_UID=" + strconv.Itoa(workerUID)}
+		workerEdge = []string{"-v", f.root + "/edge-ipc:/edge-ipc:ro", "-e", "CODENAME_EDGE_WORK_SOCKET=/edge-ipc/work.sock",
+			"-e", "CODENAME_EDGE_WORK_GATEWAY_UID=" + strconv.Itoa(gatewayUID), "-e", "CODENAME_EDGE_SIGNER_SOCKET=/sockets/edge-sign.sock",
+			"-e", "CODENAME_EDGE_SIGNER_UID=" + strconv.Itoa(signerUID)}
+		gatewayEdge = []string{"-v", f.root + "/edge-ipc:/edge-ipc"}
+	}
 	f.startRole("signer", signerUID, group, r2Config{
 		"SigningSeed": "/private/work.seed", "NodeCAKey": "/private/node-ca.seed", "SigningKeyID": "work-test", "NodeCA": "/ca.pem",
 		"EnrollmentTokenKey":     "/private/enrollment-token.key",
 		"EnrollmentLookupSocket": r2Endpoint("/lookup/enrollment.sock", apiUID),
 		"WorkerSocket":           r2Endpoint("/sockets/work.sock", workerUID), "GatewaySocket": r2Endpoint("/sockets/agent.sock", gatewayUID),
-	}, "-v", f.root+"/private:/private:ro", "-v", f.root+"/ca.pem:/ca.pem:ro", "-v", f.root+"/ipc:/sockets", "-v", f.root+"/enrollment-lookup:/lookup:ro",
-		"-e", "CODENAME_TRANSITION_SIGNER_SOCKET=/sockets/transition.sock", "-e", "CODENAME_TRANSITION_SIGNER_API_UID="+strconv.Itoa(apiUID))
+	}, append([]string{"-v", f.root + "/private:/private:ro", "-v", f.root + "/ca.pem:/ca.pem:ro", "-v", f.root + "/ipc:/sockets", "-v", f.root + "/enrollment-lookup:/lookup:ro",
+		"-e", "CODENAME_TRANSITION_SIGNER_SOCKET=/sockets/transition.sock", "-e", "CODENAME_TRANSITION_SIGNER_API_UID=" + strconv.Itoa(apiUID)}, signerEdge...)...)
 	f.wait("role socket availability", func() bool {
 		_, err := os.Stat(filepath.Join(f.root, "ipc/agent.sock"))
 		return err == nil
@@ -308,7 +320,7 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string, apiOpt
 	}
 	f.startRole("worker", workerUID, group, worker, append([]string{"-v", f.root + "/ipc:/sockets:ro",
 		"-v", f.root + "/backup-probe:/probe", "-e", "CODENAME_BACKUP_PROBE_SOCKET=/probe/backup.sock",
-		"-e", "CODENAME_BACKUP_API_UID=" + strconv.Itoa(apiUID)}, mounts...)...)
+		"-e", "CODENAME_BACKUP_API_UID=" + strconv.Itoa(apiUID)}, append(mounts, workerEdge...)...)...)
 	f.wait("backup probe on the deployment worker", func() bool {
 		info, err := os.Stat(filepath.Join(f.root, "backup-probe/backup.sock"))
 		return err == nil && info.Mode()&os.ModeSocket != 0
@@ -316,11 +328,15 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string, apiOpt
 	// The fixture bind mount exposes the TLS key only to the gateway process.
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
 		strconv.Itoa(gatewayUID), "/lab/gateway.key")
-	f.startRole("gateway", gatewayUID, group, r2Config{
+	gateway := r2Config{
 		"Listen": f.gateway, "EnrollmentListen": f.enrollment, "NodeCA": "/ca.pem", "TLSKey": "/gateway.key", "TLSCertificate": "/gateway.pem",
 		"GatewaySocket": r2Endpoint("/sockets/agent.sock", signerUID),
-	}, "-v", f.root+"/ipc:/sockets:ro", "-v", f.root+"/ca.pem:/ca.pem:ro",
-		"-v", f.root+"/gateway.key:/gateway.key:ro", "-v", f.root+"/gateway.pem:/gateway.pem:ro")
+	}
+	if f.directRoutes {
+		gateway["EdgeRelay"] = r2Endpoint("/edge-ipc/work.sock", workerUID)
+	}
+	f.startRole("gateway", gatewayUID, group, gateway, append([]string{"-v", f.root + "/ipc:/sockets:ro", "-v", f.root + "/ca.pem:/ca.pem:ro",
+		"-v", f.root + "/gateway.key:/gateway.key:ro", "-v", f.root + "/gateway.pem:/gateway.pem:ro"}, gatewayEdge...)...)
 	// The fixture keeps the API identity key so a test can bootstrap a human through the identity service.
 	rand.Read(f.identityKey[:])
 	f.write("identity.key", f.identityKey[:], 0o400)

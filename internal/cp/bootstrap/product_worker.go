@@ -69,12 +69,13 @@ func (s *productWorkerServices) configureEdge(cfg *WorkerConfig, relay *cpipc.En
 	}
 	connector := os.Getenv("CODENAME_TUNNEL_CONNECTOR_EDGE_FILE") != ""
 	if (connector || cfg.TailnetClaim != nil) && cfg.ProviderMaterial == nil ||
-		connector && cfg.EdgeRelay == nil || signer != nil && !connector ||
+		(connector || signer != nil) && cfg.EdgeRelay == nil ||
 		cfg.RouteCompletion != nil && cfg.EdgeRelay == nil {
 		return cpipc.ErrConfig
 	}
 	if signer != nil {
 		s.connectorSigner = *signer
+		cfg.edgeSigner = signer
 	}
 	cfg.LogSources, err = readConfiguredLogSources(os.Getenv("CODENAME_LOG_SOURCES_FILE"), cfg.LogIntake)
 	if cfg.ProviderMaterial != nil {

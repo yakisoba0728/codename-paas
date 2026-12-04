@@ -146,7 +146,10 @@ func startEdgeSignerRole(ctx context.Context, endpoint cpipc.Endpoint, store *po
 	if err != nil {
 		return nil, err
 	}
-	signer := EdgeSigner{Store: store, Installation: installation, Key: key}
+	return startEdgeSigner(ctx, endpoint, EdgeSigner{Store: store, Installation: installation, Key: key})
+}
+
+func startEdgeSigner(ctx context.Context, endpoint cpipc.Endpoint, signer EdgeSigner) (*cpipc.Server, error) {
 	return cpipc.StartWorkSigner(ctx, endpoint, signer.SignApprovedStep, signer.SignLogGrant, cpipc.ConnectorSigning{Sign: signer.SignTunnelConnector, Reconnect: signer.SignConnectorReconnect})
 }
 

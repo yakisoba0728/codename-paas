@@ -228,6 +228,19 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 		}
 		servers = append(servers, review)
 	}
+	edgeEndpoint, err := routeRoleEndpoint(edgeSignerSocketEnv, "CODENAME_EDGE_SIGNER_WORKER_UID")
+	if err != nil {
+		cancel()
+		return waitSignerServers(cancel, servers, err)
+	}
+	if edgeEndpoint != nil {
+		server, err := startEdgeSigner(ctx, *edgeEndpoint, edge)
+		if err != nil {
+			cancel()
+			return waitSignerServers(cancel, servers, err)
+		}
+		servers = append(servers, server)
+	}
 	return waitSignerServers(cancel, servers, nil)
 }
 

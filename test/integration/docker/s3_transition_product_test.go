@@ -20,8 +20,91 @@ import (
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
+func TestS3ProductDirectDockerRouteBinding(t *testing.T) {
+	f, edge, _, first, second := startR4DockerFixture(t, false, true)
+	api, intake, artifactKey := f.startR4REST(first, second)
+	app := api.declareApplication("s3-direct-route", 0)
+	deployment, revision := api.deploy(app, intake, artifactKey, first)
+	f.waitR4Rollout(deployment.Metadata.Uid.String())
+	f.seedR4EdgeRoute(app.Metadata.Uid.String(), r4EdgeRoute, r4EdgeHost)
+	const name = "s3-direct-route"
+	f.sql("UPDATE routes SET name=$1 WHERE id=$2", name, r4EdgeRoute)
+	var group, placement string
+	f.query("SELECT selected_group_id::text FROM routes WHERE id=$1", &group, r4EdgeRoute)
+	f.query("SELECT id::text FROM placements WHERE application_id=$1", &placement, app.Metadata.Uid.String())
+	f.wait("the approved Docker revision has a live signed serving observation", func() bool {
+		var found bool
+		f.query(`SELECT EXISTS (
+SELECT FROM resource_observations report
+JOIN agent_progress_checkpoints cp ON (cp.org_id,cp.agent_id,cp.active_session_id)=(report.org_id,report.agent_id,report.report_session_id)
+JOIN agent_observation_watermarks wm ON (wm.org_id,wm.agent_id,wm.session_id,wm.heartbeat_sequence) =
+    (cp.org_id,cp.agent_id,cp.active_session_id,cp.observation_heartbeat_sequence)
+WHERE report.agent_id=$1 AND report.observation ? 'docker_serving_revisions'
+  AND wm.resource_id::text=report.observation->>'resource_id' AND cp.observation_lease_until>now())`, &found, r2Agent)
+		return found
+	})
+	request := s3DirectRouteRequest(name, app.Metadata.Uid.String(), group, 1)
+	operation := api.apply(api.plan(r4RESTEnv+"/routes/plan", request))
+	id := operation.Metadata.Uid.String()
+	f.waitR4Rollout(id)
+	var raw []byte
+	f.query(`SELECT i.canonical_input FROM step_signing_intents i
+JOIN signed_envelopes s USING (org_id,operation_id,step_no,sequence_no)
+WHERE i.operation_id=$1 AND i.authorized_action='ApplyRoute'`, &raw, id)
+	backends := must(agentwire.DecodeEnvelopeInput(raw)).GetApplyRoute().GetBackends()
+	if len(backends) != 1 || backends[0].GetRevisionId() != revision.String() ||
+		backends[0].GetPlacementId() != placement || backends[0].GetWorkloadTargetId() != r2Target {
+		t.Fatalf("the directly signed route did not bind the deployed Docker backend: %v", backends)
+	}
+	if status, err := edge.status(f.ctx, r4EdgeHost); err != nil || status != http.StatusOK {
+		t.Fatalf("the directly signed route was not served by Traefik: status=%d err=%v", status, err)
+	}
+	f.assertDirectObservationDenied(api, request, edge)
+
+}
+
+func (f *r2Fixture) assertDirectObservationDenied(api r4REST, request r2Config, edge r4Edge) {
+	f.t.Helper()
+	// Keep the worker projection intact and corrupt only the evidence the signer checks.
+	f.sql(`CREATE FUNCTION codename.s3_test_corrupt_backend() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.observation ? 'docker_serving_revisions' THEN
+        NEW.report_signature := decode(repeat('ab',64),'hex');
+    END IF;
+    RETURN NEW;
+END $$`)
+	f.sql(`CREATE TRIGGER s3_test_corrupt_backend BEFORE INSERT OR UPDATE ON resource_observations
+FOR EACH ROW EXECUTE FUNCTION codename.s3_test_corrupt_backend()`)
+	f.sql(`UPDATE resource_observations SET report_signature=report_signature WHERE agent_id=$1`, r2Agent)
+	request["baseGeneration"] = 2
+	operation := api.apply(api.plan(r4RESTEnv+"/routes/plan", request)).Metadata.Uid.String()
+	f.wait("the signer denies the forged workload observation", func() bool {
+		var refused bool
+		f.query(`SELECT EXISTS (SELECT FROM step_signing_intents WHERE operation_id=$1 AND authorized_action='ApplyRoute')
+    AND EXISTS (SELECT FROM codename_queue.river_job WHERE args->>'operation_id'=$1::text AND cardinality(errors)>0)`, &refused, operation)
+		return refused
+	})
+	var signed bool
+	f.query(`SELECT EXISTS (SELECT FROM signed_envelopes WHERE operation_id=$1)`, &signed, operation)
+	if signed {
+		f.t.Fatal("a forged backend observation authorized direct route work")
+	}
+	if status, err := edge.status(f.ctx, r4EdgeHost); err != nil || status != http.StatusOK {
+		f.t.Fatalf("the rejected route change disturbed serving: status=%d err=%v", status, err)
+	}
+}
+
 func TestS3ProductDockerTransitionAdoption(t *testing.T) {
-	f, edge, _, first, second := startR4DockerRollout(t, false)
+	testS3ProductDockerTransitionAdoption(t, false)
+}
+
+func TestS3ProductDirectDockerTransitionAdoption(t *testing.T) {
+	testS3ProductDockerTransitionAdoption(t, true)
+}
+
+func testS3ProductDockerTransitionAdoption(t *testing.T, direct bool) {
+	t.Helper()
+	f, edge, _, first, second := startR4DockerFixture(t, false, direct)
 	fixture, intake, artifactKey := f.startR4REST(first, second)
 	app := fixture.declareApplication("s3-adoption", 0)
 	appID := app.Metadata.Uid.String()
@@ -136,15 +219,14 @@ JOIN mfa_consumptions m ON (m.challenge_id,m.session_id)=(a.mfa_challenge_id,a.a
 JOIN transition_adoption_verifications v ON (v.org_id,v.plan_id,v.plan_digest,v.evidence_digest)=(a.org_id,a.plan_id,a.plan_digest,a.evidence_digest)
 WHERE old.phase='Held' AND a.previous_operation_id=$1 AND a.adoption_operation_id=$2`, &routeDigest, incident, accepted.Metadata.Uid.String())
 
-	production.call(http.MethodGet, appPath, nil, "", 200, &app)
-	next := production.apply(production.plan(appPath+"/releases/plan", r2Config{
-		"baseGeneration": app.Metadata.Generation, "revisionRef": nextRevision.String(),
-	}))
+	next := f.s3EdgeSuccessor(production, app, nextRevision, direct)
 	nextID := next.Metadata.Uid.String()
 	f.waitR4Rollout(nextID)
 	var count int
 	f.query(`SELECT count(*) FROM signed_envelopes signed JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
-WHERE i.operation_id=$1 AND i.role='edge' AND i.authorized_action='ApplyRoute'`, &count, nextID)
+JOIN transition_adoption_uses used USING (org_id,operation_id,step_no,sequence_no)
+WHERE i.operation_id=$1 AND i.role='edge' AND i.authorized_action='ApplyRoute' AND used.adoption_operation_id=$2`,
+		&count, nextID, accepted.Metadata.Uid.String())
 	var raw []byte
 	f.query("SELECT canonical_input FROM step_signing_intents WHERE operation_id=$1 AND authorized_action='ApplyRoute'", &raw, nextID)
 	route := must(agentwire.DecodeEnvelopeInput(raw)).GetApplyRoute()
@@ -157,6 +239,36 @@ WHERE i.operation_id=$1 AND i.role='edge' AND i.authorized_action='ApplyRoute'`,
 	if status, err := edge.status(f.ctx, r4EdgeHost); err != nil || status != http.StatusOK {
 		t.Fatalf("the signed successor failed to serve through Traefik: status=%d err=%v", status, err)
 	}
+	if direct {
+		f.assertS3ProfileChangeAfterAdoption(nextID, accepted.Metadata.Uid.String())
+	}
+}
+
+func (f *r2Fixture) s3EdgeSuccessor(api r4REST, app server.Application, revision work.ID, direct bool) server.Operation {
+	f.t.Helper()
+	appID := app.Metadata.Uid.String()
+	if !direct {
+		appPath := r4RESTEnv + "/applications/" + appID
+		api.call(http.MethodGet, appPath, nil, "", 200, &app)
+		return api.apply(api.plan(appPath+"/releases/plan", r2Config{
+			"baseGeneration": app.Metadata.Generation, "revisionRef": revision.String(),
+		}))
+	}
+	const name = "s3-adoption"
+	f.sql("UPDATE routes SET name=$1 WHERE id=$2", name, r4EdgeRoute)
+	var generation uint64
+	var group string
+	check(f.t, f.admin.QueryRow(f.ctx, `SELECT route_generation::bigint,selected_group_id::text FROM routes WHERE id=$1`, r4EdgeRoute).
+		Scan(&generation, &group))
+	return api.apply(api.plan(r4RESTEnv+"/routes/plan", s3DirectRouteRequest(name, appID, group, generation)))
+}
+
+func s3DirectRouteRequest(name, app, group string, generation uint64) r2Config {
+	return r2Config{"name": name, "baseGeneration": generation, "spec": r2Config{
+		"host": r4EdgeHost, "applicationRef": app, "service": "web", "port": "http",
+		"exposure": r2Config{"mode": "edge"}, "dns": r2Config{"mode": "manual"},
+		"routing": r2Config{"mode": "single", "groupRefs": []string{group}},
+	}}
 }
 
 func (f *r2Fixture) seedS3TOTP() []byte {
