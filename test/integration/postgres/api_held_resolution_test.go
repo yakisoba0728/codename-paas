@@ -30,6 +30,7 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 	var placement string
 	require(t, admin.QueryRow(ctx, "SELECT id::text FROM codename.placements WHERE org_id=$1 AND application_id=$2 AND name='default'",
 		ref.OrganizationID.String(), app.String()).Scan(&placement))
+	route := seedHeldDockerRoute(t, ctx, admin, ref, app)
 	worker, err := postgres.OpenWorker(ctx, f.workerDSN, ref.InstallationID, 4, time.Minute)
 	require(t, err)
 	defer worker.Close()
@@ -60,6 +61,16 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 			}
 			step := max(f.step+15+int64(3*i), clock.now.Unix()/30+1)
 			child := f.approveHeldExecution(t, ctx, admin, backend, auth, scope, session, clock, app, original, resolution, token, step, approver)
+			var shifts int
+			require(t, admin.QueryRow(ctx, `SELECT count(*) FROM codename.approved_docker_route_shifts
+WHERE (org_id,operation_id,route_id)=($1,$2,$3) AND logical_step_no=2`, ref.OrganizationID, child.Metadata.Uid, route).Scan(&shifts))
+			want := 0
+			if resolution == deploy.Rollback {
+				want = 1
+			}
+			if shifts != want {
+				t.Fatalf("held %s approved %d Docker route shifts, want %d", resolution, shifts, want)
+			}
 			require(t, dispatch(ctx, notice(model.OperationID(child.Metadata.Uid))))
 			f.assertResolvedHeld(t, token, original, child, resolution, issued, appPath, healthy, placement)
 			if resolution == deploy.Skip {
@@ -208,4 +219,28 @@ func (f *apiFixture) assertResolvedHeld(t *testing.T, token string, original mod
 		work.ID(release.Spec.RevisionRef) != healthy {
 		t.Fatalf("rollback did not issue the reviewed healthy revision: %+v, issued %d", release.Spec, issued)
 	}
+}
+
+func seedHeldDockerRoute(t *testing.T, ctx context.Context, admin *pgx.Conn, ref model.ScopeRef, app work.ID) work.ID {
+	org := ref.OrganizationID
+
+	edge, target, route := newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	inserted, err := admin.Exec(ctx, `
+WITH p AS (SELECT pl.org_id,pl.project_id,pl.environment_id,pl.application_id,pl.service_id,pl.group_id
+           FROM codename.placements pl JOIN codename.placement_groups g ON (g.org_id,g.id)=(pl.org_id,pl.group_id)
+           WHERE pl.org_id=$1 AND pl.application_id=$2 AND pl.name='default' AND g.runtime='docker'),
+s AS (INSERT INTO codename.servers(org_id,id,name,roles,network_provider) SELECT $1,$3,'held-edge','{edge}','byo' RETURNING id),
+tg AS (INSERT INTO codename.targets(org_id,id,runtime,server_id) SELECT $1,$4,'docker',id FROM s RETURNING id),
+m AS (INSERT INTO codename.placement_group_targets(org_id,group_id,target_id,runtime) SELECT $1,p.group_id,tg.id,'docker' FROM p,tg RETURNING group_id),
+g AS (UPDATE codename.placement_groups SET edge_server_id=$3 WHERE (org_id,id)=(SELECT org_id,group_id FROM p) RETURNING id),
+hr AS (INSERT INTO codename.host_reservations(host,installation_id,org_id,route_id,reservation_kind,reservation_generation)
+       VALUES('held-route.example.test',$6,$1,$5,'route',1) RETURNING host)
+INSERT INTO codename.routes(org_id,project_id,environment_id,application_id,service_id,id,host,port_name,exposure_mode,dns_mode,routing_mode,selected_group_id,name)
+SELECT org_id,project_id,environment_id,application_id,service_id,$5,'held-route.example.test','http','edge','manual','single',group_id,'held-route' FROM p`,
+		org, app, edge, target, route, ref.InstallationID)
+	require(t, err)
+	if inserted.RowsAffected() != 1 {
+		t.Fatal("Docker route fixture was not inserted")
+	}
+	return route
 }

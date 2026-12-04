@@ -3,11 +3,13 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
@@ -19,15 +21,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	clientbootstrap "github.com/codename-dev/codename/internal/client/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/update"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
@@ -121,14 +128,7 @@ func (r *r6Installation) checkWebhookAdvisories(t *testing.T, api *bootstrap.API
 	if hook != r.source.String() {
 		t.Fatalf("the new source was indexed with unexpected hook %s", hook)
 	}
-	var source server.GitHubSourceSummary
-	reply := r.api.send(t, r.api.remote, "https://"+api.ManagementAddress, http.MethodGet,
-		r.orgPath+"/sources/"+r.source.String(), r.owner.session, nil, nil)
-	decode(t, reply, http.StatusOK, "public source", &source)
-	if source.WebhookPath == nil {
-		t.Fatal("public source did not expose its webhook path")
-	}
-	path := *source.WebhookPath
+	path := r.publicWebhookPath(t, api, "main")
 	push := func(repository, installation int) string {
 		return fmt.Sprintf(`{"ref":"refs/heads/main","after":%q,"repository":{"id":%d},"installation":{"id":%d}}`, r6Commit, repository, installation)
 	}
@@ -175,6 +175,117 @@ func (r *r6Installation) checkWebhookAdvisories(t *testing.T, api *bootstrap.API
 			})
 		}
 	})
+}
+
+func TestWebhookSourceProduct(t *testing.T) {
+	r := startR6Installation(t, false)
+	r.registerGitSource(t)
+	r.startGitWorker(t, true)
+	api := r.localPublicWebhook(t)
+	path := r.publicWebhookPath(t, api, "main")
+	t.Run("SourceOutputParity", func(t *testing.T) {
+		r.checkWebhookClientOutputs(t, api.ManagementAddress, path)
+	})
+	t.Run("SourceEditKeepsWebhookPath", func(t *testing.T) {
+		r.requireWebhookReceipt(t, api, path, newUUID(t), "ping", `{"zen":"path before edit"}`, false)
+		r.setGitSourceBranch(t, "next", 1)
+		if edited := r.publicWebhookPath(t, api, "next"); edited != path {
+			t.Fatalf("edited source webhook path = %q, want %q", edited, path)
+		}
+		delivery := newUUID(t)
+		r.requireWebhookReceipt(t, api, path, delivery, "ping", `{"zen":"same path after edit"}`, false)
+		r.expectWebhookProcessed(t, delivery, true)
+	})
+}
+
+func (r *r6Installation) publicWebhookPath(t *testing.T, api *bootstrap.API, branch string) string {
+	t.Helper()
+	var source server.GitHubSourceSummary
+	reply := r.api.send(t, r.api.remote, "https://"+api.ManagementAddress, http.MethodGet,
+		r.orgPath+"/sources/"+r.source.String(), r.owner.session, nil, nil)
+	decode(t, reply, http.StatusOK, "public source", &source)
+	want := "/api/v1/hooks/github/" + r.source.String()
+	if source.Uid != server.UID(r.source) || source.ApprovedBranch.Text != branch || source.WebhookPath == nil || *source.WebhookPath != want {
+		t.Fatalf("public source must expose its UID-derived webhook path for approved branch %q", branch)
+	}
+	r.requireWebhookOutputSecretsHidden(t, reply.body)
+	return *source.WebhookPath
+}
+
+func (r *r6Installation) requireWebhookOutputSecretsHidden(t *testing.T, output []byte) {
+	t.Helper()
+	if bytes.Contains(output, []byte(r.webhookKey)) || bytes.Contains(output, []byte(r.hookVersion.String())) {
+		t.Fatal("source output exposed the webhook secret or its version")
+	}
+}
+
+func (r *r6Installation) checkWebhookClientOutputs(t *testing.T, address, path string) {
+	t.Helper()
+	origin := "https://" + address
+	ca := filepath.Join(r.dir, "api", "ca.pem")
+	for _, format := range []string{"json", "yaml", "table"} {
+		t.Run(format, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			env := map[string]string{"CODENAME_SERVER": origin, "CODENAME_CA_FILE": ca, "CODENAME_TOKEN": r.owner.session}
+			exit := clientbootstrap.Run(t.Context(), []string{"source", "show", r.source.String(), "--org", r.org, "-o", format},
+				clientbootstrap.Options{ConfigDir: t.TempDir(), Stdout: &stdout, Stderr: &stderr, Getenv: func(name string) string { return env[name] }})
+			if exit != 0 || !showsWebhookField(stdout.String(), format, path) {
+				t.Fatalf("source show (%s) did not return the published path, exit %d", format, exit)
+			}
+			r.requireWebhookOutputSecretsHidden(t, stdout.Bytes())
+			r.requireWebhookOutputSecretsHidden(t, stderr.Bytes())
+		})
+	}
+	t.Run("MCP", func(t *testing.T) {
+		body := map[string]any{"kind": "ai", "scopes": []string{"sources:read"}, "toolsets": []string{"read"},
+			"ipAllowlist": []string{"127.0.0.0/8"}}
+		headers := idempotent()
+		headers["Codename-Step-Up"] = r.stepUp(t, "createToken", work.ID{}, requestDigest(t, body))
+		var issued struct {
+			Token string `json:"token"`
+		}
+		decode(t, r.api.call(t, http.MethodPost, r.orgPath+"/tokens", r.owner.session, body, headers),
+			http.StatusCreated, "source MCP credential", &issued)
+		r.canary("source MCP credential", []byte(issued.Token))
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		command, err := execargv.ProductFixtureReadOnlyMCP(ctx, r.binary("codename"), []string{
+			"CODENAME_SERVER=" + origin, "CODENAME_CA_FILE=" + ca, "CODENAME_TOKEN=" + issued.Token, "XDG_CONFIG_HOME=" + t.TempDir(),
+		})
+		require(t, err)
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "webhook-product", Version: "1"}, nil).
+			Connect(ctx, &mcp.CommandTransport{Command: command}, nil)
+		require(t, err)
+		defer func() { require(t, session.Close()) }()
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name: "source_show", Arguments: map[string]string{"orgId": r.org, "sourceId": r.source.String()},
+		})
+		require(t, err)
+		output, err := json.Marshal(result)
+		require(t, err)
+		r.requireWebhookOutputSecretsHidden(t, output)
+		structured, err := json.Marshal(result.StructuredContent)
+		require(t, err)
+		var source server.GitHubSourceSummary
+		require(t, json.Unmarshal(structured, &source))
+		if result.IsError || source.Uid != server.UID(r.source) || source.WebhookPath == nil || *source.WebhookPath != path {
+			t.Fatal("MCP source_show did not return the published path")
+		}
+	})
+}
+
+func showsWebhookField(output, format, path string) bool {
+	if format == "json" {
+		var source server.GitHubSourceSummary
+		return json.Unmarshal([]byte(output), &source) == nil && source.WebhookPath != nil && *source.WebhookPath == path
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && strings.TrimSuffix(fields[0], ":") == "webhookPath" && fields[1] == path {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *r6Installation) requireWebhookReceipt(t *testing.T, api *bootstrap.API, path, delivery, event, body string, duplicate bool) {

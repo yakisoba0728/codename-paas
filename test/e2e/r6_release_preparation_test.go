@@ -112,19 +112,8 @@ func (r *r6Installation) storeSecret(t *testing.T, key, purpose string, raw []by
 
 func (r *r6Installation) registerGit(t *testing.T) {
 	t.Helper()
-	appKey, err := os.ReadFile(r.peers.appKeyFile)
-	require(t, err)
-	defer clear(appKey)
 	push := r.storeSecret(t, "R6_REGISTRY_PUSH", "registry-push", []byte(r6RegistryUser+":"+r.peers.registryPassword))
-	r.keyVersion = r.storeSecret(t, "R6_GITHUB_KEY", "source-key", appKey)
-	r.webhookKey = newWorkID(t).String()
-	r.hookVersion = r.storeSecret(t, "R6_GITHUB_HOOK", "webhook", []byte(r.webhookKey))
-	r.planApply(t, r.orgPath+"/sources/github/plan", map[string]any{
-		"name": "r6-source", "baseGeneration": 0, "appId": r6App, "installationId": strconv.Itoa(r6Install),
-		"repositoryId": strconv.Itoa(r6Repository), "approvedBranch": "main", "privateKeyRef": r.keyVersion, "webhookSecretRef": r.hookVersion,
-	})
-	r.source = r.supplyUID(t, r.orgPath+"/sources", "r6-source")
-
+	r.registerGitSource(t)
 	r.planApply(t, r.orgPath+"/registries/plan", map[string]any{
 		"name": "r6-registry", "baseGeneration": 0, "origin": r.peers.registryOrigin(), "repository": r6RegistryRepo,
 		"pushCredentialRef": push,
@@ -132,7 +121,39 @@ func (r *r6Installation) registerGit(t *testing.T) {
 	r.registry = r.supplyUID(t, r.orgPath+"/registries", "r6-registry")
 }
 
+func (r *r6Installation) registerGitSource(t *testing.T) {
+	t.Helper()
+	appKey, err := os.ReadFile(r.peers.appKeyFile)
+	require(t, err)
+	defer clear(appKey)
+	r.keyVersion = r.storeSecret(t, "R6_GITHUB_KEY", "source-key", appKey)
+	r.webhookKey = newWorkID(t).String()
+	r.hookVersion = r.storeSecret(t, "R6_GITHUB_HOOK", "webhook", []byte(r.webhookKey))
+	r.setGitSourceBranch(t, "main", 0)
+	r.source = r.supplyUID(t, r.orgPath+"/sources", "r6-source")
+}
+
+func (r *r6Installation) setGitSourceBranch(t *testing.T, branch string, generation int) {
+	t.Helper()
+	r.planApply(t, r.orgPath+"/sources/github/plan", server.GitHubSourcePlan{
+		Name: "r6-source", BaseGeneration: generation, AppId: r6App, InstallationId: strconv.Itoa(r6Install),
+		RepositoryId: strconv.Itoa(r6Repository), ApprovedBranch: branch,
+		PrivateKeyRef: server.UID(r.keyVersion), WebhookSecretRef: server.UID(r.hookVersion),
+	})
+}
+
 func (r *r6Installation) enableGitWorker(t *testing.T, webhook bool) {
+	t.Helper()
+	r.startGitWorker(t, webhook)
+	r.wait("the approved GitHub branch head", "worker", func() bool {
+		var commit string
+		err := r.admin.QueryRow(r.ctx, "SELECT head_sha FROM codename.trigger_observation_heads WHERE org_id=$1 AND source_id=$2 AND source_ref='refs/heads/main'",
+			r.org, r.source).Scan(&commit)
+		return err == nil && commit == r6Commit
+	})
+}
+
+func (r *r6Installation) startGitWorker(t *testing.T, webhook bool) {
 	t.Helper()
 	appKey, err := os.ReadFile(r.peers.appKeyFile)
 	require(t, err)
@@ -152,12 +173,6 @@ func (r *r6Installation) enableGitWorker(t *testing.T, webhook bool) {
 		mounts = r.configureWebhookWorker(t, github, mounts)
 	}
 	r.startWorkerWith(map[string]any{"GitHub": github}, mounts)
-	r.wait("the approved GitHub branch head", "worker", func() bool {
-		var commit string
-		err := r.admin.QueryRow(r.ctx, "SELECT head_sha FROM codename.trigger_observation_heads WHERE org_id=$1 AND source_id=$2 AND source_ref='refs/heads/main'",
-			r.org, r.source).Scan(&commit)
-		return err == nil && commit == r6Commit
-	})
 }
 
 func (s *fullStack) supplyUID(t *testing.T, path, name string) work.ID {

@@ -129,13 +129,17 @@ func (db *tenantTx) dockerShiftSteps(ctx context.Context, app, operation pgtype.
 SELECT selected.id, (selected.first_step + $4)::integer
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+LEFT JOIN operations AS parent ON o.action='planResolveHeldOperation' AND o.subject_kind='Operation'
+    AND (parent.org_id,parent.id,parent.scope_key)=(o.org_id,o.subject_id,o.scope_key)
+    AND parent.subject_kind='Application'
 CROSS JOIN LATERAL (`+rolloutPlacementRanges+`
-    WHERE (p.org_id,p.application_id)=(o.org_id,o.subject_id) AND p.id=ANY($3::uuid[])
+    WHERE (p.org_id,p.application_id)=(o.org_id,$2) AND p.id=ANY($3::uuid[])
       AND o.action<>'planAppRestart'
     UNION ALL
     `+restartTargetRanges(plannedRestartTargets)+`
 ) selected
-WHERE (o.org_id,o.subject_id,o.id)=($1,$2,$5) AND selected.width=4`, db.org(), app, placements, int32(StageShift), operation)
+WHERE (o.org_id,o.id)=($1,$5) AND selected.width=4
+  AND ((o.subject_kind='Application' AND o.subject_id=$2) OR parent.subject_id=$2)`, db.org(), app, placements, int32(StageShift), operation)
 	if err != nil {
 		return nil, databaseError("could not number approved Docker route shifts", err)
 	}
