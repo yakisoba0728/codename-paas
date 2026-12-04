@@ -114,13 +114,22 @@ func validatePassfile(passfile string) error {
 	if !filepath.IsAbs(passfile) {
 		return ErrPostgres
 	}
-	info, err := os.Lstat(passfile)
+	root, err := os.OpenRoot(filepath.Dir(passfile))
 	if err != nil {
 		return errors.Join(ErrPostgres, err)
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
-		!validate.OwnedByRootOrUser(info) {
+	defer func() { _ = root.Close() }()
+	file, info, err := validate.OpenRegular(root, filepath.Base(passfile))
+	if err != nil {
+		return errors.Join(ErrPostgres, err)
+	}
+	defer func() { _ = file.Close() }()
+	if info.Mode().Perm() != 0o600 || !validate.OwnedByRootOrUser(info) {
 		return ErrPostgres
+	}
+	// pgx can discard passfile read errors before attempting authentication.
+	if _, err := io.Copy(io.Discard, file); err != nil {
+		return errors.Join(ErrPostgres, err)
 	}
 	return nil
 }
@@ -190,6 +199,9 @@ func (p *Postgres) run(ctx context.Context, dump bool, snapshot string, copyArch
 	defer func() { _ = root.Close() }()
 	run := func() error {
 		_, err := executable.Run(ctx, nil, args...)
+		if errors.Is(err, execargv.ErrPolicy) {
+			return errors.Join(ErrPostgresConfiguration, err)
+		}
 		if err != nil {
 			return ErrPostgres
 		}
