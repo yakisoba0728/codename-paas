@@ -95,21 +95,21 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 	// The workload session takes no sealed deliveries.
 	clear(node.sealingKey)
 	c, cert, private := node.config, node.certificate, node.identity
-	client, err := c.client(gateway, cert)
-	if err != nil {
-		return errcode.New(errcode.AGENT001, err)
-	}
-	defer client.CloseIdleConnections()
-	s, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stream := c.session(client, j, rt, private)
-	stream.Renewals = c.renewals(s, cancel, cert, private)
-	stream.Reports = (runtimeReportSource{journal: j, executor: rt,
-		target: work.TargetRef{Kind: work.RuntimeDocker, TargetID: c.TargetID, AgentID: c.AgentID}}).start(s)
-	if logSource != nil {
-		stream.ReplayLogs = (LogReplay{Client: client, Source: logSource}).ReplayGrant
-	}
-	return stream.Run(s)
+	return runRenewingSession(ctx, cert, func(ctx context.Context, cert tls.Certificate, ready func(context.Context) error, next chan<- tls.Certificate) error {
+		client, err := c.client(gateway, cert)
+		if err != nil {
+			return errcode.New(errcode.AGENT001, err)
+		}
+		defer client.CloseIdleConnections()
+		stream := c.session(client, j, rt, private)
+		stream.Ready, stream.Renewals = ready, c.renewals(ctx, cert, next)
+		stream.Reports = (runtimeReportSource{journal: j, executor: rt,
+			target: work.TargetRef{Kind: work.RuntimeDocker, TargetID: c.TargetID, AgentID: c.AgentID}}).start(ctx)
+		if logSource != nil {
+			stream.ReplayLogs = (LogReplay{Client: client, Source: logSource}).ReplayGrant
+		}
+		return stream.Run(ctx)
+	})
 }
 
 func (c sessionConfig) valid() bool {

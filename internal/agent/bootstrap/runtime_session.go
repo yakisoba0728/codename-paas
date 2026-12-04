@@ -229,41 +229,27 @@ func (s *configuredSession) run(ctx context.Context, gateway string) error {
 		return err
 	}
 	defer release()
-	pins := current.pins
-	for {
-		renewed, err := current.connect(ctx, gateway, pins)
-		if !renewed || ctx.Err() != nil {
-			return err
-		}
-		pins, err = current.config.loadPins()
+	return current.connect(ctx, gateway)
+}
+
+func (s *configuredSession) connect(ctx context.Context, gateway string) error {
+	pins := s.pins
+	renewal := sessionConfig{Certificate: s.config.CertificateFile,
+		EnrollmentGeneration: s.config.EnrollmentGeneration, TrustGeneration: s.config.TrustGeneration}
+	return runRenewingSession(ctx, pins.identity, func(ctx context.Context, cert tls.Certificate,
+		ready func(context.Context) error, next chan<- tls.Certificate) error {
+		client, err := agentwire.NewClient(gateway, pins.root, pins.fingerprint, cert)
 		if err != nil {
 			return err
 		}
-	}
-}
-
-func (s *configuredSession) connect(ctx context.Context, gateway string, pins sessionPins) (bool, error) {
-	client, err := agentwire.NewClient(gateway, pins.root, pins.fingerprint, pins.identity)
-	if err != nil {
-		return false, err
-	}
-	defer client.CloseIdleConnections()
-	run, cancel := context.WithCancel(ctx)
-	defer cancel()
-	runner := s.runner
-	runner.Client = client
-	renewal := sessionConfig{Certificate: s.config.CertificateFile,
-		EnrollmentGeneration: s.config.EnrollmentGeneration, TrustGeneration: s.config.TrustGeneration}
-	renewed := false
-	runner.Renewals = renewal.renewals(run, func() {
-		renewed = true
-		cancel()
-	}, pins.identity, pins.identity.PrivateKey.(ed25519.PrivateKey))
-	if s.reports.executor != nil {
-		runner.Reports = s.reports.start(run)
-	}
-	err = runner.Run(run)
-	return renewed, err
+		defer client.CloseIdleConnections()
+		runner := s.runner
+		runner.Client, runner.Ready, runner.Renewals = client, ready, renewal.renewals(ctx, cert, next)
+		if s.reports.executor != nil {
+			runner.Reports = s.reports.start(ctx)
+		}
+		return runner.Run(ctx)
+	})
 }
 
 // returned is the session that the node's newest credentials bind. Once the certificate

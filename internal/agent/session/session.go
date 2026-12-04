@@ -55,6 +55,7 @@ type Session struct {
 	// Reports supplies observations whose proof is filled with the current stream binding.
 	Reports            <-chan *workcodec.Observation
 	Renewals           <-chan Renewal
+	Ready              func(context.Context) error
 	ReplayLogs         LogReplay
 	ReconnectConnector func(context.Context, *workcodec.SignedEnvelope) error
 	VerifyCluster      func(context.Context) error
@@ -90,6 +91,11 @@ func (s Session) Run(parent context.Context) error {
 			return err
 		}
 		if err := l.lease(ctx); err != nil {
+			return err
+		}
+	}
+	if s.Ready != nil {
+		if err := s.Ready(ctx); err != nil {
 			return err
 		}
 	}

@@ -1,0 +1,80 @@
+package bootstrap
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestRenewalKeepsPreviousStreamUntilSuccessorReady(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	previous, successor := tls.Certificate{Leaf: &x509.Certificate{}}, tls.Certificate{Leaf: &x509.Certificate{}}
+	previousStopped := make(chan struct{})
+	firstFailure := make(chan struct{})
+	retryStarted := make(chan struct{})
+	allowReady := make(chan struct{})
+	activated := make(chan struct{})
+	result := make(chan error, 1)
+	var attempts atomic.Int32
+	go func() {
+		result <- runRenewingSession(ctx, previous, func(ctx context.Context, cert tls.Certificate,
+			ready func(context.Context) error, next chan<- tls.Certificate) error {
+			if cert.Leaf == previous.Leaf {
+				defer close(previousStopped)
+				if err := ready(ctx); err != nil {
+					return err
+				}
+				next <- successor
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			if attempts.Add(1) == 1 {
+				close(firstFailure)
+				return errors.New("replacement handshake was unavailable")
+			}
+			close(retryStarted)
+			select {
+			case <-allowReady:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if err := ready(ctx); err != nil {
+				return err
+			}
+			close(activated)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+	await := func(event <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-event:
+		case <-ctx.Done():
+			t.Fatal("certificate handoff did not reach the expected transition")
+		}
+	}
+	await(firstFailure)
+	await(retryStarted)
+	select {
+	case <-previousStopped:
+		t.Fatal("an unsuccessful replacement stopped the previous stream")
+	default:
+	}
+	close(allowReady)
+	await(activated)
+	select {
+	case <-previousStopped:
+	default:
+		t.Fatal("the successor started reporting before the previous stream stopped")
+	}
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("unexpected session return: %v", err)
+	}
+}
