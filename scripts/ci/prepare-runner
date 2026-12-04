@@ -25,6 +25,7 @@ k3s_image_name() {
 verify_k3s_image() {
     local archive=$1 reference=$2 destination=$3
     [[ -f $archive && ! -L $archive ]] &&
+        tar -xOf "$archive" oci-layout | jq -e '.imageLayoutVersion == "1.0.0"' >/dev/null &&
         tar -xOf "$archive" index.json |
         jq -e --arg name "$destination" --arg digest "${reference##*@}" \
             'any(.manifests[]; .digest == $digest and .annotations["io.containerd.image.name"] == $name)' >/dev/null
@@ -49,7 +50,9 @@ verify_k3s_images() (
 )
 
 prepare_k3s_images() (
-    local directory=$1 scratch container pin platform name reference destination attempt
+    local directory=$1 scratch container pin platform name reference destination attempt exported checksum
+    shift
+    if (( $# > 0 )); then k3s_images=("$@"); fi
     mkdir -p -- "$directory"
     exec 9>"$directory/.lock"
     flock 9
@@ -92,13 +95,19 @@ prepare_k3s_images() (
         destination=$(k3s_image_name "$name" "$reference")
         ctr content fetch --platform "$platform" --skip-metadata "$reference"
         if [[ $destination != "$reference" ]]; then ctr images tag "$reference" "$destination"; fi
+        exported="/tmp/codename-$name.tar"
         for attempt in 1 2 3; do
-            if ctr images export --platform "$platform" --skip-manifest-json /dev/stdout "$destination" >"$scratch/$name.tar" &&
+            docker exec "$container" rm -f "$exported"
+            if ctr images export --platform "$platform" --skip-manifest-json "$exported" "$destination" &&
+                checksum=$(docker exec "$container" sha256sum "$exported") &&
+                docker cp "$container:$exported" "$scratch/$name.tar" &&
+                printf '%s  %s\n' "${checksum%% *}" "$scratch/$name.tar" | sha256sum --strict -c - &&
                 verify_k3s_image "$scratch/$name.tar" "$reference" "$destination"; then
                 break
             fi
             rm -f -- "$scratch/$name.tar"
         done
+        docker exec "$container" rm -f "$exported"
         if [[ ! -s $scratch/$name.tar ]]; then
             printf 'k3s 이미지 아카이브 준비 실패. %s\n' "$name" >&2
             return 1
@@ -147,6 +156,7 @@ case "${1:-}" in
         ;;
     k3s-go) prepare_k3s_go "${2:?일회용 k3s 프로필을 지정하세요.}" "${3:-}" ;;
     k3s-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
+    dind-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" whoami ;;
     verify-k3s-images) verify_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
     images)
         shift
@@ -157,7 +167,7 @@ case "${1:-}" in
         done
         ;;
     *)
-        printf '사용법: %s tools|go|k3s-go <프로필>|images [이름...]|k3s-images|verify-k3s-images <경로>\n' "$0" >&2
+        printf '사용법: %s tools|go|k3s-go <프로필>|images [이름...]|k3s-images|dind-images|verify-k3s-images <경로>\n' "$0" >&2
         exit 2
         ;;
 esac

@@ -246,6 +246,13 @@ def runtime_agent():
         yield str(binary)
 
 
+@contextmanager
+def docker_fixtures():
+    with runtime_agent() as binary, tempfile.TemporaryDirectory(prefix="cn-dind-images-") as directory:
+        subprocess.run(["./scripts/ci/prepare-runner", "dind-images", directory], check=True, timeout=180)
+        yield {"CN_TEST_UPLINK_AGENT": binary, "CN_TEST_DIND_IMAGE_DIR": directory}
+
+
 def run_suite(evidence, name, suite):
     path = suite["path"]
     labs = suite["labs"]
@@ -261,9 +268,8 @@ def run_suite(evidence, name, suite):
                            extra_env=env)
 
     if path == "test/integration/docker":
-        with runtime_agent() as binary:
-            return execute(evidence, name, command, go_package(path), labs, required,
-                           extra_env={"CN_TEST_UPLINK_AGENT": binary})
+        with docker_fixtures() as env:
+            return execute(evidence, name, command, go_package(path), labs, required, extra_env=env)
     if runner in ("go", "roles"):
         result = execute(evidence, name, command, go_package(path), labs, required)
         if runner == "roles":
@@ -364,9 +370,9 @@ def run_product(evidence, name):
     if runner == "e2e-cp":
         return product_cp(evidence, name, suite)
     if runner == "dind-agent":
-        with runtime_agent() as binary:
+        with docker_fixtures() as fixtures:
             return execute(evidence, name, command, package, suite["labs"], required,
-                           extra_env=env | {"CN_TEST_UPLINK_AGENT": binary})
+                           extra_env=env | fixtures)
     with tempfile.TemporaryDirectory(prefix="cn-product-") as scratch:
         if runner == "k3s":
             # Match profile.sh and the subprocess builds made by the product fixtures.

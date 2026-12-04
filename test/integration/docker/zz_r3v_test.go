@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -168,27 +169,7 @@ func r3vWhoami(t *testing.T, n node, lab testkit.DinDNode) {
 	copy(digest[:], must(hex.DecodeString(hexDigest)))
 	in := placement(n, 0xA0, "docker.io/traefik/whoami", digest)
 	in.Docker.Port = 80
-	// DinD 노드는 Internal 네트워크라 레지스트리 pull 불가: 호스트에서 같은 digest를 태그 저장 후 노드에 적재
-	host := must(client.New(client.FromEnv))
-	t.Cleanup(func() { _ = host.Close() })
-	if _, err := host.ImageInspect(n.ctx, whoami); err != nil {
-		check(t, must(host.ImagePull(n.ctx, whoami, client.ImagePullOptions{})).Wait(n.ctx))
-	}
-	tag := "docker.io/traefik/whoami:" + lab.Name
-	must(host.ImageTag(n.ctx, client.ImageTagOptions{Source: whoami, Target: tag}))
-	t.Cleanup(func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_, err := host.ImageRemove(cleanup, tag, client.ImageRemoveOptions{})
-		check(t, err)
-	})
-	archive := must(host.ImageSave(n.ctx, []string{tag}))
-	data := must(io.ReadAll(io.LimitReader(archive, 64<<20)))
-	_ = archive.Close()
-	t.Logf("saved archive digest=%s (기대 %s)", archiveDigest(t, data), digest)
-	load := must(n.engine.ImageLoad(n.ctx, strings.NewReader(string(data))))
-	_, _ = io.Copy(io.Discard, load)
-	_ = load.Close()
+	loadWhoami(t, n, lab)
 	p := plan(t, n, in)
 	receipt, err := n.executor.Apply(n.ctx, bind(n.target, p.Actions[0]))
 	t.Logf("executor pull+ensure whoami: outcome=%v code=%q err=%v", receipt.Outcome, receipt.Code, err)
@@ -223,4 +204,45 @@ func r3vWhoami(t *testing.T, n node, lab testkit.DinDNode) {
 	if !strings.Contains(string(body), "Hostname:") {
 		t.Error("D에서 K와 같은 OCI digest의 실제 응답을 받지 못함")
 	}
+}
+
+func loadWhoami(t *testing.T, n node, lab testkit.DinDNode) {
+	t.Helper()
+	if directory := os.Getenv("CN_TEST_DIND_IMAGE_DIR"); directory != "" {
+		root, err := os.OpenRoot(directory)
+		check(t, err)
+		defer func() { check(t, root.Close()) }()
+		archive, err := root.Open("whoami.tar")
+		check(t, err)
+		defer func() { check(t, archive.Close()) }()
+		load := must(n.engine.ImageLoad(n.ctx, io.LimitReader(archive, 64<<20)))
+		_, err = io.Copy(io.Discard, load)
+		check(t, load.Close())
+		check(t, err)
+		_, err = n.engine.ImageInspect(n.ctx, whoami)
+		check(t, err)
+		return
+	}
+	// 직접 실행할 때는 호스트 이미지 저장소에서 네트워크가 없는 DinD 노드로 옮긴다.
+	host := must(client.New(client.FromEnv))
+	t.Cleanup(func() { _ = host.Close() })
+	if _, err := host.ImageInspect(n.ctx, whoami); err != nil {
+		check(t, must(host.ImagePull(n.ctx, whoami, client.ImagePullOptions{})).Wait(n.ctx))
+	}
+	tag := "docker.io/traefik/whoami:" + lab.Name
+	must(host.ImageTag(n.ctx, client.ImageTagOptions{Source: whoami, Target: tag}))
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := host.ImageRemove(cleanup, tag, client.ImageRemoveOptions{})
+		check(t, err)
+	})
+	archive := must(host.ImageSave(n.ctx, []string{tag}))
+	data := must(io.ReadAll(io.LimitReader(archive, 64<<20)))
+	check(t, archive.Close())
+	t.Logf("saved archive digest=%s (기대 %s)", archiveDigest(t, data), whoami)
+	load := must(n.engine.ImageLoad(n.ctx, strings.NewReader(string(data))))
+	_, err := io.Copy(io.Discard, load)
+	check(t, load.Close())
+	check(t, err)
 }
