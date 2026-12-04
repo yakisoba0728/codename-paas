@@ -48,11 +48,7 @@ func TestR4ProductBindsRestartOrdinalToNodeReceipt(t *testing.T) {
 	f.wait("initial release has a real node receipt", func() bool {
 		return f.countWorkReceipt(r2Operation) == 1
 	})
-	f.wait("the initial rollout is serving", func() bool {
-		var phase string
-		f.query("SELECT phase::text FROM operations WHERE id=$1", &phase, r2Operation)
-		return phase == "Succeeded"
-	})
+	f.waitR4Rollout(r2Operation)
 	f.seedR4LaterReceipts(digest)
 	f.sql(`UPDATE applications SET spec=jsonb_set(spec,'{placements,0,rollout}', '{"minReadySeconds":600}'::jsonb)
 WHERE id=$1`, r2App)
@@ -108,6 +104,12 @@ SELECT jsonb_build_object(
         ARRAY(SELECT coalesce(substring(item->>'error' FROM 'E-[A-Z]+-[0-9]+'),
             substring(item->>'error' FROM 'SQLSTATE [0-9A-Z]+')) FROM unnest(errors) item)))
         FROM codename_queue.river_job WHERE args->>'operation_id' IN ($1::uuid::text,$2::uuid::text)),
+    'role_operations', (SELECT jsonb_agg(jsonb_build_array(usename, state, wait_event_type, wait_event,
+        extract(epoch FROM clock_timestamp()-query_start)::int, pg_blocking_pids(pid)))
+        FROM pg_stat_activity WHERE usename IN ('cn_r2i_worker', 'cn_r2i_signer', 'cn_r2i_gateway') AND state <> 'idle'),
+    'readiness', (SELECT jsonb_agg(jsonb_build_array(operation_id, step_no, reports, newest))
+        FROM (SELECT operation_id, step_no, count(*) reports, max(observed_at) newest
+            FROM rollout_workload_evidence WHERE operation_id IN ($1,$2) GROUP BY operation_id, step_no) evidence),
     'steps', (SELECT jsonb_agg(jsonb_build_array(operation_id, step_no, attempt, completed_at IS NOT NULL))
         FROM operation_steps WHERE operation_id IN ($1,$2)),
     'signatures', (SELECT jsonb_agg(jsonb_build_array(operation_id, step_no, sequence_no))
