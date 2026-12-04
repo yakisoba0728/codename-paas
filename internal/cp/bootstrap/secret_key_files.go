@@ -12,13 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
@@ -300,7 +300,7 @@ func localKeyRestoreFailure(err error) error {
 	if errors.Is(err, errSecretKeyConfiguration) || errors.Is(err, errSecretKeyPermissions) ||
 		errors.Is(err, errAPIConfiguration) || errors.Is(err, recovery.ErrCheckpoint) ||
 		errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) ||
-		errors.Is(err, os.ErrInvalid) || errors.Is(err, syscall.ENOTDIR) {
+		errors.Is(err, os.ErrInvalid) || validate.IsPathShapeError(err) {
 		return errcode.New(errcode.REQ006, err)
 	}
 	return errcode.New(errcode.PLATFORM001, err)

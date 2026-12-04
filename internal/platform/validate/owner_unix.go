@@ -3,6 +3,7 @@
 package validate
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -43,4 +44,9 @@ func OwnedByRoot(info os.FileInfo) bool {
 func OwnerAndGroupAre(info os.FileInfo, uid, gid int) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int64(stat.Uid) == int64(uid) && int64(stat.Gid) == int64(gid)
+}
+
+// IsPathShapeError reports invalid directory traversal or symlink resolution.
+func IsPathShapeError(err error) bool {
+	return errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP)
 }

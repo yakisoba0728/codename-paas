@@ -21,6 +21,7 @@ import (
 var (
 	ErrPostgres              = errors.New("postgres backup command failed")
 	ErrPostgresConfiguration = errors.New("postgres backup command configuration rejected")
+	ErrPostgresInputIO       = errors.New("postgres backup executable input I/O failed")
 )
 
 type backupSnapshot func(context.Context, string, func(context.Context, string) error) (ports.BackupDatabaseEvidence, error)
@@ -190,7 +191,7 @@ func (p *Postgres) run(ctx context.Context, dump bool, snapshot string, copyArch
 	}
 	executable, args, err := p.executable(dir, fifo, dump, snapshot)
 	if err != nil {
-		return errors.Join(ErrPostgresConfiguration, err)
+		return executableConfigurationError(err)
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -200,7 +201,7 @@ func (p *Postgres) run(ctx context.Context, dump bool, snapshot string, copyArch
 	run := func() error {
 		_, err := executable.Run(ctx, nil, args...)
 		if errors.Is(err, execargv.ErrPolicy) {
-			return errors.Join(ErrPostgresConfiguration, err)
+			return executableConfigurationError(err)
 		}
 		if err != nil {
 			return ErrPostgres
@@ -211,6 +212,13 @@ func (p *Postgres) run(ctx context.Context, dump bool, snapshot string, copyArch
 		return dumpPipe(root, run, copyArchive, cancel)
 	}
 	return restorePipe(ctx, root, run, copyArchive, cancel)
+}
+
+func executableConfigurationError(err error) error {
+	if errors.Is(err, execargv.ErrPolicyIO) {
+		return errors.Join(ErrPostgresConfiguration, ErrPostgresInputIO)
+	}
+	return errors.Join(ErrPostgresConfiguration, err)
 }
 
 func dumpPipe(root *os.Root, run func() error, copyArchive func(*os.File) error, cancel context.CancelFunc) error {
