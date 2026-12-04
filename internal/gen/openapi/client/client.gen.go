@@ -3258,14 +3258,14 @@ type AuditEntry struct {
 	ActorRef *UID      `json:"actorRef,omitempty"`
 	At       Timestamp `json:"at"`
 
-	// Code Public response error code.
+	// Code 공개 응답 오류 코드.
 	Code *string `json:"code,omitempty"`
 
-	// Count Number of authentication failures summarized by this entry.
+	// Count 이 행이 요약한 인증 실패 수.
 	Count       *int64  `json:"count,omitempty"`
 	InputDigest *Digest `json:"inputDigest,omitempty"`
 
-	// PathIds Valid identifiers supplied in the request path.
+	// PathIds 요청 경로에 입력된 유효한 식별자.
 	PathIds    *map[string]string `json:"pathIds,omitempty"`
 	PlanRef    *UID               `json:"planRef,omitempty"`
 	RequestId  UID                `json:"requestId"`
@@ -3741,9 +3741,11 @@ type Empty = map[string]any
 
 // EnrollmentApprovalInput defines model for EnrollmentApprovalInput.
 type EnrollmentApprovalInput struct {
-	BaseGeneration       Generation `json:"baseGeneration"`
-	Fingerprint          Digest     `json:"fingerprint"`
-	QuarantineIncidentId *UID       `json:"quarantineIncidentId,omitempty"`
+	BaseGeneration Generation `json:"baseGeneration"`
+	Fingerprint    Digest     `json:"fingerprint"`
+
+	// QuarantineIncidentId 현재 격리가 있는 만료 복귀에서 사람이 확인한 사건 ID. 그 경우 필수다.
+	QuarantineIncidentId *UID `json:"quarantineIncidentId,omitempty"`
 }
 
 // EnrollmentStatus defines model for EnrollmentStatus.
@@ -4197,7 +4199,7 @@ type PlacementExplain struct {
 
 // PlacementExplanation defines model for PlacementExplanation.
 type PlacementExplanation struct {
-	// Available 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수로, delegation.eligibleNodeCount와 같다.
+	// Available 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수이며 delegation.eligibleNodeCount와 같다.
 	Available int `json:"available"`
 
 	// BasisGeneration 배치 판정에 사용한 근거 세대.
@@ -5079,7 +5081,7 @@ type StepUpIntent struct {
 	OrgRef         *UID                  `json:"orgRef,omitempty"`
 	ProjectRef     *UID                  `json:"projectRef,omitempty"`
 
-	// RequestDigest approveApproval과 denyApproval은 If-Match의 인용부호를 뺀 계획 digest를 사용한다. createToken과 revokeToken은 실제 요청 본문을 RFC 8785로 정규화한 뒤 SHA-256을 계산한다. createToken의 대상과 범위는 본문과 orgRef, projectRef, environmentRef에 결속한다. revokeToken의 targetRef는 토큰 ID다. applyChangePlan은 planDigest와 지정된 경우 approvalRef를 담은 JSON 객체를 같은 방식으로 정규화한다.
+	// RequestDigest approveApproval과 denyApproval은 If-Match의 인용부호를 뺀 계획 digest를 쓴다. createToken, revokeToken, releaseAgentQuarantine은 RFC 8785 정규 본문의 SHA-256이다. applyChangePlan은 planDigest와 지정된 경우에만 approvalRef를 담은 RFC 8785 정규 JSON의 SHA-256이다. approveEnrollment는 codename/approveEnrollment/v1과 NUL, 등록 UUID, 조직 UUID, 확인한 CSR 지문 32바이트, 격리 사건 UUID(없으면 16바이트 영값)를 순서대로 이은 원시 바이트의 SHA-256이다. enableAI는 디코드한 BaseGeneration의 JSON(정수 baseGeneration 키 하나)의 SHA-256이다. issueTailnetJoin은 codename/tailnet-join-claim/v1/ 뒤에 작업 ID를 붙인 UTF-8의 SHA-256이다. approveApprovalBatch 분기는 이 필드를 쓰지 않는다.
 	RequestDigest *Digest `json:"requestDigest,omitempty"`
 	TargetRef     *UID    `json:"targetRef,omitempty"`
 	union         json.RawMessage
@@ -9081,7 +9083,7 @@ type ClientInterface interface {
 
 	// ApplyChangePlanWithBody 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
+	// If-Match의 계획 digest와 선택 승인 ID, 확인 자격 또는 사람의 step-up 증거를 정책에 따라 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -9090,7 +9092,7 @@ type ClientInterface interface {
 
 	// ApplyChangePlan 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
+	// If-Match의 계획 digest와 선택 승인 ID, 확인 자격 또는 사람의 step-up 증거를 정책에 따라 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9408,12 +9410,16 @@ type ClientInterface interface {
 
 	// ApproveEnrollmentWithBody 등록 또는 복귀 요청의 키 지문을 확인해 승인한다.
 	//
+	// 만료 복귀에 열린 격리 사건이 있으면 검토한 사건 ID 대조와 MFA 소비, 등록 승인, 격리 해제를 한 거래에 묶는다.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/enrollments/{enrollmentId}/approve (the `ApproveEnrollment` operationId).
 	ApproveEnrollmentWithBody(ctx context.Context, orgId OrgId, enrollmentId EnrollmentId, params *ApproveEnrollmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ApproveEnrollment 등록 또는 복귀 요청의 키 지문을 확인해 승인한다.
+	//
+	// 만료 복귀에 열린 격리 사건이 있으면 검토한 사건 ID 대조와 MFA 소비, 등록 승인, 격리 해제를 한 거래에 묶는다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9701,14 +9707,14 @@ type ClientInterface interface {
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/imports/bundle/plan (the `PlanImportBundle` operationId).
 	PlanImportBundle(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, params *PlanImportBundleParams, body PlanImportBundleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ExplainPlacementWithBody 실행 효과 없이 후보와 제외 사유를 계산한다.
+	// ExplainPlacementWithBody 실행 효과 없이 후보와 런타임별 배치 판정을 계산한다.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/placement/explain (the `ExplainPlacement` operationId).
 	ExplainPlacementWithBody(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, params *ExplainPlacementParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ExplainPlacement 실행 효과 없이 후보와 제외 사유를 계산한다.
+	// ExplainPlacement 실행 효과 없이 후보와 런타임별 배치 판정을 계산한다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9911,7 +9917,7 @@ type ClientInterface interface {
 
 	// PlanSecretSetWithBody 쓰기 전용 입력을 암호화해 계획에 결속한다.
 	//
-	// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
+	// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 사람 계획은 적용 때 Codename-Step-Up으로 확정하고 Approval을 만들지 않는다. AI 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -9920,7 +9926,7 @@ type ClientInterface interface {
 
 	// PlanSecretSet 쓰기 전용 입력을 암호화해 계획에 결속한다.
 	//
-	// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
+	// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 사람 계획은 적용 때 Codename-Step-Up으로 확정하고 Approval을 만들지 않는다. AI 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -10804,7 +10810,7 @@ func (c *Client) GetChangePlan(ctx context.Context, planId PlanId, params *GetCh
 
 // ApplyChangePlanWithBody 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
+// If-Match의 계획 digest와 선택 승인 ID, 확인 자격 또는 사람의 step-up 증거를 정책에 따라 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -10823,7 +10829,7 @@ func (c *Client) ApplyChangePlanWithBody(ctx context.Context, planId PlanId, par
 
 // ApplyChangePlan 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
+// If-Match의 계획 digest와 선택 승인 ID, 확인 자격 또는 사람의 step-up 증거를 정책에 따라 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -11601,6 +11607,8 @@ func (c *Client) GetEnrollment(ctx context.Context, orgId OrgId, enrollmentId En
 
 // ApproveEnrollmentWithBody 등록 또는 복귀 요청의 키 지문을 확인해 승인한다.
 //
+// 만료 복귀에 열린 격리 사건이 있으면 검토한 사건 ID 대조와 MFA 소비, 등록 승인, 격리 해제를 한 거래에 묶는다.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/organizations/{orgId}/enrollments/{enrollmentId}/approve (the `ApproveEnrollment` operationId).
@@ -11617,6 +11625,8 @@ func (c *Client) ApproveEnrollmentWithBody(ctx context.Context, orgId OrgId, enr
 }
 
 // ApproveEnrollment 등록 또는 복귀 요청의 키 지문을 확인해 승인한다.
+//
+// 만료 복귀에 열린 격리 사건이 있으면 검토한 사건 ID 대조와 MFA 소비, 등록 승인, 격리 해제를 한 거래에 묶는다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -12364,7 +12374,7 @@ func (c *Client) PlanImportBundle(ctx context.Context, orgId OrgId, projectId Pr
 	return c.Client.Do(req)
 }
 
-// ExplainPlacementWithBody 실행 효과 없이 후보와 제외 사유를 계산한다.
+// ExplainPlacementWithBody 실행 효과 없이 후보와 런타임별 배치 판정을 계산한다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -12381,7 +12391,7 @@ func (c *Client) ExplainPlacementWithBody(ctx context.Context, orgId OrgId, proj
 	return c.Client.Do(req)
 }
 
-// ExplainPlacement 실행 효과 없이 후보와 제외 사유를 계산한다.
+// ExplainPlacement 실행 효과 없이 후보와 런타임별 배치 판정을 계산한다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -12894,7 +12904,7 @@ func (c *Client) ListSecrets(ctx context.Context, orgId OrgId, params *ListSecre
 
 // PlanSecretSetWithBody 쓰기 전용 입력을 암호화해 계획에 결속한다.
 //
-// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
+// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 사람 계획은 적용 때 Codename-Step-Up으로 확정하고 Approval을 만들지 않는다. AI 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -12913,7 +12923,7 @@ func (c *Client) PlanSecretSetWithBody(ctx context.Context, orgId OrgId, params 
 
 // PlanSecretSet 쓰기 전용 입력을 암호화해 계획에 결속한다.
 //
-// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
+// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 사람 계획은 적용 때 Codename-Step-Up으로 확정하고 Approval을 만들지 않는다. AI 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -24445,7 +24455,7 @@ type ClientWithResponsesInterface interface {
 
 	// ApplyChangePlanWithBodyWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
+	// If-Match의 계획 digest와 선택 승인 ID, 확인 자격 또는 사람의 step-up 증거를 정책에 따라 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -24454,7 +24464,7 @@ type ClientWithResponsesInterface interface {
 
 	// ApplyChangePlanWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
+	// If-Match의 계획 digest와 선택 승인 ID, 확인 자격 또는 사람의 step-up 증거를 정책에 따라 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -24806,12 +24816,16 @@ type ClientWithResponsesInterface interface {
 
 	// ApproveEnrollmentWithBodyWithResponse 등록 또는 복귀 요청의 키 지문을 확인해 승인한다.
 	//
+	// 만료 복귀에 열린 격리 사건이 있으면 검토한 사건 ID 대조와 MFA 소비, 등록 승인, 격리 해제를 한 거래에 묶는다.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/enrollments/{enrollmentId}/approve (the `ApproveEnrollment` operationId).
 	ApproveEnrollmentWithBodyWithResponse(ctx context.Context, orgId OrgId, enrollmentId EnrollmentId, params *ApproveEnrollmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApproveEnrollmentResponse, error)
 
 	// ApproveEnrollmentWithResponse 등록 또는 복귀 요청의 키 지문을 확인해 승인한다.
+	//
+	// 만료 복귀에 열린 격리 사건이 있으면 검토한 사건 ID 대조와 MFA 소비, 등록 승인, 격리 해제를 한 거래에 묶는다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -25137,14 +25151,14 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/imports/bundle/plan (the `PlanImportBundle` operationId).
 	PlanImportBundleWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, params *PlanImportBundleParams, body PlanImportBundleJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanImportBundleResponse, error)
 
-	// ExplainPlacementWithBodyWithResponse 실행 효과 없이 후보와 제외 사유를 계산한다.
+	// ExplainPlacementWithBodyWithResponse 실행 효과 없이 후보와 런타임별 배치 판정을 계산한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/placement/explain (the `ExplainPlacement` operationId).
 	ExplainPlacementWithBodyWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, params *ExplainPlacementParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ExplainPlacementResponse, error)
 
-	// ExplainPlacementWithResponse 실행 효과 없이 후보와 제외 사유를 계산한다.
+	// ExplainPlacementWithResponse 실행 효과 없이 후보와 런타임별 배치 판정을 계산한다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -25367,7 +25381,7 @@ type ClientWithResponsesInterface interface {
 
 	// PlanSecretSetWithBodyWithResponse 쓰기 전용 입력을 암호화해 계획에 결속한다.
 	//
-	// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
+	// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 사람 계획은 적용 때 Codename-Step-Up으로 확정하고 Approval을 만들지 않는다. AI 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -25376,7 +25390,7 @@ type ClientWithResponsesInterface interface {
 
 	// PlanSecretSetWithResponse 쓰기 전용 입력을 암호화해 계획에 결속한다.
 	//
-	// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
+	// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 사람 계획은 적용 때 Codename-Step-Up으로 확정하고 Approval을 만들지 않는다. AI 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -42982,7 +42996,7 @@ func (c *ClientWithResponses) GetChangePlanWithResponse(ctx context.Context, pla
 
 // ApplyChangePlanWithBodyWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
+// If-Match의 계획 digest와 선택 승인 ID, 확인 자격 또는 사람의 step-up 증거를 정책에 따라 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -42997,7 +43011,7 @@ func (c *ClientWithResponses) ApplyChangePlanWithBodyWithResponse(ctx context.Co
 
 // ApplyChangePlanWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
+// If-Match의 계획 digest와 선택 승인 ID, 확인 자격 또는 사람의 step-up 증거를 정책에 따라 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다. 운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다. 같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -43625,6 +43639,8 @@ func (c *ClientWithResponses) GetEnrollmentWithResponse(ctx context.Context, org
 
 // ApproveEnrollmentWithBodyWithResponse 등록 또는 복귀 요청의 키 지문을 확인해 승인한다.
 //
+// 만료 복귀에 열린 격리 사건이 있으면 검토한 사건 ID 대조와 MFA 소비, 등록 승인, 격리 해제를 한 거래에 묶는다.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/organizations/{orgId}/enrollments/{enrollmentId}/approve (the `ApproveEnrollment` operationId).
@@ -43637,6 +43653,8 @@ func (c *ClientWithResponses) ApproveEnrollmentWithBodyWithResponse(ctx context.
 }
 
 // ApproveEnrollmentWithResponse 등록 또는 복귀 요청의 키 지문을 확인해 승인한다.
+//
+// 만료 복귀에 열린 격리 사건이 있으면 검토한 사건 ID 대조와 MFA 소비, 등록 승인, 격리 해제를 한 거래에 묶는다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -44238,7 +44256,7 @@ func (c *ClientWithResponses) PlanImportBundleWithResponse(ctx context.Context, 
 	return ParsePlanImportBundleResponse(rsp)
 }
 
-// ExplainPlacementWithBodyWithResponse 실행 효과 없이 후보와 제외 사유를 계산한다.
+// ExplainPlacementWithBodyWithResponse 실행 효과 없이 후보와 런타임별 배치 판정을 계산한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -44251,7 +44269,7 @@ func (c *ClientWithResponses) ExplainPlacementWithBodyWithResponse(ctx context.C
 	return ParseExplainPlacementResponse(rsp)
 }
 
-// ExplainPlacementWithResponse 실행 효과 없이 후보와 제외 사유를 계산한다.
+// ExplainPlacementWithResponse 실행 효과 없이 후보와 런타임별 배치 판정을 계산한다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -44660,7 +44678,7 @@ func (c *ClientWithResponses) ListSecretsWithResponse(ctx context.Context, orgId
 
 // PlanSecretSetWithBodyWithResponse 쓰기 전용 입력을 암호화해 계획에 결속한다.
 //
-// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
+// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 사람 계획은 적용 때 Codename-Step-Up으로 확정하고 Approval을 만들지 않는다. AI 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -44675,7 +44693,7 @@ func (c *ClientWithResponses) PlanSecretSetWithBodyWithResponse(ctx context.Cont
 
 // PlanSecretSetWithResponse 쓰기 전용 입력을 암호화해 계획에 결속한다.
 //
-// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
+// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 사람 계획은 적용 때 Codename-Step-Up으로 확정하고 Approval을 만들지 않는다. AI 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

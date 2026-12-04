@@ -777,6 +777,65 @@ paths:
           $ref: '#/components/responses/Internal'
         default:
           $ref: '#/components/responses/Problem'
+  /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release:
+    parameters:
+    - $ref: '#/components/parameters/OrgId'
+    - $ref: '#/components/parameters/AgentId'
+    post:
+      operationId: releaseAgentQuarantine
+      summary: 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
+      description: 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
+      x-stability: alpha
+      x-codename-cli:
+        command: agent release-quarantine
+        flow: direct
+      x-codename-mcp:
+        exposure: excluded
+        reason: 조직 운영자의 격리 사건 확인과 동작별 MFA
+      x-codename-risk: sensitive
+      x-codename-feature-ids:
+      - F-SRV-001
+      - F-SEC-002
+      x-codename-policy: human-fresh-mfa
+      security:
+      - HumanBearer: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/StepUpRequired'
+      - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentQuarantineReleaseInput'
+      responses:
+        '200':
+          description: 해제 거래가 커밋됐거나 같은 멱등 요청의 결과다.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+        default:
+          $ref: '#/components/responses/Problem'
   /api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan:
     parameters:
     - $ref: '#/components/parameters/OrgId'
@@ -1150,7 +1209,7 @@ paths:
     - $ref: '#/components/parameters/EnvironmentId'
     post:
       operationId: explainPlacement
-      summary: 실행 효과 없이 후보와 제외 사유를 계산한다.
+      summary: 실행 효과 없이 후보와 런타임별 배치 판정을 계산한다.
       x-stability: alpha
       x-codename-cli:
         command: placement explain
@@ -1743,6 +1802,7 @@ paths:
     post:
       operationId: approveEnrollment
       summary: 등록 또는 복귀 요청의 키 지문을 확인해 승인한다.
+      description: 만료 복귀에 열린 격리 사건이 있으면 검토한 사건 ID 대조와 MFA 소비, 등록 승인, 격리 해제를 한 거래에 묶는다.
       x-stability: alpha
       x-codename-cli:
         command: enrollment approve
@@ -1788,65 +1848,6 @@ paths:
           $ref: '#/components/responses/Gone'
         '413':
           $ref: '#/components/responses/TooLarge'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
-        '422':
-          $ref: '#/components/responses/Unprocessable'
-        '429':
-          $ref: '#/components/responses/RateLimited'
-        '500':
-          $ref: '#/components/responses/Internal'
-        default:
-          $ref: '#/components/responses/Problem'
-  /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release:
-    parameters:
-    - $ref: '#/components/parameters/OrgId'
-    - $ref: '#/components/parameters/AgentId'
-    post:
-      operationId: releaseAgentQuarantine
-      summary: 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
-      description: 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
-      x-stability: alpha
-      x-codename-cli:
-        command: agent release-quarantine
-        flow: direct
-      x-codename-mcp:
-        exposure: excluded
-        reason: 조직 운영자의 격리 사건 확인과 동작별 MFA
-      x-codename-risk: sensitive
-      x-codename-feature-ids:
-      - F-SRV-001
-      - F-SEC-002
-      x-codename-policy: human-fresh-mfa
-      security:
-      - HumanBearer: []
-      parameters:
-      - $ref: '#/components/parameters/IdempotencyKey'
-      - $ref: '#/components/parameters/StepUpRequired'
-      - $ref: '#/components/parameters/AcceptLanguage'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AgentQuarantineReleaseInput'
-      responses:
-        '200':
-          description: 해제 거래가 커밋됐거나 같은 멱등 요청의 결과다.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Operation'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -3778,7 +3779,7 @@ paths:
       - HumanBearer: []
       - AutomationBearer: []
       description: >-
-        If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+        If-Match의 계획 digest와 선택 승인 ID, 확인 자격 또는 사람의 step-up 증거를 정책에 따라 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
         운영자 채택은 사람만 적용하며 계획 digest에 결속된 일회 Codename-Step-Up을 요구한다. 확인 자격이나 자동화 자격으로 적용하지 않는다.
         같은 사건과 자원의 기준·펜스·감사는 한 번만 반영한다.
       parameters:
@@ -5308,7 +5309,7 @@ paths:
       security:
       - HumanBearer: []
       - AutomationBearer: []
-      description: CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
+      description: CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 사람 계획은 적용 때 Codename-Step-Up으로 확정하고 Approval을 만들지 않는다. AI 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
       - $ref: '#/components/parameters/AcceptLanguage'
@@ -8114,7 +8115,7 @@ components:
           schema:
             allOf:
             - $ref: '#/components/schemas/Problem'
-            # oapi-codegen 2.9.0 omits inline const enum types from strict response wrappers.
+            # oapi-codegen 2.9.0은 strict 응답 래퍼의 인라인 const enum 타입을 생략한다.
             - properties:
                 code:
                   type: string
@@ -9232,6 +9233,48 @@ components:
       properties:
         targetRef:
           $ref: '#/components/schemas/TargetRef'
+    AgentIdentityQuarantine:
+      type: object
+      additionalProperties: false
+      description: 조직 운영자 사람 세션에만 보이는 현재 세대의 미해제 중복 신원 사건.
+      required:
+      - incidentId
+      - detectedAt
+      - previousConnection
+      - incomingConnection
+      properties:
+        incidentId:
+          $ref: '#/components/schemas/UID'
+        detectedAt:
+          $ref: '#/components/schemas/Timestamp'
+        previousConnection:
+          $ref: '#/components/schemas/AgentIdentityQuarantineConnection'
+        incomingConnection:
+          $ref: '#/components/schemas/AgentIdentityQuarantineConnection'
+    AgentIdentityQuarantineConnection:
+      type: object
+      additionalProperties: false
+      required:
+      - certificateFingerprint
+      - remoteAddress
+      properties:
+        certificateFingerprint:
+          $ref: '#/components/schemas/Digest'
+        remoteAddress:
+          type: string
+          maxLength: 45
+          description: 포트와 망 길이를 뺀 정규 IPv4 또는 IPv6 주소.
+          anyOf:
+          - format: ipv4
+          - format: ipv6
+    AgentQuarantineReleaseInput:
+      type: object
+      additionalProperties: false
+      required:
+      - incidentId
+      properties:
+        incidentId:
+          $ref: '#/components/schemas/UID'
     AgentStatus:
       type: object
       additionalProperties: false
@@ -11607,9 +11650,9 @@ components:
         nodes:
           type: array
           maxItems: 500
-          description: 그룹 클러스터의 유효한 최근 노드 관측에서 계산한 노드별 판정. 이름순이고 관측이 없으면 생략한다.
           items:
             $ref: '#/components/schemas/PlacementNodeDecision'
+          description: 그룹 클러스터의 유효한 최근 노드 관측에서 계산한 노드별 판정. 이름순이고 관측이 없으면 생략한다.
     PlacementNodeDecision:
       type: object
       additionalProperties: false
@@ -11625,10 +11668,10 @@ components:
         reasons:
           type: array
           maxItems: 16
-          description: labels-mismatch·node-not-ready·node-unschedulable·untolerated-taint·inventory-limit·cluster-target-ineligible
           items:
             type: string
             maxLength: 128
+          description: labels-mismatch·node-not-ready·node-unschedulable·untolerated-taint·inventory-limit·cluster-target-ineligible
       allOf:
       - if:
           properties:
@@ -11663,7 +11706,7 @@ components:
         available:
           type: integer
           minimum: 0
-          description: 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수로, delegation.eligibleNodeCount와 같다.
+          description: 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수이며 delegation.eligibleNodeCount와 같다.
         runtime:
           type: string
           enum: [docker, kubernetes, swarm]
@@ -12421,17 +12464,17 @@ components:
           $ref: '#/components/schemas/Digest'
         code:
           type: string
-          description: Public response error code.
+          description: 공개 응답 오류 코드.
         pathIds:
           type: object
-          description: Valid identifiers supplied in the request path.
+          description: 요청 경로에 입력된 유효한 식별자.
           additionalProperties:
             type: string
         count:
           type: integer
           format: int64
           minimum: 1
-          description: Number of authentication failures summarized by this entry.
+          description: 이 행이 요약한 인증 실패 수.
     EventData:
       type: object
       additionalProperties: false
@@ -12826,11 +12869,14 @@ components:
         requestDigest:
           $ref: '#/components/schemas/Digest'
           description: >-
-            approveApproval과 denyApproval은 If-Match의 인용부호를 뺀 계획 digest를 사용한다.
-            createToken과 revokeToken은 실제 요청 본문을 RFC 8785로 정규화한 뒤 SHA-256을 계산한다.
-            createToken의 대상과 범위는 본문과 orgRef, projectRef, environmentRef에 결속한다.
-            revokeToken의 targetRef는 토큰 ID다.
-            applyChangePlan은 planDigest와 지정된 경우 approvalRef를 담은 JSON 객체를 같은 방식으로 정규화한다.
+            approveApproval과 denyApproval은 If-Match의 인용부호를 뺀 계획 digest를 쓴다.
+            createToken, revokeToken, releaseAgentQuarantine은 RFC 8785 정규 본문의 SHA-256이다.
+            applyChangePlan은 planDigest와 지정된 경우에만 approvalRef를 담은 RFC 8785 정규 JSON의 SHA-256이다.
+            approveEnrollment는 codename/approveEnrollment/v1과 NUL, 등록 UUID, 조직 UUID, 확인한 CSR 지문 32바이트,
+            격리 사건 UUID(없으면 16바이트 영값)를 순서대로 이은 원시 바이트의 SHA-256이다.
+            enableAI는 디코드한 BaseGeneration의 JSON(정수 baseGeneration 키 하나)의 SHA-256이다.
+            issueTailnetJoin은 codename/tailnet-join-claim/v1/ 뒤에 작업 ID를 붙인 UTF-8의 SHA-256이다.
+            approveApprovalBatch 분기는 이 필드를 쓰지 않는다.
     StepUpChallenge:
       type: object
       additionalProperties: false
@@ -13327,48 +13373,6 @@ components:
       properties:
         operationRef:
           $ref: '#/components/schemas/UID'
-    AgentIdentityQuarantine:
-      type: object
-      additionalProperties: false
-      description: 조직 운영자 사람 세션에만 보이는 현재 세대의 미해제 중복 신원 사건.
-      required:
-      - incidentId
-      - detectedAt
-      - previousConnection
-      - incomingConnection
-      properties:
-        incidentId:
-          $ref: '#/components/schemas/UID'
-        detectedAt:
-          $ref: '#/components/schemas/Timestamp'
-        previousConnection:
-          $ref: '#/components/schemas/AgentIdentityQuarantineConnection'
-        incomingConnection:
-          $ref: '#/components/schemas/AgentIdentityQuarantineConnection'
-    AgentIdentityQuarantineConnection:
-      type: object
-      additionalProperties: false
-      required:
-      - certificateFingerprint
-      - remoteAddress
-      properties:
-        certificateFingerprint:
-          $ref: '#/components/schemas/Digest'
-        remoteAddress:
-          type: string
-          maxLength: 45
-          description: 포트와 망 길이를 뺀 정규 IPv4 또는 IPv6 주소.
-          anyOf:
-          - format: ipv4
-          - format: ipv6
-    AgentQuarantineReleaseInput:
-      type: object
-      additionalProperties: false
-      required:
-      - incidentId
-      properties:
-        incidentId:
-          $ref: '#/components/schemas/UID'
     EnrollmentApprovalInput:
       type: object
       additionalProperties: false
@@ -13382,6 +13386,7 @@ components:
           $ref: '#/components/schemas/Generation'
         quarantineIncidentId:
           $ref: '#/components/schemas/UID'
+          description: 현재 격리가 있는 만료 복귀에서 사람이 확인한 사건 ID. 그 경우 필수다.
     EnrollmentStatus:
       type: object
       additionalProperties: false

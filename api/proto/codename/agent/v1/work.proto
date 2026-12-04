@@ -134,7 +134,7 @@ message WorkloadSettings {
   ProbeSpec startup = 8;
   string namespace = 9;
   string availability = 10;
-  // 키는 유일하며 서명 정규형에서 키순으로 정렬한다.
+  // K의 같음 비교 제약이다. 키 순으로 정렬하고 중복 키는 거부한다.
   repeated NodeLabel required_node_labels = 11;
 }
 

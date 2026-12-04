@@ -1168,7 +1168,7 @@ type WorkloadSettings struct {
 	Startup            *ProbeSpec             `protobuf:"bytes,8,opt,name=startup,proto3" json:"startup,omitempty"`
 	Namespace          string                 `protobuf:"bytes,9,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	Availability       string                 `protobuf:"bytes,10,opt,name=availability,proto3" json:"availability,omitempty"`
-	// 키는 유일하며 서명 정규형에서 키순으로 정렬한다.
+	// K의 같음 비교 제약이다. 키 순으로 정렬하고 중복 키는 거부한다.
 	RequiredNodeLabels []*NodeLabel `protobuf:"bytes,11,rep,name=required_node_labels,json=requiredNodeLabels,proto3" json:"required_node_labels,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
