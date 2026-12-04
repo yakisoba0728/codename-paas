@@ -427,11 +427,17 @@ func (files checkpointKeyFiles) restoreMissingSeed(ref postgres.CheckpointKeyRef
 	if errors.Is(err, errSecretKeyIO) {
 		return errcode.New(errcode.PLATFORM001, err)
 	}
-	if _, err := os.Lstat(filepath.Join(files.path, ref.ID()+".seed")); !errors.Is(err, os.ErrNotExist) {
-		if err != nil {
-			return localKeyRestoreFailure(err)
-		}
+	dir, err := os.OpenRoot(files.path)
+	if err != nil {
+		return localKeyRestoreFailure(err)
+	}
+	defer func() { _ = dir.Close() }()
+	_, err = dir.Lstat(ref.ID() + ".seed")
+	if err == nil {
 		return errcode.REQ006
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return localKeyRestoreFailure(err)
 	}
 	for _, file := range []struct {
 		ext  string

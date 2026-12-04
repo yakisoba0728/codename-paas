@@ -31,9 +31,17 @@ func openKeyDirectory(path string) (*os.Root, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errSecretKeyConfiguration
 	}
-	parent := filepath.Dir(path)
+	parent, err := filepath.Rel("/", filepath.Dir(path))
+	if err != nil || !filepath.IsLocal(parent) {
+		return nil, errSecretKeyConfiguration
+	}
+	root, err := os.OpenRoot("/")
+	if err != nil {
+		return nil, secretKeyFileError(err)
+	}
+	defer func() { _ = root.Close() }()
 	for cur := parent; ; cur = filepath.Dir(cur) {
-		info, err := os.Lstat(cur)
+		info, err := root.Lstat(cur)
 		if err != nil {
 			return nil, secretKeyFileError(err)
 		}
@@ -44,7 +52,7 @@ func openKeyDirectory(path string) (*os.Root, error) {
 			break
 		}
 	}
-	dir, err := os.OpenRoot(parent)
+	dir, err := root.OpenRoot(parent)
 	if err != nil {
 		return nil, secretKeyFileError(err)
 	}
