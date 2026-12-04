@@ -3,16 +3,13 @@
 package docker_test
 
 import (
+	"context"
 	"crypto/sha256"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/domain/releases"
-	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
@@ -45,13 +42,17 @@ func TestR4ProductBindsRestartOrdinalToNodeReceipt(t *testing.T) {
 	f.seedR4ProductRelease()
 	f.sql("UPDATE services SET availability='replicated' WHERE application_id=$1", r2App)
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
+	t.Cleanup(f.logR4RestartProgress)
 	f.startAgent(strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://"))
 	f.publish()
 	f.wait("initial release has a real node receipt", func() bool {
 		return f.countWorkReceipt(r2Operation) == 1
 	})
-	// Set up an already-serving release for this test on the boundary of the restart.
-	f.seedR4ServingCheckpoint()
+	f.wait("the initial release has finished serving", func() bool {
+		var phase string
+		f.query("SELECT phase::text FROM operations WHERE id=$1", &phase, r2Operation)
+		return phase == "Succeeded"
+	})
 	f.seedR4LaterReceipts(digest)
 	f.sql(`UPDATE applications SET spec=jsonb_set(spec,'{placements,0,rollout}', '{"minReadySeconds":600}'::jsonb)
 WHERE id=$1`, r2App)
@@ -90,33 +91,41 @@ WHERE id=$1`, r2App)
 	}
 }
 
+func (f *r2Fixture) logR4RestartProgress() {
+	if !f.t.Failed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(f.ctx), 2*time.Second)
+	defer cancel()
+	var progress string
+	err := f.admin.QueryRow(ctx, `
+SELECT jsonb_build_object(
+    'operations', (SELECT jsonb_agg(jsonb_build_array(id, phase, reason, failure_class))
+        FROM operations WHERE id IN ($1,$2)),
+    'outbox', (SELECT jsonb_agg(jsonb_build_array(operation_id, event_kind, published_at IS NOT NULL))
+        FROM outbox WHERE operation_id IN ($1,$2)),
+    'river', (SELECT jsonb_agg(jsonb_build_array(args->>'operation_id', args->>'step', kind, state, attempt,
+        ARRAY(SELECT coalesce(substring(item->>'error' FROM 'E-[A-Z]+-[0-9]+'),
+            substring(item->>'error' FROM 'SQLSTATE [0-9A-Z]+')) FROM unnest(errors) item)))
+        FROM codename_queue.river_job WHERE args->>'operation_id' IN ($1::uuid::text,$2::uuid::text)),
+    'steps', (SELECT jsonb_agg(jsonb_build_array(operation_id, step_no, attempt, completed_at IS NOT NULL))
+        FROM operation_steps WHERE operation_id IN ($1,$2)),
+    'signatures', (SELECT jsonb_agg(jsonb_build_array(operation_id, step_no, sequence_no))
+        FROM signed_envelopes WHERE operation_id IN ($1,$2)),
+    'receipts', (SELECT jsonb_agg(jsonb_build_array(operation_id, step_no, phase, result_code))
+        FROM work_receipts WHERE operation_id IN ($1,$2)))::text`, r2Operation, r4RestartOperation).Scan(&progress)
+	if err != nil {
+		f.t.Logf("restart progress query: %v", err)
+		return
+	}
+	f.t.Logf("restart progress: %s", progress)
+}
+
 func (f *r2Fixture) countWorkReceipt(operation string) int {
 	f.t.Helper()
 	var count int
 	f.query("SELECT count(*) FROM work_receipts WHERE operation_id=$1 AND phase='Completed' AND result_code IS NULL", &count, operation)
 	return count
-}
-
-func (f *r2Fixture) seedR4ServingCheckpoint() {
-	f.t.Helper()
-	store := must(postgres.OpenWorker(f.ctx, f.dsns["worker"], r2ID(r2Installation), 1, time.Minute))
-	defer store.Close()
-	ref := model.ScopeRef{InstallationID: r2ID(r2Installation), OrganizationID: r2ID(r2Org),
-		ProjectID: r2ID("00000000-0000-4000-8000-0000000000a2"), EnvironmentID: r2ID("00000000-0000-4000-8000-0000000000a3")}
-	subject := must(model.NewSubject(model.SubjectID(r2ID("00000000-0000-4000-8000-000000000031")), model.SubjectSystem))
-	scope := must(model.NewTenantScope(subject, work.ScopeEnvironment, ref))
-	check(f.t, store.UpdateRollout(f.ctx, scope, r2ID(r2App), func(state *releases.State) error {
-		for _, phase := range []releases.Phase{releases.Verify, releases.Shift, releases.Drain} {
-			cmd, active, err := state.Next(r2ID(r2Operation))
-			if err != nil || !active || cmd.Token.Phase != phase {
-				return fmt.Errorf("serving fixture phase: got=%d want=%d active=%t err=%v", cmd.Token.Phase, phase, active, err)
-			}
-			if err := state.Record(releases.Result{Token: cmd.Token, Effect: releases.Succeeded, ObservedAt: time.Now()}); err != nil {
-				return err
-			}
-		}
-		return nil
-	}))
 }
 
 // seedR4LaterReceipts records completed work that followed the serving revision on its target and
