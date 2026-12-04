@@ -1,14 +1,19 @@
 package egress
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -48,6 +53,103 @@ func TestRegistryRedirectRequiresApprovedOriginAndRepository(t *testing.T) {
 				t.Fatal("registry redirect authorization did not match its scope")
 			}
 		})
+	}
+}
+
+func TestRegistryArchiveVerifiesTheSelectedPlatformDescriptor(t *testing.T) {
+	const repository = "/v2/team/image/"
+	config := []byte(`{"os":"linux"}`)
+	configDigest := registryDigest(sha256.Sum256(config))
+	manifest, err := json.Marshal(registryManifest{SchemaVersion: 2, MediaType: ociManifestType,
+		Config: registryDescriptor{Digest: configDigest, Size: int64(len(config))}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := registryDigest(sha256.Sum256(manifest))
+	selected := registryDescriptor{MediaType: ociManifestType, Digest: digest, Size: int64(len(manifest)),
+		Platform: &registryPlatform{OS: "linux", Architecture: runtime.GOARCH}}
+	for _, tc := range []struct {
+		name   string
+		change func(*registryDescriptor)
+		want   error
+	}{
+		{name: "verified platform"},
+		{"descriptor size mismatch", func(d *registryDescriptor) { d.Size++ }, errRegistryImage},
+		{"descriptor media mismatch", func(d *registryDescriptor) { d.MediaType = dockerManifestType }, errRegistryImage},
+		{"unsupported platform", func(d *registryDescriptor) {
+			d.Platform = &registryPlatform{OS: "windows", Architecture: runtime.GOARCH}
+		}, errRegistryImage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := selected
+			if tc.change != nil {
+				tc.change(&candidate)
+			}
+			children := []registryDescriptor{{}, {MediaType: ociIndexType, Platform: selected.Platform}, candidate}
+			index, err := json.Marshal(registryManifest{SchemaVersion: 2, MediaType: ociIndexType, Manifests: children})
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := registryDigest(sha256.Sum256(index))
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer fixture" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				switch r.URL.Path {
+				case repository + "manifests/" + root:
+					w.Header().Set("Content-Type", ociIndexType)
+					_, _ = w.Write(index)
+				case repository + "manifests/" + digest:
+					w.Header().Set("Content-Type", ociManifestType)
+					_, _ = w.Write(manifest)
+				case repository + "blobs/" + configDigest:
+					_, _ = w.Write(config)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			origin, err := url.Parse(server.URL + repository)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			archive := registryArchive{client: server.Client(), origin: *origin, authorization: []byte("Bearer fixture"),
+				archive: tar.NewWriter(&output), remaining: 1024, written: make(map[string]int64)}
+			if err := archive.write(t.Context(), "registry.example/team/image", root); !errors.Is(err, tc.want) {
+				t.Fatalf("OCI archive error = %v, want %v", err, tc.want)
+			}
+			if tc.want != nil {
+				return
+			}
+			assertRegistryArchiveContains(t, &output, configDigest, root, digest)
+		})
+	}
+}
+
+func assertRegistryArchiveContains(t *testing.T, output io.Reader, digests ...string) {
+	t.Helper()
+	files := make(map[string]bool)
+	archive := tar.NewReader(output)
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[header.Name] = true
+	}
+	for _, digest := range digests {
+		name := "blobs/sha256/" + strings.TrimPrefix(digest, "sha256:")
+		if !files[name] {
+			t.Errorf("missing verified archive entry %s", name)
+		}
+	}
+	if !files["index.json"] || !files["oci-layout"] {
+		t.Fatal("the downloaded archive lacks OCI layout metadata")
 	}
 }
 
