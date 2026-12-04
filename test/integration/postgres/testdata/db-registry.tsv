@@ -124,6 +124,7 @@ storage_key_history|3|codename_backup:SELECT:*;codename_worker:INSERT:*;codename
 tailnet_join_admissions|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 tailnet_join_material|조직|codename_api:INSERT:account_id,expires_at,id,operation_id,org_id,server_id,token_version_id;codename_api:SELECT:account_id,claimed_at,expires_at,operation_id,org_id,server_id;codename_backup:SELECT:*;codename_worker:SELECT:*;codename_worker:UPDATE:claimed_at
 targets|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:capabilities,cluster_id,generation,id,org_id,runtime,server_id;codename_worker:SELECT:*
+transition_adoption_uses|조직|codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*
 transition_adoption_verifications|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*;codename_signer:UPDATE:expires_at
 transition_adoptions|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:accepted_etag,head_sha,lookup_expires_at,lookup_fence_no,lookup_pending,transition_no;codename_backup:SELECT:*
