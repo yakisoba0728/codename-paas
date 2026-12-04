@@ -1,0 +1,191 @@
+//go:build linux && deploy && integration
+
+package e2e
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+)
+
+func TestE2E25DisablesStartedAIDeployment(t *testing.T) {
+	s := startFullStack(t, prepareDeployStack)
+	tenant := prepareDeployTenant(t, s, "e2e/workload")
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	require(t, err)
+	defer clear(private)
+	s.configureDeployIntake(t, []deployRegistryTrust{{parseID(t, s.org), tenant.registry, 1, public}})
+	layout, digest := s.deployImage(t)
+	tenant.deploy(t, s.daemons()[0], layout, digest, private)
+
+	var project, environment, revision, release string
+	require(t, s.admin.QueryRow(s.ctx, `
+SELECT project_id::text, environment_id::text, active_revision_id::text, id::text
+FROM codename.releases
+WHERE org_id=$1 AND application_id=$2 AND phase='Ready'`, s.org, tenant.application).Scan(&project, &environment, &revision, &release))
+	var controlSignatures int
+	require(t, s.admin.QueryRow(s.ctx, `
+SELECT count(*) FROM codename.signed_envelopes
+WHERE org_id=$1 AND operation_id=$2 AND key_id=$3`, s.org, release, stackSigningKey).Scan(&controlSignatures))
+	if controlSignatures == 0 {
+		t.Fatal("the human deployment did not exercise the product signer")
+	}
+	token := s.ownerToken(map[string]any{"kind": "ai", "projectRef": project, "scopes": aiScopes, "toolsets": aiToolsets,
+		"risk": "change", "ipAllowlist": []string{"127.0.0.0/8"}, "ttlSeconds": tokenTTL})
+	planPath := tenant.appPath() + "/releases/plan"
+	body := map[string]any{"baseGeneration": tenant.generation, "revisionRef": revision}
+	plan := s.api.call(t, http.MethodPost, planPath, token, body, idempotent())
+	var approved server.ChangePlan
+	decode(t, plan, http.StatusCreated, "plan the AI deployment", &approved)
+	if approved.Status == nil || approved.Status.Phase != "AwaitingApproval" {
+		t.Fatalf("the protected environment did not require human approval: %+v", approved.Status)
+	}
+	s.approveRuntimeAIPlan(tenant.orgPath(), project, environment, approved, plan.etag)
+
+	var organization server.Organization
+	decode(t, s.api.call(t, http.MethodGet, tenant.orgPath(), s.owner.session, nil, nil), http.StatusOK, "read the organization", &organization)
+	base, err := strconv.Atoi(strings.TrimPrefix(organization.Metadata.ResourceVersion, "rv-"))
+	require(t, err)
+
+	// Keep the existing authenticated gateway session, but withhold the agent's receipts for the AI deployment.
+	node := tenant.node
+	engine := node.engineState(t)
+	process := node.session.process
+	require(t, process.Signal(syscall.SIGSTOP))
+	paused := true
+	t.Cleanup(func() {
+		if paused && node.session.running() {
+			require(t, process.Signal(syscall.SIGCONT))
+		}
+	})
+	headers := idempotent()
+	headers["If-Match"] = plan.etag
+	var operation server.Operation
+	decode(t, s.api.call(t, http.MethodPost, "/api/v1/change-plans/"+approved.Metadata.Uid.String()+"/apply",
+		token, server.ApplyInput{}, headers), http.StatusAccepted, "apply the approved AI deployment", &operation)
+	op := operation.Metadata.Uid.String()
+	var intents, signedAtStart int
+	s.wait("a leased AI deployment step and its signing intent", "worker", func() bool {
+		require(t, s.admin.QueryRow(s.ctx, `
+SELECT count(*), count(e.sequence_no) FROM codename.step_signing_intents i
+JOIN codename.operation_steps s USING (org_id, operation_id, step_no)
+JOIN codename.operations o ON (o.org_id,o.id)=(s.org_id,s.operation_id)
+JOIN codename.api_tokens tok ON (tok.org_id,tok.id)=(o.org_id,o.actor_id)
+LEFT JOIN codename.signed_envelopes e ON (e.org_id,e.operation_id,e.step_no,e.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no)
+WHERE i.org_id=$1 AND i.operation_id=$2 AND i.agent_id=$3 AND i.attempt=s.attempt AND i.lease_fence=s.lease_fence
+  AND s.lease_expires_at > clock_timestamp() AND s.completed_at IS NULL
+  AND tok.kind='ai' AND o.plan_id=$4 AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL`,
+			s.org, op, node.agent.String(), approved.Metadata.Uid.String()).Scan(&intents, &signedAtStart))
+		return intents > 0
+	})
+	t.Logf("중지 전 AI 작업 %s에서 실제 워커의 유효 리스와 서명 의도 %d건 확인. AI 서명 봉투 %d건, 사람 배포 대조군 서명 봉투 %d건",
+		op, intents, signedAtStart, controlSignatures)
+
+	var disabled server.AIDisabled
+	reply := s.api.call(t, http.MethodPost, tenant.orgPath()+"/ai/disable", s.owner.session,
+		server.BaseGeneration{BaseGeneration: base}, idempotent())
+	acceptedAt := time.Now()
+	decode(t, reply, http.StatusOK, "disable AI writes", &disabled)
+	if !disabled.Disabled || disabled.PolicyGeneration != int64(base) {
+		t.Fatalf("unexpected AI disable response: %+v", disabled)
+	}
+	var cancelling bool
+	require(t, s.admin.QueryRow(s.ctx, `
+SELECT cancellation_reason='ai-disabled' AND EXISTS (
+    SELECT FROM codename.observation_stream_entries
+    WHERE org_id=$1 AND operation_id=$2 AND phase='Cancelling'
+) FROM codename.operations WHERE org_id=$1 AND id=$2`, s.org, op).Scan(&cancelling))
+	if !cancelling {
+		t.Fatal("the started AI deployment did not enter Cancelling on disable")
+	}
+	t.Log("중지 수락 뒤 작업 이력에서 Cancelling(ai-disabled) 확인")
+
+	s.wait("the cancellation worker's Held(result-unknown) decision", "worker", func() bool {
+		var held bool
+		require(t, s.admin.QueryRow(s.ctx, `
+SELECT EXISTS (SELECT FROM codename.audit_events
+WHERE org_id=$1 AND operation_id=$2 AND action='operation.cancel'
+  AND safe_fields->>'phase'='Held' AND safe_fields->>'reason'='result-unknown')`, s.org, op).Scan(&held))
+		return held
+	})
+	t.Log("결과 근거가 없는 작업을 실제 워커가 Held(result-unknown)로 전환")
+
+	timer := time.NewTimer(time.Until(acceptedAt.Add(time.Minute)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-s.ctx.Done():
+		t.Fatal(s.ctx.Err())
+	}
+	// Let the node read from the gateway again after any pre-disable envelope has expired.
+	require(t, process.Signal(syscall.SIGCONT))
+	paused = false
+	node.session.until(t, "a renewed gateway session after AI disable", func() bool {
+		var live bool
+		require(t, s.admin.QueryRow(s.ctx, `
+SELECT EXISTS (SELECT FROM codename.agent_progress_checkpoints p
+JOIN codename.operations o ON o.org_id=p.org_id
+WHERE p.org_id=$1 AND p.agent_id=$2 AND o.id=$3
+  AND p.session_heartbeat_at >= o.cancel_requested_at + interval '60 seconds'
+  AND p.session_live_until > clock_timestamp())`, s.org, node.agent.String(), op).Scan(&live))
+		return live
+	})
+
+	var newIntents, newSignatures, terminalReceipts int
+	require(t, s.admin.QueryRow(s.ctx, `
+SELECT
+  (SELECT count(*) FROM codename.step_signing_intents i
+   WHERE (i.org_id,i.operation_id)=(o.org_id,o.id) AND i.issued_at >= o.cancel_requested_at),
+  (SELECT count(*) FROM codename.signed_envelopes e
+   WHERE (e.org_id,e.operation_id)=(o.org_id,o.id) AND e.signed_at >= o.cancel_requested_at),
+  (SELECT count(*) FROM codename.work_receipts r
+   WHERE (r.org_id,r.operation_id)=(o.org_id,o.id) AND r.phase IN ('Completed','Rejected','ResultUnknown'))
+FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, s.org, op).Scan(&newIntents, &newSignatures, &terminalReceipts))
+	if newIntents != 0 || newSignatures != 0 || terminalReceipts != 0 {
+		t.Fatalf("after disable: %d new signing intents, %d new signatures, %d terminal receipts",
+			newIntents, newSignatures, terminalReceipts)
+	}
+	decode(t, s.api.call(t, http.MethodGet, "/api/v1/operations/"+op, token, nil, nil), http.StatusOK, "read the held AI deployment", &operation)
+	if operation.Status == nil || operation.Status.Phase != "Held" || operation.Status.Reason == nil || *operation.Status.Reason != "result-unknown" {
+		t.Fatalf("unexpected AI deployment status after cancellation: %+v", operation.Status)
+	}
+	if !slices.Equal(engine, node.engineState(t)) {
+		t.Fatal("the held AI deployment changed the node's Docker resources")
+	}
+	if leaks := s.leakedCanaries(t); len(leaks) != 0 {
+		t.Errorf("credential exposure detected: %v", leaks)
+	}
+	t.Logf("중지 수락 %s 뒤 신규 서명 의도 0건, 신규 서명 0건, 종료 영수증 0건, 노드 Docker 자원 불변", time.Since(acceptedAt).Round(time.Second))
+}
+
+func (s *fullStack) approveRuntimeAIPlan(orgPath, project, environment string, plan server.ChangePlan, etag string) {
+	s.t.Helper()
+	var page server.ApprovalPage
+	decode(s.t, s.api.call(s.t, http.MethodGet, orgPath+"/approvals", s.owner.session, nil, nil),
+		http.StatusOK, "list approvals", &page)
+	for _, item := range page.Items {
+		if item.Spec.PlanRef != plan.Metadata.Uid {
+			continue
+		}
+		approval := item.Metadata.Uid.String()
+		proof := s.prove(map[string]string{"operation": "approveApproval", "orgRef": s.org, "projectRef": project,
+			"environmentRef": environment, "targetRef": approval, "requestDigest": plan.Status.Digest})
+		headers := idempotentWith(proof)
+		headers["If-Match"] = etag
+		decode(s.t, s.api.call(s.t, http.MethodPost, orgPath+"/approvals/"+approval+"/approve", s.owner.session,
+			server.ApprovalDecision{}, headers), http.StatusOK, "approve the AI deployment", &item)
+		if item.Status == nil || item.Status.Phase != "Approved" {
+			s.t.Fatalf("the human did not approve the AI deployment: %+v", item.Status)
+		}
+		return
+	}
+	s.t.Fatalf("approval for plan %s is missing", plan.Metadata.Uid)
+}

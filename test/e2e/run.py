@@ -239,13 +239,19 @@ class Suite:
         check(not any(left.values()), f"{self.run_id} 자원 잔류 {left}")
         return left
 
+    def e2e25(self):
+        report = parity_journey(self.binaries, self.box("parity"), self.env, self.evidence)
+        report["runtimeDisable"] = self.go("e2e-25-runtime-disable", ("TestE2E25DisablesStartedAIDeployment",),
+                                           "./test/e2e", tags="deploy,integration")
+        return report
+
     def run(self):
         self.build()
         self.observe("boot", self.boot)
         self.observe("install-preflight", self.preflight)
         self.observe("runtime-probe", self.runtime_probe)
         self.observe("management", lambda: compare(self.binaries, self.box("api"), self.env))
-        self.observe("e2e-25", lambda: parity_journey(self.binaries, self.box("parity"), self.env, self.evidence))
+        self.observe("e2e-25", self.e2e25)
         self.observe("chaos-postgres", lambda: chaos_postgres(self.binaries, self.box("chaos-postgres"), self.env, self.evidence,
                                                               self.run_id))
         self.observe("chaos-github", lambda: chaos_github(self.binaries, self.box("chaos-github"), self.env, self.evidence,

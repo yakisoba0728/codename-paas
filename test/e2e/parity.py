@@ -6,15 +6,19 @@ server's canonical encoding. This module starts the real processes and compares 
 
 import base64
 from collections import Counter, namedtuple
+from datetime import datetime
 import hashlib
 import hmac
 import http.client
 import json
+from pathlib import Path
+import re
 import secrets
 import signal
 import socket
 import ssl
 import subprocess
+from tempfile import TemporaryDirectory
 import threading
 import time
 from urllib.parse import parse_qs, urlparse
@@ -73,6 +77,7 @@ def request_digest(body):
 
 
 REVIEWED = allowed("getChangePlan")
+STEP_UP_AUDIT = [("installation", action, "allowed", None) for action in ("startStepUp", "finishStepUp")]
 
 
 def until(deadline):
@@ -196,10 +201,12 @@ class CLI:
         self.binary, self.env, self.scanner = binary, env, scanner
         self.runs = 0
 
-    def run(self, token, args, *, stdin=None, expected=0):
+    def run(self, token, args, *, stdin=None, expected=0, credential_file=None):
         self.runs += 1
         result = subprocess.run([self.binary, *args, "-o", "json"], env=dict(self.env, CODENAME_TOKEN=token),
                                 input=stdin.encode() if stdin else None, capture_output=True, timeout=30, check=False)
+        if credential_file is not None and credential_file.is_file():
+            self.scanner.add(credential_file.read_text().strip())
         self.scanner.clean(result.stdout + result.stderr, "CLI " + " ".join(args[:2]))
         check(result.returncode == expected,
               f"CLI {' '.join(args[:2])}: 종료 {result.returncode}, 예상 {expected} ({result.stdout[:200]!r})")
@@ -320,7 +327,7 @@ def sources(plan):
 
 class Journey:
     def __init__(self, bin_dir, home, ready, fixture):
-        self.bin_dir, self.ready, self.fixture = bin_dir, ready, fixture
+        self.bin_dir, self.home, self.ready, self.fixture = bin_dir, home, ready, fixture
         self.scanner = Scanner()
         self.scanner.add(ready["setupToken"])
         self.rest = Rest(ready["origin"], ready["ca"], self.scanner)
@@ -330,7 +337,7 @@ class Journey:
         self.audit_mark = self.setup_mark = self.elsewhere_mark = 0
         # Audit expectations and B.13.3 attribution are checked after the last stage, so one run shows every surface.
         self.audit_mismatches, self.attribution = [], []
-        self.report = {"audit": {}, "runs": {}, "mcpWriteRefused": Counter()}
+        self.report = {"audit": {}, "runs": {}, "mcpWriteRefused": Counter(), "humanCLI": {}}
         # 401 summaries and run rows set aside by audit_rows for drained() and restarted(); first_events keeps a revoked
         # credential's first-event rows with the revoked-token stage.
         self.windowed, self.runs, self.first_events, self.flood = [], [], False, ()
@@ -480,15 +487,46 @@ class Journey:
         self.scanner.add(proof)
         return proof
 
-    def issue_ai_token(self):
+    def issue_ai_token(self, *, cli=False):
         body = {"kind": "ai", "projectRef": self.ids["project"], "scopes": AI_SCOPES, "toolsets": ["deploy", "read"],
                 "risk": "change", "ipAllowlist": ["127.0.0.0/8"], "ttlSeconds": 3600}
-        proof = self.step_up("createToken", request_digest(body), project=self.ids["project"])
-        issued = self.human_call("POST", f"/api/v1/organizations/{self.org}/tokens", body,
-                                 {"Idempotency-Key": key(), "Codename-Step-Up": proof}, status=201)
-        check(issued["token"].startswith("cdn_ai_"), "AI 토큰 형식 불일치")
-        self.scanner.add(issued["token"])
-        return issued["token"], issued["metadata"]["uid"]
+        path = f"/api/v1/organizations/{self.org}/tokens"
+        if not cli:
+            proof = self.step_up("createToken", request_digest(body), project=self.ids["project"])
+            issued = self.human_call("POST", path, body, {"Idempotency-Key": key(), "Codename-Step-Up": proof}, status=201)
+            check(issued["token"].startswith("cdn_ai_"), "AI 토큰 형식 불일치")
+            self.scanner.add(issued["token"])
+            return issued["token"], issued["metadata"]["uid"]
+
+        with TemporaryDirectory(dir=self.home) as directory:
+            request = Path(directory) / "request.json"
+            credential = request.with_name("credential")
+            request.write_text(json.dumps(body))
+            args = ["token", "create", "--org-id", self.org, "--request-file", request,
+                    "--credential-file", credential, "--totp-stdin", "--idempotency-key", key()]
+            totp = self.totp.code()
+            issued = self.audited("cli-token-create", {
+                "cli": lambda: self.cli.run(self.human, args, stdin=totp, credential_file=credential),
+            }, STEP_UP_AUDIT + [allowed("createToken")], actor=self.subject)["cli"]
+            check(credential.is_file() and credential.stat().st_mode & 0o777 == 0o600, "CLI 자격 파일 권한 불일치")
+            token = credential.read_text().removesuffix("\n")
+            check(re.fullmatch(r"cdn_ai_[A-Za-z0-9_-]{43}", token), "CLI AI 토큰 형식 불일치")
+        check(set(issued) == {"metadata", "publicExposure"}, "CLI 토큰 발급 응답에 예상 외 필드")
+        metadata = issued["metadata"]
+        items = self.human_call("GET", path + "?kind=ai")["items"]
+        listed = [item for item in items if item["uid"] == metadata["uid"]]
+        check(len(listed) == 1 and metadata["kind"] == "ai" and metadata["projectRef"] == body["projectRef"]
+              and sorted(metadata["scopes"]) == sorted(AI_SCOPES) and not metadata.get("revokedAt"),
+              "CLI 발급 토큰의 범위나 REST 목록 일치 건수 불일치")
+        # The issuance response uses Go's clock, and PostgreSQL stores timestamps to microsecond precision.
+        listed, = listed
+        expiry = datetime.fromisoformat(metadata["expiresAt"].replace("Z", "+00:00"))
+        stored_expiry = datetime.fromisoformat(listed["expiresAt"].replace("Z", "+00:00"))
+        check(expiry == stored_expiry, "CLI 발급 토큰의 REST 목록 만료 시각 불일치")
+        equivalent({**metadata, "expiresAt": listed["expiresAt"]}, listed, path="cli")
+        self.report["humanCLI"]["token create"] = {"tokenId": metadata["uid"], "kind": metadata["kind"],
+                                                    "credentialFileMode": "0600"}
+        return token, metadata["uid"]
 
     # 단계 A: 조회 패리티와 범위 밖 거부
 
@@ -687,8 +725,21 @@ class Journey:
         check("plan_show" in names and not writes and not names & {"app_deploy", "plan_apply", "release_rollback"},
               f"알파 MCP 도구 목록에 쓰기 도구 {writes or sorted(names & {'app_deploy', 'plan_apply', 'release_rollback'})}")
         check(not [name for name in names if "approval" in name or "token" in name], "MCP 사람 전용 도구 노출")
-        for name, deny in (("rest", False), ("cli", False), ("denied", True)):
-            self.decide(plans[name], approvals[name], deny)
+        self.decide(plans["rest"], approvals["rest"], False)
+        self.decide_cli(plans["cli"], approvals["cli"], token, False)
+        self.decide(plans["denied"], approvals["denied"], True)
+        # A separate pending plan keeps the REST denial and its later apply refusal intact.
+        app = "deploy-mcp"
+        body = {"baseGeneration": 1, "revisionRef": self.apps[app]["revision"]}
+        cli_denied = self.expect(self.rest.call("POST", self.app_path(app) + "/releases/plan", token, body,
+                                                {"Idempotency-Key": key()}), 201, "CLI 거부 대상 계획").body
+        plan_id = cli_denied["metadata"]["uid"]
+        check(plan_id != plans["denied"]["metadata"]["uid"] and cli_denied["status"]["phase"] == "AwaitingApproval",
+              "CLI 거부 대상에 별도의 승인 대기 계획이 없음")
+        page = self.human_call("GET", f"/api/v1/organizations/{self.org}/approvals")
+        cli_approval = [item["metadata"]["uid"] for item in page["items"] if item["spec"]["planRef"] == plan_id]
+        check(len(cli_approval) == 1, "CLI 거부 대상 승인 건수 불일치")
+        self.decide_cli(cli_denied, cli_approval[0], token, True)
         return approvals, {"aiApproveStatus": refused.status, "aiApproveCode": refused.body.get("code"), "mcpTools": len(names),
                            "mcpWriteTools": writes}
 
@@ -702,6 +753,28 @@ class Journey:
         decided = self.human_call("POST", f"/api/v1/organizations/{self.org}/approvals/{approval}/{'deny' if deny else 'approve'}",
                                   {}, {"If-Match": '"' + digest + '"', "Idempotency-Key": key(), "Codename-Step-Up": proof})
         check(decided["status"]["phase"] == ("Denied" if deny else "Approved"), f"{operation} 결과 단계 불일치")
+
+    def decide_cli(self, plan, approval, token, deny):
+        action = "deny" if deny else "approve"
+        operation = action + "Approval"
+        plan_id, digest = plan["metadata"]["uid"], plan["status"]["digest"]
+        args = ["approval", action, "--org-id", self.org, "--approval-id", approval, "--if-match",
+                '"' + digest + '"', "--idempotency-key", key(), "--totp-stdin"]
+        totp = self.totp.code()
+        decided = self.audited("cli-approval-" + action, {
+            "cli": lambda: self.cli.run(self.human, args, stdin=totp),
+        }, [allowed("getApproval"), *STEP_UP_AUDIT, allowed(operation)], actor=self.subject)["cli"]
+        approval_phase, plan_phase = ("Denied", "Denied") if deny else ("Approved", "Ready")
+        check(decided["metadata"]["uid"] == approval and decided["spec"]["planRef"] == plan_id
+              and decided["spec"]["planDigest"] == digest and decided["status"]["phase"] == approval_phase
+              and decided["status"]["actorRef"] == self.subject and decided["status"].get("decidedAt"),
+              f"{operation} CLI 결정 응답 불일치")
+        equivalent(self.human_call("GET", f"/api/v1/organizations/{self.org}/approvals/{approval}"), decided, path="cli")
+        reviewed = self.expect(self.rest.call("GET", "/api/v1/change-plans/" + plan_id, token), 200,
+                               "CLI 결정 이후 계획 조회").body
+        check(reviewed["status"]["phase"] == plan_phase, f"{operation} CLI 결정 이후 계획 단계 불일치")
+        self.report["humanCLI"]["approval " + action] = {"approvalId": approval, "planId": plan_id,
+                                                         "phase": approval_phase, "planPhase": plan_phase}
 
     # 단계 E: 승인된 적용, 재생, 거부된 계획과 작업·릴리스 조회
 
@@ -788,7 +861,7 @@ class Journey:
         check(self.operations(actor) == before + 3, "상한 초과 적용이 작업을 만듦")
         return spare, {"operations": [item["metadata"]["uid"] for item in operations], "activeLimit": limited}
 
-    # 단계 G: 조직 AI 쓰기 중지(킬 스위치)의 REST 경계
+    # 단계 G: 조직 AI 쓰기 중지(킬 스위치)의 표면 대조
 
     def organization_generation(self):
         """disableAI and enableAI compare against the organization policy generation getOrg exposes as rv-N. Switching AI
@@ -803,6 +876,17 @@ class Journey:
             headers["Codename-Step-Up"] = proof
         return self.rest.call("POST", f"/api/v1/organizations/{self.org}/ai/{action}", token or self.human,
                               {"baseGeneration": base}, headers)
+
+    def cli_switch_ai(self, action, base, idempotency, *, proof=None, expected=0):
+        args = ["ai", action, "--org-id", self.org, "--idempotency-key", idempotency]
+        body = json.dumps({"baseGeneration": base})
+        if proof is None:
+            return self.cli.run(self.human, [*args, "--from-stdin"], stdin=body, expected=expected)
+        with TemporaryDirectory(dir=self.home) as directory:
+            request = Path(directory) / "request.json"
+            request.write_text(body)
+            return self.cli.run(self.human, [*args, "--request-file", request, "--step-up-stdin"],
+                                stdin=proof, expected=expected)
 
     def operation_list(self, token, mcp):
         """The AI token lists the operations of its own organization and project on all three surfaces."""
@@ -821,7 +905,7 @@ class Journey:
 
     def kill_switch(self, deploy_token, deploy_actor, deploy_mcp, rollback_token, rollback_actor, rollback_mcp, spare,
                     ai_operations):
-        """Disable and re-enable organization AI writes through REST and observe every surface in between.
+        """Disable organization AI writes through REST, re-enable through CLI, and compare their replays.
 
         D-048 보강/정정: the switch stops AI writes only. The policy generation stays, reads keep working, the AI plans not
         yet applied become Stale(ai-disabled) and stay closed after re-enabling, and a human plan does not change.
@@ -846,12 +930,21 @@ class Journey:
         check(self.expect(disabled, 200, "AI 쓰기 중지").body == {"disabled": True, "policyGeneration": base},
               f"AI 쓰기 중지 응답 불일치 {disabled.body}")
         # A replay is a request of its own and is audited with its own request ID.
-        replayed = self.audited("kill-switch-disable-replay", {"rest": lambda: self.switch_ai("disable", base, disable_key)},
-                                [allowed("disableAI")], actor=self.subject)["rest"]
-        check(self.expect(replayed, 200, "AI 쓰기 중지 재생").body == disabled.body, "중지 재생이 다른 세대를 반환")
-        other = self.audited("kill-switch-other-base", {"rest": lambda: self.switch_ai("disable", base + 1, key())},
-                             [refused("disableAI", "E-PLAN-003")], actor=self.subject)["rest"]
-        check(other.status == 409 and other.body.get("code") == "E-PLAN-003", f"다른 세대 중지 응답 {other.status}")
+        replayed = self.audited("kill-switch-disable-replay", {
+            "rest": lambda: self.switch_ai("disable", base, disable_key),
+            "cli": lambda: self.cli_switch_ai("disable", base, disable_key),
+        }, [allowed("disableAI")], actor=self.subject)
+        check(self.expect(replayed["rest"], 200, "AI 쓰기 중지 재생").body == disabled.body, "중지 재생이 다른 세대를 반환")
+        equivalent(disabled.body, replayed["cli"], path="cli")
+        disable_cli_id = self.last_rows["cli"][0][1]["requestId"] if self.last_rows["cli"] else None
+        other = self.audited("kill-switch-other-base", {
+            "rest": lambda: self.switch_ai("disable", base + 1, key()),
+            "cli": lambda: self.cli_switch_ai("disable", base + 1, key(), expected=5),
+        }, [refused("disableAI", "E-PLAN-003")], actor=self.subject)
+        self.report["humanCLI"]["ai disable"] = {
+            "replayRequestId": disable_cli_id,
+            "staleGeneration": self.human_problem("E-PLAN-003", 409, other),
+        }
         check(self.organization_generation() == base, "AI 쓰기 중지가 정책 세대를 바꿈")
         cancelled = self.operation_list(deploy_token, deploy_mcp)
         check(all(cancelled.get(uid) == ("Cancelled", "ai-disabled") for uid in ai_operations),
@@ -894,14 +987,24 @@ class Journey:
         check(self.operations(rollback_actor) == before, "AI 쓰기 중지 중 작업이 생김")
         # Re-enabling needs a step-up proof bound to the organization and the exact request body.
         unproven = self.audited("kill-switch-enable-unproven", {
-            "rest": lambda: self.switch_ai("enable", base, key(), proof="A" * 43)},
-            [refused("enableAI", "E-AUTH-003")], actor=self.subject)["rest"]
-        check(unproven.status == 403 and unproven.body.get("code") == "E-AUTH-003", f"증거 없는 재개 응답 {unproven.status}")
+            "rest": lambda: self.switch_ai("enable", base, key(), proof="A" * 43),
+            "cli": lambda: self.cli_switch_ai("enable", base, key(), proof="A" * 43, expected=3),
+        }, [refused("enableAI", "E-AUTH-003")], actor=self.subject)
+        refused_enable = self.human_problem("E-AUTH-003", 403, unproven)
         proof = self.step_up("enableAI", request_digest({"baseGeneration": base}), target=self.org)
-        enabled = self.audited("kill-switch-enable", {"rest": lambda: self.switch_ai("enable", base, key(), proof=proof)},
-                               [allowed("enableAI")], actor=self.subject)["rest"]
-        check(self.expect(enabled, 200, "AI 쓰기 재개").body == {"disabled": False, "policyGeneration": base},
+        enable_key = key()
+        enabled_cli = self.audited("kill-switch-enable", {
+            "cli": lambda: self.cli_switch_ai("enable", base, enable_key, proof=proof),
+        }, [allowed("enableAI")], actor=self.subject)["cli"]
+        enable_cli_id = self.last_rows["cli"][0][1]["requestId"] if self.last_rows["cli"] else None
+        enabled = self.audited("kill-switch-enable-replay", {
+            "rest": lambda: self.switch_ai("enable", base, enable_key, proof=proof),
+        }, [allowed("enableAI")], actor=self.subject)["rest"]
+        check(self.expect(enabled, 200, "AI 쓰기 재개 재생").body == {"disabled": False, "policyGeneration": base},
               f"AI 쓰기 재개 응답 불일치 {enabled.body}")
+        equivalent(enabled.body, enabled_cli, path="cli")
+        self.report["humanCLI"]["ai enable"] = {"requestId": enable_cli_id, "replayRequestId": enabled.request_id,
+                                                "unproven": refused_enable}
         check(self.organization_generation() == base, "AI 쓰기 재개가 정책 세대를 바꿈")
         check(self.operation_list(deploy_token, deploy_mcp) == cancelled, "재개가 취소된 작업을 되살림")
         # Re-enabling does not reopen the closed plan: its apply is refused as stale on every surface.
@@ -921,9 +1024,10 @@ class Journey:
               "킬 스위치가 사람의 계획을 바꿈")
         return {"aiCaller": {action: reply.status for action, reply in ai_attempts.items()},
                 "switch": {"disable": disabled.request_id, "enable": enabled.request_id, "policyGeneration": base,
-                           "otherBase": other.body["code"], "unproven": unproven.body["code"]},
+                           "otherBase": other["rest"].body["code"], "unproven": unproven["rest"].body["code"]},
                 "cancelled": sorted(ai_operations),
-                "audit": self.audit_parity(deploy_token, deploy_mcp, {"disableAI": disabled, "enableAI": enabled},
+                "audit": self.audit_parity(deploy_token, deploy_mcp, {"disableAI": [disabled.request_id, disable_cli_id],
+                                                                 "enableAI": [enable_cli_id, enabled.request_id]},
                                            {deploy_actor, rollback_actor}),
                 "plan": problem("E-AI-001", 403, planned["rest"], planned["cli"], planned["mcp"]),
                 "review": {"phase": closed["status"]["phase"], "reason": stale[0][1]},
@@ -931,17 +1035,29 @@ class Journey:
                 "closedApply": problem("E-PLAN-003", 409, reapplied["rest"], reapplied["cli"], reapplied["mcp"]),
                 "humanPlan": human_plan["status"]["phase"]}
 
+    def human_problem(self, code, status, replies):
+        rest, cli = replies["rest"], replies["cli"]
+        check(rest.status == status and rest.body.get("code") == code and rest.body.get("requestId") == rest.request_id,
+              f"REST 문제 {rest.status}/{rest.body.get('code')}, 예상 {status}/{code}")
+        check(cli.get("status") == status and cli.get("code") == code,
+              f"CLI 문제 {cli.get('status')}/{cli.get('code')}, 예상 {status}/{code}")
+        ids = [rest.request_id, cli["requestId"]]
+        check(len({uuid.UUID(value) for value in ids}) == 2, "REST·CLI 요청 추적 ID 재사용")
+        return {"code": code, "status": status, "requestIds": ids}
+
     def audit_parity(self, ai_token, ai_mcp, switched, tokens):
         """The human audit view lists each switch on REST and CLI with its requester, and the refusals decided in the
         organization: the plan-service and AI-policy denials of change-plan applies (D-061) with the token that asked
         (B.13.3). AI callers get the hidden-resource answer."""
         path = f"/api/v1/organizations/{self.org}/audit?action="
-        for action, reply in switched.items():
+        for action, ids in switched.items():
             rest = self.human_call("GET", path + action)
             equivalent(rest, self.cli.run(self.human, ["audit", "list", "--org-id", self.org, "--action", action]), None, "cli")
-            check([(item["action"], item["result"], item.get("actorRef")) for item in rest["items"]
-                   if item["requestId"] == reply.request_id] == [(action, "allowed", self.subject)],
-                  f"{action} 감사 목록 불일치 {rest['items']}")
+            check(len(set(ids)) == len(ids), f"{action} 요청 추적 ID 재사용")
+            rows = Counter((item["requestId"], item["action"], item["result"], item.get("actorRef")) for item in rest["items"]
+                           if item["requestId"] in ids)
+            check(rows == Counter((request_id, action, "allowed", self.subject) for request_id in ids),
+                  f"{action} 감사 목록 불일치 {rows}")
         applies = self.human_call("GET", path + "applyChangePlan")["items"]
         denied = [item for item in applies if item["result"] == "denied"]
         codes = Counter(item.get("code") for item in denied)
@@ -998,6 +1114,22 @@ class Journey:
         return dict(problem("E-AUTH-001", 401, denied["rest"], denied["cli"], denied["mcp"]),
                     listed={"revoked": token_id, "active": survivor_id, "aiStatus": hidden.status}, summary=counted)
 
+    def revoke_cli(self, token, token_id):
+        args = ["token", "revoke", "--org-id", self.org, "--token-id", token_id, "--totp-stdin", "--idempotency-key", key()]
+        totp = self.totp.code()
+        revoked = self.audited("cli-token-revoke", {
+            "cli": lambda: self.cli.run(self.human, args, stdin=totp),
+        }, STEP_UP_AUDIT + [allowed("revokeToken")], actor=self.subject)["cli"]
+        check(revoked["uid"] == token_id and revoked["kind"] == "ai" and revoked.get("revokedAt"),
+              "CLI 토큰 폐기 응답 불일치")
+        tokens = self.human_call("GET", f"/api/v1/organizations/{self.org}/tokens?kind=ai")["items"]
+        check(any(item["uid"] == token_id and all(item.get(field) == value for field, value in revoked.items())
+                  for item in tokens), "CLI 폐기 토큰의 REST 목록 메타데이터 불일치")
+        denied = self.rest.call("GET", self.app_path("rollback-mcp") + "/revisions", token)
+        check(denied.status == 401 and denied.body.get("code") == "E-AUTH-001", "CLI 폐기 토큰이 계속 조회 가능")
+        self.report["humanCLI"]["token revoke"] = {"tokenId": token_id, "revokedAt": revoked["revokedAt"],
+                                                    "restStatus": denied.status}
+
     def run(self):
         started = time.monotonic()
         self.bootstrap()
@@ -1011,12 +1143,13 @@ class Journey:
         report["refused"] = self.refused_applies(deploy_token, deploy_id, deploy_mcp, plans["rest"])
         approvals, report["humanOnly"] = self.approvals(plans, deploy_token, deploy_mcp)
         report["approved"] = self.approved_applies(deploy_token, deploy_id, deploy_mcp, plans, approvals)
-        rollback_token, rollback_id = self.issue_ai_token()
+        rollback_token, rollback_id = self.issue_ai_token(cli=True)
         rollback_mcp = self.mcp(rollback_token)
         spare, report["rollback"] = self.rollbacks(rollback_token, rollback_id, rollback_mcp)
         report["killSwitch"] = self.kill_switch(deploy_token, deploy_id, deploy_mcp, rollback_token, rollback_id, rollback_mcp,
                                                 spare, report["approved"]["operations"] + report["rollback"]["operations"])
         report["revoked"] = self.revocation(rollback_token, rollback_id, rollback_mcp, deploy_token, deploy_id)
+        self.revoke_cli(deploy_token, deploy_id)
         rollback_mcp.close()
         deploy_mcp.close()
         audit = self.fixture.ask("audit", after=0)
@@ -1140,7 +1273,7 @@ class Journey:
         windowed = [{"table": table, "action": row["action"], "actor": row["actor"], "fields": json.loads(row["fields"])}
                     for table, row in self.windowed]
         return {"stages": self.report["audit"], "runs": self.report["runs"], "windowed": windowed,
-                "mismatches": self.audit_mismatches, "attribution": self.attribution}
+                "humanCLI": self.report["humanCLI"], "mismatches": self.audit_mismatches, "attribution": self.attribution}
 
 
 class Fixture:
