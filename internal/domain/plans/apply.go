@@ -258,6 +258,9 @@ func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows R
 	}
 	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, typedInput)
 	if err != nil {
+		if plan.Action == model.PlanTransitionAdoption && errors.Is(err, errcode.RUN002) {
+			return errcode.PLAN003
+		}
 		return err
 	}
 	if !handlerOK || metadata.Credential != boundary.Access.Credential {
