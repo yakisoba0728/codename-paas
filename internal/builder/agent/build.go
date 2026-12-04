@@ -13,7 +13,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	"github.com/codename-dev/codename/internal/transport/egress/githubread"
 	"github.com/codename-dev/codename/internal/transport/egress/ociregistry"
 )
 
@@ -26,7 +25,15 @@ type Build struct {
 	SourceToken, Push secretvalue.Value
 }
 
-func (b Build) Run(ctx context.Context, githubClient *githubread.Reader, host *buildkit.Builder, send outboundRequest) (digest work.Digest, resultErr error) {
+type buildSource interface {
+	CheckoutWithReadToken(ctx context.Context, repositoryID int64, branch string, token secretvalue.Value, commit, subdir, destination string) error
+}
+
+type buildHost interface {
+	Build(context.Context, buildkit.Request) (buildkit.Artifact, error)
+}
+
+func (b Build) Run(ctx context.Context, githubClient buildSource, host buildHost, send outboundRequest) (digest work.Digest, resultErr error) {
 	target, err := url.Parse(b.Repository)
 	if err != nil || target.Scheme != "https" || target.User != nil || target.RawQuery != "" ||
 		target.Fragment != "" || target.EscapedPath() != target.Path {
