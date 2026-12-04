@@ -453,6 +453,12 @@ dispatch() {
         gen-sql) test/integration/postgres/sqlc generate ;;
         check-sql-generated) test/integration/postgres/sqlc check ;;
         test-migrations) test_migrations ;;
+        test-migrations-equivalence)
+            local goose
+            goose=$("$install_tool" goose)
+            BLUEPRINT_SOURCE=pinned CN_TEST_GOOSE="$goose" db/migrations/sync-blueprint equivalence-all 2>&1 |
+                tee "$evidence/postgres-equivalence.log"
+            ;;
         test-migrations-database) test_migrations database ;;
         test-migrations-labs) test_migrations labs ;;
         test-migrations-backup) test_migrations backup ;;
@@ -529,7 +535,7 @@ fi
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
-    ci-pr|ci-round|cover|test-race|test-migrations|test-migrations-database|test-migrations-labs|test-migrations-backup|test-migrations-routing|test-migrations-queue|test-migrations-r2|test-parity|test-regression|test-security|test-providers|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|test-upgrade-restore|vuln|sec|scan-security|sbom)
+    ci-pr|ci-round|cover|test-race|test-migrations|test-migrations-equivalence|test-migrations-database|test-migrations-labs|test-migrations-backup|test-migrations-routing|test-migrations-queue|test-migrations-r2|test-parity|test-regression|test-security|test-providers|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|test-upgrade-restore|vuln|sec|scan-security|sbom)
         evidence_root=${CI_EVIDENCE_ROOT:-dist/ci}
         mkdir -p "$evidence_root"
         evidence=$(mktemp -d "$evidence_root/run.XXXXXXXX")

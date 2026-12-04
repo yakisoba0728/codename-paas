@@ -53,6 +53,8 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 
 PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API), `postgres-backup`, `postgres-routing`, `postgres-queue`와 `postgres-r2`(역할·출시 프로세스)에서 따로 보존한다. RunBuild 및 CP 제품 검사도 같은 집계에 PostgreSQL 프로필을 제공한다. 라우팅 시험은 에지 전용 gateway·signer 경로도 계측한다. `ci-required`는 등록된 모든 PostgreSQL atomic 프로필을 합쳐 기존 80% 기준을 적용하고 PostgreSQL 어댑터·gateway·signer의 증거가 모두 있는지 확인한다. `make test-migrations`는 직렬로 같은 시험과 기준을 적용한다.
 
+고정된 초기 DDL과 후보 SHA의 전체 Goose 이관 결과는 필수 `postgres-equivalence` 잡에서 대조한다. PostgreSQL 18.7의 독립 DB 두 개에 설치 원본과 전체 이관을 각각 적용하고, 이관 버전·스키마·권한·트리거·큐 정책을 비교한다. 차이 또는 증거 누락은 `ci-required`를 실패시킨다. 로컬에서는 `make test-migrations-equivalence`를 실행하면 된다. 0151 후보는 정본의 0152 절 직전까지, 0152가 포함된 후보는 정본 전체와 비교한다.
+
 ### 제품 종단 시험
 
 제품 잡 여섯 개는 통합 배치·야간·RC의 참조 스모크다. 잡마다 일회용 VM과 실험 환경을 사용하며, `ci-required`는 잡마다 실제 통과 이벤트와 증거 파일을 요구한다. 잡별 시간 한도는 `jobs.json`에 둔다.

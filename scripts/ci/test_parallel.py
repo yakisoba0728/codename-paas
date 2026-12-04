@@ -153,6 +153,11 @@ class ParallelTest(unittest.TestCase):
         self.assertEqual(CI["definitions"]("batch", 0),
                          [job for job in full if job["id"] not in {"vuln", "sbom"}])
         self.assertEqual(CI["definitions"]("nightly", 0), full)
+        jobs = {job["id"]: job for job in CI["definitions"]("batch", 0)}
+        equivalence = jobs["postgres-equivalence"]
+        self.assertEqual((equivalence["class"], equivalence["lab"]), ("lab", "docker"))
+        self.assertEqual(equivalence["gates"], ["test-migrations-equivalence"])
+        self.assertEqual(equivalence["files"], ["postgres-equivalence.log"])
 
     def test_presubmit_includes_isolated_product_jobs(self):
         jobs = {job["id"]: job for job in CI["definitions"]("pr", 0) if "product" in job}

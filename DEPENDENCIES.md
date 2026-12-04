@@ -18,6 +18,7 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 | `github.com/moby/moby/client` | `v0.6.3` | Moby | Docker Engine 협상·수명 주기. 제품에서 Docker CLI 파싱을 피한다. | Apache-2.0 |
 | `github.com/modelcontextprotocol/go-sdk` | `v1.9.0` | MCP 프로젝트 | 로컬 MCP stdio 협상·도구 등록. JSON-RPC 프레이밍을 직접 구현하지 않는다. | Apache-2.0 / MIT |
 | `github.com/oapi-codegen/runtime` | `v1.9.1` | oapi-codegen | 생성 서버·클라이언트의 직렬화·바인딩. 바인딩 코드를 직접 유지하지 않는다. | Apache-2.0 |
+| `github.com/opencontainers/image-spec` | `v1.1.1` | Open Container Initiative | Docker에 적재할 OCI 이미지 레이아웃·매니페스트·디스크립터 타입. | Apache-2.0 |
 | `github.com/riverqueue/river` | `v0.51.2` | River | PostgreSQL 거래 큐의 전달·재시도·작업자. M0 A 적합성 통과, 최소 SKIP LOCKED 구현은 적합성 기준으로만 유지한다. | MPL-2.0 (원본 파일 무수정, 고지 준수) |
 | `github.com/riverqueue/river/riverdriver/riverpgxv5` | `v0.51.2` | River | River의 pgx v5 드라이버. 제품 거래와 같은 연결 풀을 쓴다. | MPL-2.0 (원본 파일 무수정, 고지 준수) |
 | `github.com/riverqueue/river/rivertype` | `v0.51.2` | River | 작업 행·재시도 정책 타입. | MPL-2.0 (원본 파일 무수정, 고지 준수) |

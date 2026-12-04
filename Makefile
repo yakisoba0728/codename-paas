@@ -6,7 +6,7 @@ PROVIDER_MODE ?= mock
 CI_CHECK := ./scripts/ci/check
 BLUEPRINT_DIR ?= $(abspath ../final/blueprint)
 CI_TARGETS := ci-preflight lint vet arch-lint test boot-smoke cover vuln sec build gen generate check-boundaries check-contracts check-generated \
-	test-race scan-security sync-postgres check-postgres-source gen-sql check-sql-generated test-migrations test-parity test-security \
+	test-race scan-security sync-postgres check-postgres-source gen-sql check-sql-generated test-migrations test-migrations-equivalence test-parity test-security \
 	test-docker test-k3s test-k3s-gateway test-k3s-ingress test-k3s-host test-providers test-regression test-e2e test-upgrade-restore ci-nightly ci-rc ci-clean
 
 export IR PROVIDER_MODE BLUEPRINT_DIR
@@ -32,6 +32,7 @@ check-generated: ## OpenAPI·protobuf·sqlc·카탈로그 재생성 및 전체 d
 test-race: ## 전체 경합 시험 및 핵심 패키지별 statement 커버리지
 scan-security: ## govulncheck·gosec와 배포 SBOM 허용 라이선스
 test-migrations: ## 실제 PostgreSQL 빈 설치, 직전 데이터 승격, 왕복, 중단과 재개
+test-migrations-equivalence: ## 고정 초기 DDL과 선택된 출시 커밋의 전체 이관 결과 비교
 test-parity: ## 실제 API·PostgreSQL의 REST·CLI·MCP 패리티(IR6-B-01)와 공개 프로필, 필수 하위 시험 통과를 커밋에 결속
 test-security: ## SEC-REQ 부정 시험과 변이 하네스, 변이별 판정을 커밋에 결속
 test-docker: ## PostgreSQL·DinD 스모크, Docker 적합성과 에지 랩

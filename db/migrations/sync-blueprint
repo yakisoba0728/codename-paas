@@ -2,12 +2,19 @@
 set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 
-mode=${1:?sync, check 또는 equivalence를 지정하세요.}
+mode=${1:?sync, check, equivalence 또는 equivalence-all을 지정하세요.}
 default_blueprint="$(dirname -- "$PWD")/final/blueprint"
 blueprint=${2:-${BLUEPRINT_DIR:-$default_blueprint}}
 manifest=db/migrations/blueprint.sha256
 case "$mode" in
     sync|check) ;;
+    equivalence-all)
+        if [[ $# == 1 && ${BLUEPRINT_SOURCE:-auto} == pinned ]]; then
+            "$PWD/db/migrations/sync-blueprint" check
+            blueprint="$PWD/db"
+        fi
+        exec bash db/verification/recheck-all-migrations.sh "$blueprint" "${3:-HEAD}"
+        ;;
     equivalence)
         ref=${3:-$(git rev-parse HEAD)}
         exec bash "$blueprint/verification/recheck-postgres.sh" --round6 "$ref" \
@@ -48,8 +55,8 @@ if [[ $mode == check && ( ${BLUEPRINT_SOURCE:-auto} == pinned ||
     exit
 fi
 
-sources+=("$schema/roles.sql" "$schema/database-access.sql" "$schema/new-install-schemas.sql" "$qa_seed")
-targets+=(db/roles.sql db/database-access.sql db/new-install-schemas.sql "$verify/seed.sql")
+sources+=("$schema/0001_init.sql" "$schema/river-access.sql" "$schema/roles.sql" "$schema/database-access.sql" "$schema/new-install-schemas.sql" "$qa_seed")
+targets+=(db/schema/0001_init.sql db/schema/river-access.sql db/roles.sql db/database-access.sql db/new-install-schemas.sql "$verify/seed.sql")
 for fixture in seed2.sql seed3.sql seed4.sql; do
     sources+=("$blueprint/../../review/qa-scripts/qa4-r3/pg/$fixture")
     targets+=("$verify/$fixture")
@@ -59,8 +66,8 @@ for fixture in db-boundaries.sql db-lifecycle.sql db-registry.sql db-registry.ts
     targets+=("$verify/$fixture")
 done
 
-sources+=("$blueprint/verification/checkpoint-preimages.json" "$blueprint/verification/recheck-db-dump.sh")
-targets+=(test/integration/backup/testdata/checkpoint-preimages.json db/verification/recheck-db-dump.sh)
+sources+=("$blueprint/verification/db-upgrade-catalog.sql" "$blueprint/verification/checkpoint-preimages.json" "$blueprint/verification/recheck-db-dump.sh")
+targets+=(db/verification/db-upgrade-catalog.sql test/integration/backup/testdata/checkpoint-preimages.json db/verification/recheck-db-dump.sh)
 
 for source in "${sources[@]}"; do
     if [[ ! -r "$source" ]]; then
@@ -69,8 +76,7 @@ for source in "${sources[@]}"; do
     fi
 done
 
-# 0001 is checked by the Round 6 catalog and ACL comparison:
-# db/migrations/sync-blueprint equivalence FINAL_BLUEPRINT [IMPLEMENTATION_COMMIT]
+# The shipped migration is immutable. The canonical install schema is checked separately by equivalence-all.
 for i in "${!sources[@]}"; do
     if [[ $mode == sync ]] && ! cmp -s -- "${sources[i]}" "${targets[i]}"; then
         mkdir -p -- "$(dirname -- "${targets[i]}")"

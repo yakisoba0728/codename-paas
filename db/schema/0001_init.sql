@@ -2784,6 +2784,1136 @@ CREATE POLICY recovery_excluded_provider ON provider_accounts AS RESTRICTIVE FOR
 GRANT SELECT ON ALL TABLES IN SCHEMA codename, codename_queue, codename_migrations TO codename_backup;
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA codename, codename_queue, codename_migrations TO codename_backup;
 
+-- 0010 · D-055 취소와 결정 재시도
+ALTER TABLE decision_replays ADD COLUMN result_generation generation_no;
+
+-- +goose StatementBegin
+CREATE FUNCTION settle_unstarted_cancellation() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, codename AS $fn$
+BEGIN
+    -- The operation row also serializes worker lease acquisition.
+    IF OLD.phase = 'Queued' AND OLD.cancel_requested_at IS NULL AND NEW.cancel_requested_at IS NOT NULL
+       AND NOT EXISTS (SELECT FROM operation_steps s WHERE s.org_id = OLD.org_id
+                       AND s.operation_id = OLD.id AND s.attempt > 0) THEN
+        NEW.phase := 'Cancelled';
+        NEW.finished_at := NEW.cancel_requested_at;
+        IF EXISTS (SELECT FROM api_tokens t JOIN organizations o ON o.id = t.org_id
+                   WHERE t.org_id = OLD.org_id AND t.id = OLD.actor_id
+                   AND t.kind = 'ai' AND o.ai_write_disabled AND OLD.authority = 'managed') THEN
+            NEW.reason := 'ai-disabled';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$fn$;
+-- +goose StatementEnd
+
+REVOKE EXECUTE ON FUNCTION settle_unstarted_cancellation() FROM PUBLIC;
+
+CREATE TRIGGER settle_unstarted_cancellation BEFORE UPDATE OF cancel_requested_at ON operations
+    FOR EACH ROW EXECUTE FUNCTION settle_unstarted_cancellation();
+
+-- 0011 · D-060 작업·로그 관측 커서
+-- Log text stays in logs. Keep the position after log removal so old cursors
+-- can distinguish a retention gap from a stream with no new data.
+CREATE TABLE observation_stream_entries (
+    org_id uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+    position bigint GENERATED ALWAYS AS IDENTITY,
+    project_id uuid,
+    environment_id uuid,
+    application_id uuid,
+    service_id uuid,
+    operation_id uuid,
+    log_id bigint,
+    phase operation_phase,
+    observed_at timestamptz NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (org_id, position),
+    CHECK ((phase IS NOT NULL AND operation_id IS NOT NULL AND log_id IS NULL)
+        OR (phase IS NULL AND log_id IS NOT NULL AND application_id IS NOT NULL))
+);
+CREATE INDEX observation_stream_application ON observation_stream_entries (org_id, application_id, position);
+CREATE INDEX observation_stream_operation ON observation_stream_entries (org_id, operation_id, position);
+CREATE INDEX observation_stream_expiry ON observation_stream_entries (org_id, recorded_at);
+
+
+ALTER TABLE observation_stream_entries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE observation_stream_entries FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_scope ON observation_stream_entries TO codename_api, codename_worker
+    USING (org_id = codename.tenant_org()) WITH CHECK (org_id = codename.tenant_org());
+
+GRANT SELECT, INSERT ON observation_stream_entries TO codename_api, codename_worker;
+GRANT DELETE ON observation_stream_entries TO codename_worker;
+GRANT USAGE ON SEQUENCE observation_stream_entries_position_seq TO codename_api, codename_worker;
+
+-- +goose StatementBegin
+CREATE FUNCTION append_operation_stream_entry() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, codename AS $fn$
+DECLARE app uuid;
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.phase = OLD.phase THEN
+        RETURN NEW;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('codename/observations/' || NEW.org_id::text, 0));
+    IF NEW.subject_kind = 'Application' THEN
+        app := NEW.subject_id;
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO observation_stream_entries
+            (org_id, project_id, environment_id, application_id, operation_id, phase, observed_at)
+        VALUES (NEW.org_id, NEW.project_id, NEW.environment_id, app, NEW.id, 'Queued', NEW.created_at);
+        IF NEW.phase = 'Queued' THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+    INSERT INTO observation_stream_entries
+        (org_id, project_id, environment_id, application_id, operation_id, phase, observed_at)
+    VALUES (NEW.org_id, NEW.project_id, NEW.environment_id, app, NEW.id, NEW.phase, coalesce(NEW.finished_at, clock_timestamp()));
+    RETURN NEW;
+END;
+$fn$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION append_log_stream_entry() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, codename AS $fn$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('codename/observations/' || NEW.org_id::text, 0));
+    INSERT INTO observation_stream_entries
+        (org_id, project_id, environment_id, application_id, service_id, operation_id, log_id, observed_at)
+    VALUES (NEW.org_id, NEW.project_id, NEW.environment_id, NEW.application_id, NEW.service_id, NEW.operation_id, NEW.id, NEW.observed_at);
+    RETURN NEW;
+END;
+$fn$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION prune_observation_stream_entries() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, codename AS $fn$
+BEGIN
+    -- Cursors expire after a day. Leave a day of tombstones beyond log retention.
+    DELETE FROM observation_stream_entries
+    WHERE org_id = NEW.org_id AND position IN (
+        SELECT position FROM observation_stream_entries
+        WHERE org_id = NEW.org_id AND recorded_at < now() - interval '8 days'
+        ORDER BY recorded_at LIMIT 32
+    );
+    RETURN NEW;
+END;
+$fn$;
+-- +goose StatementEnd
+
+REVOKE EXECUTE ON FUNCTION append_operation_stream_entry(), append_log_stream_entry(),
+    prune_observation_stream_entries() FROM PUBLIC;
+
+CREATE TRIGGER observe_operation_phase AFTER INSERT OR UPDATE OF phase, cancel_requested_at ON operations
+    FOR EACH ROW EXECUTE FUNCTION append_operation_stream_entry();
+CREATE TRIGGER observe_inserted_log AFTER INSERT ON logs FOR EACH ROW EXECUTE FUNCTION append_log_stream_entry();
+CREATE TRIGGER prune_observations AFTER INSERT ON observation_stream_entries
+    FOR EACH ROW WHEN (current_user = 'codename_worker' AND NEW.position % 32 = 0) EXECUTE FUNCTION prune_observation_stream_entries();
+
+-- 0012 · D-048 AI 중단과 취소
+ALTER TABLE operations ADD COLUMN cancellation_reason text CHECK (cancellation_reason = 'ai-disabled');
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION settle_unstarted_cancellation() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, codename AS $fn$
+BEGIN
+    IF OLD.cancel_requested_at IS NOT NULL OR NEW.cancel_requested_at IS NULL OR OLD.finished_at IS NOT NULL THEN
+        RETURN NEW;
+    END IF;
+    IF EXISTS (SELECT FROM api_tokens t JOIN organizations o ON o.id = t.org_id
+               WHERE t.org_id = OLD.org_id AND t.id = OLD.actor_id
+               AND t.kind = 'ai' AND o.ai_write_disabled AND OLD.authority = 'managed') THEN
+        NEW.cancellation_reason := 'ai-disabled';
+    END IF;
+    IF OLD.phase = 'Queued'
+       AND NOT EXISTS (SELECT FROM operation_steps s WHERE s.org_id = OLD.org_id
+                       AND s.operation_id = OLD.id AND s.attempt > 0)
+       AND NOT EXISTS (SELECT FROM release_command_runs c WHERE c.org_id = OLD.org_id AND c.operation_id = OLD.id)
+       AND NOT EXISTS (SELECT FROM release_target_states t WHERE t.org_id = OLD.org_id AND t.release_id = OLD.release_id) THEN
+        NEW.phase := 'Cancelled';
+        NEW.reason := NEW.cancellation_reason;
+        NEW.finished_at := NEW.cancel_requested_at;
+    ELSIF OLD.phase <> 'Held' THEN
+        NEW.phase := 'Cancelling';
+        NEW.reason := NULL;
+    END IF;
+    RETURN NEW;
+END;
+$fn$;
+-- +goose StatementEnd
+
+CREATE INDEX operations_cancelling ON operations (org_id, cancel_requested_at, id) WHERE phase = 'Cancelling';
+
+-- 0013 · D-012 배치와 확장
+GRANT SELECT (org_id, release_id, placement_id) ON release_placements TO codename_worker;
+
+-- 0020 · D-012·D-052 인벤토리와 서버 결속
+GRANT SELECT (org_id, target_id, id, cpu_millicores, memory_bytes)
+    ON runtime_reservations TO codename_api;
+
+GRANT DELETE ON placement_group_targets TO codename_api;
+
+ALTER TABLE servers ADD COLUMN provider_account_id uuid,
+    ADD COLUMN open_tailnet_accepted boolean NOT NULL DEFAULT false,
+    ADD FOREIGN KEY (org_id, provider_account_id) REFERENCES provider_accounts (org_id, id),
+    ADD CHECK (network_provider = 'tailscale' OR (provider_account_id IS NULL AND NOT open_tailnet_accepted));
+
+ALTER TABLE servers ADD COLUMN created_at timestamptz;
+ALTER TABLE servers ALTER COLUMN created_at SET DEFAULT now();
+ALTER TABLE clusters ADD COLUMN created_at timestamptz;
+ALTER TABLE clusters ALTER COLUMN created_at SET DEFAULT now();
+ALTER TABLE targets ADD COLUMN created_at timestamptz;
+ALTER TABLE targets ALTER COLUMN created_at SET DEFAULT now();
+ALTER TABLE placement_groups ADD COLUMN created_at timestamptz;
+ALTER TABLE placement_groups ALTER COLUMN created_at SET DEFAULT now();
+ALTER TABLE assignments ADD COLUMN created_at timestamptz;
+ALTER TABLE assignments ALTER COLUMN created_at SET DEFAULT now();
+
+ALTER TABLE servers ADD COLUMN updated_at timestamptz;
+ALTER TABLE clusters ADD COLUMN updated_at timestamptz;
+ALTER TABLE targets ADD COLUMN updated_at timestamptz;
+ALTER TABLE placement_groups ADD COLUMN updated_at timestamptz;
+
+-- 0030 · D-020·D-021 백업 자원 메타데이터
+ALTER TABLE backup_policies
+    ADD COLUMN created_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now();
+
+ALTER TABLE volume_claims
+    ADD COLUMN created_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now();
+
+-- +goose StatementBegin
+CREATE FUNCTION mark_backup_resource_updated() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
+AS $$
+BEGIN
+    NEW.updated_at := statement_timestamp();
+    RETURN NEW;
+END
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION mark_backup_resource_updated() FROM PUBLIC;
+
+CREATE TRIGGER backup_policy_updated BEFORE UPDATE ON backup_policies
+    FOR EACH ROW WHEN (OLD IS DISTINCT FROM NEW) EXECUTE FUNCTION mark_backup_resource_updated();
+CREATE TRIGGER volume_claim_updated BEFORE UPDATE ON volume_claims
+    FOR EACH ROW WHEN (OLD IS DISTINCT FROM NEW) EXECUTE FUNCTION mark_backup_resource_updated();
+
+-- 0031 · D-021 백업 위치 검증 펜스
+-- +goose StatementBegin
+CREATE FUNCTION invalidate_backup_destination_probe() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
+AS $$
+BEGIN
+    NEW.checked_at := NULL;
+    RETURN NEW;
+END
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION invalidate_backup_destination_probe() FROM PUBLIC;
+
+CREATE TRIGGER backup_destination_probe_fence BEFORE UPDATE ON backup_destinations
+    FOR EACH ROW WHEN (
+        (OLD.generation, OLD.endpoint, OLD.bucket, OLD.prefix, OLD.credential_version_id)
+        IS DISTINCT FROM (NEW.generation, NEW.endpoint, NEW.bucket, NEW.prefix, NEW.credential_version_id)
+    ) EXECUTE FUNCTION invalidate_backup_destination_probe();
+
+-- 0032 · D-021 백업 위치의 불변 근거
+ALTER TABLE backups
+    ADD COLUMN archive_destination_id uuid,
+    ADD COLUMN archive_location_digest sha256_digest,
+    ADD CONSTRAINT backup_archive_location_pair
+        CHECK (num_nonnulls(archive_destination_id, archive_location_digest) IN (0, 2)),
+    ADD FOREIGN KEY (org_id, installation_id, archive_destination_id)
+        REFERENCES backup_destinations (org_id, installation_id, id);
+
+-- 0040 · D-019·D-027 공급·서비스 설정
+ALTER TABLE build_pools ADD COLUMN created_at timestamptz NOT NULL DEFAULT 'epoch',
+                       ADD COLUMN updated_at timestamptz NOT NULL DEFAULT 'epoch';
+ALTER TABLE build_pools ALTER COLUMN created_at SET DEFAULT now(), ALTER COLUMN updated_at SET DEFAULT now();
+ALTER TABLE services ADD COLUMN secret_bindings jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(secret_bindings) = 'object');
+GRANT DELETE ON build_pool_members TO codename_api;
+
+-- 0051 · D-047·D-052 공급자 승인 범위
+ALTER TABLE provider_accounts
+    ADD COLUMN requested_zone_refs text[] CHECK (cardinality(requested_zone_refs) <= 64),
+    ADD COLUMN requested_tags text[] CHECK (requested_tags <@ ARRAY['tag:codename-server', 'tag:codename-cp', 'tag:codename-ci']::text[]);
+
+-- 0056 · D-019 GC와 참조 경합
+CREATE TABLE registry_collection_claims (
+    org_id uuid NOT NULL,
+    registry_id uuid NOT NULL,
+    digest sha256_digest NOT NULL,
+    claimed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    deleted_at timestamptz,
+    PRIMARY KEY (org_id, registry_id, digest),
+    FOREIGN KEY (org_id, registry_id) REFERENCES registry_accounts (org_id, id)
+);
+ALTER TABLE registry_collection_claims ENABLE ROW LEVEL SECURITY;
+ALTER TABLE registry_collection_claims FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_scope ON registry_collection_claims TO codename_api, codename_worker
+    USING (org_id = codename.tenant_org()) WITH CHECK (org_id = codename.tenant_org());
+GRANT SELECT ON registry_collection_claims TO codename_api, codename_worker, codename_backup;
+GRANT INSERT (org_id, registry_id, digest), UPDATE (claimed_at, deleted_at) ON registry_collection_claims TO codename_worker;
+GRANT DELETE ON artifact_submissions TO codename_worker;
+CREATE POLICY delete_collected_artifacts ON artifact_submissions AS RESTRICTIVE FOR DELETE TO codename_worker
+    USING (EXISTS (SELECT FROM codename.registry_collection_claims c
+        WHERE (c.org_id, c.registry_id, c.digest) =
+            (artifact_submissions.org_id, artifact_submissions.registry_id, artifact_submissions.digest)
+        AND c.deleted_at IS NOT NULL));
+
+CREATE INDEX artifact_registry_digest ON artifact_submissions (org_id, registry_id, digest);
+
+-- +goose StatementBegin
+CREATE FUNCTION lock_registry_digest(organization uuid, registry uuid, image_digest bytea)
+RETURNS void LANGUAGE sql STRICT SECURITY INVOKER SET search_path = pg_catalog
+AS $lock$
+    SELECT pg_advisory_xact_lock(hashtextextended(
+        'codename/registry/' || organization::text || '/' || registry::text || '/' || encode(image_digest, 'hex'), 0));
+$lock$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION lock_registry_digest(uuid, uuid, bytea) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION lock_registry_digest(uuid, uuid, bytea) TO codename_api, codename_worker;
+
+-- +goose StatementBegin
+CREATE FUNCTION protect_registry_reference() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, codename
+AS $protect$
+DECLARE
+    registry uuid;
+    image_digest bytea;
+BEGIN
+    IF TG_TABLE_NAME = 'revision_artifacts' THEN
+        SELECT a.registry_id, a.digest INTO registry, image_digest
+        FROM artifact_submissions a WHERE (a.org_id, a.id) = (NEW.org_id, NEW.artifact_id);
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'artifact outside tenant scope' USING ERRCODE = '23503';
+        END IF;
+    ELSE
+        registry := NEW.registry_id;
+        image_digest := NEW.digest;
+    END IF;
+    PERFORM lock_registry_digest(NEW.org_id, registry, image_digest);
+    IF EXISTS (SELECT FROM registry_collection_claims c
+        WHERE (c.org_id, c.registry_id, c.digest) = (NEW.org_id, registry, image_digest)
+        AND c.deleted_at IS NULL) THEN
+        RAISE EXCEPTION 'manifest is reserved for collection' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$protect$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION protect_registry_reference() FROM PUBLIC;
+
+CREATE TRIGGER artifact_collection_guard BEFORE INSERT OR UPDATE OF protected_until ON artifact_submissions
+    FOR EACH ROW EXECUTE FUNCTION protect_registry_reference();
+CREATE TRIGGER revision_collection_guard BEFORE INSERT ON revision_artifacts
+    FOR EACH ROW EXECUTE FUNCTION protect_registry_reference();
+
+-- 0064 · D-012 K 노드 인벤토리
+CREATE TABLE kubernetes_node_inventory (
+    org_id uuid NOT NULL,
+    target_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    enrollment_generation generation_no NOT NULL,
+    trust_generation generation_no NOT NULL,
+    certificate_serial bytea NOT NULL,
+    generation generation_no NOT NULL,
+    observed_at timestamptz NOT NULL,
+    nodes jsonb NOT NULL CHECK (jsonb_typeof(nodes) = 'array' AND jsonb_array_length(nodes) <= 500),
+    signed_report bytea NOT NULL CHECK (octet_length(signed_report) BETWEEN 1 AND 262143),
+    PRIMARY KEY (org_id, target_id),
+    FOREIGN KEY (org_id, agent_id, target_id) REFERENCES agents (org_id, id, target_id),
+    FOREIGN KEY (org_id, agent_id, certificate_serial) REFERENCES agent_certificates (org_id, agent_id, serial)
+);
+ALTER TABLE kubernetes_node_inventory ENABLE ROW LEVEL SECURITY;
+ALTER TABLE kubernetes_node_inventory FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_scope ON kubernetes_node_inventory TO codename_api, codename_worker, codename_signer, codename_recovery
+    USING (org_id = codename.tenant_org()) WITH CHECK (org_id = codename.tenant_org());
+GRANT SELECT ON kubernetes_node_inventory TO codename_api, codename_signer, codename_backup;
+GRANT SELECT, INSERT, UPDATE ON kubernetes_node_inventory TO codename_worker;
+
+-- 0071 · D-061 요청별 감사 색인
+SET search_path = codename, pg_catalog;
+
+CREATE INDEX audit_events_request ON audit_events (org_id, request_id);
+
+-- 0081 · D-057 복원 중 노드 MFA 확인
+CREATE POLICY recovery_node_mfa_evidence ON mfa_consumptions FOR SELECT TO codename_signer
+    USING (EXISTS (
+        SELECT FROM enrollment_decisions d
+        JOIN enrollments e ON (e.org_id,e.id)=(d.org_id,d.enrollment_id)
+        JOIN recovery_targets t ON (t.org_id,t.target_id)=(e.org_id,e.agent_id) AND t.target_kind='node'
+        JOIN recovery_states r USING (installation_id)
+        WHERE d.org_id=codename.tenant_org() AND d.mfa_challenge_id=mfa_consumptions.challenge_id
+          AND d.enrollment_id::text=current_setting('app.recovery_enrollment_id',true)
+          AND t.installation_id=codename.local_installation() AND t.excluded_at IS NULL
+          AND r.stage='awaiting-nodes' AND r.trust_generation=e.trust_generation
+    ));
+
+-- 0082 · D-071 가입 키 재시도
+ALTER TABLE operation_steps ADD COLUMN tailnet_issue_started_at timestamptz;
+GRANT UPDATE (tailnet_issue_started_at) ON operation_steps TO codename_worker;
+
+-- 0089 · D-055 실행기 대기
+ALTER TABLE operations ADD COLUMN executor_wait_count integer NOT NULL DEFAULT 0 CHECK (executor_wait_count BETWEEN 0 AND 8);
+GRANT UPDATE (executor_wait_count) ON operations TO codename_worker;
+GRANT UPDATE (pending_operation_id, pending_change, pending_exposure_mode, pending_tunnel_id, pending_account_id, updated_at)
+    ON routes TO codename_worker;
+
+-- 0091 · D-021 키 회전·침해 이력
+CREATE TABLE storage_key_history (
+    installation_id uuid NOT NULL REFERENCES installations(id) ON DELETE CASCADE,
+    purpose text NOT NULL CHECK (purpose IN (
+        'runtime', 'build', 'registry-pull', 'registry-push', 'source-key', 'webhook',
+        'notification', 'backup', 'provider-cloudflare', 'provider-tailscale', 'connector', 'tailnet-join'
+    )),
+    key_id text NOT NULL CHECK (key_id ~ '^[0-9a-f]{64}$'),
+    retired boolean NOT NULL,
+    compromised boolean NOT NULL CHECK (NOT compromised OR retired),
+    PRIMARY KEY (installation_id, purpose, key_id, retired, compromised)
+);
+
+ALTER TABLE storage_key_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE storage_key_history FORCE ROW LEVEL SECURITY;
+CREATE POLICY installation_scope ON storage_key_history TO codename_worker
+    USING (installation_id::text = current_setting('app.installation_id', true))
+    WITH CHECK (installation_id::text = current_setting('app.installation_id', true));
+
+GRANT SELECT, INSERT ON storage_key_history TO codename_worker;
+GRANT SELECT ON storage_key_history TO codename_backup;
+
+-- 0093 · D-012 재시작 승인 원장
+CREATE TABLE approved_restart_steps (
+    org_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    plan_digest sha256_digest NOT NULL,
+    step_no integer NOT NULL CHECK (step_no BETWEEN 0 AND 499),
+    placement_id uuid NOT NULL,
+    target_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    previous_ordinal seq_no NOT NULL,
+    issued_ordinal generation_no NOT NULL CHECK (issued_ordinal > previous_ordinal),
+    interrupts boolean NOT NULL,
+    PRIMARY KEY (org_id, plan_id, step_no),
+    FOREIGN KEY (org_id, plan_id, plan_digest) REFERENCES change_plans (org_id, id, plan_digest) ON DELETE CASCADE
+);
+ALTER TABLE approved_restart_steps ENABLE ROW LEVEL SECURITY;
+ALTER TABLE approved_restart_steps FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_scope ON approved_restart_steps TO codename_api, codename_signer
+    USING (org_id = tenant_org()) WITH CHECK (org_id = tenant_org());
+GRANT INSERT ON approved_restart_steps TO codename_api;
+GRANT SELECT ON approved_restart_steps TO codename_signer, codename_backup;
+
+-- 0094 · D-012 롤아웃 서명 관측
+CREATE TABLE rollout_workload_evidence (
+    org_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    step_no integer NOT NULL,
+    target_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    report_sequence generation_no NOT NULL,
+    observed_at timestamptz NOT NULL,
+    work_digest sha256_digest NOT NULL,
+    report_digest sha256_digest NOT NULL,
+    restart_ordinal seq_no NOT NULL,
+    PRIMARY KEY (org_id, operation_id, step_no, target_id),
+    FOREIGN KEY (org_id, operation_id, step_no, work_digest, target_id, agent_id)
+        REFERENCES operation_steps (org_id, operation_id, step_no, work_digest, target_id, agent_id)
+        ON DELETE CASCADE
+);
+
+ALTER TABLE rollout_workload_evidence ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rollout_workload_evidence FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_scope ON rollout_workload_evidence TO codename_worker
+    USING (org_id = tenant_org()) WITH CHECK (org_id = tenant_org());
+GRANT SELECT, INSERT ON rollout_workload_evidence TO codename_worker;
+GRANT UPDATE (session_id, report_sequence, observed_at, report_digest) ON rollout_workload_evidence TO codename_worker;
+GRANT SELECT ON rollout_workload_evidence TO codename_backup;
+
+-- 0096 · D-028 등록 토큰 관리
+-- 0054_agent_registration already adds enrollments.issued_at and the signer's read of it.
+GRANT UPDATE (revoked_at) ON enrollments TO codename_api;
+
+-- +goose StatementBegin
+CREATE FUNCTION enforce_enrollment_consumption() RETURNS trigger LANGUAGE plpgsql
+SET search_path = codename, pg_catalog AS $$
+BEGIN
+    IF OLD.consumed_at IS NOT NULL OR NEW.consumed_at IS NULL OR OLD.revoked_at IS NOT NULL OR
+       OLD.issued_at > clock_timestamp() OR OLD.expires_at <= clock_timestamp() OR
+       OLD.phase <> 'Pending' THEN
+        RAISE EXCEPTION 'enrollment token cannot be consumed' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION enforce_enrollment_consumption() FROM PUBLIC;
+CREATE TRIGGER enforce_enrollment_consumption
+    BEFORE UPDATE OF consumed_at ON enrollments
+    FOR EACH ROW EXECUTE FUNCTION enforce_enrollment_consumption();
+
+-- 0097 · D-052·D-059 가입 자격 접수
+-- 0066_tailnet_claim already creates tailnet_join_admissions. The claim
+-- authority additionally binds the material to the server's provider account.
+GRANT SELECT (account_id) ON tailnet_join_material TO codename_api;
+
+-- 0099 · D-047·D-059 라우트 보류 해소
+REVOKE UPDATE (pending_operation_id, pending_change, pending_exposure_mode, pending_tunnel_id, pending_account_id, updated_at)
+    ON routes FROM codename_worker;
+
+-- 0100 · D-012 서명된 지속 준비
+-- A row kept only the digest of the latest report. A rollout in flight collects its window again from signed reports.
+DELETE FROM rollout_workload_evidence;
+ALTER TABLE rollout_workload_evidence
+    DROP CONSTRAINT rollout_workload_evidence_pkey,
+    ADD COLUMN report_signing_bytes bytea NOT NULL CHECK (octet_length(report_signing_bytes) BETWEEN 1 AND 8192),
+    ADD COLUMN report_signature bytea NOT NULL CHECK (octet_length(report_signature) = 64),
+    ADD CONSTRAINT rollout_workload_evidence_report_digest CHECK (report_digest = sha256(report_signing_bytes)),
+    ADD PRIMARY KEY (org_id, operation_id, step_no, target_id, session_id, report_sequence);
+CREATE INDEX rollout_workload_evidence_window
+    ON rollout_workload_evidence (org_id, operation_id, step_no, target_id, observed_at DESC);
+REVOKE UPDATE (session_id, report_sequence, observed_at, report_digest) ON rollout_workload_evidence FROM codename_worker;
+ALTER POLICY tenant_scope ON rollout_workload_evidence TO codename_worker, codename_signer;
+GRANT SELECT ON rollout_workload_evidence TO codename_signer;
+-- The signer matches a placement to its approved rollout limits in the application spec by name.
+GRANT SELECT (name) ON placements TO codename_signer;
+
+-- 0101 · A02 라우트 전환 승인 원장
+CREATE TABLE approved_docker_route_shifts (
+    org_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    placement_id uuid NOT NULL,
+    route_id uuid NOT NULL,
+    route_generation generation_no NOT NULL,
+    PRIMARY KEY (org_id, operation_id, placement_id),
+    UNIQUE (org_id, route_id, route_generation),
+    FOREIGN KEY (org_id, operation_id) REFERENCES operations (org_id, id) ON DELETE CASCADE
+);
+ALTER TABLE approved_docker_route_shifts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE approved_docker_route_shifts FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_scope ON approved_docker_route_shifts TO codename_api, codename_signer, codename_worker
+    USING (org_id = tenant_org()) WITH CHECK (org_id = tenant_org());
+GRANT INSERT ON approved_docker_route_shifts TO codename_api;
+GRANT SELECT ON approved_docker_route_shifts TO codename_signer, codename_worker, codename_backup;
+
+GRANT SELECT (private_address) ON servers TO codename_signer;
+
+-- 0102 · A07 대상·리스 결속
+ALTER TABLE agent_progress_checkpoints
+    ADD COLUMN docker_workload_capable boolean NOT NULL DEFAULT false,
+    ADD COLUMN docker_workload_lease_until timestamptz;
+
+CREATE TABLE approved_docker_placement_members (
+    org_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    placement_id uuid NOT NULL,
+    group_generation generation_no NOT NULL,
+    target_id uuid NOT NULL,
+    target_generation generation_no NOT NULL,
+    agent_id uuid NOT NULL,
+    enrollment_generation generation_no NOT NULL,
+    PRIMARY KEY (org_id, operation_id, placement_id, target_id, agent_id),
+    FOREIGN KEY (org_id, operation_id) REFERENCES operations (org_id, id) ON DELETE CASCADE
+);
+ALTER TABLE approved_docker_placement_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE approved_docker_placement_members FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_scope ON approved_docker_placement_members TO codename_api, codename_signer, codename_worker
+    USING (org_id = tenant_org()) WITH CHECK (org_id = tenant_org());
+GRANT INSERT ON approved_docker_placement_members TO codename_api;
+GRANT SELECT ON approved_docker_placement_members TO codename_signer, codename_worker, codename_backup;
+
+-- 0103 · A07 Docker 재시작 선행 판단
+GRANT SELECT (org_id, agent_id, enrollment_generation, trust_generation, docker_workload_capable, docker_workload_lease_until)
+    ON codename.agent_progress_checkpoints TO codename_api;
+
+-- 0126 · A07 등록 재시작 능력
+ALTER TABLE agent_progress_checkpoints ADD COLUMN restart_capable boolean NOT NULL DEFAULT false;
+GRANT SELECT (restart_capable) ON codename.agent_progress_checkpoints TO codename_api;
+
+-- 0127 · A25·D-019 RunBuild 독립 근거
+ALTER TABLE change_plans ADD COLUMN runbuild_source jsonb
+    CHECK (runbuild_source IS NULL OR (action = 'planAppDeploy' AND jsonb_typeof(runbuild_source) = 'object'));
+GRANT SELECT (runbuild_source, base_generation) ON codename.change_plans TO codename_signer;
+
+CREATE TABLE codename.builder_terminal_receipts (
+    org_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    step_no integer NOT NULL,
+    sequence_no codename.generation_no NOT NULL,
+    phase text NOT NULL CHECK (phase IN ('Completed', 'Rejected')),
+    verified_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    PRIMARY KEY (org_id, operation_id, step_no, sequence_no),
+    FOREIGN KEY (org_id, operation_id, step_no, sequence_no, phase)
+        REFERENCES codename.work_receipts (org_id, operation_id, step_no, sequence_no, phase)
+);
+ALTER TABLE codename.builder_terminal_receipts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE codename.builder_terminal_receipts FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_scope ON codename.builder_terminal_receipts
+  USING (org_id = nullif(current_setting('app.org_id', true), '')::uuid);
+GRANT SELECT ON codename.builder_terminal_receipts TO codename_worker, codename_signer;
+GRANT INSERT (org_id, operation_id, step_no, sequence_no, phase)
+    ON codename.builder_terminal_receipts TO codename_signer;
+
+-- 0132 · A21 대상별 단일 커넥터
+CREATE UNIQUE INDEX agents_one_live_connector_per_target ON agents (org_id, target_id)
+    WHERE approved_at IS NOT NULL AND revoked_at IS NULL AND 'cluster-connector'::agent_role = ANY(approved_roles);
+
+-- 0133 · A09 Gateway·listener 승인 결속
+ALTER TABLE cluster_bindings ADD COLUMN gateway_listener dns_label;
+GRANT SELECT (gateway_listener) ON cluster_bindings TO codename_signer;
+
+
+ALTER TABLE agent_progress_checkpoints
+    ADD COLUMN cluster_binding_capability text,
+    ADD COLUMN cluster_verification_sequence bigint NOT NULL DEFAULT 0 CHECK (cluster_verification_sequence >= 0),
+    ADD COLUMN cluster_verified_at timestamptz;
+GRANT SELECT (cluster_binding_capability, cluster_verified_at) ON agent_progress_checkpoints TO codename_api;
+
+-- 0137 · A20·D-028 만료 복귀
+-- The signer records a proven expired-certificate return as one Pending enrollment of the
+-- existing agent. A person approves it with approveEnrollment; the column grant leaves the
+-- approval, poll, generation and revocation columns to their defaults.
+GRANT INSERT (org_id, id, target_id, agent_id, requested_roles, token_mac, consumed_at, csr_fingerprint,
+    csr_der, delivery_public_key, trust_generation, expires_at, phase) ON enrollments TO codename_signer;
+CREATE POLICY signer_return_request ON enrollments AS RESTRICTIVE FOR INSERT TO codename_signer
+    WITH CHECK (enrollments.agent_id IS NOT NULL AND enrollments.phase = 'Pending'
+        AND enrollments.consumed_at IS NOT NULL AND enrollments.delivery_public_key IS NOT NULL
+        AND enrollments.csr_fingerprint = sha256(enrollments.csr_der)
+        AND enrollments.token_mac = sha256(convert_to('codename/return-request/v1:' || enrollments.id::text, 'UTF8'))
+        AND enrollments.expires_at > statement_timestamp()
+        AND enrollments.expires_at <= statement_timestamp() + interval '24 hours'
+        AND EXISTS (
+            SELECT FROM agents AS a
+            WHERE (a.org_id, a.id, a.target_id, a.trust_generation)
+                    = (enrollments.org_id, enrollments.agent_id, enrollments.target_id, enrollments.trust_generation)
+                AND a.approved_roles = enrollments.requested_roles
+                AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL));
+CREATE UNIQUE INDEX enrollments_open_return ON enrollments (org_id, agent_id)
+    WHERE agent_id IS NOT NULL AND phase = 'Pending' AND revoked_at IS NULL;
+
+-- The signer closes only an expired open request before recording the next one. The policy
+-- leaves its locked reads of revoked enrollments visible; the trigger keeps revocation final.
+GRANT UPDATE (revoked_at) ON enrollments TO codename_signer;
+CREATE POLICY signer_return_request_close ON enrollments AS RESTRICTIVE FOR UPDATE TO codename_signer
+    USING (true)
+    WITH CHECK (revoked_at IS NULL OR (agent_id IS NOT NULL AND phase = 'Pending' AND expires_at <= statement_timestamp()));
+-- +goose StatementBegin
+CREATE FUNCTION enforce_enrollment_revocation() RETURNS trigger LANGUAGE plpgsql
+SET search_path = codename, pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION 'enrollment revocation is final' USING ERRCODE = '23514';
+END;
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION enforce_enrollment_revocation() FROM PUBLIC;
+CREATE TRIGGER enforce_enrollment_revocation
+    BEFORE UPDATE OF revoked_at ON enrollments
+    FOR EACH ROW WHEN (OLD.revoked_at IS NOT NULL) EXECUTE FUNCTION enforce_enrollment_revocation();
+
+-- A return approval names the request it approves and the quarantine incident it released.
+ALTER TABLE agent_replacement_approvals
+    ADD COLUMN enrollment_id uuid,
+    ADD COLUMN quarantine_incident_id uuid,
+    ADD FOREIGN KEY (org_id, enrollment_id) REFERENCES enrollments (org_id, id),
+    ADD FOREIGN KEY (org_id, quarantine_incident_id) REFERENCES agent_identity_quarantines (org_id, incident_id),
+    ADD UNIQUE (org_id, enrollment_id),
+    ADD CHECK ((purpose = 'return') = (enrollment_id IS NOT NULL)),
+    ADD CHECK (quarantine_incident_id IS NULL OR purpose = 'return');
+GRANT INSERT (enrollment_id, quarantine_incident_id) ON agent_replacement_approvals TO codename_api;
+
+-- 0141 · CH-17 다중 라우트
+ALTER TABLE approved_docker_route_shifts
+    DROP CONSTRAINT approved_docker_route_shifts_pkey,
+    ADD COLUMN route_ordinal integer NOT NULL DEFAULT 0 CHECK (route_ordinal >= 0),
+    ADD COLUMN logical_step_no integer,
+    ADD COLUMN extra_step_no integer,
+    ADD COLUMN profile text NOT NULL DEFAULT 'edge',
+    ADD COLUMN tunnel_id uuid,
+    ADD PRIMARY KEY (org_id, operation_id, placement_id, route_ordinal),
+    ADD UNIQUE (org_id, operation_id, extra_step_no),
+    ADD CHECK (profile IN ('edge', 'tunnel') AND (profile = 'tunnel') = (tunnel_id IS NOT NULL)),
+    ADD CHECK (
+        (route_ordinal = 0 AND profile = 'edge' AND extra_step_no IS NULL)
+        OR (logical_step_no IS NOT NULL AND extra_step_no IS NOT NULL
+            AND extra_step_no >= 5 AND extra_step_no > logical_step_no)
+    ),
+    ADD CHECK (logical_step_no >= 2 AND logical_step_no % 4 = 2);
+
+-- 0142 · B2-05 공급자 결과 불명 수동 인계
+-- D-057 correction (QA20-005): the local operator closes a result-unknown
+-- recovery-provider-reissue by manual handover with an audited reason before
+-- excluding the account. The recovery login may only move such an operation of
+-- the generation in awaiting-providers from Held(result-unknown) to Failed.
+GRANT SELECT (id, reason, failure_class) ON operations TO codename_recovery;
+GRANT UPDATE (phase, reason, retry_at, failure_class, finished_at) ON operations TO codename_recovery;
+CREATE POLICY recovery_provider_handover ON operations AS RESTRICTIVE FOR UPDATE TO codename_recovery
+    USING (action = 'recovery-provider-reissue' AND phase = 'Held' AND reason = 'result-unknown'
+        AND EXISTS (SELECT FROM recovery_states r
+            WHERE r.stage = 'awaiting-providers' AND r.trust_generation = operations.trust_generation))
+    WITH CHECK (phase = 'Failed' AND reason IS NULL AND retry_at IS NULL
+        AND failure_class = 'external_manual_handover' AND finished_at IS NOT NULL);
+
+-- The phase trigger records that transition, and only it, in the observation stream.
+ALTER POLICY tenant_scope ON observation_stream_entries TO codename_api, codename_worker, codename_recovery;
+CREATE POLICY recovery_provider_handover ON observation_stream_entries AS RESTRICTIVE FOR INSERT TO codename_recovery
+    WITH CHECK (phase = 'Failed' AND log_id IS NULL AND project_id IS NULL AND environment_id IS NULL
+        AND application_id IS NULL AND service_id IS NULL AND EXISTS (SELECT FROM operations o
+            WHERE o.org_id = observation_stream_entries.org_id AND o.id = observation_stream_entries.operation_id
+                AND o.phase = 'Failed' AND o.failure_class = 'external_manual_handover'));
+GRANT INSERT ON observation_stream_entries TO codename_recovery;
+GRANT USAGE ON SEQUENCE observation_stream_entries_position_seq TO codename_recovery;
+
+-- 0145 · A23·D-057 복구 인계 관측 결속
+GRANT SELECT (finished_at) ON operations TO codename_recovery;
+REVOKE INSERT ON observation_stream_entries FROM codename_recovery;
+GRANT INSERT (org_id, project_id, environment_id, application_id, operation_id, phase, observed_at)
+    ON observation_stream_entries TO codename_recovery;
+
+-- The existing invoker trigger emits this row directly inside the operations
+-- phase transition. The recovery login cannot append observations on its own.
+ALTER POLICY recovery_provider_handover ON observation_stream_entries
+    WITH CHECK (pg_trigger_depth() = 1 AND phase = 'Failed' AND log_id IS NULL AND project_id IS NULL
+        AND environment_id IS NULL AND application_id IS NULL AND service_id IS NULL
+        AND EXISTS (SELECT FROM operations o
+            WHERE o.org_id = observation_stream_entries.org_id AND o.id = observation_stream_entries.operation_id
+                AND o.phase = 'Failed' AND o.failure_class = 'external_manual_handover'
+                AND o.finished_at = observation_stream_entries.observed_at));
+
+-- 0146 · S-2 폐기·해체
+ALTER TABLE clusters ADD COLUMN decommissioned_at timestamptz;
+REVOKE UPDATE ON clusters FROM codename_api;
+GRANT UPDATE (org_id, id, name, distribution, generation, api_identity, created_at, updated_at, decommissioned_at)
+    ON clusters TO codename_api;
+GRANT SELECT (org_id, id, decommissioned_at) ON clusters TO codename_signer;
+GRANT DELETE ON cluster_namespace_reservations TO codename_api;
+CREATE POLICY release_decommissioned_namespace ON cluster_namespace_reservations AS RESTRICTIVE
+    FOR DELETE TO codename_api USING (EXISTS (
+        SELECT FROM clusters c WHERE (c.org_id, c.id) =
+            (cluster_namespace_reservations.org_id, cluster_namespace_reservations.cluster_id)
+          AND c.decommissioned_at IS NOT NULL
+    ));
+
+GRANT UPDATE (revoked_at) ON agents, agent_sealing_keys, agent_certificates TO codename_api;
+GRANT SELECT (org_id, agent_id, enrollment_generation, key_id, retired_at, revoked_at) ON agent_sealing_keys TO codename_api;
+GRANT SELECT (retired_at) ON agent_sealing_keys TO codename_recovery;
+GRANT SELECT (org_id, operation_id, step_no, sequence_no, agent_id, delivery_key_id, delivery_secret_id,
+              delivery_secret_version_id) ON step_signing_intents TO codename_api;
+GRANT SELECT (org_id, operation_id, step_no, sequence_no) ON signed_envelopes TO codename_api;
+
+-- +goose StatementBegin
+CREATE FUNCTION keep_identity_revocation() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at THEN
+        RAISE EXCEPTION 'agent identity revocation cannot change' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION keep_identity_revocation() FROM PUBLIC;
+
+CREATE TRIGGER agent_revocation_write_once BEFORE UPDATE OF revoked_at ON agents
+    FOR EACH ROW EXECUTE FUNCTION codename.keep_identity_revocation();
+CREATE TRIGGER sealing_key_revocation_write_once BEFORE UPDATE OF revoked_at ON agent_sealing_keys
+    FOR EACH ROW EXECUTE FUNCTION codename.keep_identity_revocation();
+CREATE TRIGGER agent_certificate_revocation_write_once BEFORE UPDATE OF revoked_at ON agent_certificates
+    FOR EACH ROW EXECUTE FUNCTION codename.keep_identity_revocation();
+
+-- +goose StatementBegin
+CREATE FUNCTION keep_cluster_decommission() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF OLD.decommissioned_at IS NOT NULL AND NEW.decommissioned_at IS DISTINCT FROM OLD.decommissioned_at THEN
+        RAISE EXCEPTION 'cluster decommission time cannot change' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION keep_cluster_decommission() FROM PUBLIC;
+CREATE TRIGGER cluster_decommission_write_once BEFORE UPDATE OF decommissioned_at ON clusters
+    FOR EACH ROW EXECUTE FUNCTION codename.keep_cluster_decommission();
+
+-- 0147 · K-3 서명 관측 순번
+ALTER TABLE agent_progress_checkpoints
+    ADD COLUMN observation_heartbeat_sequence bigint NOT NULL DEFAULT 0 CHECK (observation_heartbeat_sequence >= 0);
+
+CREATE TABLE agent_observation_watermarks (
+    org_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    resource_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    observation_sequence bigint NOT NULL CHECK (observation_sequence > 0),
+    heartbeat_sequence bigint NOT NULL CHECK (heartbeat_sequence > observation_sequence),
+    validated_at timestamptz NOT NULL,
+    PRIMARY KEY (org_id, agent_id, resource_id),
+    FOREIGN KEY (org_id, agent_id) REFERENCES agents (org_id, id)
+);
+
+ALTER TABLE agent_observation_watermarks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_observation_watermarks FORCE ROW LEVEL SECURITY;
+CREATE POLICY agent_observation_watermarks_org ON agent_observation_watermarks TO codename_signer
+    USING (org_id = tenant_org()) WITH CHECK (org_id = tenant_org());
+GRANT SELECT, INSERT, UPDATE, DELETE ON agent_observation_watermarks TO codename_signer;
+
+-- 0148 · B6-02 라우트 퇴역 대상
+GRANT SELECT (target_id, resource_id, resource_generation, role, authorized_action)
+    ON step_signing_intents TO codename_api;
+CREATE INDEX signing_edge_route_history ON step_signing_intents (org_id, resource_id, resource_generation)
+    WHERE role = 'edge' AND authorized_action = 'ApplyRoute';
+
+-- 0150 · D-019 ImagePull 승인 원장
+CREATE TABLE approved_registry_pulls (
+    org_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    registry_id uuid NOT NULL,
+    registry_generation generation_no NOT NULL,
+    version_id uuid NOT NULL,
+    PRIMARY KEY (org_id, operation_id),
+    FOREIGN KEY (org_id, operation_id) REFERENCES operations (org_id, id),
+    FOREIGN KEY (org_id, registry_id) REFERENCES registry_accounts (org_id, id),
+    FOREIGN KEY (org_id, version_id) REFERENCES secret_versions (org_id, id)
+);
+
+ALTER TABLE approved_registry_pulls ENABLE ROW LEVEL SECURITY;
+ALTER TABLE approved_registry_pulls FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_scope ON approved_registry_pulls TO codename_api, codename_worker, codename_signer
+    USING (org_id = codename.tenant_org()) WITH CHECK (org_id = codename.tenant_org());
+GRANT SELECT ON approved_registry_pulls TO codename_api, codename_worker, codename_signer, codename_backup;
+GRANT INSERT ON approved_registry_pulls TO codename_api;
+
+-- 0151 · D-057 위임과 영속 폐기 원본
+ALTER TABLE trust_keys DROP CONSTRAINT trust_keys_purpose_check;
+ALTER TABLE trust_keys ADD CONSTRAINT trust_keys_purpose_check
+    CHECK (purpose IN ('work-signing','node-ca','recovery','backup-signing','checkpoint-signing'));
+CREATE UNIQUE INDEX checkpoint_signing_active ON trust_keys (installation_id)
+    WHERE purpose='checkpoint-signing' AND revoked_at IS NULL;
+GRANT UPDATE (revoked_at) ON trust_keys TO codename_recovery;
+CREATE POLICY checkpoint_signing_revoke ON trust_keys AS RESTRICTIVE FOR UPDATE TO codename_recovery
+    USING (purpose='checkpoint-signing' AND revoked_at IS NULL)
+    WITH CHECK (purpose='checkpoint-signing' AND revoked_at IS NOT NULL);
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION recovery_checkpoint_subject_valid(kind text, subject text, installation uuid)
+RETURNS boolean LANGUAGE sql IMMUTABLE STRICT SECURITY INVOKER SET search_path = pg_catalog
+AS $subject_ref$
+SELECT octet_length(subject) <= 256 AND CASE kind
+    WHEN 'destination-moved' THEN subject ~ ('^installation/' || installation::text || '/destination/[0-9a-f]{64}$')
+        AND split_part(subject, '/', 4) <> repeat('0', 64)
+    WHEN 'checkpoint-key-delegated' THEN subject ~ ('^installation/' || installation::text || '/checkpoint-key/[0-9a-f]{64}$')
+        AND split_part(subject, '/', 4) <> repeat('0', 64)
+    WHEN 'trust-advanced' THEN subject = 'installation/' || installation::text
+    WHEN 'account-disabled' THEN subject ~ ('^user/' || id || '$')
+    WHEN 'account-deleted' THEN subject ~ ('^user/' || id || '$')
+    WHEN 'session-revoked' THEN subject ~ ('^user/' || id || '/session/' || id || '$')
+    WHEN 'role-removed' THEN subject ~ ('^org/' || id || '/(member/' || id || '|project/' || id || '/grant/' || id || ')$')
+    WHEN 'token-revoked' THEN subject ~ ('^org/' || id || '/token/' || id || '$')
+    WHEN 'certificate-revoked' THEN subject ~ ('^org/' || id || '/node/' || id || '(/cert/([0-9a-f]{2}){1,20})?$')
+    WHEN 'provider-revoked' THEN subject ~ ('^org/' || id || '/provider/' || id || '$')
+    ELSE false END
+FROM (VALUES ('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')) AS canonical(id);
+$subject_ref$;
+-- +goose StatementEnd
+ALTER TABLE recovery_checkpoint_entries DROP CONSTRAINT recovery_checkpoint_entries_event_kind_check;
+ALTER TABLE recovery_checkpoint_entries ADD CONSTRAINT recovery_checkpoint_entries_event_kind_check
+    CHECK (event_kind IN ('token-revoked','session-revoked','certificate-revoked','provider-revoked','account-disabled','account-deleted','role-removed','trust-advanced','destination-moved','checkpoint-key-delegated'));
+
+
+CREATE TABLE provider_account_revocations (
+    installation_id uuid NOT NULL REFERENCES installations (id),
+    org_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    occurred_at timestamptz NOT NULL,
+    plan_id uuid,
+    plan_digest sha256_digest,
+    operation_id uuid,
+    actor_id uuid,
+    mfa_challenge_id uuid UNIQUE REFERENCES mfa_consumptions(challenge_id),
+    replay_sequence seq_no,
+    PRIMARY KEY (installation_id, org_id, account_id),
+    FOREIGN KEY (installation_id, org_id) REFERENCES organizations (installation_id, id),
+    FOREIGN KEY (installation_id, replay_sequence)
+        REFERENCES recovery_checkpoint_entries (installation_id, sequence) DEFERRABLE INITIALLY DEFERRED,
+    CHECK (
+        (replay_sequence IS NULL AND plan_id IS NOT NULL AND plan_digest IS NOT NULL
+            AND operation_id IS NOT NULL AND actor_id IS NOT NULL AND mfa_challenge_id IS NOT NULL)
+        OR
+        (replay_sequence > 0 AND replay_sequence IS NOT NULL AND plan_id IS NULL AND plan_digest IS NULL
+            AND operation_id IS NULL AND actor_id IS NULL AND mfa_challenge_id IS NULL)
+    )
+);
+ALTER TABLE provider_account_revocations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE provider_account_revocations FORCE ROW LEVEL SECURITY;
+CREATE POLICY revocation_read ON provider_account_revocations FOR SELECT
+    TO codename_api, codename_worker, codename_signer, codename_recovery USING (installation_id = codename.local_installation() AND org_id = codename.tenant_org());
+CREATE POLICY approved_revocation ON provider_account_revocations FOR INSERT TO codename_api
+    WITH CHECK (installation_id = codename.local_installation() AND org_id = codename.tenant_org() AND replay_sequence IS NULL);
+CREATE POLICY recovered_revocation ON provider_account_revocations FOR INSERT TO codename_recovery
+    WITH CHECK (installation_id = codename.local_installation() AND org_id = codename.tenant_org() AND replay_sequence IS NOT NULL);
+GRANT SELECT ON provider_account_revocations TO codename_api, codename_signer;
+GRANT SELECT (installation_id, org_id, account_id) ON provider_account_revocations TO codename_worker;
+GRANT SELECT (installation_id, org_id, account_id, replay_sequence) ON provider_account_revocations TO codename_recovery;
+GRANT INSERT (installation_id, org_id, account_id, occurred_at, plan_id, plan_digest, operation_id, actor_id, mfa_challenge_id)
+    ON provider_account_revocations TO codename_api;
+GRANT INSERT (installation_id, org_id, account_id, occurred_at, replay_sequence) ON provider_account_revocations TO codename_recovery;
+
+CREATE TABLE user_account_deletions (
+    installation_id uuid NOT NULL REFERENCES installations (id),
+    user_id uuid NOT NULL,
+    occurred_at timestamptz NOT NULL,
+    plan_id uuid,
+    plan_digest sha256_digest,
+    operation_id uuid,
+    actor_id uuid,
+    mfa_challenge_id uuid UNIQUE REFERENCES mfa_consumptions(challenge_id),
+    replay_sequence seq_no,
+    PRIMARY KEY (installation_id, user_id),
+    FOREIGN KEY (installation_id, replay_sequence)
+        REFERENCES recovery_checkpoint_entries (installation_id, sequence) DEFERRABLE INITIALLY DEFERRED,
+    CHECK (
+        (replay_sequence IS NULL AND plan_id IS NOT NULL AND plan_digest IS NOT NULL
+            AND operation_id IS NOT NULL AND actor_id IS NOT NULL AND mfa_challenge_id IS NOT NULL)
+        OR
+        (replay_sequence > 0 AND replay_sequence IS NOT NULL AND plan_id IS NULL AND plan_digest IS NULL
+            AND operation_id IS NULL AND actor_id IS NULL AND mfa_challenge_id IS NULL)
+    )
+);
+ALTER TABLE user_account_deletions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_account_deletions FORCE ROW LEVEL SECURITY;
+CREATE POLICY revocation_read ON user_account_deletions FOR SELECT
+    TO codename_api, codename_worker, codename_signer, codename_recovery USING (installation_id = codename.local_installation());
+CREATE POLICY approved_revocation ON user_account_deletions FOR INSERT TO codename_api
+    WITH CHECK (installation_id = codename.local_installation() AND replay_sequence IS NULL);
+CREATE POLICY recovered_revocation ON user_account_deletions FOR INSERT TO codename_recovery
+    WITH CHECK (installation_id = codename.local_installation() AND replay_sequence IS NOT NULL);
+GRANT SELECT ON user_account_deletions TO codename_api, codename_signer;
+GRANT SELECT (installation_id, user_id) ON user_account_deletions TO codename_worker;
+GRANT SELECT (installation_id, user_id, replay_sequence) ON user_account_deletions TO codename_recovery;
+GRANT INSERT (installation_id, user_id, occurred_at, plan_id, plan_digest, operation_id, actor_id, mfa_challenge_id)
+    ON user_account_deletions TO codename_api;
+GRANT INSERT (installation_id, user_id, occurred_at, replay_sequence) ON user_account_deletions TO codename_recovery;
+
+CREATE POLICY permanently_revoked_provider_use ON provider_accounts AS RESTRICTIVE FOR SELECT TO codename_worker
+    USING (NOT EXISTS (SELECT FROM provider_account_revocations r
+        WHERE r.installation_id=codename.local_installation() AND (r.org_id,r.account_id)=(provider_accounts.org_id,provider_accounts.id)));
+CREATE POLICY permanently_revoked_provider_activation ON provider_accounts AS RESTRICTIVE FOR UPDATE TO codename_api,codename_worker,codename_recovery
+    USING (true) WITH CHECK (NOT active OR NOT EXISTS (SELECT FROM provider_account_revocations r
+        WHERE r.installation_id=codename.local_installation() AND (r.org_id,r.account_id)=(provider_accounts.org_id,provider_accounts.id)));
+CREATE POLICY permanently_deleted_user_update ON users AS RESTRICTIVE FOR UPDATE TO codename_api,codename_recovery
+    USING (true) WITH CHECK (disabled_at IS NOT NULL OR NOT EXISTS (SELECT FROM user_account_deletions d
+        WHERE (d.installation_id,d.user_id)=(users.installation_id,users.id)));
+
+CREATE TABLE checkpoint_revocation_sources (
+    installation_id uuid NOT NULL REFERENCES installations(id),
+    sequence bigint GENERATED ALWAYS AS IDENTITY,
+    subject_ref text NOT NULL,
+    event_kind text NOT NULL CHECK (event_kind IN ('token-revoked','session-revoked',
+        'certificate-revoked','provider-revoked','account-disabled','account-deleted','role-removed')),
+    occurred_at timestamptz NOT NULL,
+    PRIMARY KEY (installation_id, sequence),
+    UNIQUE (installation_id, event_kind, subject_ref, occurred_at),
+    CHECK (recovery_checkpoint_subject_valid(event_kind, subject_ref, installation_id))
+);
+ALTER TABLE checkpoint_revocation_sources ENABLE ROW LEVEL SECURITY;
+ALTER TABLE checkpoint_revocation_sources FORCE ROW LEVEL SECURITY;
+CREATE POLICY installation_read ON checkpoint_revocation_sources FOR SELECT TO codename_signer
+    USING (installation_id=codename.local_installation());
+CREATE POLICY installation_insert ON checkpoint_revocation_sources FOR INSERT TO codename_api,codename_recovery
+    WITH CHECK (installation_id=codename.local_installation());
+GRANT SELECT ON checkpoint_revocation_sources TO codename_signer;
+
+CREATE TABLE checkpoint_signer_progress (
+    installation_id uuid PRIMARY KEY REFERENCES installations(id),
+    sequence bigint NOT NULL CHECK (sequence > 0),
+    FOREIGN KEY (installation_id, sequence) REFERENCES checkpoint_revocation_sources(installation_id, sequence)
+);
+ALTER TABLE checkpoint_signer_progress ENABLE ROW LEVEL SECURITY;
+ALTER TABLE checkpoint_signer_progress FORCE ROW LEVEL SECURITY;
+CREATE POLICY installation_progress ON checkpoint_signer_progress TO codename_signer
+    USING (installation_id=codename.local_installation()) WITH CHECK (installation_id=codename.local_installation());
+GRANT SELECT, INSERT ON checkpoint_signer_progress TO codename_signer;
+GRANT UPDATE (sequence) ON checkpoint_signer_progress TO codename_signer;
+GRANT INSERT (installation_id, subject_ref, event_kind, occurred_at) ON checkpoint_revocation_sources TO codename_api,codename_recovery;
+GRANT EXECUTE ON FUNCTION recovery_checkpoint_subject_valid(text,text,uuid) TO codename_api;
+GRANT USAGE ON SEQUENCE checkpoint_revocation_sources_sequence_seq TO codename_api,codename_recovery;
+
+GRANT SELECT (org_id, project_id, user_id, revoked_at) ON project_grants TO codename_signer;
+GRANT SELECT (installation_id) ON users TO codename_signer;
+GRANT SELECT (credential_generation), UPDATE (credential_generation) ON users TO codename_recovery;
+GRANT SELECT (org_id, id, active) ON provider_accounts TO codename_signer;
+GRANT SELECT (org_id, plan_id, operation_id, subject_actor, action, result) ON audit_events TO codename_signer;
+CREATE POLICY checkpoint_approval_audit ON audit_events AS RESTRICTIVE FOR INSERT TO codename_worker,codename_signer,codename_recovery
+    WITH CHECK (action NOT IN ('provider-account.revoked','user-account.deleted'));
+CREATE POLICY owner_user_delete_review ON users FOR SELECT TO codename_api
+    USING (installation_id=codename.local_installation() AND EXISTS (
+        SELECT FROM installation_owners own JOIN memberships m ON own.org_id=m.org_id
+        WHERE own.installation_id=users.installation_id AND own.org_id=codename.tenant_org()
+            AND m.user_id=users.id));
+
+-- +goose StatementBegin
+CREATE FUNCTION capture_checkpoint_revocation() RETURNS trigger LANGUAGE plpgsql
+SET search_path=pg_catalog AS $$
+DECLARE
+    installation uuid := codename.local_installation();
+    stamp timestamptz;
+    event text;
+    subject text;
+BEGIN
+    IF current_user NOT IN ('codename_api','codename_recovery') OR
+        (current_user='codename_recovery' AND current_setting('app.checkpoint_replay',true)='on') THEN
+        RETURN NEW;
+    END IF;
+    CASE TG_TABLE_NAME
+    WHEN 'users' THEN
+        IF NEW.disabled_at IS NULL OR (TG_OP='UPDATE' AND OLD.disabled_at IS NOT NULL) THEN RETURN NEW; END IF;
+        installation := NEW.installation_id;
+        stamp := NEW.disabled_at;
+        event := 'account-disabled';
+        subject := 'user/' || NEW.id;
+    WHEN 'provider_account_revocations' THEN
+        IF NEW.replay_sequence IS NOT NULL THEN RETURN NEW; END IF;
+        stamp := NEW.occurred_at;
+        event := 'provider-revoked';
+        subject := 'org/' || NEW.org_id || '/provider/' || NEW.account_id;
+    WHEN 'user_account_deletions' THEN
+        IF NEW.replay_sequence IS NOT NULL THEN RETURN NEW; END IF;
+        stamp := NEW.occurred_at;
+        event := 'account-deleted';
+        subject := 'user/' || NEW.user_id;
+    ELSE
+        IF NEW.revoked_at IS NULL OR (TG_OP='UPDATE' AND OLD.revoked_at IS NOT NULL) THEN RETURN NEW; END IF;
+        stamp := NEW.revoked_at;
+        CASE TG_TABLE_NAME
+        WHEN 'agents' THEN
+            event := 'certificate-revoked';
+            subject := 'org/' || NEW.org_id || '/node/' || NEW.id;
+        WHEN 'agent_certificates' THEN
+            event := 'certificate-revoked';
+            subject := 'org/' || NEW.org_id || '/node/' || NEW.agent_id || '/cert/' || encode(NEW.serial,'hex');
+        WHEN 'human_sessions' THEN
+            event := 'session-revoked';
+            subject := 'user/' || NEW.user_id || '/session/' || NEW.id;
+        WHEN 'api_tokens' THEN
+            event := 'token-revoked';
+            subject := 'org/' || NEW.org_id || '/token/' || NEW.id;
+        WHEN 'memberships' THEN
+            event := 'role-removed';
+            subject := 'org/' || NEW.org_id || '/member/' || NEW.user_id;
+        WHEN 'project_grants' THEN
+            event := 'role-removed';
+            subject := 'org/' || NEW.org_id || '/project/' || NEW.project_id || '/grant/' || NEW.user_id;
+        END CASE;
+    END CASE;
+    IF installation IS NULL THEN
+        RAISE EXCEPTION 'checkpoint revocation has no installation' USING ERRCODE='23514';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('codename.checkpoint-ingress:' || installation,0));
+    INSERT INTO codename.checkpoint_revocation_sources(installation_id,subject_ref,event_kind,occurred_at)
+        VALUES (installation,subject,event,stamp);
+    RETURN NEW;
+END
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION capture_checkpoint_revocation() FROM PUBLIC;
+
+CREATE TRIGGER capture_node_revocation AFTER UPDATE OF revoked_at ON agents
+    FOR EACH ROW EXECUTE FUNCTION capture_checkpoint_revocation();
+CREATE TRIGGER capture_certificate_revocation AFTER UPDATE OF revoked_at ON agent_certificates
+    FOR EACH ROW EXECUTE FUNCTION capture_checkpoint_revocation();
+CREATE TRIGGER capture_session_revocation AFTER UPDATE OF revoked_at ON human_sessions
+    FOR EACH ROW EXECUTE FUNCTION capture_checkpoint_revocation();
+CREATE TRIGGER capture_token_revocation AFTER UPDATE OF revoked_at ON api_tokens
+    FOR EACH ROW EXECUTE FUNCTION capture_checkpoint_revocation();
+CREATE TRIGGER capture_membership_revocation AFTER UPDATE OF revoked_at ON memberships
+    FOR EACH ROW EXECUTE FUNCTION capture_checkpoint_revocation();
+CREATE TRIGGER capture_project_revocation AFTER UPDATE OF revoked_at ON project_grants
+    FOR EACH ROW EXECUTE FUNCTION capture_checkpoint_revocation();
+CREATE TRIGGER capture_disabled_account AFTER UPDATE OF disabled_at ON users
+    FOR EACH ROW EXECUTE FUNCTION capture_checkpoint_revocation();
+CREATE TRIGGER capture_provider_revocation AFTER INSERT ON provider_account_revocations
+    FOR EACH ROW EXECUTE FUNCTION capture_checkpoint_revocation();
+CREATE TRIGGER capture_deleted_account AFTER INSERT ON user_account_deletions
+    FOR EACH ROW EXECUTE FUNCTION capture_checkpoint_revocation();
+
+-- 0152 · S-3 독립 확인과 채택 원장
+ALTER TABLE agent_progress_checkpoints
+    ADD COLUMN observation_lease_until timestamptz,
+    ADD COLUMN edge_route_binding_capable boolean NOT NULL DEFAULT false;
+ALTER TABLE resource_observations
+    ALTER COLUMN report_counter TYPE seq_no,
+    ADD COLUMN report_session_id uuid;
+
+GRANT SELECT (reason) ON operations TO codename_signer;
+GRANT SELECT (diff_digest) ON change_plans TO codename_signer;
+GRANT SELECT ON plan_index TO codename_signer;
+GRANT SELECT (retired_at) ON assignments TO codename_signer;
+
+CREATE TABLE transition_adoption_verifications (
+    org_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    plan_digest sha256_digest NOT NULL,
+    evidence_digest sha256_digest NOT NULL,
+    expires_at timestamptz NOT NULL,
+    PRIMARY KEY (org_id, plan_id),
+    UNIQUE (org_id, plan_id, plan_digest, evidence_digest),
+    FOREIGN KEY (org_id, plan_id, plan_digest) REFERENCES change_plans (org_id, id, plan_digest) ON DELETE CASCADE
+);
+
+ALTER TABLE transition_adoption_verifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE transition_adoption_verifications FORCE ROW LEVEL SECURITY;
+CREATE POLICY transition_verifications_org ON transition_adoption_verifications TO codename_api, codename_signer
+    USING (org_id = tenant_org()) WITH CHECK (org_id = tenant_org());
+GRANT SELECT ON transition_adoption_verifications TO codename_api;
+GRANT SELECT, INSERT, UPDATE (expires_at) ON transition_adoption_verifications TO codename_signer;
+
+CREATE TABLE transition_adoptions (
+    org_id uuid NOT NULL,
+    previous_operation_id uuid NOT NULL,
+    target_id uuid NOT NULL,
+    resource_id uuid NOT NULL,
+    adoption_operation_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    plan_digest sha256_digest NOT NULL,
+    previous_fence generation_no NOT NULL,
+    evidence jsonb NOT NULL CHECK (jsonb_typeof(evidence) = 'object'),
+    evidence_digest sha256_digest NOT NULL,
+    reason text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 512),
+    mfa_challenge_id uuid NOT NULL,
+    approver_session_id uuid NOT NULL,
+    adopted_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    PRIMARY KEY (org_id, previous_operation_id, target_id, resource_id),
+    UNIQUE (org_id, adoption_operation_id),
+    UNIQUE (org_id, target_id, resource_id, previous_fence),
+    FOREIGN KEY (org_id, previous_operation_id) REFERENCES operations (org_id, id),
+    FOREIGN KEY (org_id, adoption_operation_id) REFERENCES operations (org_id, id),
+    FOREIGN KEY (org_id, target_id) REFERENCES targets (org_id, id),
+    FOREIGN KEY (org_id, plan_id, plan_digest, evidence_digest)
+        REFERENCES transition_adoption_verifications (org_id, plan_id, plan_digest, evidence_digest),
+    FOREIGN KEY (mfa_challenge_id) REFERENCES mfa_consumptions (challenge_id),
+    FOREIGN KEY (mfa_challenge_id, approver_session_id) REFERENCES step_up_challenges (id, session_id),
+    CHECK (adoption_operation_id <> previous_operation_id)
+);
+
+ALTER TABLE transition_adoptions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE transition_adoptions FORCE ROW LEVEL SECURITY;
+CREATE POLICY transition_adoptions_org ON transition_adoptions TO codename_api, codename_signer, codename_worker
+    USING (org_id = tenant_org()) WITH CHECK (org_id = tenant_org());
+GRANT SELECT, INSERT ON transition_adoptions TO codename_api;
+GRANT SELECT ON transition_adoptions TO codename_worker, codename_signer;
+
+CREATE POLICY transition_adoption_mfa_evidence ON mfa_consumptions FOR SELECT TO codename_signer
+    USING (EXISTS (
+        SELECT FROM transition_adoptions adopted
+        WHERE (adopted.mfa_challenge_id,adopted.approver_session_id)=(mfa_consumptions.challenge_id,mfa_consumptions.session_id)
+          AND adopted.org_id=codename.tenant_org()
+    ));
+
 -- +goose Down
 -- 빈 DB 왕복과 폐기 가능한 시험 인스턴스에서만 사용한다. 운영 복귀는 보존 가능한 expand/contract를 따른다.
 DROP SCHEMA codename CASCADE;
