@@ -17,7 +17,18 @@ import (
 )
 
 func TestE2E25DisablesStartedAIDeployment(t *testing.T) {
-	s := startFullStack(t, prepareDeployStack)
+	var provider ch17Provider
+	s := startFullStack(t, prepareDeployStack, provider.prepare)
+	if !t.Run("FirstAdministratorStepUp", func(t *testing.T) { s.in(t).checkFirstOwnerStepUp() }) {
+		return
+	}
+	before := len(provider.calls(t))
+	credential := provider.registerCredential(t)
+	account, connected := provider.connect(t, "e2e25-provider", credential)
+	provider.requireReady(t, account, provider.waitOperation(t, connected))
+	if len(provider.calls(t)) <= before {
+		t.Fatal("the product worker did not reach the provider recorder")
+	}
 	tenant := prepareDeployTenant(t, s, "e2e/workload")
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require(t, err)
@@ -161,6 +172,27 @@ FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, s.org, op).Scan(&newI
 	if operation.Status == nil || operation.Status.Phase != "Held" || operation.Status.Reason == nil || *operation.Status.Reason != "result-unknown" {
 		t.Fatalf("unexpected AI deployment status after cancellation: %+v", operation.Status)
 	}
+	// The human verification is a control that exercises the same endpoint after the wait.
+	beforeProbe := len(provider.calls(t))
+	controlAccount, control := provider.connect(t, "e2e25-provider-control", credential)
+	provider.requireReady(t, controlAccount, provider.waitOperation(t, control))
+	if len(provider.calls(t)) <= beforeProbe {
+		t.Fatal("the provider recorder stopped observing product traffic")
+	}
+	calls := provider.calls(t)
+	var providerWrites int
+	for _, call := range calls {
+		if !call.At.Before(acceptedAt.Add(time.Minute)) && call.Method != http.MethodGet && call.Method != http.MethodHead {
+			providerWrites++
+		}
+	}
+	if providerWrites != 0 {
+		t.Fatalf("provider received %d write requests at least 60 seconds after AI writes were disabled", providerWrites)
+	}
+	t.Logf("공급자 HTTPS 직접 계측: 중지 수락 60초 이후 쓰기 요청 %d건, 사람 조회 대조군 %d건", providerWrites, len(calls)-beforeProbe)
+	t.Run("PersistedRiskEscalationMCP", func(t *testing.T) {
+		s.in(t).checkHeldOperationMCP(tenant, project, environment, revision, token)
+	})
 	if !slices.Equal(engine, node.engineState(t)) {
 		t.Fatal("the held AI deployment changed the node's Docker resources")
 	}

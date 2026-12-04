@@ -185,6 +185,19 @@ func productFixtureDockerCommand(ctx context.Context, args []string) (*exec.Cmd,
 	return fixtureCommand(ctx, "docker", args)
 }
 
+// ProductFixtureReadOnlyMCP runs the built CLI with the documented alpha MCP toolset.
+func ProductFixtureReadOnlyMCP(ctx context.Context, binary string, env []string) (*exec.Cmd, error) {
+	if !filepath.IsAbs(binary) || filepath.Base(binary) != "codename" {
+		return nil, ErrPolicy
+	}
+	command, err := fixtureCommand(ctx, binary, []string{"mcp", "serve", "--toolsets=read"})
+	if err != nil {
+		return nil, err
+	}
+	command.Env = append(os.Environ(), env...)
+	return command, nil
+}
+
 // StartProductFixtureAgent starts the built agent for the product lifecycle tests.
 func StartProductFixtureAgent(ctx context.Context, binary, gateway string, env []string, output io.Writer) (*os.Process, func() error, error) {
 	if !strings.HasPrefix(gateway, "https://") {

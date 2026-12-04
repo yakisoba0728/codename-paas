@@ -28,7 +28,7 @@ BACKUP_JOB = ("백업 작업 경로 하네스 미구성: 부분 업로드·복�
               " internal/cp/bootstrap/backup_archive.go:113)를 함께 띄워야 함")
 AGENT = "e2e 하네스에 에이전트 세션 없음(제품 진입점 internal/agent/bootstrap/bootstrap.go:23 Run의 gateway 세션 경로를 띄우지 않음)"
 VM = "참조 VM 하네스"
-MCP_READ_ONLY = ("P-9 MCP 쓰기 계획·승인 적용 또는 D-063 알파 출시 설정의 쓰기 도구 비노출·기존 AI 쓰기 비활성 검증")
+MCP_READ_ONLY = ("P-9 MCP 쓰기 계획·승인 적용 또는 D-063 알파 읽기 전용 출시 설정 채택 근거")
 
 Scenario = namedtuple("Scenario", "name first checks journey rest units remaining toggles")
 
@@ -107,7 +107,7 @@ SCENARIOS = {
                        journey="e2e-25", rest=("disableAI", "enableAI", "listAudit", "listTokens", "listOperations"),
                        units=(MCP_READ_ONLY, "중지 60초 뒤 조직 전체 AI 봉투 서명·공급자 쓰기 호출 관측",
                               "보류 해소 계획의 비신뢰 출력", "같은 새 설치에서 첫 관리자의 시크릿·백업 목적지 step-up"),
-                       remaining="실제 알파 설정 또는 MCP 쓰기 여정, 조직 전체의 중지 효과, 보류 해소 출력과 첫 관리자 단계적 인증"),
+                       remaining="D-063 출시 범위 결정과 P-9 쓰기 여정 판정"),
     "E2E-26": scenario("named volume 정지 백업·복원", first="v0.2"),
     "E2E-27": scenario("릴리스 명령 실행 ID", first="v0.3"),
     "E2E-28": scenario("로컬 이미지 digest 배포", first="v0.2"),

@@ -18,7 +18,7 @@ from chaos import backup_storage as chaos_backup, github_intake as chaos_github,
 from parity import journey as parity_journey
 from performance import docker, nearest_rank, run as edge_load
 from process import Wire, check, lifecycle, output, process
-from scenarios import CHAOS, CURRENT, RELEASES, SCENARIOS
+from scenarios import CHAOS, CURRENT, MCP_READ_ONLY, RELEASES, SCENARIOS
 from surfaces import compare
 from vm import install_samples
 
@@ -75,13 +75,13 @@ class Suite:
         check(command(["go", "test", "-tags=integration,e2e", "-c", "-o", self.binaries / "e2e.test", "./test/e2e"],
                       dict(self.env, CGO_ENABLED="0"), log) == 0, f"시험 픽스처 빌드 실패 ({log.name})")
 
-    def go(self, name, tests, *packages, tags="integration,e2e"):
+    def go(self, name, tests, *packages, tags="integration,e2e", timeout=300, required_subtests=()):
         log = self.evidence / f"{name}.test.jsonl"
         pattern = "^(" + "|".join(tests) + ")$"
-        argv = ["go", "test", f"-tags={tags}", "-json", "-count=1", "-timeout=5m", "-run", pattern, *packages]
+        argv = ["go", "test", f"-tags={tags}", "-json", "-count=1", f"-timeout={timeout}s", "-run", pattern, *packages]
         shared = host_lock(self.run_id) if name == "k3s-namespace" else nullcontext()
         with shared:
-            code = command(argv, self.env, log)
+            code = command(argv, self.env, log, timeout=timeout + 90)
         passed, skipped, failed = set(), set(), set()
         reasons = []
         for line in log.read_text().splitlines():
@@ -96,7 +96,7 @@ class Suite:
                 reasons.append(event["Output"].strip())
             elif event["Action"] == "skip":
                 skipped.add(event.get("Test", event.get("Package")))
-        missing = set(tests) - passed - failed - skipped
+        missing = set((*tests, *required_subtests)) - passed - failed - skipped
         check(not code and not missing and not skipped,
               f"종료 {code}, 실패 {sorted(failed)}, 누락 {sorted(missing)}, skip {sorted(skipped)}"
               + (f" · {'; '.join(reasons)}" if reasons else f" · {log.name}"))
@@ -243,8 +243,10 @@ class Suite:
 
     def e2e25(self):
         report = parity_journey(self.binaries, self.box("parity"), self.env, self.evidence)
-        report["runtimeDisable"] = self.go("e2e-25-runtime-disable", ("TestE2E25DisablesStartedAIDeployment",),
-                                           "./test/e2e", tags="deploy,integration")
+        runtime = "TestE2E25DisablesStartedAIDeployment"
+        report["runtimeDisable"] = self.go("e2e-25-runtime-disable", (runtime,), "./test/e2e", tags="deploy,integration",
+                                           timeout=420, required_subtests=(f"{runtime}/FirstAdministratorStepUp",
+                                                                          f"{runtime}/PersistedRiskEscalationMCP"))
         return report
 
     def run(self):
@@ -347,18 +349,32 @@ def journeys(results):
     records = {}
     for key, item in SCENARIOS.items():
         rest = [operation for operation in item.rest if operation not in exposed]
+        units = list(item.units)
+        release_scope = {}
+        if key == "E2E-25":
+            observation = results.get(item.journey, {}).get("observations", {})
+            if observation.get("runtimeDisable"):
+                units = [MCP_READ_ONLY]
+            if observation.get("humanOnly", {}).get("mcpWriteTools") == [] and observation.get("killSwitch"):
+                release_scope = {"release_scope": {
+                    "profile": "codename mcp serve --toolsets=read",
+                    "profile_check": "passed",
+                    "p9_write_journey": "release_decision_pending",
+                    "basis": "D-063 §2·4 및 06 §1.6. 알파 읽기 전용 예외를 채택하면 P-9는 미통과(읽기 전용)로 기록한다.",
+                }}
         records[key] = {
             "journey": item.name,
+            **release_scope,
             **({"qr": {"QR-08": "unmeasured"}} if key == "E2E-18" else {}),
-            "status": journey_status(results, item, rest or item.units),
+            "status": journey_status(results, item, rest or units),
             "first_rc": item.first,
             "checks": list(item.checks),
             "journey_check": item.journey,
-            "blocked_by": {"rest": rest, "units": list(item.units)},
+            "blocked_by": {"rest": rest, "units": units},
             # Operations exposed since the ledger was written are candidates for activating the journey.
             "exposed_rest": [operation for operation in item.rest if operation in exposed],
             "remaining": item.remaining,
-            "dependency": " · ".join(rest + list(item.units)),
+            "dependency": " · ".join(rest + units),
             "missing_opt_ins": [toggle for toggle in item.toggles if os.getenv(toggle) != "1"],
         }
     return records

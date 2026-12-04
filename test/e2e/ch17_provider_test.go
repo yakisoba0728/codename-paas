@@ -66,10 +66,15 @@ func (f *ch17Provider) prepare(s *fullStack) {
 	if output, err := execargv.RunProductFixtureGo(s.ctx, "test", "-c", "-trimpath", "-o", binary, module+"test/e2e/ch17fixture"); err != nil {
 		t.Fatalf("build the provider fixture: %v: %s", err, output)
 	}
-	// The egress check's echo service holds the lab's third address while the stack starts, so the provider takes the
-	// next one. The lab lists it under the provider's public name, which the role network's namespace, the roles' only
-	// one, then resolves to it.
+	// Register the provider's public name at a free address in the isolated role network.
 	address := s.lab.hostAddress(echoHost).Next()
+	occupied := slices.Collect(maps.Values(s.lab.addresses))
+	for slices.Contains(occupied, address) {
+		address = address.Next()
+	}
+	if !s.lab.subnet.Contains(address.Next()) {
+		t.Fatal("no lab address available for the provider")
+	}
 	s.lab.addresses[ch17ProviderHostname] = address
 	owner := strconv.Itoa(os.Geteuid())
 	uid := owner + ":" + strconv.Itoa(os.Getegid())

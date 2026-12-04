@@ -59,10 +59,11 @@ func (s *fullStack) configureDeployIntake(t *testing.T, trustKeys []deployRegist
 	s.apiEnv["CODENAME_GITHUB_INTAKE_SOCKET"] = socket
 	s.apiEnv["CODENAME_GITHUB_WORKER_UID"] = strconv.Itoa(workerUID)
 	s.apiEnv["CODENAME_OCI_TRUST_KEYS_FILE"] = filepath.Join(s.dir, "api", "oci-trust.json")
-	s.roleOptions = map[string][]string{
-		"api":    {"-v", dir + ":" + deployIntakeDir},
-		"worker": {"-e", "CODENAME_OCI_TRUST_KEYS_FILE=/etc/codename/worker/oci-trust.json"},
+	if s.roleOptions == nil {
+		s.roleOptions = map[string][]string{}
 	}
+	s.roleOptions["api"] = append(s.roleOptions["api"], "-v", dir+":"+deployIntakeDir)
+	s.roleOptions["worker"] = append(s.roleOptions["worker"], "-e", "CODENAME_OCI_TRUST_KEYS_FILE=/etc/codename/worker/oci-trust.json")
 	s.startAPI()
 	s.startWorkerWith(map[string]any{"SupplyIntake": endpoint{socket, os.Geteuid()}},
 		[]string{"-v", dir + ":" + deployIntakeDir + ":ro"})
