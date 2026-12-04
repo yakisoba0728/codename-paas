@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
 	"slices"
 	"sync"
@@ -96,8 +97,11 @@ func (s *GatewaySessionSigner) apply(ctx context.Context, tx *postgres.GatewaySe
 		}
 		return cpipc.GatewaySessionResult{}, nil
 	case "authenticate":
-		hello, err := authoritativeNodeHello(node, tx.State)
-		return gatewayFrame(hello, err)
+		return gatewayAuthentication(ctx, tx, node)
+	case "check-active":
+		return cpipc.GatewaySessionResult{}, tx.SessionLedger().CheckActiveSession(ctx, req.Session)
+	case "close":
+		return cpipc.GatewaySessionResult{}, tx.SessionLedger().CloseSession(ctx, req.Session)
 	case "offer":
 		return s.offer(ctx, tx, node, public, req.Frame, state)
 	case "confirm":
@@ -108,12 +112,39 @@ func (s *GatewaySessionSigner) apply(ctx context.Context, tx *postgres.GatewaySe
 			return cpipc.GatewaySessionResult{}, errcode.AGENT003
 		}
 		if req.Action == "lease" {
+			if err := tx.SessionLedger().CheckActiveSession(ctx, req.Session); err != nil {
+				return cpipc.GatewaySessionResult{}, err
+			}
 			return s.lease(ctx, tx, active, req.Frame)
 		}
 		return s.ack(ctx, tx, active, req.Sequence)
 	default:
 		return cpipc.GatewaySessionResult{}, errcode.AGENT003
 	}
+}
+
+func gatewayAuthentication(ctx context.Context, tx *postgres.GatewaySessionTx, node postgres.GatewayNode) (cpipc.GatewaySessionResult, error) {
+	hello, err := authoritativeNodeHello(node, tx.State)
+	out, err := gatewayFrame(hello, err)
+	if err != nil || !tx.State.CurrentCertificate || tx.State.Active == (work.ID{}) {
+		return out, err
+	}
+	overlap, err := gatewayOverlap(ctx, tx, node)
+	if err != nil || !time.Now().Before(overlap.ExpiresAt) {
+		return out, err
+	}
+	certs, err := x509.ParseCertificates(overlap.Chain)
+	if err != nil || len(certs) == 0 {
+		return cpipc.GatewaySessionResult{}, cpipc.ErrDenied
+	}
+	out.Replaces, out.RenewalCommitted, out.RenewalOverlapUntil = sha256.Sum256(certs[0].Raw), true, overlap.ExpiresAt
+	return out, nil
+}
+
+func gatewayOverlap(ctx context.Context, tx *postgres.GatewaySessionTx, node postgres.GatewayNode) (postgres.AgentCertificateRow, error) {
+	return tx.SessionLedger().OverlappingCertificate(ctx, postgres.AgentIdentityRow{
+		Trust: uint64(node.Generation), Enrollment: uint64(node.Enrollment),
+	})
 }
 
 func authoritativeNodeHello(n postgres.GatewayNode, state postgres.GatewayNodeState) (*agentwire.Hello, error) {
@@ -218,12 +249,34 @@ func (s *GatewaySessionSigner) confirm(ctx context.Context, tx *postgres.Gateway
 		tx.State.Head.Counter != p.offer.ExpectedJournalCounter || !bytes.Equal(tx.State.Head.Digest[:], p.offer.ExpectedJournalDigest) {
 		return cpipc.GatewaySessionResult{}, errcode.AGENT003
 	}
-	if err := tx.Confirm(ctx, req.Session, p.instance, p.schema); err != nil {
+	admitted, err := confirmGatewaySession(ctx, tx, node, req, p)
+	if err != nil || !admitted {
 		return cpipc.GatewaySessionResult{}, err
 	}
 	p.keyID = proof.ReportProof.KeyId
 	state.active = p
 	return cpipc.GatewaySessionResult{Mode: int32(p.mode)}, nil
+}
+
+func confirmGatewaySession(ctx context.Context, tx *postgres.GatewaySessionTx, node postgres.GatewayNode,
+	req cpipc.GatewaySessionRequest, pending gatewaySession,
+) (bool, error) {
+	overlap, err := gatewayOverlap(ctx, tx, node)
+	if err != nil {
+		return false, err
+	}
+	ref := ports.IdentityQuarantineRef{InstallationID: node.Peer.InstallationID, OrganizationID: node.Peer.OrganizationID,
+		AgentID: node.Peer.AgentID, EnrollmentGeneration: node.Enrollment, TrustGeneration: node.Generation}
+	ledger := tx.SessionLedger()
+	admitted, err := ledger.AdmitSession(ctx, ref, req.Session,
+		ports.IdentityConnection{CertificateFingerprint: node.Peer.CertificateDigest, Address: req.RemoteAddress}, overlap.ExpiresAt)
+	if err != nil || !admitted {
+		return false, err
+	}
+	if err := tx.Confirm(ctx, req.Session, pending.instance, pending.schema); err != nil {
+		return false, err
+	}
+	return true, ledger.OpenSession(ctx, req.Session, req.RemoteAddress)
 }
 
 func (p gatewaySession) matches(node postgres.GatewayNode, state postgres.GatewayNodeState, session work.ID) bool {

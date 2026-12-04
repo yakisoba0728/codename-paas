@@ -67,8 +67,10 @@ func (store *Store) InGatewaySession(ctx context.Context, node GatewayNode, run 
 		if err := q.ShareTrustLock(ctx, postgresID(node.Peer.InstallationID)); err != nil {
 			return databaseError("could not lock node trust", err)
 		}
-		key := "codename.agent-identity:" + node.Peer.InstallationID.String() + ":" + node.Peer.OrganizationID.String() + ":" + node.Peer.AgentID.String()
-		if err := q.LockPlanKey(ctx, key); err != nil {
+		if err := lockAgentReceipts(ctx, tx, node.Peer.OrganizationID, node.Peer.AgentID); err != nil {
+			return err
+		}
+		if err := lockAgentIdentity(ctx, tx, node.Peer.InstallationID, node.Peer.OrganizationID, node.Peer.AgentID); err != nil {
 			return databaseError("could not serialize node session", err)
 		}
 		bound := &GatewaySessionTx{tx: tx, node: node}
@@ -98,6 +100,9 @@ func (s *GatewaySessionTx) read(ctx context.Context) error {
 		AND c.issued_at<=clock_timestamp() AND c.expires_at>clock_timestamp()
 		AND a.enrollment_generation=$8 AND c.enrollment_generation=$8 AND a.trust_generation=$9
 		AND c.trust_generation=$9 AND i.trust_generation=$9
+		AND NOT EXISTS (SELECT FROM agent_identity_quarantines AS quarantine
+			WHERE (quarantine.org_id,quarantine.agent_id,quarantine.trust_generation,quarantine.enrollment_generation)
+			  = (a.org_id,a.id,a.trust_generation,a.enrollment_generation) AND quarantine.released_at IS NULL)
 		AND NOT(i.restore_locked OR i.upgrade_failed_locked OR i.issuance_locked)
 		AND NOT EXISTS(SELECT FROM recovery_states r WHERE r.installation_id=i.id AND r.stage<>'unlocked')`,
 		postgresID(n.Peer.InstallationID), postgresID(n.Peer.OrganizationID), postgresID(n.Peer.AgentID), postgresID(n.Peer.TargetID),
@@ -169,6 +174,7 @@ func (s *GatewaySessionTx) Confirm(ctx context.Context, session, instance work.I
 		journal_instance,counter,journal_digest,active_session_id,observed_at,journal_schema_version)
 		VALUES($1,$2,$3,$4,$5,0,decode(repeat('00',32),'hex'),$6,clock_timestamp(),$7)
 		ON CONFLICT (org_id,agent_id) DO UPDATE SET active_session_id=excluded.active_session_id, observed_at=excluded.observed_at,
+		  session_live_until=NULL, session_remote_address=NULL, session_heartbeat_at=NULL, session_lease_acknowledged=false,
 		  renewal_replay_session=NULL, renewal_replay_for=NULL, renewal_replay_until=NULL,
 		  renewal_replay_through=NULL, renewal_replay_after=NULL,
 		  observation_heartbeat_sequence=CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
@@ -187,9 +193,12 @@ func (s *GatewaySessionTx) Confirm(ctx context.Context, session, instance work.I
 }
 
 func (s *GatewaySessionTx) RecordObservationWatermarks(ctx context.Context, heartbeat uint64, marks []ObservationWatermark) error {
+	return s.SessionLedger().RecordObservationWatermarks(ctx, s.State.Active, heartbeat, marks)
+}
+
+func (s *GatewaySessionTx) SessionLedger() *AgentTx {
 	n := s.node.Peer
-	tx := AgentTx{tx: s.tx, scope: AgentScope{Installation: n.InstallationID, Org: n.OrganizationID, Agent: n.AgentID}}
-	return tx.RecordObservationWatermarks(ctx, s.State.Active, heartbeat, marks)
+	return &AgentTx{tx: s.tx, scope: AgentScope{Installation: n.InstallationID, Org: n.OrganizationID, Agent: n.AgentID}}
 }
 
 // Ack proves a worker-committed receipt and advances the signer-owned journal floor.

@@ -90,7 +90,7 @@ func (s gatewaySessions) confirm(ctx context.Context, peer gateway.Peer, checkpo
 	if err != nil {
 		return 0, err
 	}
-	if len(out) != 1 {
+	if len(out) != 1 || agentwire.ObservationMode(out[0]) == agentwire.UnspecifiedMode {
 		return 0, cpipc.ErrUnavailable
 	}
 	return agentwire.ObservationMode(out[0]), nil
@@ -98,6 +98,16 @@ func (s gatewaySessions) confirm(ctx context.Context, peer gateway.Peer, checkpo
 
 func (s gatewaySessions) Check(ctx context.Context, peer gateway.Peer, _ string) error {
 	_, err := s.client.Call(ctx, cpipc.AgentCheck, agentPeerRequest(peer, ""))
+	return err
+}
+
+func (s gatewaySessions) CheckActiveSession(ctx context.Context, peer gateway.Peer, session string) error {
+	_, err := s.client.Call(ctx, cpipc.AgentCheckActive, agentPeerRequest(peer, session))
+	return err
+}
+
+func (s gatewaySessions) CloseSession(ctx context.Context, peer gateway.Peer, session string) error {
+	_, err := s.client.Call(ctx, cpipc.AgentCloseSession, agentPeerRequest(peer, session))
 	return err
 }
 
@@ -225,7 +235,7 @@ func agentPeerRequest(peer gateway.Peer, session string) cpipc.AgentRequest {
 	org, _ := work.ParseID(peer.Identity.OrgId)
 	agent, _ := work.ParseID(peer.Identity.AgentId)
 	sessionID, _ := work.ParseID(session)
-	return cpipc.AgentRequest{Org: org, Agent: agent, Session: sessionID, Fingerprint: peer.Fingerprint}
+	return cpipc.AgentRequest{Org: org, Agent: agent, Session: sessionID, Fingerprint: peer.Fingerprint, RemoteAddress: peer.RemoteAddress()}
 }
 
 func agentScopeRequest(scope gateway.Scope) cpipc.AgentRequest {

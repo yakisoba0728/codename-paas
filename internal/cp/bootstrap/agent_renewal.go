@@ -183,7 +183,8 @@ func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.Ses
 		if err != nil || !pending.expires.IsZero() {
 			return pending, err
 		}
-	case cpipc.AgentLease, cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish, cpipc.AgentClusterVerification, cpipc.AgentClearRenewalReplay:
+	case cpipc.AgentLease, cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish,
+		cpipc.AgentClusterVerification, cpipc.AgentClearRenewalReplay, cpipc.AgentCheckActive, cpipc.AgentCloseSession:
 	}
 	if verb == cpipc.AgentCheck || verb == cpipc.AgentLease {
 		cert, err := a.overlappingCertificate(ctx)

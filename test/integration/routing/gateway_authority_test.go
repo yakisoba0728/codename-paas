@@ -91,6 +91,8 @@ func (f *gatewayAuthorityFixture) session(t *testing.T) {
 		t.Fatalf("unexpected signed checkpoint: %v", cp)
 	}
 	f.confirm(t, hello, cp, session)
+	_, err = f.authority.Call(f.db.ctx, cpipc.GatewaySessionRequest{Action: "close", Leaf: f.keys.node.Leaf.Raw, Session: session})
+	check(t, err)
 	cp, session = f.confirmReplacementClearsReplay(t, hello)
 	f.lease(t, cp, session)
 	f.ack(t, session)

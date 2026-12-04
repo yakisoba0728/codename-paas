@@ -284,6 +284,14 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
   enrollment_generation = excluded.enrollment_generation, trust_generation = excluded.trust_generation,
   journal_instance = excluded.journal_instance, counter = excluded.counter, journal_digest = excluded.journal_digest,
   active_session_id = excluded.active_session_id, observed_at = excluded.observed_at,
+  session_live_until = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.session_live_until END,
+  session_remote_address = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.session_remote_address END,
+  session_heartbeat_at = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.session_heartbeat_at END,
+  session_lease_acknowledged = agent_progress_checkpoints.session_lease_acknowledged
+      AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
   renewal_replay_session = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
       THEN agent_progress_checkpoints.renewal_replay_session END,
   renewal_replay_for = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id

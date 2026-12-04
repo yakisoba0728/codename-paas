@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -45,6 +44,8 @@ func (p Peer) pendingRenewal() bool {
 	return p.Replaces != ([32]byte{}) && !p.RenewalCommitted
 }
 
+func (p Peer) RemoteAddress() netip.Addr { return p.remote }
+
 type Scope struct {
 	Installation, Organization, Agent     string
 	Session                               string
@@ -60,6 +61,8 @@ type Authority interface {
 	Checkpoint(context.Context, Peer, *agentwire.Hello, uint32, []string) (*agentwire.HelloResult, error)
 	Confirm(context.Context, Peer, *agentwire.HelloResult, *agentwire.JournalProof) (agentwire.ObservationMode, error)
 	Check(context.Context, Peer, string) error
+	CheckActiveSession(context.Context, Peer, string) error
+	CloseSession(context.Context, Peer, string) error
 	Lease(context.Context, Peer, *agentwire.HelloResult, *agentwire.Heartbeat) (*agentwire.SessionLease, error)
 	AwaitAck(context.Context, Peer, Scope, uint64) (*agentwire.ReceiptAck, error)
 }
@@ -94,19 +97,16 @@ type Gateway struct {
 	ClusterActions  map[work.ActionKind]agentwire.ActionRequirement
 	mu              sync.Mutex
 	active          map[sessionIdentity]*connection
-	quarantined     map[ports.IdentityQuarantineRef]ports.IdentityQuarantine
 	inventoryLimits inventoryLimits
 }
 
 type connection struct {
-	workloadReports   inventorySession
-	candidateReports  resourceReports
-	leaseAcknowledged atomic.Bool
-	ctx               context.Context
-	peer              Peer
-	cancel            context.CancelFunc
-	previous          *connection
-	logSession        string
+	workloadReports  inventorySession
+	candidateReports resourceReports
+	ctx              context.Context
+	peer             Peer
+	cancel           context.CancelFunc
+	logSession       string
 }
 
 func (g *Gateway) Operations(certificate tls.Certificate, clientCA *x509.CertPool) (*http.Server, error) {
@@ -159,58 +159,31 @@ func SameIdentity(a, b *agentwire.Hello) bool {
 		slices.Equal(slices.Sorted(slices.Values(a.Roles)), slices.Sorted(slices.Values(b.Roles)))
 }
 
-func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelFunc) (*connection, error) {
+// promote replaces the local transport only after signer authority is established.
+func (g *Gateway) promote(ctx context.Context, conn *connection, session string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	if err := g.Authority.CheckActiveSession(bounded, conn.peer, session); err != nil {
+		return agentwire.Denied()
+	}
 	if g.active == nil {
-		g.active, g.quarantined = make(map[sessionIdentity]*connection), make(map[ports.IdentityQuarantineRef]ports.IdentityQuarantine)
+		g.active = make(map[sessionIdentity]*connection)
 	}
-	key := quarantineRef(peer)
-	if record, pending := g.quarantined[key]; pending {
-		g.recordQuarantine(ctx, key, record)
-		return nil, agentwire.Denied()
+	key := sessionIdentityOf(conn.peer)
+	if old := g.active[key]; old != nil && old != conn {
+		old.cancel()
 	}
-	bounded, stopCheck := context.WithTimeout(ctx, checkTimeout)
-	defer stopCheck()
-	if err := g.checkQuarantine(bounded, peer); err != nil {
-		return nil, err
-	}
-	identity := sessionIdentityOf(peer)
-	old := g.active[identity]
-	if old != nil && old.ctx.Err() != nil {
-		old = old.previous
-	}
-	current := &connection{ctx: ctx, peer: peer, cancel: cancel}
-	if old != nil && old.ctx.Err() == nil {
-		if err := g.reserveSuccessor(ctx, key, old, current); err != nil {
-			return nil, err
-		}
-	}
-	g.active[identity] = current
-	return current, nil
+	g.active[key] = conn
+	return nil
 }
 
-func (g *Gateway) reserveSuccessor(ctx context.Context, key ports.IdentityQuarantineRef, old, current *connection) error {
-	peer := current.peer
-	sameIdentity := SameIdentity(peer.Identity, old.peer.Identity)
-	sameCertificate := peer.Fingerprint == old.peer.Fingerprint
-	withinOverlap := peer.RenewalCommitted && time.Now().Before(peer.RenewalOverlapUntil)
-	recovering := withinOverlap && sameCertificate && !old.leaseAcknowledged.Load()
-	successor := old.previous == nil && !sameCertificate && peer.Replaces == old.peer.Fingerprint &&
-		(!peer.RenewalCommitted || withinOverlap)
-	if sameIdentity && successor && !peer.RenewalCommitted {
-		current.previous = old
-		return nil
-	}
-	old.cancel()
-	if old.previous != nil {
-		old.previous.cancel()
-	}
-	if sameIdentity && (recovering || successor) {
-		return nil
-	}
-	g.recordQuarantine(ctx, key, duplicateIdentity(key, old.peer, peer))
-	return agentwire.Denied()
+func (g *Gateway) finishConnection(ctx context.Context, conn *connection, session string) {
+	g.release(conn)
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
+	defer cancel()
+	_ = g.Authority.CloseSession(bounded, conn.peer, session)
 }
 
 func (g *Gateway) release(conn *connection) {
@@ -220,22 +193,5 @@ func (g *Gateway) release(conn *connection) {
 	if g.active[key] != conn {
 		return
 	}
-	if conn.previous != nil && conn.previous.ctx.Err() == nil {
-		g.active[key] = conn.previous
-		return
-	}
 	delete(g.active, key)
-}
-
-func (g *Gateway) commitRenewal(conn *connection) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.active[sessionIdentityOf(conn.peer)] != conn {
-		return false
-	}
-	if conn.previous != nil {
-		conn.previous.cancel()
-		conn.previous = nil
-	}
-	return true
 }

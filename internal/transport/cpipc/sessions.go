@@ -2,6 +2,7 @@ package cpipc
 
 import (
 	"context"
+	"net/netip"
 
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -13,6 +14,8 @@ const (
 	AgentCheckpoint          SessionVerb = "/v1/agent/checkpoint"
 	AgentConfirm             SessionVerb = "/v1/agent/confirm"
 	AgentCheck               SessionVerb = "/v1/agent/check"
+	AgentCheckActive         SessionVerb = "/v1/agent/check-active"
+	AgentCloseSession        SessionVerb = "/v1/agent/close-session"
 	AgentCheckWork           SessionVerb = "/v1/agent/check-work"
 	AgentLease               SessionVerb = "/v1/agent/lease"
 	AgentClusterVerification SessionVerb = "/v1/agent/cluster-verification"
@@ -25,12 +28,13 @@ const (
 )
 
 var sessionVerbs = [...]SessionVerb{
-	AgentAuthenticate, AgentCheckpoint, AgentConfirm, AgentCheck, AgentCheckWork, AgentLease, AgentClearRenewalReplay, AgentAck, AgentRenew, AgentWork, AgentRotationBegin, AgentRotationFinish, AgentClusterVerification,
+	AgentAuthenticate, AgentCheckpoint, AgentConfirm, AgentCheck, AgentCheckActive, AgentCloseSession, AgentCheckWork, AgentLease, AgentClearRenewalReplay, AgentAck, AgentRenew, AgentWork, AgentRotationBegin, AgentRotationFinish, AgentClusterVerification,
 }
 
 type AgentRequest struct {
 	Org, Agent, Session ports.ID
 	Fingerprint         ports.Digest
+	RemoteAddress       netip.Addr
 	Sequence            uint64
 	Protocol            uint32
 	Capabilities        []string

@@ -251,6 +251,12 @@ func (f *r2Fixture) authenticatedPeerStreamAt(ctx context.Context, peer r2Peer, 
 	if !ok {
 		f.t.Fatal("expected signer checkpoint")
 	}
+	f.sendPeerJournalProof(wire, peer, cp, head)
+	return wire, cp, head
+}
+
+func (f *r2Fixture) sendPeerJournalProof(wire agentwire.Stream, peer r2Peer, cp *agentwire.HelloResult, head workcodec.JournalHead) {
+	f.t.Helper()
 	key := must(tls.LoadX509KeyPair(peer.certificate, peer.key)).PrivateKey.(ed25519.PrivateKey)
 	digest := sha256.Sum256(key.Public().(ed25519.PublicKey))
 	proof := &agentwire.JournalProof{JournalInstance: head.Instance, JournalDigest: head.Digest[:], SessionChallenge: cp.SessionChallenge,
@@ -258,7 +264,6 @@ func (f *r2Fixture) authenticatedPeerStreamAt(ctx context.Context, peer r2Peer, 
 			JournalCounter: head.Counter, KeyId: hex.EncodeToString(digest[:])}}
 	proof.ReportProof.Signature = ed25519.Sign(key, must(agentwire.SigningInput(proof)))
 	check(f.t, wire.Send(proof))
-	return wire, cp, head
 }
 
 func (f *r2Fixture) openHello(ctx context.Context) agentwire.Stream {

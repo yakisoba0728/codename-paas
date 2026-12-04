@@ -57,8 +57,8 @@ func testGatewayRenewalLeaseHandoff(t *testing.T, tc handoffCase) {
 	}}
 	oldCtx, stop := context.WithCancel(t.Context())
 	defer stop()
-	old, err := g.reserve(oldCtx, previous, stop)
-	if err != nil {
+	old := &connection{ctx: oldCtx, cancel: stop, peer: previous}
+	if err := g.promote(oldCtx, old, checkpoint.SessionId); err != nil {
 		t.Fatal(err)
 	}
 	defer g.release(old)
@@ -106,7 +106,7 @@ func testGatewayRenewalLeaseHandoff(t *testing.T, tc handoffCase) {
 	}
 	transport := peerTransport{cert: cert, stopRead: func() error { finish(); return nil },
 		response: http.NewResponseController(deadlineRecorder{httptest.NewRecorder()})}
-	err = g.connect(context.WithValue(candidateCtx, peerKey{}, transport), wire)
+	err := g.connect(context.WithValue(candidateCtx, peerKey{}, transport), wire)
 	checkHandoffResult(t, tc, err, oldCtx.Err() != nil)
 	if tc.replay && (inbox.calls != 1 || !authority.replayAdmitted) {
 		t.Fatalf("renewal receipt replay reached inbox %d times, admitted %t", inbox.calls, authority.replayAdmitted)

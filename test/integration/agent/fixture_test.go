@@ -102,6 +102,7 @@ type control struct {
 	invalid          atomic.Int64
 	mu               sync.Mutex
 	checkpoints      map[string]*agentv1.HelloResult
+	activeSession    string
 	instance         string
 	head             [32]byte
 	last             uint64
@@ -135,6 +136,24 @@ func (c *control) Authenticate(_ context.Context, cert *x509.Certificate) (gatew
 func (c *control) Check(_ context.Context, _ gateway.Peer, _ string) error {
 	if c.revoked.Load() {
 		return errAuthority
+	}
+	return nil
+}
+
+func (c *control) CheckActiveSession(_ context.Context, _ gateway.Peer, session string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.revoked.Load() || c.activeSession != session {
+		return errAuthority
+	}
+	return nil
+}
+
+func (c *control) CloseSession(_ context.Context, _ gateway.Peer, session string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.activeSession == session {
+		c.activeSession = ""
 	}
 	return nil
 }
@@ -189,6 +208,13 @@ func (c *control) Confirm(_ context.Context, _ gateway.Peer, cp *agentv1.HelloRe
 	if c.instance != proof.JournalInstance || proof.ReportProof.JournalCounter < c.last ||
 		(proof.ReportProof.JournalCounter == c.last && !bytes.Equal(proof.JournalDigest, c.head[:])) {
 		return workcodec.Diverged, nil
+	}
+	if cp.ObservationMode == workcodec.Normal {
+		if c.activeSession != "" && c.activeSession != cp.SessionId {
+			c.revoked.Store(true)
+			return 0, errAuthority
+		}
+		c.activeSession = cp.SessionId
 	}
 	return cp.ObservationMode, nil
 }

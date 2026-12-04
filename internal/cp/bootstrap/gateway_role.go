@@ -108,7 +108,8 @@ func (c gatewaySessionClient) Authenticate(ctx context.Context, cert *x509.Certi
 	if err != nil || agentwire.Decode(out.Frame, identity) != nil {
 		return gateway.Peer{}, agentwire.Denied()
 	}
-	return gateway.Peer{Identity: identity, Leaf: cert.Raw, Fingerprint: sha256.Sum256(cert.Raw), ExpiresAt: cert.NotAfter}, nil
+	return gateway.Peer{Identity: identity, Leaf: cert.Raw, Fingerprint: sha256.Sum256(cert.Raw), ExpiresAt: cert.NotAfter,
+		Replaces: out.Replaces, RenewalCommitted: out.RenewalCommitted, RenewalOverlapUntil: out.RenewalOverlapUntil}, nil
 }
 
 func (c gatewaySessionClient) Check(ctx context.Context, peer gateway.Peer, session string) error {
@@ -121,6 +122,23 @@ func (c gatewaySessionClient) Check(ctx context.Context, peer gateway.Peer, sess
 		}
 	}
 	_, err := c.call(ctx, cpipc.GatewaySessionRequest{Action: "check", Leaf: peer.Leaf, Session: ref})
+	return err
+}
+
+func (c gatewaySessionClient) CheckActiveSession(ctx context.Context, peer gateway.Peer, session string) error {
+	return c.sessionLifecycle(ctx, peer, session, "check-active")
+}
+
+func (c gatewaySessionClient) CloseSession(ctx context.Context, peer gateway.Peer, session string) error {
+	return c.sessionLifecycle(ctx, peer, session, "close")
+}
+
+func (c gatewaySessionClient) sessionLifecycle(ctx context.Context, peer gateway.Peer, session, action string) error {
+	ref, err := work.ParseID(session)
+	if err != nil {
+		return agentwire.Denied()
+	}
+	_, err = c.call(ctx, cpipc.GatewaySessionRequest{Action: action, Leaf: peer.Leaf, Session: ref})
 	return err
 }
 
@@ -143,8 +161,11 @@ func (c gatewaySessionClient) Confirm(ctx context.Context, peer gateway.Peer, cp
 	if err != nil {
 		return 0, err
 	}
-	out, err := c.call(ctx, cpipc.GatewaySessionRequest{Action: "confirm", Leaf: peer.Leaf, Session: ref, Frame: frame})
-	return agentwire.ObservationMode(out.Mode), err
+	out, err := c.call(ctx, cpipc.GatewaySessionRequest{Action: "confirm", Leaf: peer.Leaf, Session: ref, Frame: frame, RemoteAddress: peer.RemoteAddress()})
+	if err != nil || agentwire.ObservationMode(out.Mode) == agentwire.UnspecifiedMode {
+		return 0, agentwire.Denied()
+	}
+	return agentwire.ObservationMode(out.Mode), nil
 }
 
 func (c gatewaySessionClient) Lease(ctx context.Context, peer gateway.Peer, cp *agentwire.HelloResult, beat *agentwire.Heartbeat) (*agentwire.SessionLease, error) {

@@ -321,6 +321,7 @@ func (tx *AgentTx) carryReturnCheckpoint(ctx context.Context, identity AgentIden
 	_, err := tx.tx.Exec(ctx, `
 UPDATE agent_progress_checkpoints
 SET enrollment_generation=$3, active_session_id=gen_random_uuid(), observed_at=$4,
+    session_live_until=NULL, session_remote_address=NULL, session_heartbeat_at=NULL, session_lease_acknowledged=false,
     renewal_replay_session=NULL, renewal_replay_for=NULL, renewal_replay_until=NULL, renewal_replay_through=NULL, renewal_replay_after=NULL
 WHERE org_id=$1 AND agent_id=$2 AND enrollment_generation=$5 AND trust_generation=$6`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(result.Enrollment), result.Now,

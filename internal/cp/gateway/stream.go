@@ -46,16 +46,18 @@ func (g *Gateway) connect(parent context.Context, wire agentwire.AgentReceiver) 
 	if err != nil {
 		return err
 	}
-	conn, err := g.reserve(ctx, peer, cancel)
-	if err != nil {
-		return err
-	}
-	defer g.release(conn)
-	go g.watch(ctx, conn)
 	handshake, err := g.handshake(ctx, s, peer, hello)
 	if err != nil {
 		return err
 	}
+	conn := &connection{ctx: ctx, cancel: cancel, peer: peer}
+	defer g.finishConnection(ctx, conn, handshake.checkpoint.SessionId)
+	if handshake.mode == agentwire.Normal && handshake.renewalProof == nil {
+		if err := g.promote(ctx, conn, handshake.checkpoint.SessionId); err != nil {
+			return err
+		}
+	}
+	go g.watch(ctx, conn)
 	proof := handshake.checkpoint.CheckpointProof
 	if handshake.renewalProof != nil && (proof == nil || proof.ExpiresAt.CheckValid() != nil) {
 		return agentwire.Denied()
@@ -438,8 +440,8 @@ func (g *Gateway) renewalHeartbeat(ctx context.Context, s stream, l live, state 
 	confirmed := state.preparedLease != nil && lease != nil
 	if confirmed {
 		state.renewalTimer.Stop()
-		if !g.commitRenewal(l.connection) {
-			return agentwire.Denied()
+		if err := g.promote(ctx, l.connection, l.checkpoint.SessionId); err != nil {
+			return err
 		}
 	}
 	if bounded.Err() != nil {
@@ -577,10 +579,6 @@ func (g *Gateway) lease(ctx context.Context, s stream, l live, h *agentwire.Hear
 	}
 	if !validLease(lease, h) {
 		return agentwire.Denied()
-	}
-	if *last != 0 {
-		// A subsequent verified heartbeat shows the node progressed past its first lease.
-		l.connection.leaseAcknowledged.Store(true)
 	}
 	if err := s.Send(lease); err != nil {
 		return err

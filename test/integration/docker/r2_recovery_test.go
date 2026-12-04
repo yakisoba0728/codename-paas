@@ -392,12 +392,19 @@ FROM agent_progress_checkpoints WHERE agent_id=$1`, &issued, r2Agent, resumed.Se
 	}
 	f.assertSignerQuarantine(false)
 
-	f.waitWithin(35*time.Second, "certificate overlap ended", func() bool {
+	f.waitWithin(30*time.Second, "certificate overlap is about to end", func() bool {
+		var soon bool
+		f.query(`SELECT EXISTS (SELECT FROM agent_certificates WHERE agent_id=$1 AND overlap_until < clock_timestamp()+interval '5 seconds')`, &soon, r2Agent)
+		return soon
+	})
+	f.sendRenewalHeartbeat(recovered, active, head.Counter, 2, true)
+	check(t, validateRenewalLease(recovered, active.SessionId, 2))
+	f.waitWithin(7*time.Second, "certificate overlap ended", func() bool {
 		var expired bool
 		f.query(`SELECT NOT EXISTS (SELECT FROM agent_certificates WHERE agent_id=$1 AND overlap_until > clock_timestamp())`, &expired, r2Agent)
 		return expired
 	})
-	duplicate, _ := f.openPeerHello(ctx, peer)
+	duplicate, _, _ := f.authenticatedPeerStream(ctx, peer)
 	defer func() { _ = duplicate.CloseResponse() }()
 	if frame, err := duplicate.Receive(); err == nil || ctx.Err() != nil {
 		t.Fatalf("duplicate after the overlap was not rejected: %T, %v", frame, err)
@@ -792,19 +799,23 @@ func TestR2LockedSessionReportsWithoutLeaseRenewal(t *testing.T) {
 
 func TestR2IdentityQuarantineSurvivesGatewayRestart(t *testing.T) {
 	f := r2RecoveryFixture(t)
-	wire, _, _ := f.authenticatedStream(f.ctx)
+	wire, cp, head := f.authenticatedStream(f.ctx)
+	f.sendRenewalHeartbeat(wire, cp, head.Counter, 1, true)
+	check(t, validateRenewalLease(wire, cp.SessionId, 1))
 	defer func() { _ = wire.CloseRequest(); _ = wire.CloseResponse() }()
 	f.assertSignerQuarantine(false)
-	f.assertQuarantined()
+	f.triggerQuarantine()
 	f.assertSignerQuarantine(true)
 	must(f.roleEngine().ContainerRestart(f.ctx, f.roles["gateway"], client.ContainerRestartOptions{}))
 	f.waitGateway()
 	f.assertQuarantined()
 	f.releaseQuarantine()
 	f.assertSignerQuarantine(false)
-	resumed, _, _ := f.authenticatedStream(f.ctx)
+	resumed, cp, head := f.authenticatedStream(f.ctx)
+	f.sendRenewalHeartbeat(resumed, cp, head.Counter, 1, true)
+	check(t, validateRenewalLease(resumed, cp.SessionId, 1))
 	defer func() { _ = resumed.CloseRequest(); _ = resumed.CloseResponse() }()
-	f.assertQuarantined()
+	f.triggerQuarantine()
 	var incidents, active int
 	f.query("SELECT count(*) FROM agent_identity_quarantines WHERE agent_id=$1", &incidents, r2Agent)
 	f.query("SELECT count(*) FROM agent_identity_quarantines WHERE agent_id=$1 AND released_at IS NULL", &active, r2Agent)
@@ -812,6 +823,17 @@ func TestR2IdentityQuarantineSurvivesGatewayRestart(t *testing.T) {
 		t.Fatalf("quarantine history=%d active=%d", incidents, active)
 	}
 	f.assertQuarantinePolicies()
+}
+
+func (f *r2Fixture) triggerQuarantine() {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	wire, _, _ := f.authenticatedStream(ctx)
+	defer func() { _ = wire.CloseResponse() }()
+	if frame, err := wire.Receive(); err == nil || ctx.Err() != nil {
+		f.t.Fatalf("duplicate was not rejected: %T, %v", frame, err)
+	}
 }
 
 func (f *r2Fixture) assertQuarantined() {
