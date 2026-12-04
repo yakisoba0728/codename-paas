@@ -195,17 +195,22 @@ func (lab *k3sLab) assertApprovedAIRelease(a *r2RESTApprover, revision string) {
 	a.sendAndDecode(issued.Token, http.MethodPost, "/api/v1/change-plans/"+plan.Metadata.Uid.String()+"/apply",
 		r2Config{"approvalRef": approval}, http.StatusAccepted, &operation, map[string]string{"If-Match": strconv.Quote(plan.Status.Digest)})
 	op := operation.Metadata.Uid.String()
+	// Simulate natural expiry after acceptance while the connector still has
+	// its required readiness window and later stages to sign.
+	lab.sql(`UPDATE api_tokens t SET expires_at=t.created_at+interval '1 millisecond'
+FROM operations o WHERE (t.org_id,t.id)=(o.org_id,o.actor_id) AND o.id=$1`, op)
 	lab.waitSucceeded(k3sRelease{operation: op, revision: revision})
 	var signed bool
 	lab.query(`SELECT EXISTS (SELECT FROM signed_envelopes e
 JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
 JOIN operations o ON (o.org_id,o.id)=(e.org_id,e.operation_id)
 JOIN api_tokens t ON (t.org_id,t.id)=(o.org_id,o.actor_id)
-WHERE o.id=$1 AND o.plan_id=$2 AND t.kind='ai' AND i.authorized_action='EnsureRevision')`,
+WHERE o.id=$1 AND o.plan_id=$2 AND t.kind='ai' AND i.authorized_action='EnsureRevision' AND e.signed_at > t.expires_at)`,
 		&signed, op, plan.Metadata.Uid.String())
 	if !signed {
-		lab.t.Fatal("the approved AI connector deployment did not receive EnsureRevision")
+		lab.t.Fatal("the approved AI connector deployment did not receive EnsureRevision after token expiry")
 	}
+	lab.t.Log("AI 토큰 만료가 수락 이후 Kubernetes EnsureRevision 서명과 배포를 막지 않음")
 }
 
 func (a *r2RESTApprover) sendAndDecode(bearer, method, path string, input any, want int, output any, headers map[string]string) {
