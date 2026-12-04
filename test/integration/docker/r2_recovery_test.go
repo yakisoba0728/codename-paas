@@ -187,7 +187,54 @@ func TestR2RenewalKeepsPreviousLeaseAfterPreparedCandidateEOF(t *testing.T) {
 	check(t, validateRenewalLease(previous, old.SessionId, 3))
 }
 
+func TestR2RenewalRejoinsAfterCommittedLeaseResponseIsLost(t *testing.T) {
+	f := r2RecoveryFixture(t)
+	peer := f.pendingRenewalPeer()
+	ctx, cancel := context.WithTimeout(f.ctx, 25*time.Second)
+	defer cancel()
+	previous, old, oldHead := f.authenticatedStream(ctx)
+	defer func() { _ = previous.CloseResponse() }()
+	f.sendRenewalHeartbeat(previous, old, oldHead.Counter, 1, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 1))
+
+	candidate, next, nextHead := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = candidate.CloseResponse() }()
+	f.sendRenewalHeartbeat(candidate, next, nextHead.Counter, 1, true)
+	prepared := must(receiveAgent[*agentwire.SessionLease](candidate))
+	f.sendRenewalHeartbeat(candidate, next, nextHead.Counter, 2, true, prepared.Signature)
+	f.wait("the candidate session committed before the client reads its final response", func() bool {
+		var current bool
+		f.query("SELECT active_session_id::text=$2 FROM agent_progress_checkpoints WHERE agent_id=$1",
+			&current, r2Agent, next.SessionId)
+		return current
+	})
+	check(t, candidate.CloseRequest())
+	check(t, candidate.CloseResponse())
+	if _, err := previous.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("previous session remained open after confirmation: %v", err)
+	}
+
+	rejoined, resumed, head := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = rejoined.CloseResponse() }()
+	f.sendRenewalHeartbeat(rejoined, resumed, head.Counter, 1, true)
+	check(t, validateRenewalLease(rejoined, resumed.SessionId, 1))
+	var active string
+	f.query("SELECT active_session_id::text FROM agent_progress_checkpoints WHERE agent_id=$1", &active, r2Agent)
+	if active != resumed.SessionId {
+		t.Fatal("reconnect did not become the only active session")
+	}
+}
+
 func TestR2RenewalEOFCancelsReceiptBeforeWorkerCommit(t *testing.T) {
+	testR2RenewalReplayInvalidatedBeforeCommit(t, false)
+}
+
+func TestR2RenewalExpiryCancelsReceiptBeforeWorkerCommit(t *testing.T) {
+	testR2RenewalReplayInvalidatedBeforeCommit(t, true)
+}
+
+func testR2RenewalReplayInvalidatedBeforeCommit(t *testing.T, expire bool) {
+	t.Helper()
 	f := r2RecoveryFixture(t)
 	previous, _, peer, ctx := f.previousRenewalSession(t)
 	envelope := must(receiveAgent[*agentwire.SignedEnvelope](previous))
@@ -214,14 +261,10 @@ func TestR2RenewalEOFCancelsReceiptBeforeWorkerCommit(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 
-	check(t, candidate.CloseRequest())
-	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
-		t.Fatalf("candidate EOF did not cancel replay: %v", err)
-	}
-	var cleared bool
-	f.query("SELECT renewal_replay_session IS NULL FROM agent_progress_checkpoints WHERE agent_id=$1", &cleared, r2Agent)
-	if !cleared {
-		t.Fatal("candidate replay remains admitted after EOF")
+	if expire {
+		f.sql("UPDATE agent_progress_checkpoints SET renewal_replay_until=clock_timestamp() WHERE agent_id=$1", r2Agent)
+	} else {
+		f.assertRenewalReplayClearedOnEOF(ctx, candidate)
 	}
 	release()
 	check(t, <-done)
@@ -234,6 +277,19 @@ func TestR2RenewalEOFCancelsReceiptBeforeWorkerCommit(t *testing.T) {
 	f.query("SELECT count(*) FROM work_receipts", &committed)
 	if committed != 0 {
 		t.Fatal("revoked replay committed after EOF")
+	}
+}
+
+func (f *r2Fixture) assertRenewalReplayClearedOnEOF(ctx context.Context, candidate agentwire.Stream) {
+	f.t.Helper()
+	check(f.t, candidate.CloseRequest())
+	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
+		f.t.Fatalf("candidate EOF did not cancel replay: %v", err)
+	}
+	var cleared bool
+	f.query("SELECT renewal_replay_session IS NULL FROM agent_progress_checkpoints WHERE agent_id=$1", &cleared, r2Agent)
+	if !cleared {
+		f.t.Fatal("candidate replay remains admitted after EOF")
 	}
 }
 
@@ -312,6 +368,30 @@ func TestR2RenewalRejectsReceiptAlreadyConfirmedInHello(t *testing.T) {
 	f.sendRenewalReplay(candidate, next, receipt)
 	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
 		t.Fatalf("receipt at the checkpoint lower bound was acknowledged: %v", err)
+	}
+}
+
+func TestR2RenewalRejectsReceiptAboveSignedJournalHead(t *testing.T) {
+	f := r2RecoveryFixture(t)
+	previous, _, peer, ctx := f.previousRenewalSession(t)
+	envelope := must(receiveAgent[*agentwire.SignedEnvelope](previous))
+	receipt := f.unconfirmedReceipt(ctx, peer, envelope)
+	candidate, next, head := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = candidate.CloseResponse() }()
+	f.sendRenewalReplay(candidate, next, receipt)
+	if ack := must(receiveAgent[*agentwire.ReceiptAck](candidate)); ack.CommittedReportSequence != head.Counter {
+		t.Fatal("candidate did not reach its signed journal head")
+	}
+
+	receipt.ReportProof.ReportSequence, receipt.ReportProof.JournalCounter = head.Counter+1, head.Counter+1
+	f.sendRenewalReplay(candidate, next, receipt)
+	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("receipt above the signed journal head was acknowledged: %v", err)
+	}
+	var counter uint64
+	f.query("SELECT counter FROM agent_progress_checkpoints WHERE agent_id=$1", &counter, r2Agent)
+	if counter != head.Counter {
+		t.Fatal("receipt above the signed journal head changed the checkpoint")
 	}
 }
 

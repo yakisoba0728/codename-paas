@@ -23,6 +23,7 @@ func TestGatewayRenewalWaitsUntilItSendsTheFirstLease(t *testing.T) {
 		{name: "candidate EOF during delivery", grant: true, eof: true},
 		{name: "receipt replay before first heartbeat", grant: true, replay: true},
 		{name: "lease delivered", grant: true},
+		{name: "preparation expires without confirmation", grant: true, noConfirmation: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { testGatewayRenewalLeaseHandoff(t, tc) })
@@ -31,9 +32,9 @@ func TestGatewayRenewalWaitsUntilItSendsTheFirstLease(t *testing.T) {
 }
 
 type handoffCase struct {
-	name                       string
-	grant, closed, eof, replay bool
-	send                       error
+	name                                       string
+	grant, closed, eof, replay, noConfirmation bool
+	send                                       error
 }
 
 func testGatewayRenewalLeaseHandoff(t *testing.T, tc handoffCase) {
@@ -80,8 +81,8 @@ func testGatewayRenewalLeaseHandoff(t *testing.T, tc handoffCase) {
 		if _, ok := message.(*agentwire.HelloResult); ok {
 			return nil
 		}
-		if oldCtx.Err() != nil {
-			t.Error("the previous stream closed before the first lease was delivered")
+		if beforeRenewalConfirmation(message) && oldCtx.Err() != nil {
+			t.Error("the previous stream closed before the preparation was confirmed")
 		}
 		switch message.(type) {
 		case *agentwire.ProtocolProblem:
@@ -114,8 +115,13 @@ func testGatewayRenewalLeaseHandoff(t *testing.T, tc handoffCase) {
 	}
 }
 
+func beforeRenewalConfirmation(message agentwire.Message) bool {
+	lease, ok := message.(*agentwire.SessionLease)
+	return !ok || lease.Sequence == 1
+}
+
 func (tc handoffCase) heartbeats(first *agentwire.Heartbeat) []agentwire.Message {
-	if !tc.grant || tc.send != nil || tc.closed || tc.eof {
+	if !tc.grant || tc.send != nil || tc.closed || tc.eof || tc.noConfirmation {
 		return []agentwire.Message{first}
 	}
 	return []agentwire.Message{first, &agentwire.Heartbeat{
@@ -126,10 +132,10 @@ func (tc handoffCase) heartbeats(first *agentwire.Heartbeat) []agentwire.Message
 
 func checkHandoffResult(t *testing.T, tc handoffCase, err error, previousClosed bool) {
 	t.Helper()
-	if wantClosed := tc.grant && tc.send == nil && !tc.closed && !tc.eof; previousClosed != wantClosed {
+	if wantClosed := tc.grant && tc.send == nil && !tc.closed && !tc.eof && !tc.noConfirmation; previousClosed != wantClosed {
 		t.Errorf("previous stream closed = %v, want %v", previousClosed, wantClosed)
 	}
-	if interrupted := tc.closed || tc.eof; (!interrupted && !errors.Is(err, tc.send)) || (interrupted && err == nil) {
+	if interrupted := tc.closed || tc.eof || tc.noConfirmation; (!interrupted && !errors.Is(err, tc.send)) || (interrupted && err == nil) {
 		t.Errorf("connect returned %v, expected interruption %t or send result %v", err, interrupted, tc.send)
 	}
 }

@@ -68,6 +68,11 @@ var DockerCompatibility = workcodec.DockerCompatibility
 var DockerActions = workcodec.DockerActions
 var Timestamp = workcodec.Timestamp
 var SigningInput = workcodec.SigningInput
+
+func RenewalLeasePrepareInput(lease *SessionLease) ([]byte, error) {
+	return workcodec.RenewalLeasePrepareInput(lease)
+}
+
 var ReceiptDigest = workcodec.ReceiptDigest
 var ValidResultUnknown = workcodec.ValidResultUnknown
 var DecodeJournalReport = workcodec.DecodeJournalReport

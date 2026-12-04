@@ -1508,7 +1508,7 @@ type Heartbeat struct {
 	ReportProof          *ReportProof           `protobuf:"bytes,7,opt,name=report_proof,json=reportProof,proto3" json:"report_proof,omitempty"`
 	// 이 세션에서 관측을 보낸 자원마다 하나, resource_id 오름차순이고 순번은 0보다 크고 sequence보다 작다.
 	ObservationWatermarks []*ObservationWatermark `protobuf:"bytes,8,rep,name=observation_watermarks,json=observationWatermarks,proto3" json:"observation_watermarks,omitempty"`
-	// Signature from the first lease received on a renewal candidate stream.
+	// The 64-byte preparation signature, echoed only on a renewal candidate's confirmation heartbeat.
 	RenewalLeaseSignature []byte `protobuf:"bytes,9,opt,name=renewal_lease_signature,json=renewalLeaseSignature,proto3" json:"renewal_lease_signature,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache

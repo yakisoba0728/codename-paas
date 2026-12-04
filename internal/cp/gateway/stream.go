@@ -392,6 +392,11 @@ func (g *Gateway) renewalHeartbeat(ctx context.Context, s stream, l live, state 
 	if !validHeartbeat(l, h, 0) || g.check(ctx, l.peer, l.checkpoint.SessionId) != nil {
 		return agentwire.Denied()
 	}
+	select {
+	case <-l.inputClosed:
+		return agentwire.Denied()
+	default:
+	}
 	authority, ok := g.Authority.(interface {
 		LeaseRenewal(context.Context, Peer, *agentwire.HelloResult, *agentwire.JournalProof, *agentwire.Heartbeat, string, *agentwire.SessionLease) (*agentwire.SessionLease, error)
 	})
@@ -401,7 +406,15 @@ func (g *Gateway) renewalHeartbeat(ctx context.Context, s stream, l live, state 
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	lease, err := authority.LeaseRenewal(bounded, l.peer, l.checkpoint, l.renewalProof, h, l.previousSession, state.preparedLease)
-	if err != nil || bounded.Err() != nil {
+	if err != nil {
+		return agentwire.Denied()
+	}
+	// A returned final lease means the signer already committed the takeover.
+	confirmed := state.preparedLease != nil && lease != nil
+	if confirmed && !g.commitRenewal(l.connection) {
+		return agentwire.Denied()
+	}
+	if bounded.Err() != nil {
 		return agentwire.Denied()
 	}
 	if lease == nil {
@@ -416,13 +429,10 @@ func (g *Gateway) renewalHeartbeat(ctx context.Context, s stream, l live, state 
 	if ctx.Err() != nil {
 		return agentwire.Denied()
 	}
-	if state.preparedLease == nil {
+	if !confirmed {
 		state.preparedLease = lease
 		state.renewalDeadline = time.After(time.Until(lease.ExpiresAt.AsTime()))
 		return nil
-	}
-	if !g.activate(l.connection, lease.ExpiresAt.AsTime(), l.inputClosed) {
-		return agentwire.Denied()
 	}
 	state.renewalDeadline = nil
 	state.leaseSequence = h.Sequence

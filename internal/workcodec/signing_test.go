@@ -196,3 +196,21 @@ func signingMessageValue(t *testing.T, field protoreflect.FieldDescriptor, value
 	}
 	return value
 }
+
+func TestHeartbeatRenewalFieldPreservesLegacySigningInput(t *testing.T) {
+	const domain = "codename.agent.v1/heartbeat/1\x00"
+	const session = "00000000-0000-4000-8000-000000000001"
+	want := append([]byte(domain), 0x0a, byte(len(session)))
+	want = append(want, session...)
+	want = append(want, 0x10, 0x01, 0x30, 0x01)
+	for _, signature := range [][]byte{nil, {}} {
+		heartbeat := &Heartbeat{SessionId: session, Sequence: 1, Writable: true, RenewalLeaseSignature: signature}
+		if got, err := SigningInput(heartbeat); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("legacy heartbeat signing input = %x, error %v", got, err)
+		}
+	}
+	heartbeat := &Heartbeat{SessionId: session, Sequence: 1, Writable: true, RenewalLeaseSignature: bytes.Repeat([]byte{1}, 64)}
+	if got, err := SigningInput(heartbeat); err != nil || bytes.Equal(got, want) {
+		t.Fatal("renewal confirmation was not bound into heartbeat signing input")
+	}
+}

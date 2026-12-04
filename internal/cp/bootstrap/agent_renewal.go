@@ -20,9 +20,10 @@ import (
 )
 
 type sessionCertificate struct {
-	pending  postgres.AgentCertificateRow
-	replaces work.Digest
-	expires  time.Time
+	pending          postgres.AgentCertificateRow
+	replaces         work.Digest
+	expires          time.Time
+	renewalCommitted bool
 }
 
 func (a agentAuthorityTx) confirmRenewalReplay(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
@@ -101,7 +102,7 @@ func (a agentAuthorityTx) leaseRenewal(ctx context.Context, req cpipc.AgentReque
 	if len(mode) != 1 || mode[0] != byte(agentwire.Normal) {
 		return nil, cpipc.ErrDenied
 	}
-	return a.lease(ctx, req)
+	return a.lease(ctx, req, len(req.PreparedLease) == 0)
 }
 
 func (a agentAuthorityTx) validRenewalHeartbeat(req cpipc.AgentRequest) bool {
@@ -114,13 +115,14 @@ func (a agentAuthorityTx) validRenewalHeartbeat(req cpipc.AgentRequest) bool {
 	}
 	lease := new(agentwire.SessionLease)
 	if agentwire.Decode(req.PreparedLease, lease) != nil || lease.Sequence == 0 || lease.Sequence >= math.MaxInt64 ||
-		h.Sequence != lease.Sequence+1 || !bytes.Equal(h.RenewalLeaseSignature, lease.Signature) ||
+		h.Sequence != lease.Sequence+1 || len(h.RenewalLeaseSignature) != ed25519.SignatureSize ||
+		!bytes.Equal(h.RenewalLeaseSignature, lease.Signature) ||
 		lease.KeyId != a.key.ID || lease.PolicyGeneration != a.row.Policy ||
 		!a.sameBinding(lease.AgentId, lease.SessionId, lease.TrustGeneration, lease.EnrollmentGeneration, req.Session) ||
 		lease.ExpiresAt.CheckValid() != nil || !a.now.Before(lease.ExpiresAt.AsTime()) {
 		return false
 	}
-	body, err := agentwire.SigningInput(lease)
+	body, err := agentwire.RenewalLeasePrepareInput(lease)
 	return err == nil && ed25519.Verify(a.key.Public[:], body, lease.Signature)
 }
 
@@ -141,6 +143,7 @@ func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.Ses
 				return sessionCertificate{}, err
 			}
 			result.replaces = previous.Fingerprint
+			result.renewalCommitted = result.replaces != (work.Digest{})
 		}
 		return result, nil
 	}

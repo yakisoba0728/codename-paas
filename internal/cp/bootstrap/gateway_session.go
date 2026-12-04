@@ -34,10 +34,11 @@ func (s gatewaySessions) Authenticate(ctx context.Context, cert *x509.Certificat
 		return gateway.Peer{}, err
 	}
 	identity := new(agentwire.Hello)
-	if len(frame) <= sha256.Size || agentwire.Decode(frame[sha256.Size:], identity) != nil {
+	if len(frame) <= sha256.Size+1 || frame[sha256.Size] > 1 || agentwire.Decode(frame[sha256.Size+1:], identity) != nil {
 		return gateway.Peer{}, cpipc.ErrUnavailable
 	}
-	return gateway.Peer{Identity: identity, Fingerprint: fingerprint, ExpiresAt: cert.NotAfter, Replaces: [32]byte(frame[:sha256.Size])}, nil
+	return gateway.Peer{Identity: identity, Fingerprint: fingerprint, ExpiresAt: cert.NotAfter,
+		Replaces: [32]byte(frame[:sha256.Size]), RenewalCommitted: frame[sha256.Size] == 1}, nil
 }
 
 func (s gatewaySessions) Checkpoint(ctx context.Context, peer gateway.Peer, hello *agentwire.Hello, version uint32, caps []string) (*agentwire.HelloResult, error) {

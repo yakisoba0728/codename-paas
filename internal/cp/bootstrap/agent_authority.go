@@ -117,7 +117,11 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 			return nil, err
 		}
 		replaces := a.cert.replaces
-		return append(replaces[:], data...), nil
+		flag := byte(0)
+		if a.cert.renewalCommitted {
+			flag = 1
+		}
+		return append(append(replaces[:], flag), data...), nil
 	case cpipc.AgentCheck:
 		return nil, nil
 	case cpipc.AgentCheckWork:
@@ -129,7 +133,7 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 	case cpipc.AgentClearRenewalReplay:
 		return nil, cpipc.ErrDenied
 	case cpipc.AgentLease:
-		return a.lease(ctx, req)
+		return a.lease(ctx, req, false)
 	case cpipc.AgentClusterVerification:
 		return nil, a.verifyCluster(ctx, req)
 	case cpipc.AgentRenew:
@@ -379,11 +383,13 @@ func (a agentAuthorityTx) sign(message agentwire.Message, signature *[]byte) ([]
 	return agentwire.Encode(message)
 }
 
-func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest, prepare bool) ([]byte, error) {
 	h := new(agentwire.Heartbeat)
+	confirming := len(req.JournalProof) != 0 && len(req.PreparedLease) != 0
 	if agentwire.Decode(req.Frame, h) != nil || !h.Writable || h.Sequence == 0 || h.Sequence > math.MaxInt64 ||
 		!a.sameBinding(a.scope.Agent.String(), h.SessionId, h.TrustGeneration, h.EnrollmentGeneration, req.Session) ||
 		!a.verifyReport(h, h.ReportProof, req.Session) || h.ReportProof.ReportSequence != h.Sequence ||
+		(len(h.RenewalLeaseSignature) != 0) != confirming ||
 		h.SentAt.CheckValid() != nil || a.now.Sub(h.SentAt.AsTime()).Abs() > time.Minute {
 		return nil, cpipc.ErrDenied
 	}
@@ -423,7 +429,22 @@ func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]
 	if err := a.tx.RecordObservationWatermarks(ctx, req.Session, h.Sequence, marks); err != nil {
 		return nil, err
 	}
-	return a.sign(lease, &lease.Signature)
+	return a.signSessionLease(lease, prepare)
+}
+
+func (a agentAuthorityTx) signSessionLease(lease *agentwire.SessionLease, prepare bool) ([]byte, error) {
+	if !prepare {
+		return a.sign(lease, &lease.Signature)
+	}
+	body, err := agentwire.RenewalLeasePrepareInput(lease)
+	if err != nil {
+		return nil, err
+	}
+	lease.Signature, err = a.authority.key.Sign(body)
+	if err != nil {
+		return nil, err
+	}
+	return agentwire.Encode(lease)
 }
 
 func heartbeatObservationWatermarks(h *agentwire.Heartbeat) ([]postgres.ObservationWatermark, error) {

@@ -35,6 +35,8 @@ type Peer struct {
 	remote      netip.Addr
 	// Replaces identifies the old certificate when the signer authorizes a renewal handoff.
 	Replaces [32]byte
+	// RenewalCommitted means the signer already activated this renewal certificate.
+	RenewalCommitted bool
 }
 
 type Scope struct {
@@ -183,7 +185,11 @@ func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelF
 			g.recordQuarantine(ctx, key, duplicateIdentity(key, old.peer, peer))
 			return nil, agentwire.Denied()
 		}
-		current.previous = old
+		if peer.RenewalCommitted {
+			old.cancel()
+		} else {
+			current.previous = old
+		}
 	}
 	g.active[identity] = current
 	return current, nil
@@ -213,16 +219,11 @@ func (g *Gateway) release(conn *connection) {
 	delete(g.active, key)
 }
 
-func (g *Gateway) activate(conn *connection, leaseUntil time.Time, inputClosed <-chan struct{}) bool {
+func (g *Gateway) commitRenewal(conn *connection) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if conn.ctx.Err() != nil || !time.Now().Before(leaseUntil) || g.active[sessionIdentityOf(conn.peer)] != conn {
+	if g.active[sessionIdentityOf(conn.peer)] != conn {
 		return false
-	}
-	select {
-	case <-inputClosed:
-		return false
-	default:
 	}
 	if conn.previous != nil {
 		conn.previous.cancel()

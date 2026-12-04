@@ -54,6 +54,16 @@ func SigningInput(message proto.Message) ([]byte, error) {
 	return preimage(projection.purpose, projected.Interface())
 }
 
+// RenewalLeasePrepareInput signs a receipt challenge that grants no work authority.
+func RenewalLeasePrepareInput(lease *SessionLease) ([]byte, error) {
+	if lease == nil {
+		return nil, ErrNonCanonical
+	}
+	projected := proto.CloneOf(lease)
+	projected.Signature = nil
+	return preimage("renewal-lease-prepare", projected)
+}
+
 func clearPath(message protoreflect.Message, path string) {
 	name, rest, nested := strings.Cut(path, ".")
 	field := message.Descriptor().Fields().ByName(protoreflect.Name(name))
