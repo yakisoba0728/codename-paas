@@ -36,14 +36,22 @@ mkdir -p "$coverage"
 chmod 0770 "$coverage"
 
 product_coverage() {
+    local selection=$1 required
+    shift
     (
         cd test/integration/docker
         CN_TEST_R2_COVERAGE_DIR="$coverage" CN_TEST_R2_AGENT_COVERPKG="$agent_packages" GOCOVERDIR="$coverage" \
             CODENAME_TEST_R2_PRODUCT=1 CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1 \
             CODENAME_TEST_DIND=1 TESTCONTAINERS_RYUK_DISABLED=true \
-            "$binary" -test.count=1 -test.timeout=10m -test.v -test.run "$1"
+            "$binary" -test.count=1 -test.timeout=10m -test.v -test.run "$selection"
     ) |
         tee -a "$evidence/r2-process.log"
+    for required in "$@"; do
+        if ! grep -Eq "^--- PASS: $required \\(" "$evidence/r2-process.log"; then
+            printf '필수 제품 시험의 통과 기록이 없습니다 (%s)\n' "$required" >&2
+            return 1
+        fi
+    done
 }
 
 phase_time r2.coverage.build go test -tags integration -c -o "$binary" ./test/integration/docker
@@ -55,14 +63,24 @@ phase_time r2.coverage.product product_coverage \
 phase_time r2.coverage.node-lifecycle product_coverage \
     '^TestR2(NodeRevocationClosesProductStream|NonWorkloadSessionCertificateRenewal|ReturnedTunnelEdgeRestartsWithoutItsOldKey)$'
 phase_time r2.coverage.return-and-route product_coverage '^Test(R2ReturnApprovalOverREST|R4ProductDockerLifecycle)$'
-phase_time r2.coverage.transition product_coverage '^TestS3Product(Direct)?DockerTransitionAdoption$'
+phase_time r2.coverage.transition product_coverage '^TestS3Product(Direct)?DockerTransitionAdoption$' \
+    TestS3ProductDockerTransitionAdoption TestS3ProductDirectDockerTransitionAdoption
+phase_time r2.coverage.release product_coverage \
+    '^TestR4(RESTFirstDockerDeploymentReservesSlot|ProductWorkerRegistersPeriodicJobs)$' \
+    TestR4RESTFirstDockerDeploymentReservesSlot TestR4ProductWorkerRegistersPeriodicJobs
 
 if grep -E '^[[:space:]]*--- SKIP:|warning: no tests to run' "$evidence/r2-process.log"; then
     printf '%s\n' 'R2 실환경 시험을 건너뛰었습니다.' >&2
     exit 1
 fi
 
-go tool covdata textfmt -i="$coverage" -o="$work/r2-process.out"
+coverage_inputs="$coverage"
+for directory in "$coverage"/role-*; do
+    if [[ -d $directory ]]; then
+        coverage_inputs+=",$directory"
+    fi
+done
+go tool covdata textfmt -i="$coverage_inputs" -o="$work/r2-process.out"
 awk -v packages="$agent_packages" -v agent="$evidence/r2-agent-coverage.out" -v product="$evidence/r2-product-coverage.out" '
     BEGIN { split(packages, selected, ","); for (i in selected) include[selected[i]] = 1 }
     NR == 1 { print > agent; print > product; next }

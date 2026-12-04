@@ -412,9 +412,11 @@ def run_product(evidence, name):
             return product_e2e(evidence, name, suite, Path(scratch))
         passed = execute(evidence, name, command, package, suite["labs"], required, extra_env=env, profiles=profiles)
         if passed and postgres_profile:
-            if not any(counters.glob("covcounters.*")):
+            role_counters = sorted(counters.glob("role-*"))
+            if not role_counters or any(not any(role.glob("covcounters.*")) for role in role_counters):
                 raise RuntimeError(f"{name}: 제품 PostgreSQL 커버리지 미수집")
-            subprocess.run(["go", "tool", "covdata", "textfmt", f"-i={counters}",
+            inputs = ",".join(map(str, role_counters))
+            subprocess.run(["go", "tool", "covdata", "textfmt", f"-i={inputs}",
                             f"-o={evidence / postgres_profile}"], check=True)
         return passed
 

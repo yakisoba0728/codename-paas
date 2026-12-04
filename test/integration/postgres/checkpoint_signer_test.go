@@ -78,7 +78,7 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 	_, _, node := seedRevocableNode(t, f, true)
 	restore := cloneCheckpointSnapshot(t, ctx, cli, dsn, dsns["recovery"])
 	f.applied(t, createProvider, f.applyStepUp(t, createProvider))
-	cli.run(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "key", "rotate", "--recovery-key", "/tmp/cn-root-seed")
+	cli.runServer(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "key", "rotate", "--recovery-key", "/tmp/cn-root-seed")
 	rotated, err := worker.ReadCheckpointHead(ctx, installation)
 	require(t, err)
 	providerPath := f.orgPath + "/provider-accounts/" + account.String() + "/revoke/plan"
@@ -317,6 +317,7 @@ type checkpointBinary struct {
 	node        testcontainers.Container
 	environment []string
 	recipient   string
+	coverage    string
 }
 
 func installCheckpointBinary(t *testing.T, ctx context.Context, node testcontainers.Container,
@@ -337,9 +338,9 @@ func installCheckpointBinary(t *testing.T, ctx context.Context, node testcontain
 	if os.Getenv("CN_TEST_API_COVERDIR") != "" {
 		fixture := setupCommandFixture{ctx: ctx, node: node, dir: "/tmp"}
 		fixture.enableCoverage(t)
-		covdata := fixture.path("covdata")
-		cli.run(t, ctx, "0:0", "chown", "23001:23001", covdata)
-		cli.environment = append(cli.environment, "GOCOVERDIR="+covdata)
+		cli.coverage = fixture.path("covdata")
+		cli.run(t, ctx, "0:0", "chown", "23001:23001", cli.coverage)
+		cli.environment = append(cli.environment, "GOCOVERDIR="+cli.coverage)
 	}
 	cli.run(t, ctx, "0:0", "mkdir", "-m", "0755", "/etc/codename")
 	for _, role := range []string{"recovery", "signer"} {
@@ -360,18 +361,18 @@ func installCheckpointBinary(t *testing.T, ctx context.Context, node testcontain
 
 func (c checkpointBinary) init(t *testing.T, ctx context.Context) {
 	t.Helper()
-	c.run(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "key", "init",
+	c.runServer(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "key", "init",
 		"--recovery-key", "/tmp/cn-root-seed", "--backup-recipient", c.recipient)
 }
 
 func (c checkpointBinary) record(t *testing.T, ctx context.Context) string {
 	t.Helper()
-	return c.run(t, ctx, "23001:23001", "timeout", "--preserve-status", "3s", "/tmp/codename-server", "--role", "signer")
+	return c.runServer(t, ctx, "23001:23001", "timeout", "--preserve-status", "3s", "/tmp/codename-server", "--role", "signer")
 }
 
 func (c checkpointBinary) export(t *testing.T, ctx context.Context) []recovery.Checkpoint {
 	t.Helper()
-	output := c.run(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "export")
+	output := c.runServer(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "export")
 	decoder := json.NewDecoder(strings.NewReader(output))
 	var entries []recovery.Checkpoint
 	for decoder.More() {
@@ -380,6 +381,23 @@ func (c checkpointBinary) export(t *testing.T, ctx context.Context) []recovery.C
 		entries = append(entries, entry)
 	}
 	return entries
+}
+
+func (c checkpointBinary) runServer(t *testing.T, ctx context.Context, user string, args ...string) string {
+	t.Helper()
+	if c.coverage == "" {
+		return c.run(t, ctx, user, args...)
+	}
+	count := func() int {
+		files := c.run(t, ctx, "0:0", "ls", "-1", c.coverage)
+		return strings.Count(files, "covcounters.")
+	}
+	before := count()
+	output := c.run(t, ctx, user, args...)
+	if count() <= before {
+		t.Fatal("checkpoint release entry point did not write a coverage counter")
+	}
+	return output
 }
 
 func (c checkpointBinary) run(t *testing.T, ctx context.Context, user string, args ...string) string {
@@ -470,7 +488,7 @@ func (c checkpointBinary) fenceRestoredCheckpoint(t *testing.T, ctx context.Cont
 	require(t, err)
 	clear(newWorkPrivate)
 	require(t, c.node.CopyToContainer(ctx, newWorkKey, "/tmp/cn-work-public", 0o400))
-	c.run(t, ctx, "0:0", "/tmp/codename-server", "restore", "continue", "--previous-cp-stopped",
+	c.runServer(t, ctx, "0:0", "/tmp/codename-server", "restore", "continue", "--previous-cp-stopped",
 		"--recovery-key", "/tmp/cn-root-seed", "--node-ca", "/tmp/cn-node-ca", "--work-key", "/tmp/cn-work-public")
 
 	entries := c.export(t, ctx)

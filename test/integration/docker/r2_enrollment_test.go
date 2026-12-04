@@ -234,6 +234,7 @@ func (r *r2EnrollmentRun) exit() int {
 	case <-time.After(r2EnrollmentPatience):
 		r.node.f.t.Fatalf("the enrollment command did not finish: %s", r.output())
 	}
+	requireR2AgentCoverage(r.node.f.t, r.process)
 	var exited interface{ ExitCode() int }
 	if r.err != nil && !errors.As(r.err, &exited) {
 		r.node.f.t.Fatal(r.err)

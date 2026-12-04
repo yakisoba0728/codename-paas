@@ -408,8 +408,11 @@ func (f *r2Fixture) startRoleInstance(role, instance string, uid, group int, cfg
 		chown := []string{"run", "--rm", "--network", "none", "-v", f.root + ":/lab", "--entrypoint", "/bin/chown", roleImage, strconv.Itoa(uid)}
 		f.docker(append(chown, files...)...)
 	}
+	var coverageDir string
 	if directory := os.Getenv("CN_TEST_R2_COVERAGE_DIR"); directory != "" {
-		args = append(args, "-v", directory+":/coverage", "-e", "GOCOVERDIR=/coverage")
+		coverageDir = must(os.MkdirTemp(directory, "role-"))
+		check(f.t, os.Chmod(coverageDir, 0o770))
+		args = append(args, "-v", coverageDir+":/coverage", "-e", "GOCOVERDIR=/coverage")
 	}
 	args = append(args, options...)
 	args = append(args, "--entrypoint", "/codename-server", roleImage, "--role", role)
@@ -420,8 +423,20 @@ func (f *r2Fixture) startRoleInstance(role, instance string, uid, group int, cfg
 			output, _ := execargv.RunProductFixtureDocker(ctx, "logs", name)
 			f.t.Logf("%s: %s", role, output)
 		}
-		_, _ = execargv.RunProductFixtureDocker(ctx, "stop", "--timeout", "4", name)
+		var countersBefore int
+		if coverageDir != "" {
+			countersBefore = len(r2CoverageCounters(f.t, coverageDir, "covcounters.*"))
+		}
+		output, err := execargv.RunProductFixtureDocker(ctx, "stop", "--timeout", "4", name)
 		_, _ = execargv.RunProductFixtureDocker(ctx, "rm", "-f", name)
+		if coverageDir != "" {
+			if err != nil {
+				f.t.Errorf("stop instrumented role %s: %v: %s", instance, err, output)
+			}
+			if len(r2CoverageCounters(f.t, coverageDir, "covcounters.*")) <= countersBefore {
+				f.t.Errorf("role %s did not write a coverage counter on shutdown", instance)
+			}
+		}
 	})
 	f.docker(args...)
 	f.roles[instance] = name
@@ -522,6 +537,7 @@ func (f *r2Fixture) startAgentProcess(logFile *os.File, env []string) func() {
 		defer timer.Stop()
 		_ = process.Signal(os.Interrupt)
 		_ = wait()
+		requireR2AgentCoverage(f.t, process)
 		check(f.t, logFile.Close())
 		if f.t.Failed() {
 			f.t.Logf("codename-agent: %s", f.source(logFile.Name()))
@@ -529,6 +545,24 @@ func (f *r2Fixture) startAgentProcess(logFile *os.File, env []string) func() {
 	})
 	f.t.Cleanup(stop)
 	return stop
+}
+
+func r2CoverageCounters(t *testing.T, directory, pattern string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(directory, pattern))
+	check(t, err)
+	return files
+}
+
+func requireR2AgentCoverage(t *testing.T, process *os.Process) {
+	t.Helper()
+	if os.Getenv("CN_TEST_R2_AGENT_COVERPKG") == "" {
+		return
+	}
+	pattern := "covcounters.*." + strconv.Itoa(process.Pid) + ".*"
+	if len(r2CoverageCounters(t, os.Getenv("GOCOVERDIR"), pattern)) == 0 {
+		t.Errorf("codename-agent PID %d did not write a coverage counter", process.Pid)
+	}
 }
 
 func (f *r2Fixture) assertCertificateRenewal(socket string) {
