@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -157,6 +158,34 @@ func RunProductFixtureGo(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	command.Env = append(os.Environ(), "CGO_ENABLED=0")
 	return command.CombinedOutput()
+}
+
+// PackProductFixtureVMState archives the state files used by VM enrollment.
+func PackProductFixtureVMState(ctx context.Context, directory string) ([]byte, error) {
+	command, err := fixtureCommand(ctx, "tar", []string{"-C", directory, "-cf", "-", "state", "session.json", "ca.pem"})
+	if err != nil {
+		return nil, err
+	}
+	return command.Output()
+}
+
+// StartProductFixtureVMSSH uses pinned host keys to reach a private fixture VM.
+func StartProductFixtureVMSSH(ctx context.Context, address, key, knownHosts string, input io.Reader, output io.Writer, args ...string) (*os.Process, func() error, error) {
+	ip, err := netip.ParseAddr(address)
+	if err != nil || !ip.Is4() || !ip.IsPrivate() || ip.IsLoopback() || key == "" || knownHosts == "" || len(args) == 0 {
+		return nil, nil, ErrArgs
+	}
+	options := []string{"-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+		"-o", "UserKnownHostsFile=" + knownHosts, "-i", key, "--", "ubuntu@" + address}
+	command, err := fixtureCommand(ctx, "ssh", append(options, args...))
+	if err != nil {
+		return nil, nil, err
+	}
+	command.Stdin, command.Stdout, command.Stderr = input, output, output
+	if err := command.Start(); err != nil {
+		return nil, nil, err
+	}
+	return command.Process, command.Wait, nil
 }
 
 // RunProductFixtureDocker runs an operation on the product test's own role containers.
