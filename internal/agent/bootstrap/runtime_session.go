@@ -101,7 +101,8 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 		}
 	}
 	if config.Role != work.RoleBuilder {
-		components.session.reports = runtimeReportSource{local, components.Executor, config.Target}
+		// Observe through the runtime so the pull wrapper does not hide optional reporting methods.
+		components.session.reports = runtimeReportSource{local, base.Executor, config.Target}
 	}
 	return components, nil
 }

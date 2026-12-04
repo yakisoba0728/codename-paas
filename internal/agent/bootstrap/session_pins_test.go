@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -130,13 +131,19 @@ func TestRuntimeSessionNegotiatesWithTheProductControlPlane(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			config.Installation, config.JournalPath = work.ID{2}, filepath.Join(t.TempDir(), "journal.db")
 			config.Target = work.TargetRef{TargetID: work.ID{3}, AgentID: work.ID{4}}
-			components, err := session.bind(t.Context(), config, RuntimeComponents{Executor: struct{ runtime.RuntimeExecutor }{}})
+			underlying := struct{ runtime.RuntimeExecutor }{}
+			components, err := session.bind(t.Context(), config, RuntimeComponents{Executor: underlying})
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = components.Close() })
 			hello := workcodec.Clone(components.session.runner.Identity)
 			components.session.runner.Compatibility.Apply(hello)
+			if config.Role == work.RoleWorkload &&
+				(components.session.pulls == nil || components.session.reports.executor != underlying ||
+					!slices.Contains(hello.GetCapabilities(), workcodec.DockerServingCapability)) {
+				t.Fatal("Docker work and serving reports did not bind to their respective runtimes")
+			}
 			if version, _, ok := workcodec.DockerCompatibility().Negotiate(hello); !ok || version != 1 {
 				t.Fatalf("the product control plane negotiated protocol %d with a runtime %s agent", version, name)
 			}

@@ -258,6 +258,10 @@ func dockerInstanceAt(report *agentwire.Observation, uplink string) *agentwire.D
 }
 
 func matchesBackendPermit(proof postgres.RouteBackendReview, selected *agentwire.DockerServingRevision) bool {
+	port := proof.Placed.Port
+	if port == 0 || port > 65535 {
+		return false
+	}
 	permits, err := proof.ReadWork(selected.AppliedGeneration)
 	if err != nil {
 		return false
@@ -272,7 +276,7 @@ func matchesBackendPermit(proof postgres.RouteBackendReview, selected *agentwire
 			continue
 		}
 		revision := msg.GetEnsureRevision()
-		spec := runtime.DockerSpecDigest(proof.Placed.Repository, proof.Placed.ImageDigest, uint16(proof.Placed.Port),
+		spec := runtime.DockerSpecDigest(proof.Placed.Repository, proof.Placed.ImageDigest, uint16(port),
 			selected.GetRestartOrdinal(), 0, nil)
 		if revision.GetServiceId() == proof.Service.String() && revision.GetRevisionId() == selected.RevisionId &&
 			revision.GetPlacementId() == selected.PlacementId && revision.GetSlot() == selected.Slot &&
@@ -280,7 +284,7 @@ func matchesBackendPermit(proof postgres.RouteBackendReview, selected *agentwire
 			bytes.Equal(revision.GetImage().GetDigest(), selected.ImageDigest) &&
 			bytes.Equal(selected.SpecDigest, spec[:]) &&
 			revision.GetImage().GetRepository() == proof.Placed.Repository &&
-			len(revision.GetPorts()) == 1 && revision.GetPorts()[0].GetPort() == proof.Placed.Port {
+			len(revision.GetPorts()) == 1 && revision.GetPorts()[0].GetPort() == port {
 			return true
 		}
 	}

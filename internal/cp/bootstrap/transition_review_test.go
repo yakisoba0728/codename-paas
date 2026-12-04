@@ -114,6 +114,9 @@ func TestRouteTransitionRejectsMissingOrUnboundWorkloadEvidence(t *testing.T) {
 		{name: "missing backend evidence", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Reports = nil }},
 		{name: "newer workload watermark", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Floor++ }},
 		{name: "different workload target", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Node.Target = work.ID{99} }},
+		{name: "out-of-range backend port", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) {
+			p.Placed.Port = 65536
+		}},
 		{name: "different route configuration", change: func(_ *postgres.RouteBackendReview, r *runtime.RouteTransitionReport) { r.Digest[0]++ }},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {

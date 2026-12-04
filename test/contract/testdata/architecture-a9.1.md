@@ -155,6 +155,7 @@ URI는 모두 `/api/v1` 아래다. 입출력의 원천은 OpenAPI 요청·응답
 | `preview share` · MCP 제외(사람 세션) | A.9 | F-PRV-007 → `createPreviewShare` · `POST /previews/{previewId}/shares` · 승인된 사람이 회수 가능한 링크 발급 | v0.4 · 웹 v0.4 | D-070 | 등록 |
 | `approval approve-batch` · MCP 제외(사람 동작별 MFA) | A.9 | F-DEP-012 → `approveApprovalBatch` · `POST /approvals/batch/approve` · change 최대 10건의 ID·digest 목록 전체에 증명 결속. v0.1 REST·CLI는 사람 전용이며 웹은 승인함에서 제공 | v0.1 · 웹 v0.3 | D-049, D-061 | 등록 |
 | `operation resolve-held` · MCP 제외(운영자 판단) | A.9 | F-DEP-022 → `planResolveHeldOperation` · `POST /operations/{operationId}/resolve-held/plan` · sensitive. 재시도·건너뛰기·되돌리기 선택과 중복 방지 전제 재검증. 사람 전용이며 확정한 계획은 공통 apply를 사용 | v0.1 · 웹 제외(현 계약은 사람 전용 REST·CLI) | D-055, D-061 | 등록 |
+| `operation adopt-transition` · 제외 · 운영자 채택 판단과 동작별 MFA | A.9 | F-DEP-022 → `planAdoptOperationTransition` · `POST /operations/{operationId}/adopt-transition/plan` · `sensitive`. 한 자원·대상의 서명 관측을 검토하고 공통 apply에서 기준을 한 번 채택한다. | v0.1 · 웹 제외(REST·CLI) | D-015, #20 | 등록 |
 
 IR-0의 `IR0-A-01`은 v0.1 행과 OpenAPI·CLI·MCP를 양방향으로 대조한다. 후속 19행은 첫 버전·웹 토큰, PRD 기능 ID 존재와 v0.1에 같은 작업이 없는지만 검사하고 각 버전의 계약 동결 때 짝을 대조한다. 웹 짝 대조는 v0.2 계약 동결부터 한다. 고정 토큰 파서와 후속 행 형식 검사, 세대 적합성 시험 `CT-GEN-01`의 실행 인수는 IR-2 종료까지 확정한다. `CT-GEN-01`은 IR-2 C의 서명·저널·세대와 IR-3 A·B의 런타임 digest·라우트를 검증한다. (D-061)
 
