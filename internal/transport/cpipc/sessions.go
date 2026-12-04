@@ -34,6 +34,7 @@ type AgentRequest struct {
 	Protocol            uint32
 	Capabilities        []string
 	Frame, Checkpoint   []byte
+	JournalProof        []byte
 }
 
 func StartAgentGateway(ctx context.Context, endpoint Endpoint, handle func(context.Context, SessionVerb, AgentRequest) ([]byte, error),

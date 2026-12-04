@@ -177,7 +177,6 @@ func TestLogsAcknowledgeOnlyCommittedFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.release(conn)
-	g.activate(conn)
 	g.bindLogSession(conn, hello.SessionId)
 	for _, tc := range []struct {
 		name  string

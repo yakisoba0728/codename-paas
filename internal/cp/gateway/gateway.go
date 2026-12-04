@@ -168,6 +168,9 @@ func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelF
 	}
 	identity := sessionIdentityOf(peer)
 	old := g.active[identity]
+	if old != nil && old.ctx.Err() != nil {
+		old = old.previous
+	}
 	current := &connection{ctx: ctx, peer: peer, cancel: cancel}
 	if old != nil && old.ctx.Err() == nil {
 		if old.previous != nil || peer.Fingerprint == old.peer.Fingerprint ||
@@ -199,11 +202,15 @@ func (g *Gateway) release(conn *connection) {
 	delete(g.active, key)
 }
 
-func (g *Gateway) activate(conn *connection) {
+func (g *Gateway) activate(conn *connection, leaseUntil time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if conn.ctx.Err() != nil || !time.Now().Before(leaseUntil) || g.active[sessionIdentityOf(conn.peer)] != conn {
+		return false
+	}
 	if conn.previous != nil {
 		conn.previous.cancel()
 		conn.previous = nil
 	}
+	return true
 }

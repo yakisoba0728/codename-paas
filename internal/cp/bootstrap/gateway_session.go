@@ -81,6 +81,21 @@ func (s gatewaySessions) Lease(ctx context.Context, peer gateway.Peer, checkpoin
 	return sessionCall(ctx, s.client, cpipc.AgentLease, agentPeerRequest(peer, checkpoint.SessionId), heartbeat, new(agentwire.SessionLease))
 }
 
+func (s gatewaySessions) LeaseRenewal(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult,
+	proof *agentwire.JournalProof, heartbeat *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
+	req := agentPeerRequest(peer, checkpoint.SessionId)
+	var err error
+	req.Checkpoint, err = agentwire.Encode(checkpoint)
+	if err != nil {
+		return nil, cpipc.ErrDenied
+	}
+	req.JournalProof, err = agentwire.Encode(proof)
+	if err != nil {
+		return nil, cpipc.ErrDenied
+	}
+	return sessionCall(ctx, s.client, cpipc.AgentLease, req, heartbeat, new(agentwire.SessionLease))
+}
+
 func (s gatewaySessions) RecordClusterVerification(ctx context.Context, peer gateway.Peer, session string, report *agentwire.Observation) error {
 	req := agentPeerRequest(peer, session)
 	var err error

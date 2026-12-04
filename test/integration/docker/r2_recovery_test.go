@@ -7,9 +7,11 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -99,6 +101,64 @@ UPDATE change_plans SET typed_input=jsonb_set(typed_input,'{placementRefs}',
 		f.query("SELECT count(*) FROM signed_envelopes WHERE step_no=1 AND sequence_no=1", &count)
 		return count == 1
 	})
+}
+
+func TestR2RenewalPreservesPreviousLeaseWhenSignerRejectsCandidate(t *testing.T) {
+	f := r2RecoveryFixture(t)
+	issued := f.leavePendingRenewal()
+	peer := f.seededPeer()
+	chain := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issued.Raw})
+	chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.certificate().Certificate[1]})...)
+	f.write("candidate.pem", chain, 0o600)
+	peer.certificate = filepath.Join(f.root, "candidate.pem")
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+	defer cancel()
+	previous, old, oldHead := f.authenticatedStream(ctx)
+	defer func() { _ = previous.CloseResponse() }()
+	f.sendRenewalHeartbeat(previous, old, oldHead.Counter, 1, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 1))
+
+	candidate, next, nextHead := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = candidate.CloseResponse() }()
+	f.sendRenewalHeartbeat(candidate, next, nextHead.Counter, 1, false)
+	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("signer did not reject the candidate heartbeat: %v", err)
+	}
+	f.sendRenewalHeartbeat(previous, old, oldHead.Counter, 2, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 2))
+
+	replacement, next, nextHead := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = replacement.CloseResponse() }()
+	f.sendRenewalHeartbeat(replacement, next, nextHead.Counter, 1, true)
+	check(t, validateRenewalLease(replacement, next.SessionId, 1))
+	if _, err := previous.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("previous stream did not close after a valid replacement lease: %v", err)
+	}
+}
+
+func (f *r2Fixture) sendRenewalHeartbeat(wire agentwire.Stream, cp *agentwire.HelloResult, counter, sequence uint64, valid bool) {
+	f.t.Helper()
+	digest := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
+	proof := &agentwire.ReportProof{AgentId: r2Agent, SessionId: cp.SessionId, SessionChallenge: cp.SessionChallenge,
+		KeyId: hex.EncodeToString(digest[:]), ReportSequence: sequence, JournalCounter: counter}
+	beat := &agentwire.Heartbeat{SessionId: cp.SessionId, Sequence: sequence, TrustGeneration: cp.TrustGeneration,
+		EnrollmentGeneration: cp.EnrollmentGeneration, SentAt: agentwire.Timestamp(time.Now()), Writable: true, ReportProof: proof}
+	proof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(beat)))
+	if !valid {
+		proof.Signature[0] ^= 1
+	}
+	check(f.t, wire.Send(beat))
+}
+
+func validateRenewalLease(wire agentwire.Stream, session string, sequence uint64) error {
+	lease, err := receiveAgent[*agentwire.SessionLease](wire)
+	if err != nil {
+		return err
+	}
+	if lease.SessionId != session || lease.Sequence != sequence || !time.Now().Before(lease.ExpiresAt.AsTime()) {
+		return errors.New("unexpected session lease")
+	}
+	return nil
 }
 
 func TestR2LockedSessionReportsWithoutLeaseRenewal(t *testing.T) {

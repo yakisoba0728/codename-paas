@@ -22,6 +22,28 @@ type sessionCertificate struct {
 	expires  time.Time
 }
 
+// leaseRenewal confirms the replacement and issues its first lease in the same transaction.
+func (a agentAuthorityTx) leaseRenewal(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	cert, err := a.sessionCertificate(ctx, cpipc.AgentAuthenticate, req.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if cert.replaces == (work.Digest{}) {
+		return nil, cpipc.ErrDenied
+	}
+	a.cert = cert
+	confirm := req
+	confirm.Frame = req.JournalProof
+	mode, err := a.confirm(ctx, confirm)
+	if err != nil {
+		return nil, err
+	}
+	if len(mode) != 1 || mode[0] != byte(agentwire.Normal) {
+		return nil, cpipc.ErrDenied
+	}
+	return a.lease(ctx, req)
+}
+
 func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.SessionVerb, fingerprint work.Digest) (sessionCertificate, error) {
 	current, err := a.nodeCertificate(postgres.AgentCertificateRow{
 		Chain: a.row.Certificate, IssuedAt: a.row.IssuedAt, ExpiresAt: a.row.ExpiresAt,
@@ -31,37 +53,59 @@ func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.Ses
 	}
 	if a.now.Before(current.ExpiresAt) &&
 		(fingerprint == current.Fingerprint || verb == cpipc.AgentAck || verb == cpipc.AgentWork) {
-		return sessionCertificate{expires: current.ExpiresAt}, nil
+		result := sessionCertificate{expires: current.ExpiresAt}
+		if verb == cpipc.AgentAuthenticate {
+			// A reconnect can finish a handoff whose first lease was not delivered.
+			previous, err := a.overlappingCertificate(ctx)
+			if err != nil {
+				return sessionCertificate{}, err
+			}
+			result.replaces = previous.Fingerprint
+		}
+		return result, nil
 	}
 	switch verb {
 	case cpipc.AgentAuthenticate, cpipc.AgentCheck, cpipc.AgentCheckWork, cpipc.AgentCheckpoint, cpipc.AgentConfirm:
-		candidate, err := a.tx.PendingCertificate(ctx, a.row)
-		if err != nil {
-			return sessionCertificate{}, err
+		pending, err := a.pendingSessionCertificate(ctx, fingerprint, current.Fingerprint)
+		if err != nil || !pending.expires.IsZero() {
+			return pending, err
 		}
-		pending, err := a.nodeCertificate(candidate)
-		if err != nil {
-			return sessionCertificate{}, err
-		}
-		if !pending.Revoked && fingerprint != (work.Digest{}) && fingerprint == pending.Fingerprint &&
-			!a.now.Before(pending.IssuedAt) && a.now.Before(pending.ExpiresAt) {
-			return sessionCertificate{pending: candidate, replaces: current.Fingerprint, expires: pending.ExpiresAt}, nil
-		}
-	case cpipc.AgentLease:
-		previous, err := a.tx.OverlappingCertificate(ctx, a.row)
-		if err != nil {
-			return sessionCertificate{}, err
-		}
-		cert, err := a.nodeCertificate(previous)
+	case cpipc.AgentLease, cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish, cpipc.AgentClusterVerification:
+	}
+	if verb == cpipc.AgentCheck || verb == cpipc.AgentLease {
+		cert, err := a.overlappingCertificate(ctx)
 		if err != nil {
 			return sessionCertificate{}, err
 		}
 		if fingerprint != (work.Digest{}) && fingerprint == cert.Fingerprint && a.now.Before(cert.ExpiresAt) {
 			return sessionCertificate{expires: cert.ExpiresAt}, nil
 		}
-	case cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish, cpipc.AgentClusterVerification:
 	}
 	return sessionCertificate{}, cpipc.ErrDenied
+}
+
+func (a agentAuthorityTx) pendingSessionCertificate(ctx context.Context, fingerprint, current work.Digest) (sessionCertificate, error) {
+	row, err := a.tx.PendingCertificate(ctx, a.row)
+	if err != nil {
+		return sessionCertificate{}, err
+	}
+	pending, err := a.nodeCertificate(row)
+	if err != nil {
+		return sessionCertificate{}, err
+	}
+	if pending.Revoked || fingerprint == (work.Digest{}) || fingerprint != pending.Fingerprint ||
+		a.now.Before(pending.IssuedAt) || !a.now.Before(pending.ExpiresAt) {
+		return sessionCertificate{}, nil
+	}
+	return sessionCertificate{pending: row, replaces: current, expires: pending.ExpiresAt}, nil
+}
+
+func (a agentAuthorityTx) overlappingCertificate(ctx context.Context) (trust.Certificate, error) {
+	row, err := a.tx.OverlappingCertificate(ctx, a.row)
+	if err != nil {
+		return trust.Certificate{}, err
+	}
+	return a.nodeCertificate(row)
 }
 
 func (a agentAuthorityTx) nodeCertificate(row postgres.AgentCertificateRow) (trust.Certificate, error) {

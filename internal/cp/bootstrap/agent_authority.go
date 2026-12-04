@@ -48,7 +48,7 @@ type agentAuthorityTx struct {
 func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req cpipc.AgentRequest) ([]byte, error) {
 	scope := postgres.AgentScope{Installation: a.installation, Org: req.Org, Agent: req.Agent}
 	var outgoing []byte
-	err := a.store.InAgentTx(ctx, scope, verb == cpipc.AgentConfirm, func(tx *postgres.AgentTx) error {
+	err := a.store.InAgentTx(ctx, scope, verb == cpipc.AgentConfirm || renewalLease(verb, req), func(tx *postgres.AgentTx) error {
 		loadIdentity := tx.Identity
 		switch verb {
 		case cpipc.AgentAuthenticate, cpipc.AgentCheckpoint, cpipc.AgentConfirm, cpipc.AgentCheck, cpipc.AgentAck:
@@ -90,6 +90,9 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 }
 
 func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, req cpipc.AgentRequest) ([]byte, error) {
+	if renewalLease(verb, req) {
+		return a.leaseRenewal(ctx, req)
+	}
 	cert, err := a.sessionCertificate(ctx, verb, req.Fingerprint)
 	if err != nil {
 		return nil, err
@@ -132,6 +135,10 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 	default:
 		return nil, cpipc.ErrDenied
 	}
+}
+
+func renewalLease(verb cpipc.SessionVerb, req cpipc.AgentRequest) bool {
+	return verb == cpipc.AgentLease && len(req.JournalProof) != 0
 }
 
 // sessionRole reports the target kind and role of an identity that holds exactly one of the
@@ -385,6 +392,9 @@ func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]
 	expiry, err := a.leaseExpiry(ctx, state.Counter)
 	if err != nil {
 		return nil, err
+	}
+	if !time.Now().Before(expiry) {
+		return nil, cpipc.ErrDenied
 	}
 	lease := &agentwire.SessionLease{
 		AgentId: a.scope.Agent.String(), SessionId: req.Session.String(), Sequence: h.Sequence, PolicyGeneration: a.row.Policy,
