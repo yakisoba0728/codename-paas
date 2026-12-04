@@ -367,6 +367,9 @@ func (f deploymentSupplyFixture) checkGit(t *testing.T, store *postgres.Store, w
 func (f deploymentSupplyFixture) checkSupplyWorkerPolicyChange(t *testing.T, workerDSN string, input deploy.Request) {
 	t.Helper()
 	ref := f.apply(t, input)
+	t.Cleanup(func() {
+		finishFixtureRelease(t, f.ctx, f.admin, ref.Organization, work.ID(ref.Operation), model.OperationCancelled)
+	})
 	worker, err := postgres.OpenWorker(f.ctx, workerDSN, f.scope.Ref().InstallationID, 2, time.Minute)
 	require(t, err)
 	defer worker.Close()
