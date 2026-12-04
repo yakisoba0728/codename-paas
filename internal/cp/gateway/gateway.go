@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -36,7 +37,8 @@ type Peer struct {
 	// Replaces identifies the old certificate when the signer authorizes a renewal handoff.
 	Replaces [32]byte
 	// RenewalCommitted means the signer already activated this renewal certificate.
-	RenewalCommitted bool
+	RenewalCommitted    bool
+	RenewalOverlapUntil time.Time
 }
 
 func (p Peer) pendingRenewal() bool {
@@ -97,13 +99,14 @@ type Gateway struct {
 }
 
 type connection struct {
-	workloadReports  inventorySession
-	candidateReports resourceReports
-	ctx              context.Context
-	peer             Peer
-	cancel           context.CancelFunc
-	previous         *connection
-	logSession       string
+	workloadReports   inventorySession
+	candidateReports  resourceReports
+	leaseAcknowledged atomic.Bool
+	ctx               context.Context
+	peer              Peer
+	cancel            context.CancelFunc
+	previous          *connection
+	logSession        string
 }
 
 func (g *Gateway) Operations(certificate tls.Certificate, clientCA *x509.CertPool) (*http.Server, error) {
@@ -179,28 +182,35 @@ func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelF
 	}
 	current := &connection{ctx: ctx, peer: peer, cancel: cancel}
 	if old != nil && old.ctx.Err() == nil {
-		sameIdentity := SameIdentity(peer.Identity, old.peer.Identity)
-		if sameIdentity && peer.RenewalCommitted && old.peer.pendingRenewal() && peer.Fingerprint == old.peer.Fingerprint {
-			old.cancel()
-			if old.previous != nil {
-				old.previous.cancel()
-			}
-		} else if old.previous != nil || peer.Fingerprint == old.peer.Fingerprint ||
-			peer.Replaces != old.peer.Fingerprint || !sameIdentity {
-			old.cancel()
-			if old.previous != nil {
-				old.previous.cancel()
-			}
-			g.recordQuarantine(ctx, key, duplicateIdentity(key, old.peer, peer))
-			return nil, agentwire.Denied()
-		} else if peer.RenewalCommitted {
-			old.cancel()
-		} else {
-			current.previous = old
+		if err := g.reserveSuccessor(ctx, key, old, current); err != nil {
+			return nil, err
 		}
 	}
 	g.active[identity] = current
 	return current, nil
+}
+
+func (g *Gateway) reserveSuccessor(ctx context.Context, key ports.IdentityQuarantineRef, old, current *connection) error {
+	peer := current.peer
+	sameIdentity := SameIdentity(peer.Identity, old.peer.Identity)
+	sameCertificate := peer.Fingerprint == old.peer.Fingerprint
+	withinOverlap := peer.RenewalCommitted && time.Now().Before(peer.RenewalOverlapUntil)
+	recovering := withinOverlap && sameCertificate && !old.leaseAcknowledged.Load()
+	successor := old.previous == nil && !sameCertificate && peer.Replaces == old.peer.Fingerprint &&
+		(!peer.RenewalCommitted || withinOverlap)
+	if sameIdentity && successor && !peer.RenewalCommitted {
+		current.previous = old
+		return nil
+	}
+	old.cancel()
+	if old.previous != nil {
+		old.previous.cancel()
+	}
+	if sameIdentity && (recovering || successor) {
+		return nil
+	}
+	g.recordQuarantine(ctx, key, duplicateIdentity(key, old.peer, peer))
+	return agentwire.Denied()
 }
 
 func (g *Gateway) release(conn *connection) {

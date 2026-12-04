@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"math"
@@ -121,12 +122,13 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 		if err != nil {
 			return nil, err
 		}
-		replaces := a.cert.replaces
-		flag := byte(0)
-		if a.cert.renewalCommitted {
-			flag = 1
+		var overlap int64
+		if !a.cert.overlapUntil.IsZero() {
+			overlap = a.cert.overlapUntil.UnixNano()
 		}
-		return append(append(replaces[:], flag), data...), nil
+		replaces := a.cert.replaces
+		header, err := binary.Append(replaces[:], binary.BigEndian, overlap)
+		return append(header, data...), err
 	case cpipc.AgentCheck:
 		return nil, nil
 	case cpipc.AgentCheckWork:

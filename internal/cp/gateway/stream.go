@@ -578,6 +578,10 @@ func (g *Gateway) lease(ctx context.Context, s stream, l live, h *agentwire.Hear
 	if !validLease(lease, h) {
 		return agentwire.Denied()
 	}
+	if *last != 0 {
+		// A subsequent verified heartbeat shows the node progressed past its first lease.
+		l.connection.leaseAcknowledged.Store(true)
+	}
 	if err := s.Send(lease); err != nil {
 		return err
 	}

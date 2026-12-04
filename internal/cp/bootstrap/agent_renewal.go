@@ -26,7 +26,7 @@ type sessionCertificate struct {
 	pendingFingerprint work.Digest
 	replaces           work.Digest
 	expires            time.Time
-	renewalCommitted   bool
+	overlapUntil       time.Time
 }
 
 func (a agentAuthorityTx) confirmRenewalReplay(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
@@ -175,17 +175,7 @@ func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.Ses
 	}
 	if a.now.Before(current.ExpiresAt) &&
 		(fingerprint == current.Fingerprint || verb == cpipc.AgentAck || verb == cpipc.AgentWork) {
-		result := sessionCertificate{expires: current.ExpiresAt}
-		if verb == cpipc.AgentAuthenticate {
-			// A reconnect can finish a handoff whose first lease was not delivered.
-			previous, err := a.overlappingCertificate(ctx)
-			if err != nil {
-				return sessionCertificate{}, err
-			}
-			result.replaces = previous.Fingerprint
-			result.renewalCommitted = result.replaces != (work.Digest{})
-		}
-		return result, nil
+		return a.currentSessionCertificate(ctx, verb, current.ExpiresAt)
 	}
 	switch verb {
 	case cpipc.AgentAuthenticate, cpipc.AgentCheck, cpipc.AgentCheckWork, cpipc.AgentCheckpoint, cpipc.AgentConfirm:
@@ -205,6 +195,26 @@ func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.Ses
 		}
 	}
 	return sessionCertificate{}, cpipc.ErrDenied
+}
+
+func (a agentAuthorityTx) currentSessionCertificate(ctx context.Context, verb cpipc.SessionVerb, expires time.Time) (sessionCertificate, error) {
+	result := sessionCertificate{expires: expires}
+	if verb != cpipc.AgentAuthenticate {
+		return result, nil
+	}
+	previous, err := a.overlappingCertificate(ctx)
+	if err != nil || !a.now.Before(previous.ExpiresAt) {
+		return result, err
+	}
+	state, err := a.tx.Checkpoint(ctx, a.row)
+	if err != nil {
+		return sessionCertificate{}, err
+	}
+	if state.Session != (work.ID{}) {
+		result.replaces = previous.Fingerprint
+		result.overlapUntil = previous.ExpiresAt
+	}
+	return result, nil
 }
 
 func (a agentAuthorityTx) pendingSessionCertificate(ctx context.Context, fingerprint, current work.Digest) (sessionCertificate, error) {

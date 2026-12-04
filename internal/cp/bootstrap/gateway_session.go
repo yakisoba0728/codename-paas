@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
 	"time"
 
 	"github.com/codename-dev/codename/internal/cp/gateway"
@@ -33,12 +34,22 @@ func (s gatewaySessions) Authenticate(ctx context.Context, cert *x509.Certificat
 	if err != nil {
 		return gateway.Peer{}, err
 	}
-	identity := new(agentwire.Hello)
-	if len(frame) <= sha256.Size+1 || frame[sha256.Size] > 1 || agentwire.Decode(frame[sha256.Size+1:], identity) != nil {
+	const headerSize = sha256.Size + 8
+	if len(frame) <= headerSize {
 		return gateway.Peer{}, cpipc.ErrUnavailable
 	}
-	return gateway.Peer{Identity: identity, Fingerprint: fingerprint, ExpiresAt: cert.NotAfter,
-		Replaces: [32]byte(frame[:sha256.Size]), RenewalCommitted: frame[sha256.Size] == 1}, nil
+	var overlap int64
+	_, err = binary.Decode(frame[sha256.Size:headerSize], binary.BigEndian, &overlap)
+	identity := new(agentwire.Hello)
+	if err != nil || overlap < 0 || agentwire.Decode(frame[headerSize:], identity) != nil {
+		return gateway.Peer{}, cpipc.ErrUnavailable
+	}
+	peer := gateway.Peer{Identity: identity, Fingerprint: fingerprint, ExpiresAt: cert.NotAfter, Replaces: [32]byte(frame[:sha256.Size])}
+	if overlap != 0 {
+		peer.RenewalCommitted = true
+		peer.RenewalOverlapUntil = time.Unix(0, overlap)
+	}
+	return peer, nil
 }
 
 func (s gatewaySessions) Checkpoint(ctx context.Context, peer gateway.Peer, hello *agentwire.Hello, version uint32, caps []string) (*agentwire.HelloResult, error) {

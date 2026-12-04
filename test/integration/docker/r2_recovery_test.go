@@ -341,10 +341,10 @@ func (f *r2Fixture) startStandaloneRenewalGateway() string {
 	return address
 }
 
-func TestR2RenewalRejoinsAfterCommittedLeaseResponseIsLost(t *testing.T) {
+func TestR2RenewalRejoinsAfterConsecutiveLeaseResponsesAreLost(t *testing.T) {
 	f := r2RecoveryFixture(t)
 	peer := f.pendingRenewalPeer()
-	ctx, cancel := context.WithTimeout(f.ctx, 25*time.Second)
+	ctx, cancel := context.WithTimeout(f.ctx, 45*time.Second)
 	defer cancel()
 	previous, old, oldHead := f.authenticatedStream(ctx)
 	defer func() { _ = previous.CloseResponse() }()
@@ -369,18 +369,43 @@ func TestR2RenewalRejoinsAfterCommittedLeaseResponseIsLost(t *testing.T) {
 	rejoined, resumed, head := f.authenticatedPeerStream(ctx, peer)
 	defer func() { _ = rejoined.CloseResponse() }()
 	f.sendRenewalHeartbeat(rejoined, resumed, head.Counter, 1, true)
-	check(t, validateRenewalLease(rejoined, resumed.SessionId, 1))
-	var active string
-	f.query("SELECT active_session_id::text FROM agent_progress_checkpoints WHERE agent_id=$1", &active, r2Agent)
-	if active != resumed.SessionId {
-		t.Fatal("reconnect did not become the only active session")
+	f.wait("first reconnect's lease committed without being read", func() bool {
+		var issued bool
+		f.query(`SELECT active_session_id::text=$2 AND observation_heartbeat_sequence=1
+FROM agent_progress_checkpoints WHERE agent_id=$1`, &issued, r2Agent, resumed.SessionId)
+		return issued
+	})
+
+	recovered, active, head := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = recovered.CloseResponse() }()
+	f.sendRenewalHeartbeat(recovered, active, head.Counter, 1, true)
+	check(t, validateRenewalLease(recovered, active.SessionId, 1))
+	got := f.renewalState()
+	if got.session != active.SessionId || got.activations != 1 || got.lease == "" {
+		t.Fatalf("third connection did not hold the only active lease: %+v", got)
 	}
-	// The first candidate was still open and its final lease was unread at reconnect.
-	_, _ = candidate.Receive()
-	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
-		t.Fatalf("the replaced candidate did not close: %v", err)
+	for _, superseded := range []agentwire.Stream{candidate, rejoined} {
+		_, _ = superseded.Receive() // Discard an unread lease if it reached the transport.
+		if _, err := superseded.Receive(); err == nil || ctx.Err() != nil {
+			t.Fatalf("the superseded connection did not close: %v", err)
+		}
 	}
 	f.assertSignerQuarantine(false)
+
+	f.waitWithin(35*time.Second, "certificate overlap ended", func() bool {
+		var expired bool
+		f.query(`SELECT NOT EXISTS (SELECT FROM agent_certificates WHERE agent_id=$1 AND overlap_until > clock_timestamp())`, &expired, r2Agent)
+		return expired
+	})
+	duplicate, _ := f.openPeerHello(ctx, peer)
+	defer func() { _ = duplicate.CloseResponse() }()
+	if frame, err := duplicate.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("duplicate after the overlap was not rejected: %T, %v", frame, err)
+	}
+	if _, err := recovered.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("existing connection survived duplicate quarantine: %v", err)
+	}
+	f.assertSignerQuarantine(true)
 }
 
 func TestR2RenewalClearsReplayAtCheckpointExpiryWithoutHeartbeat(t *testing.T) {

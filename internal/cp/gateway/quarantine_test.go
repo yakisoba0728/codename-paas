@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -57,5 +58,23 @@ func TestGatewayConsultsQuarantineAuthorityAfterRestart(t *testing.T) {
 	store.incident = ports.IdentityQuarantine{}
 	if _, err := restarted.reserve(t.Context(), first, func() {}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGatewayQuarantinesAcknowledgedRenewalDuplicateDuringOverlap(t *testing.T) {
+	store := new(quarantineFixture)
+	g := &Gateway{Quarantine: store}
+	peer := testPeer()
+	peer.RenewalCommitted = true
+	peer.RenewalOverlapUntil = time.Now().Add(time.Minute)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn, err := g.reserve(ctx, peer, cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.leaseAcknowledged.Store(true)
+	if _, err := g.reserve(t.Context(), peer, func() {}); err == nil || ctx.Err() == nil || store.incident.DetectedAt.IsZero() {
+		t.Fatal("a duplicate of an acknowledged renewal stream was not quarantined")
 	}
 }

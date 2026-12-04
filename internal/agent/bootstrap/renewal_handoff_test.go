@@ -10,8 +10,19 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/codename-dev/codename/internal/agent/session"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
+
+func TestRenewalJitterRejectsNonpositiveLifetime(t *testing.T) {
+	for _, lifetime := range []time.Duration{0, -time.Second} {
+		t.Run(lifetime.String(), func(t *testing.T) {
+			if jitter, err := renewalJitter(lifetime); jitter != 0 || !errors.Is(err, session.ErrAuthority) {
+				t.Fatalf("renewal jitter for lifetime %s = %s, %v", lifetime, jitter, err)
+			}
+		})
+	}
+}
 
 func TestRenewalKeepsPreviousStreamUntilSuccessorReady(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
