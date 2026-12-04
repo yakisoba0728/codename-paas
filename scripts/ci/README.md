@@ -2,7 +2,7 @@
 
 `go.mod`의 `toolchain`이 지정한 Go, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make ci-round IR=0`은 빌드, vet, 린트, 직접 및 전이 import, 린터 부정 픽스처, race·핵심 패키지 커버리지, 실제 바이너리 부팅, 취약점 및 바이너리별 SBOM을 검사한다. 병렬 실행의 증거는 `dist/ci/parallel.*/`에 남는다.
 
-야간·RC의 누적 회차는 `make test-parity`와 `make test-security`에 해당하는 시험도 실행한다. `test-parity`는 실제 API 프로세스와 PostgreSQL에서 `TestSurfaceParity`와 그 하위 시험 전부(REST·CLI·MCP 결과별 패리티, 이벤트와 작업 스트림, 승인된 계획 적용, AI 쓰기 차단과 속도·동시 작업 상한, 출력 정제, 로컬·공개 관리 상태)를 race 모드로 실행한다. 필수 시험 하나라도 통과 이벤트가 없거나 건너뛰면 실패한다. 무시 파일로 숨은 Go·SQL·YAML 원본이 있거나 실행 중에 추적 파일이 다시 쓰여도 실패하고, 판정과 커밋 SHA는 `parity.json`, Go 이벤트는 `parity.test.jsonl`에 남는다. `test-security`는 `test/security/run`의 SEC-REQ 부정 시험과 변이 하네스를 실행하고 변이별 판정, 실패한 단언, 커밋 SHA를 `mutation.json`에 남긴다. 변이의 빌드 실패·시간 초과·시험 미실행은 검출이 아니라 하네스 오류다.
+`make test-regression`은 게이트·경계 픽스처와 `make test-security`의 SEC-REQ 제품 보안 회귀를 함께 실행한다. `contracts-boundaries` 잡은 같은 커밋에서 생성한 `mutation.json`을 필수 산출물로 보존한다. `test-parity`는 실제 API 프로세스와 PostgreSQL에서 `TestSurfaceParity`와 그 하위 시험 전부(REST·CLI·MCP 결과별 패리티, 이벤트와 작업 스트림, 승인된 계획 적용, AI 쓰기 차단과 속도·동시 작업 상한, 출력 정제, 로컬·공개 관리 상태)를 race 모드로 실행한다. 필수 시험 하나라도 통과 이벤트가 없거나 건너뛰면 실패한다. 무시 파일로 숨은 Go·SQL·YAML 원본이 있거나 실행 중에 추적 파일이 다시 쓰여도 실패하고, 판정과 커밋 SHA는 `parity.json`, Go 이벤트는 `parity.test.jsonl`에 남는다. `test-security`는 `test/security/run`의 SEC-REQ 부정 시험과 변이 하네스를 실행하고 변이별 판정, 실패한 단언, 커밋 SHA를 `mutation.json`에 남긴다. 변이의 빌드 실패·시간 초과·시험 미실행은 검출이 아니라 하네스 오류다.
 
 `make build boot-smoke`는 바이너리의 설정 거부와 신호 처리를 검사한다. worker·gateway·signer와 에이전트의 신호 시험은 `CODENAME_BOOT_SMOKE=1`을 써서 제품 조립을 우회한다. 실제 역할 조립과 의존성 기동은 제품 통합 시험에서 검증한다.
 
@@ -33,7 +33,9 @@ Presubmit의 Go 잡은 변경된 파일을 현재 Go 패키지에 대응시켜 �
 
 원격 CI는 잡마다 새 GitHub-hosted Ubuntu 24.04 VM을 사용한다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 직렬 비교 게이트도 IR-0에서 Helm과 호스트 Gateway API 번들을 핀으로 검증해 준비한다. CI는 읽기 전용 토큰으로 체크아웃하고 자격 증명을 파일에 남기지 않는다.
 
-도구 버전은 `tools/versions.lock`에서 선택한다. Goose, Syft, gosec, oasdiff의 Linux 릴리스는 `tools/runner-tool-releases.lock`의 SHA-256과 Go 빌드 정보를 검증한 뒤 설치한다.
+도구 버전은 `tools/versions.lock`에서 선택한다. Goose, Syft, oasdiff의 Linux 릴리스는 `tools/runner-tool-releases.lock`의 SHA-256과 Go 빌드 정보를 검증한 뒤 설치한다. gosec는 잠근 소스 모듈을 Go 체크섬 DB로 확인하고 `tools/quality/gosec-package-loading.patch`를 적용해 고정 Go 버전으로 빌드한다. 바이너리의 자체 버전 표시는 `dev`이며, `sec` 로그에는 패치의 SHA-256을 남긴다.
+
+`sec`는 전체 규칙의 진단과 억제를 `gosec-full.json`에 보존한다. CI는 이 파일을 `sec` 잡의 필수 산출물로 업로드한다. 전체 보고에서 스캐너 오류를 검사하며, 차단 기준은 전체 규칙의 고위험 진단과 G107·G204·G304·G402의 모든 심각도다.
 
 PostgreSQL과 API 계약 검사는 이관본을 각각 `db/migrations/blueprint.sha256`와 `api/blueprint.sha256`에 대조한다. 로컬 기본값 `BLUEPRINT_SOURCE=auto`에서는 체크아웃 옆의 `../final/blueprint`가 있거나 `BLUEPRINT_DIR`를 지정한 경우 원천도 대조한다. PostgreSQL은 같은 프로젝트의 `review/qa-scripts/`를 포함한다. 원천이 이관 시점 핀과 다르면 검사 스크립트가 재이관 필요 메시지와 종료 코드 3을 반환한다. 이관본만 핀과 다르면 종료 코드 1을 반환한다.
 
