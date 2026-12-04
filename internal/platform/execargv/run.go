@@ -247,8 +247,8 @@ func (executable ApprovedExecutable) start(ctx context.Context, stdin []byte, st
 	if !validArgs(args) || !executable.policy.AllowArgs(slices.Clone(args)) {
 		return nil, nil, ErrArgs
 	}
-	if !executable.unchanged() {
-		return nil, nil, ErrPolicy
+	if err := executable.checkUnchanged(); err != nil {
+		return nil, nil, err
 	}
 	ctx, stop := context.WithTimeout(ctx, executable.policy.Timeout)
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -297,16 +297,25 @@ func (executable ApprovedExecutable) command(ctx context.Context, args []string)
 	return command
 }
 
-func (executable ApprovedExecutable) unchanged() bool {
+func (executable ApprovedExecutable) checkUnchanged() error {
 	program, err := os.Lstat(executable.path)
-	if err != nil || !os.SameFile(program, executable.program) ||
-		program.Mode() != executable.program.Mode() || program.Size() != executable.program.Size() ||
-		program.ModTime() != executable.program.ModTime() || !validate.OwnedByRootOrUser(program) {
-		return false
+	if err != nil {
+		return policyFileError(err)
 	}
-	directory, err := os.Lstat(executable.policy.Directory)
-	return err == nil && os.SameFile(directory, executable.directory) &&
-		TrustedDirectory(executable.policy.Directory) && TrustedDirectory(filepath.Dir(executable.path))
+	if !os.SameFile(program, executable.program) || program.Mode() != executable.program.Mode() ||
+		program.Size() != executable.program.Size() || program.ModTime() != executable.program.ModTime() ||
+		!validate.OwnedByRootOrUser(program) {
+		return ErrPolicy
+	}
+	directory, err := trustedDirectory(executable.policy.Directory)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(directory, executable.directory) {
+		return ErrPolicy
+	}
+	_, err = trustedDirectory(filepath.Dir(executable.path))
+	return err
 }
 
 type failure struct{ error }

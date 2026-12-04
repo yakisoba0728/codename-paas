@@ -123,3 +123,14 @@ func TestBackupClassifiesLocalToolConfigurationIO(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointSeedRejectsSymbolicLinkAsInput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkpoint.seed")
+	if err := os.Symlink("unused", path); err != nil {
+		t.Fatal(err)
+	}
+	_, err := readCheckpointSignerSeed(path, os.Geteuid())
+	if errors.Is(err, errSecretKeyIO) || errcode.Of(localKeyRestoreFailure(err)) != errcode.REQ006 {
+		t.Fatalf("symbolic link returned %v, want invalid input", err)
+	}
+}

@@ -104,7 +104,7 @@ func secretKeyFileError(err error) error {
 	switch {
 	case errors.Is(err, os.ErrPermission):
 		return errSecretKeyPermissions
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrInvalid), errors.Is(err, syscall.ENOTDIR):
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrInvalid), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
 		return errSecretKeyConfiguration
 	default:
 		return errSecretKeyIO

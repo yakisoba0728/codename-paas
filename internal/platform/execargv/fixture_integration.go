@@ -136,8 +136,11 @@ func fixtureCommand(ctx context.Context, name string, args []string) (*exec.Cmd,
 		Path: path, Directory: filepath.Dir(path), Timeout: time.Minute, MaxOutput: 1 << 20,
 		AllowArgs: func(candidate []string) bool { return slices.Equal(candidate, args) },
 	})
-	if err != nil || !executable.unchanged() {
-		return nil, ErrPolicy
+	if err != nil {
+		return nil, err
+	}
+	if err := executable.checkUnchanged(); err != nil {
+		return nil, err
 	}
 	return executable.command(ctx, args), nil
 }

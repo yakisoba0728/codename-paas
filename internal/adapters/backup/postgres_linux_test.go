@@ -3,12 +3,14 @@ package backup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -128,5 +130,17 @@ func TestPostgresBundledSocket(t *testing.T) {
 	must(t, err)
 	if parsed.Host != "" || parsed.Query().Get("host") != "/var/run/postgresql" {
 		t.Fatal("bundled PostgreSQL socket was not preserved")
+	}
+}
+
+func TestPostgresPreservesPassfileReadFailure(t *testing.T) {
+	const passfile = "/proc/self/mem"
+	info, err := os.Lstat(passfile)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Skip("Linux passfile read failure fixture unavailable")
+	}
+	_, err = NewPostgres("", "", privateDir(t), "postgres://backup@localhost/db", passfile, time.Second)
+	if !errors.Is(err, syscall.EIO) || !errors.Is(err, ErrPostgres) {
+		t.Fatalf("NewPostgres returned %v, want the passfile read failure", err)
 	}
 }
