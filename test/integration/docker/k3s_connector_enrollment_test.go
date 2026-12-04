@@ -21,6 +21,7 @@ import (
 	"time"
 
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -367,7 +368,8 @@ func (lab *k3sLab) removeTarget(target work.ID) {
 	for _, service := range must(services.List(ctx, owned)).Items {
 		check(lab.t, services.Delete(ctx, service.Name, meta.DeleteOptions{}))
 	}
-	lab.wait("the target's workloads are removed", time.Minute, func() bool {
-		return len(must(deployments.List(ctx, owned)).Items) == 0 && len(must(lab.admin.CoreV1().Pods(lab.namespace).List(ctx, owned)).Items) == 0
-	})
+	check(lab.t, wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
+		return len(must(deployments.List(ctx, owned)).Items) == 0 &&
+			len(must(lab.admin.CoreV1().Pods(lab.namespace).List(ctx, owned)).Items) == 0, nil
+	}))
 }

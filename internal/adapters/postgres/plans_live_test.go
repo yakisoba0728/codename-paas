@@ -357,16 +357,19 @@ func verifyRolloutReadScope(t *testing.T, ctx context.Context, api, worker *Stor
 
 func seedPlanSession(t *testing.T, ctx context.Context, store *Store, scope ports.TenantScope) ports.HumanSession {
 	t.Helper()
-	session := ports.HumanSession{ID: work.ID{7}, Subject: scope.Subject().ID(), ExpiresAt: time.Now().Add(time.Hour)}
-	err := store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	sessionID, err := (id.Random{}).New()
+	requireOK(t, err)
+	session := ports.HumanSession{ID: sessionID, Subject: scope.Subject().ID(), ExpiresAt: time.Now().Add(time.Hour)}
+	mac := sha256.Sum256(sessionID[:])
+	err = store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.subject_id', $1, true)", work.ID(session.Subject).String()); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO human_sessions (id, user_id, session_mac, credential_generation, trust_generation,
 				authenticated_at, recent_mfa_at, last_seen_at, expires_at)
-			VALUES ($1, $2, decode(repeat('17', 32), 'hex'), 1, 1, now(), now(), now(), $3)
-		`, postgresID(session.ID), postgresID(work.ID(session.Subject)), session.ExpiresAt)
+			VALUES ($1, $2, $3, 1, 1, now(), now(), now(), $4)
+		`, postgresID(session.ID), postgresID(work.ID(session.Subject)), mac[:], session.ExpiresAt)
 		return err
 	})
 	requirePlanSQL(t, err)
@@ -428,10 +431,12 @@ type stepUpFixture struct {
 func seedStepUp(t *testing.T, ctx context.Context, store *Store, scope ports.TenantScope, session ports.HumanSession,
 	intent ports.ActionIntent, fixture *stepUpFixture) secretvalue.Value {
 	t.Helper()
-	fixture.id = model.ChallengeID{42}
-	raw := []byte("local-test-proof")
+	challenge, err := (id.Random{}).New()
+	requireOK(t, err)
+	fixture.id = model.ChallengeID(challenge)
+	raw := []byte(challenge.String())
 	mac := sha256.Sum256(raw)
-	err := store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err = store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.session_id',$1,true), set_config('app.subject_id',$2,true)",
 			session.ID.String(), work.ID(scope.Subject().ID()).String()); err != nil {
 			return err

@@ -3,6 +3,7 @@
 package docker_test
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -22,6 +23,7 @@ import (
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 )
@@ -140,20 +142,27 @@ func (lab *k3sLab) assertS3GatewayRevision(revision string) {
 		lab.t.Fatal("the disposable Gateway CA is missing")
 	}
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{ServerName: s3GatewayHostname, RootCAs: roots, MinVersion: tls.VersionTLS12},
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{ServerName: s3GatewayHostname, RootCAs: roots, MinVersion: tls.VersionTLS12},
 	}}
 	defer client.CloseIdleConnections()
-	lab.wait("Traefik serves Pod "+pods.Items[0].Name, 25*time.Second, func() bool {
-		req := must(http.NewRequestWithContext(lab.ctx, http.MethodGet, "https://127.0.0.1:"+os.Getenv("R3B_PORT")+"/", nil))
+	var status int
+	var last error
+	if err := wait.PollUntilContextTimeout(lab.ctx, 250*time.Millisecond, 25*time.Second, true, func(ctx context.Context) (bool, error) {
+		req := must(http.NewRequestWithContext(ctx, http.MethodGet, "https://127.0.0.1:"+os.Getenv("R3B_PORT")+"/", nil))
 		req.Host = s3GatewayHostname
 		response, err := client.Do(req)
+		last = err
 		if err != nil {
-			return false
+			return false, nil
 		}
 		defer response.Body.Close()
-		body := must(io.ReadAll(io.LimitReader(response.Body, 8192)))
-		return response.StatusCode == 200 && strings.Contains(string(body), "Hostname: "+pods.Items[0].Name+"\n")
-	})
+		status = response.StatusCode
+		body, err := io.ReadAll(io.LimitReader(response.Body, 8192))
+		return status == 200 && strings.Contains(string(body), "Hostname: "+pods.Items[0].Name+"\n"), err
+	}); err != nil {
+		lab.t.Fatalf("Traefik did not serve Pod %s: status=%d request=%v wait=%v", pods.Items[0].Name, status, last, err)
+	}
 }
 
 func (lab *k3sLab) assertS3ConnectorSuccessor(api r4REST, held, first k3sRelease, applied server.Operation, agent work.ID) {
