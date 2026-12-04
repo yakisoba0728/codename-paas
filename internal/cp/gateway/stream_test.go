@@ -207,3 +207,70 @@ func TestLogsAcknowledgeOnlyCommittedFrames(t *testing.T) {
 		t.Fatalf("unexpected log commit count: %d", logs.calls)
 	}
 }
+
+func TestConnectClosesSessionAfterConfirmationIsInterrupted(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		failure error
+	}{
+		{"confirmation response lost", io.ErrUnexpectedEOF},
+		{"connection cancelled after confirmation", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			peer := testPeer()
+			certificate := &x509.Certificate{Raw: []byte("current certificate"), NotAfter: peer.ExpiresAt}
+			peer.Fingerprint = sha256.Sum256(certificate.Raw)
+			hello := peer.Identity
+			hello.ProtocolVersion, hello.MinProtocolVersion, hello.JournalSchemaVersion = 1, 1, 1
+			checkpoint := &agentwire.HelloResult{
+				SessionId: hello.AgentId, ProtocolVersion: 1, ObservationMode: agentwire.Normal,
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			authority := &interruptedConfirmationAuthority{
+				handoffAuthority: handoffAuthority{gatewayAuthority: gatewayAuthority{peer: peer}, checkpoint: checkpoint},
+				cancel:           cancel, failure: test.failure,
+			}
+			g := &Gateway{Authority: authority, Compatibility: agentwire.Compatibility{
+				Version: "0.1.0", MinProtocol: 1, Protocol: 1, JournalSchema: 1,
+			}}
+			s, wire := testStream(hello, &agentwire.JournalProof{})
+			s.transport.cert = certificate
+			if err := g.connect(context.WithValue(ctx, peerKey{}, s.transport), wire); err == nil {
+				t.Fatal("interrupted confirmation returned success")
+			}
+			if authority.activeSession != "" || authority.closedSession != checkpoint.SessionId {
+				t.Fatalf("active session = %q, closed session = %q, want cleanup of %q",
+					authority.activeSession, authority.closedSession, checkpoint.SessionId)
+			}
+		})
+	}
+}
+
+type interruptedConfirmationAuthority struct {
+	handoffAuthority
+	cancel                       context.CancelFunc
+	failure                      error
+	activeSession, closedSession string
+}
+
+func (a *interruptedConfirmationAuthority) Confirm(_ context.Context, _ Peer, cp *agentwire.HelloResult,
+	_ *agentwire.JournalProof,
+) (agentwire.ObservationMode, error) {
+	a.activeSession = cp.SessionId
+	if a.failure == nil {
+		a.cancel()
+	}
+	return agentwire.Normal, a.failure
+}
+
+func (a *interruptedConfirmationAuthority) CloseSession(ctx context.Context, _ Peer, session string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.closedSession = session
+	if a.activeSession == session {
+		a.activeSession = ""
+	}
+	return nil
+}

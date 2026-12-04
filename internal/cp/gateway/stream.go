@@ -47,11 +47,13 @@ func (g *Gateway) connect(parent context.Context, wire agentwire.AgentReceiver) 
 		return err
 	}
 	handshake, err := g.handshake(ctx, s, peer, hello)
+	conn := &connection{ctx: ctx, cancel: cancel, peer: peer}
+	if handshake.checkpoint != nil {
+		defer g.finishConnection(ctx, conn, handshake.checkpoint.SessionId)
+	}
 	if err != nil {
 		return err
 	}
-	conn := &connection{ctx: ctx, cancel: cancel, peer: peer}
-	defer g.finishConnection(ctx, conn, handshake.checkpoint.SessionId)
 	if handshake.mode == agentwire.Normal && handshake.renewalProof == nil {
 		if err := g.promote(ctx, conn, handshake.checkpoint.SessionId); err != nil {
 			return err
@@ -132,7 +134,8 @@ func (g *Gateway) handshake(ctx context.Context, s stream, peer Peer, hello *age
 	defer cancel()
 	mode, err := g.Authority.Confirm(bounded, peer, cp, proof)
 	if err != nil {
-		return sessionHandshake{}, agentwire.Denied()
+		// The signer may have committed before the confirmation response was lost.
+		return sessionHandshake{checkpoint: cp}, agentwire.Denied()
 	}
 	if mode != agentwire.Diverged && (version == 0 || cp.ObservationMode != agentwire.Normal) {
 		mode = cp.ObservationMode
