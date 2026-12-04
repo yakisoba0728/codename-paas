@@ -202,6 +202,8 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
       THEN agent_progress_checkpoints.observation_heartbeat_sequence ELSE 0 END,
   edge_route_binding_capable = agent_progress_checkpoints.edge_route_binding_capable
       AND agent_progress_checkpoints.active_session_id=excluded.active_session_id,
+  docker_serving_capable = agent_progress_checkpoints.docker_serving_capable
+      AND agent_progress_checkpoints.active_session_id=excluded.active_session_id,
   docker_workload_capable = agent_progress_checkpoints.docker_workload_capable
       AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
   restart_capable = agent_progress_checkpoints.restart_capable
@@ -221,11 +223,11 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
 	return databaseError("could not save agent checkpoint", err)
 }
 
-func (tx *AgentTx) ConfirmWorkloadCapabilities(ctx context.Context, session work.ID, docker, restart bool) error {
+func (tx *AgentTx) ConfirmWorkloadCapabilities(ctx context.Context, session work.ID, docker, restart, serving bool) error {
 	_, err := tx.tx.Exec(ctx, `
-UPDATE agent_progress_checkpoints SET docker_workload_capable=$4, restart_capable=$5
+UPDATE agent_progress_checkpoints SET docker_workload_capable=$4, restart_capable=$5, docker_serving_capable=$6
 WHERE org_id=$1 AND agent_id=$2 AND active_session_id=$3`,
-		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session), docker, restart)
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session), docker, restart, serving)
 	return databaseError("could not confirm workload capabilities", err)
 }
 

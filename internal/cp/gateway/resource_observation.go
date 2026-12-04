@@ -65,7 +65,16 @@ func (g *Gateway) recordResourceObservation(ctx context.Context, s stream, l liv
 	}
 	digest, digestErr := agentwire.ResourceObservationDigest(report)
 	frame, frameErr := agentwire.ResourceObservationFrame(report)
-	if digestErr != nil || frameErr != nil || !l.resources.admit(seen.Resource, digest, now) {
+	if digestErr != nil || frameErr != nil {
+		return nil
+	}
+	admit := l.resources.admit
+	if seen.DockerServing {
+		admit = func(resource work.ID, digest work.Digest, now time.Time) bool {
+			return l.resources.admitAfter(resource, digest, now, 3*time.Second)
+		}
+	}
+	if !admit(seen.Resource, digest, now) {
 		return nil
 	}
 	return g.queueReport(ctx, l, frame)

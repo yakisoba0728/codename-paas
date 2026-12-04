@@ -206,6 +206,8 @@ message ResourceObservation {
   // 세대와 applied_*는 저널의 마지막 성공 단계에서 가져온다.
   uint64 resource_generation = 18;
   bytes applied_work_digest = 19;
+  // 서비스의 현재 Docker 인스턴스를 하나의 서명 보고에 결속한다.
+  repeated DockerServingRevision docker_serving_revisions = 29;
   repeated ResourceCondition conditions = 20;
   string applied_operation_id = 21;
   optional uint32 applied_step = 22;
@@ -243,6 +245,25 @@ message RouteAddressEvidence {
   string resource_uid = 4;
   uint64 observed_generation = 5;
   repeated string public_ips = 6;
+}
+
+message DockerServingRevision {
+  string instance_id = 1;
+  string revision_id = 2;
+  uint64 applied_generation = 3;
+  optional uint64 restart_ordinal = 4;
+  string private_uplink = 5;
+  bytes image_digest = 6;
+  bytes spec_digest = 7;
+  DockerAppliedWorkRef applied_work = 8;
+  string placement_id = 9;
+  uint32 slot = 10;
+}
+
+message DockerAppliedWorkRef {
+  string operation_id = 1;
+  uint32 step = 2;
+  bytes work_digest = 3;
 }
 
 enum ResourceCondition {

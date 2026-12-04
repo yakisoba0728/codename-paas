@@ -23,7 +23,7 @@ func TestConnectorVerificationRejectsPreviousSession(t *testing.T) {
 			require(t, tx.SaveCheckpoint(lab.ctx, postgres.AgentIdentityRow{Trust: 1, Enrollment: 2},
 				postgres.AgentCheckpointRow{Instance: old, Session: session}))
 			require(t, tx.ConfirmClusterBinding(lab.ctx, session, "cluster-verification-fixture"))
-			require(t, tx.ConfirmWorkloadCapabilities(lab.ctx, session, false, true))
+			require(t, tx.ConfirmWorkloadCapabilities(lab.ctx, session, false, true, false))
 			return tx.RecordWorkloadLease(lab.ctx, session, started.Add(time.Minute))
 		}))
 	}

@@ -3,7 +3,8 @@ SET LOCAL search_path = codename, pg_catalog;
 
 ALTER TABLE agent_progress_checkpoints
     ADD COLUMN observation_lease_until timestamptz,
-    ADD COLUMN edge_route_binding_capable boolean NOT NULL DEFAULT false;
+    ADD COLUMN edge_route_binding_capable boolean NOT NULL DEFAULT false,
+    ADD COLUMN docker_serving_capable boolean NOT NULL DEFAULT false;
 ALTER TABLE resource_observations
     ALTER COLUMN report_counter TYPE seq_no,
     ADD COLUMN report_session_id uuid;
@@ -89,4 +90,5 @@ ALTER TABLE resource_observations
     ALTER COLUMN report_counter TYPE generation_no;
 ALTER TABLE agent_progress_checkpoints
     DROP COLUMN edge_route_binding_capable,
+    DROP COLUMN docker_serving_capable,
     DROP COLUMN observation_lease_until;

@@ -58,6 +58,9 @@ func readWorkloadEvidence(report *Observation) (runtime.WorkloadEvidence, error)
 		return runtime.WorkloadEvidence{}, ErrFrame
 	}
 	item, proof := report.Resources[0], report.GetReportProof()
+	if HasDockerServing(report) && (!validDockerServing(item) || !dockerReadyProjection(item)) {
+		return runtime.WorkloadEvidence{}, ErrFrame
+	}
 	connector := IsConnectorCandidate(report)
 	if proof == nil || proof.ReportSequence == 0 || proof.ReportSequence > math.MaxInt64 || proof.ReportSequence != report.Sequence ||
 		proof.JournalCounter == 0 || proof.JournalCounter > math.MaxInt64 || !workloadEvidenceValid(item, report.ObservedGeneration, connector) {

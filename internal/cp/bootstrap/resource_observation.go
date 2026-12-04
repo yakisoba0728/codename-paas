@@ -41,7 +41,14 @@ func recordResourceObservationFrame(ctx context.Context, tx ports.TenantTx, payl
 	if !ok {
 		return errcode.PLATFORM001
 	}
-	return rows.RecordResourceObservation(ctx, seen, signed, func(public [32]byte) bool {
+	if err := rows.RecordResourceObservation(ctx, seen, signed, func(public [32]byte) bool {
 		return ed25519.Verify(public[:], signed.SigningBytes, signed.Signature)
-	})
+	}); err != nil || !seen.DockerServing {
+		return err
+	}
+	proof, err := agentwire.ParseWorkloadEvidence(report, time.Now())
+	if err != nil {
+		return nil
+	}
+	return recordVerifiedWorkloadEvidence(ctx, tx, report, proof)
 }

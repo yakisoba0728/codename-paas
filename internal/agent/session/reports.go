@@ -149,16 +149,9 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 	if !ok {
 		return nil
 	}
-	if workload || (agentwire.KubernetesInventoryPeer(l.hello) && agentwire.IsConnectorCandidate(frame)) {
-		observed := frame.GetObservedAt()
-		if observed.CheckValid() != nil {
-			return nil
-		}
-		adjusted, safe := l.time.observationTime(observed.AsTime(), time.Now())
-		if !safe {
-			return nil
-		}
-		frame.ObservedAt = workcodec.Timestamp(adjusted)
+	if (workload || agentwire.KubernetesInventoryPeer(l.hello) && agentwire.IsConnectorCandidate(frame)) &&
+		!l.adjustObservationTime(frame) {
+		return nil
 	}
 	head, err := l.Journal.Snapshot(ctx)
 	if err != nil {
@@ -184,6 +177,18 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 	return nil
 }
 
+func (l *live) adjustObservationTime(frame *workcodec.Observation) bool {
+	observed := frame.GetObservedAt()
+	if observed.CheckValid() != nil {
+		return false
+	}
+	adjusted, safe := l.time.observationTime(observed.AsTime(), time.Now())
+	if safe {
+		frame.ObservedAt = workcodec.Timestamp(adjusted)
+	}
+	return safe
+}
+
 type servingReport struct {
 	digest work.Digest
 	at     time.Time
@@ -192,6 +197,12 @@ type servingReport struct {
 // Match gateway admission before advancing the resource watermark.
 // The report cadence leaves time for queue and transport jitter.
 func (l *live) admitServingReport(frame *workcodec.Observation, now time.Time, workload bool) (string, servingReport, bool) {
+	if agentwire.HasDockerServing(frame) && !slices.Contains(l.cp.Capabilities, workcodec.DockerServingCapability) {
+		frame.Resources[0].DockerServingRevisions = nil
+		if frame.Resources[0].AppliedOperationId == "" {
+			return "", servingReport{}, false
+		}
+	}
 	if workload || agentwire.IsConnectorCandidate(frame) || len(frame.GetResources()) != 1 || frame.Resources[0] == nil {
 		return "", servingReport{}, true
 	}

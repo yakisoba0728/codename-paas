@@ -217,6 +217,17 @@ func signedVarint(value int64) uint64 {
 }
 
 func canonicalID(field protoreflect.FieldDescriptor, value string) bool {
+	if field.FullName() == "codename.agent.v1.DockerServingRevision.instance_id" {
+		if len(value) != 64 {
+			return false
+		}
+		for _, digit := range value {
+			if !strings.ContainsRune("0123456789abcdef", digit) {
+				return false
+			}
+		}
+		return true
+	}
 	name := string(field.Name())
 	if name == "key_id" || name == "repository_id" {
 		return true

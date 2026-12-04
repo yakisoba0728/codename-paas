@@ -14,6 +14,7 @@ type ResourceReport struct {
 	ObservedAt                         time.Time
 	Route                              *AppliedResource
 	RouteTransition                    *RouteTransitionReport
+	DockerServing                      bool
 }
 
 type RouteTransitionReport struct {

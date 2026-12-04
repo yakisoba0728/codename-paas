@@ -27,15 +27,19 @@ WHERE a.org_id=$1 AND a.id=$2 AND f.resource_id=$3 AND f.resource_generation >= 
     AND (p.enrollment_generation, p.trust_generation) = (a.enrollment_generation, a.trust_generation)
     AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
     AND (
-        (NOT $7::boolean AND t.runtime='kubernetes' AND a.approved_roles @> ARRAY['cluster-connector']::agent_role[])
+        (NOT $7::boolean AND NOT $13::boolean AND t.runtime='kubernetes' AND a.approved_roles @> ARRAY['cluster-connector']::agent_role[])
+        OR ($13 AND t.runtime='docker' AND a.approved_roles=ARRAY['workload']::agent_role[] AND p.docker_serving_capable AND EXISTS (
+            SELECT FROM placements pl
+            JOIN assignments slot ON (slot.org_id,slot.placement_id,slot.target_id)=(pl.org_id,pl.id,t.id)
+            WHERE (pl.org_id,pl.service_id)=(a.org_id,f.resource_id) AND slot.retired_at IS NULL
+        ))
         OR ($7 AND t.runtime='docker' AND a.approved_roles=ARRAY['edge']::agent_role[] AND EXISTS (
             SELECT FROM routes r
             JOIN placement_groups g ON (g.org_id,g.id)=(r.org_id,r.selected_group_id)
             WHERE (r.org_id,r.id)=(a.org_id,$3) AND g.runtime='docker'
               AND EXISTS (SELECT ` + dockerGroupEdgeTargets + ` AND edge_target.id=t.id)
               AND (
-                ($11::uuid IS NOT NULL AND (r.selected_group_id,r.host::text,r.route_generation) = ($11,$12,$4)
-                 AND f.resource_generation=$4)
+                ($11::uuid IS NOT NULL AND (r.selected_group_id,r.host::text) = ($11,$12) AND r.route_generation >= $4)
                 OR ($11::uuid IS NULL AND r.route_generation >= $4 AND EXISTS (
                     SELECT FROM step_signing_intents i
                     JOIN operations o ON (o.org_id,o.id)=(i.org_id,i.operation_id)
@@ -103,7 +107,7 @@ func (tx *tenantTx) RecordResourceObservation(ctx context.Context, report runtim
 	err := tx.raw.QueryRow(ctx, resourceObservationAuthority, tx.org(), postgresID(report.Agent), postgresID(report.Resource),
 		signedStepGeneration(uint64(report.Generation)), postgresID(report.Session), postgresID(tx.store.installation),
 		report.Route != nil || report.RouteTransition != nil, postgresID(applied.OperationID), signedStepNumber(uint32(applied.Step)),
-		applied.WorkDigest[:], group, hostname).
+		applied.WorkDigest[:], group, hostname, report.DockerServing).
 		Scan(&target, &trust, &der, &fingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

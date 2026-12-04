@@ -47,43 +47,44 @@ func TestAgentVectors(t *testing.T) {
 	vectors := loadVectors(t)
 	key := ed25519.NewKeyFromSeed(sequence(0))
 	constructors := map[string]proto.Message{
-		"work-input":                        &agentv1.WorkInput{},
-		"work-input-edge-binding":           &agentv1.WorkInput{},
-		"work-input-route-transition":       &agentv1.WorkInput{},
-		"route-backend-health":              &agentv1.WorkInput{},
-		"kubernetes-revision-prepare":       &agentv1.WorkInput{},
-		"kubernetes-revision-shift":         &agentv1.WorkInput{},
-		"docker-revision-restart":           &agentv1.WorkInput{},
-		"kubernetes-revision-restart":       &agentv1.WorkInput{},
-		"docker-revision-retire-instance":   &agentv1.WorkInput{},
-		"work-key":                          &agentv1.SignedEnvelope{},
-		"work-envelope":                     &agentv1.SignedEnvelope{},
-		"hello-checkpoint":                  &agentv1.HelloResult{},
-		"hello-checkpoint-regressed":        &agentv1.HelloResult{},
-		"session-lease":                     &agentv1.SessionLease{},
-		"data-stream-grant":                 &agentv1.DataStreamGrant{},
-		"certificate-renewal":               &agentv1.CertificateRenewal{},
-		"enrollment-poll":                   &agentv1.EnrollmentPoll{},
-		"trust-transition":                  &agentv1.TrustTransition{},
-		"work-receipt":                      &agentv1.WorkReceipt{},
-		"observation-kubernetes-inventory":  &agentv1.Observation{},
-		"observation":                       &agentv1.Observation{},
-		"observation-route-transition":      &agentv1.Observation{},
-		"observation-route-address":         &agentv1.Observation{},
-		"observation-two-unsorted-slots":    &agentv1.Observation{},
-		"journal-proof":                     &agentv1.JournalProof{},
-		"journal-proof-regression":          &agentv1.JournalProof{},
-		"journal-proof-regression-envelope": &agentv1.JournalProof{},
-		"heartbeat":                         &agentv1.Heartbeat{},
-		"heartbeat-observation-watermarks":  &agentv1.Heartbeat{},
-		"log-batch":                         &agentv1.LogBatch{},
-		"log-gap":                           &agentv1.LogGap{},
-		"schedule-lease":                    &agentv1.ScheduleLease{},
-		"receipt-ack":                       &agentv1.ReceiptAck{},
-		"sealing-key-enroll":                &agentv1.SealingKeyBinding{},
-		"sealing-key-return":                &agentv1.SealingKeyBinding{},
-		"sealing-key-rotate":                &agentv1.SealingKeyBinding{},
-		"secret-delivery-binding":           &agentv1.SecretDeliveryBinding{},
+		"work-input":                           &agentv1.WorkInput{},
+		"work-input-edge-binding":              &agentv1.WorkInput{},
+		"work-input-route-transition":          &agentv1.WorkInput{},
+		"route-backend-health":                 &agentv1.WorkInput{},
+		"kubernetes-revision-prepare":          &agentv1.WorkInput{},
+		"kubernetes-revision-shift":            &agentv1.WorkInput{},
+		"docker-revision-restart":              &agentv1.WorkInput{},
+		"kubernetes-revision-restart":          &agentv1.WorkInput{},
+		"docker-revision-retire-instance":      &agentv1.WorkInput{},
+		"work-key":                             &agentv1.SignedEnvelope{},
+		"work-envelope":                        &agentv1.SignedEnvelope{},
+		"hello-checkpoint":                     &agentv1.HelloResult{},
+		"hello-checkpoint-regressed":           &agentv1.HelloResult{},
+		"session-lease":                        &agentv1.SessionLease{},
+		"data-stream-grant":                    &agentv1.DataStreamGrant{},
+		"certificate-renewal":                  &agentv1.CertificateRenewal{},
+		"enrollment-poll":                      &agentv1.EnrollmentPoll{},
+		"trust-transition":                     &agentv1.TrustTransition{},
+		"work-receipt":                         &agentv1.WorkReceipt{},
+		"observation-kubernetes-inventory":     &agentv1.Observation{},
+		"observation":                          &agentv1.Observation{},
+		"observation-route-transition":         &agentv1.Observation{},
+		"observation-route-address":            &agentv1.Observation{},
+		"observation-two-unsorted-slots":       &agentv1.Observation{},
+		"journal-proof":                        &agentv1.JournalProof{},
+		"journal-proof-regression":             &agentv1.JournalProof{},
+		"journal-proof-regression-envelope":    &agentv1.JournalProof{},
+		"heartbeat":                            &agentv1.Heartbeat{},
+		"heartbeat-observation-watermarks":     &agentv1.Heartbeat{},
+		"log-batch":                            &agentv1.LogBatch{},
+		"log-gap":                              &agentv1.LogGap{},
+		"observation-docker-serving-revisions": &agentv1.Observation{},
+		"schedule-lease":                       &agentv1.ScheduleLease{},
+		"receipt-ack":                          &agentv1.ReceiptAck{},
+		"sealing-key-enroll":                   &agentv1.SealingKeyBinding{},
+		"sealing-key-return":                   &agentv1.SealingKeyBinding{},
+		"sealing-key-rotate":                   &agentv1.SealingKeyBinding{},
+		"secret-delivery-binding":              &agentv1.SecretDeliveryBinding{},
 	}
 	if len(vectors) != len(constructors) {
 		t.Fatalf("fixtures: %d, covered: %d", len(vectors), len(constructors))
@@ -136,32 +137,14 @@ func encodeVector(t *testing.T, name string, vector agentVector, message proto.M
 			t.Fatal(err)
 		}
 	case *agentv1.Observation:
-		if name == "observation-route-transition" {
-			backends := msg.Resources[0].RouteTransitionEvidence.Backends
-			backends[0], backends[1] = backends[1], backends[0]
-		}
-		if name == "observation-kubernetes-inventory" {
-			nodes := msg.KubernetesInventory.Nodes
-			node := nodes[0]
-			nodes[0], nodes[1] = nodes[1], nodes[0]
-			node.Labels[0], node.Labels[1] = node.Labels[1], node.Labels[0]
-			node.Taints[0], node.Taints[1] = node.Taints[1], node.Taints[0]
-		}
-		if name == "observation-route-address" {
-			ips := msg.Resources[1].RouteAddressEvidence.PublicIps
-			ips[0], ips[1] = ips[1], ips[0]
-		}
-		if name == "observation-two-unsorted-slots" || name == "observation-route-address" {
-			msg.Capabilities[0], msg.Capabilities[1] = msg.Capabilities[1], msg.Capabilities[0]
-			msg.Resources[0].Conditions[0], msg.Resources[0].Conditions[1] = msg.Resources[0].Conditions[1], msg.Resources[0].Conditions[0]
-			msg.Resources[0], msg.Resources[1] = msg.Resources[1], msg.Resources[0]
-		}
+		shuffleObservationVector(name, msg)
 		msg.ReportProof.Signature = unhex(t, vector.Ed25519)
 	case *agentv1.Heartbeat:
 		if name == "heartbeat-observation-watermarks" {
 			watermarks := msg.ObservationWatermarks
 			watermarks[0], watermarks[1] = watermarks[1], watermarks[0]
 		}
+
 		msg.ReportProof.Signature = unhex(t, vector.Ed25519)
 	case *agentv1.ReceiptAck:
 		msg.ResourceWatermarks[0], msg.ResourceWatermarks[1] = msg.ResourceWatermarks[1], msg.ResourceWatermarks[0]
@@ -182,6 +165,33 @@ func encodeVector(t *testing.T, name string, vector agentVector, message proto.M
 		t.Fatal("signing input differs from blueprint")
 	}
 	return result, err
+}
+
+func shuffleObservationVector(name string, msg *agentv1.Observation) {
+	if name == "observation-docker-serving-revisions" {
+		instances := msg.Resources[0].DockerServingRevisions
+		instances[0], instances[1] = instances[1], instances[0]
+	}
+	if name == "observation-route-transition" {
+		backends := msg.Resources[0].RouteTransitionEvidence.Backends
+		backends[0], backends[1] = backends[1], backends[0]
+	}
+	if name == "observation-kubernetes-inventory" {
+		nodes := msg.KubernetesInventory.Nodes
+		node := nodes[0]
+		nodes[0], nodes[1] = nodes[1], nodes[0]
+		node.Labels[0], node.Labels[1] = node.Labels[1], node.Labels[0]
+		node.Taints[0], node.Taints[1] = node.Taints[1], node.Taints[0]
+	}
+	if name == "observation-route-address" {
+		ips := msg.Resources[1].RouteAddressEvidence.PublicIps
+		ips[0], ips[1] = ips[1], ips[0]
+	}
+	if name == "observation-two-unsorted-slots" || name == "observation-route-address" {
+		msg.Capabilities[0], msg.Capabilities[1] = msg.Capabilities[1], msg.Capabilities[0]
+		msg.Resources[0].Conditions[0], msg.Resources[0].Conditions[1] = msg.Resources[0].Conditions[1], msg.Resources[0].Conditions[0]
+		msg.Resources[0], msg.Resources[1] = msg.Resources[1], msg.Resources[0]
+	}
 }
 
 func TestResealPreservesWorkDigest(t *testing.T) {

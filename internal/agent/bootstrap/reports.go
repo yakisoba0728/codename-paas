@@ -94,7 +94,7 @@ func (s runtimeReportSource) reportResource(ctx context.Context, reports chan<- 
 		seen = runtime.Observation{}
 	}
 	if applied == (runtime.AppliedResource{}) &&
-		(seen.Edge == nil || seen.Edge.Transition == nil) && !slices.Contains(seen.Conditions, work.ResourceServing) {
+		len(seen.Docker) == 0 && (seen.Edge == nil || seen.Edge.Transition == nil) && !slices.Contains(seen.Conditions, work.ResourceServing) {
 		return true
 	}
 	report := agentwire.RuntimeObservation(ref, seen, applied)

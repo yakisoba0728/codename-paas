@@ -105,6 +105,9 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	if config.Role == work.RoleBuilder {
 		runner.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
 	}
+	if config.Role == work.RoleWorkload {
+		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.DockerServingCapability)
+	}
 	if config.Role == work.RoleWorkload || config.Role == work.RoleClusterConnector {
 		runner.Actions[work.ActionRetireRevision] = workcodec.ActionRequirement{Version: "0.1.0"}
 	}

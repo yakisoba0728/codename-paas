@@ -79,6 +79,11 @@ func (g *Gateway) receiveObservation(ctx context.Context, s stream, l live, mess
 	switch {
 	case message.KubernetesInventory != nil:
 		return g.inventory(ctx, s, l, message, now)
+	case agentwire.HasDockerServing(message):
+		if workloadEvidencePeer(l) && slices.Contains(l.checkpoint.Capabilities, agentwire.DockerServingCapability) {
+			return g.recordResourceObservation(ctx, s, l, message, now)
+		}
+		return nil
 	case workloadEvidencePeer(l):
 		return g.recordWorkloadEvidence(ctx, s, l, message, false, now)
 	case connector && agentwire.IsConnectorCandidate(message):

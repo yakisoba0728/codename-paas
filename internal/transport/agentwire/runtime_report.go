@@ -26,6 +26,7 @@ const (
 
 	runtimeReportMax       = 4096
 	resourceObservationMax = 8192
+	dockerServingReportMax = 16384
 )
 
 // Runtime reports share the inbox under tag zero with a second byte no inventory serial length can take.
@@ -61,17 +62,20 @@ func VerifiedReportInput(report *Observation, key ed25519.PublicKey) ([]byte, er
 
 func ResourceObservationFrame(observation *Observation) ([]byte, error) {
 	limit := runtimeReportMax
-	if hasRouteTransition(observation) {
+	if HasDockerServing(observation) {
+		limit = dockerServingReportMax
+	} else if hasRouteTransition(observation) {
 		limit = resourceObservationMax
 	}
 	return runtimeReportFrame(resourceObservationPrefix, observation, limit)
 }
 
 func ReadResourceObservationFrame(frame []byte) ([]byte, bool) {
-	body, found := readRuntimeReportFrame(resourceObservationPrefix, frame, resourceObservationMax)
+	body, found := readRuntimeReportFrame(resourceObservationPrefix, frame, dockerServingReportMax)
 	if len(body) > runtimeReportMax {
 		decoded := new(Observation)
-		if Decode(body, decoded) != nil || !hasRouteTransition(decoded) {
+		if Decode(body, decoded) != nil ||
+			(!HasDockerServing(decoded) && (len(body) > resourceObservationMax || !hasRouteTransition(decoded))) {
 			return nil, found
 		}
 	}
@@ -117,6 +121,12 @@ func ParseResourceObservation(report *Observation, now time.Time) (runtime.Resou
 	if err := parseRouteReport(item, &result); err != nil {
 		return runtime.ResourceReport{}, err
 	}
+	if HasDockerServing(report) {
+		if !validDockerServing(item) {
+			return runtime.ResourceReport{}, ErrFrame
+		}
+		result.DockerServing = true
+	}
 	if proof.JournalCounter == 0 && !validEmptyJournalObservation(report, item, result) {
 		return runtime.ResourceReport{}, ErrFrame
 	}
@@ -127,7 +137,7 @@ func validEmptyJournalObservation(report *Observation, item *agentv1.ResourceObs
 	if result.Route != nil || item.AppliedOperationId != "" || item.AppliedStep != nil || len(item.AppliedWorkDigest) != 0 {
 		return false
 	}
-	return result.RouteTransition != nil || result.Revision != (work.ID{}) && IsServingResourceObservation(report)
+	return result.DockerServing || result.RouteTransition != nil || result.Revision != (work.ID{}) && IsServingResourceObservation(report)
 }
 
 func parseRouteReport(item *agentv1.ResourceObservation, result *runtime.ResourceReport) error {

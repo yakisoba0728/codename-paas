@@ -58,6 +58,13 @@ func (b DockerRevisionBinder) revision(wire *workcodec.SignedEnvelope, key work.
 	if err != nil {
 		return runtime.DockerAction{}, err
 	}
+	if input.GetPlacementId() != "" {
+		placement.Docker.PlacementID, err = work.ParseID(input.GetPlacementId())
+		if err != nil {
+			return runtime.DockerAction{}, err
+		}
+	}
+	placement.Docker.Slot = input.GetSlot()
 	placement.ImageDigest = work.Digest(image.GetDigest())
 	placement.RestartOrdinal = input.GetRestartOrdinal()
 	placement.Docker.Operation = runtime.DockerEnsure

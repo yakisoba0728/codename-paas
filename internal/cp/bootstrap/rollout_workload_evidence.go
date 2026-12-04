@@ -38,6 +38,10 @@ func recordWorkloadEvidenceFrame(ctx context.Context, tx ports.TenantTx, payload
 	if err != nil || !bytes.Equal(report.GetReportProof().GetSessionChallenge(), challenge[:]) {
 		return errcode.AGENT003
 	}
+	return recordVerifiedWorkloadEvidence(ctx, tx, report, proof)
+}
+
+func recordVerifiedWorkloadEvidence(ctx context.Context, tx ports.TenantTx, report *agentwire.Observation, proof runtime.WorkloadEvidence) error {
 	rows, ok := tx.(rolloutWorkloadEvidenceRows)
 	if !ok {
 		return errcode.PLATFORM001

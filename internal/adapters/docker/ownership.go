@@ -1,10 +1,8 @@
 package docker
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"strconv"
-	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -27,6 +25,8 @@ const (
 	portLabel      = "codename.example/port"
 	specLabel      = "codename.example/spec"
 	instanceLabel  = "codename.example/instance"
+	placementLabel = "codename.example/placement"
+	slotLabel      = "codename.example/slot"
 )
 
 func scope(input runtime.ResolvedPlacement) map[string]string {
@@ -60,6 +60,10 @@ func containerLabels(input runtime.ResolvedPlacement) map[string]string {
 	labels[digestLabel] = input.ImageDigest.String()
 	labels[portLabel] = strconv.Itoa(int(input.Docker.Port))
 	labels[specLabel] = specDigest(input)
+	if input.Docker.PlacementID != (work.ID{}) && input.Docker.Slot != 0 {
+		labels[placementLabel] = input.Docker.PlacementID.String()
+		labels[slotLabel] = strconv.FormatUint(uint64(input.Docker.Slot), 10)
+	}
 	if input.Docker.Readiness != (runtime.BackendHealth{}) {
 		readiness, _ := json.Marshal(input.Docker.Readiness)
 		labels[readinessLabel] = string(readiness)
@@ -68,17 +72,8 @@ func containerLabels(input runtime.ResolvedPlacement) map[string]string {
 }
 
 func specDigest(input runtime.ResolvedPlacement) string {
-	fields := []string{imageReference(input), strconv.Itoa(int(input.Docker.Port))}
-	for _, volume := range input.Docker.Volumes {
-		fields = append(fields, volume.ClaimID.String(), volume.MountPath)
-	}
-	if input.RestartOrdinal != 0 {
-		fields = append(fields, "restart_ordinal", strconv.FormatUint(input.RestartOrdinal, 10))
-	}
-	if input.Docker.FixedPort != 0 {
-		fields = append(fields, "fixed_port", strconv.Itoa(int(input.Docker.FixedPort)))
-	}
-	return work.Digest(sha256.Sum256([]byte(strings.Join(fields, "\x00")))).String()
+	return runtime.DockerSpecDigest(input.Docker.Repository, input.ImageDigest, input.Docker.Port,
+		input.RestartOrdinal, input.Docker.FixedPort, input.Docker.Volumes).String()
 }
 
 func labelsMatch(actual, expected map[string]string) bool {
