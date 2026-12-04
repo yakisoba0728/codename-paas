@@ -18,13 +18,16 @@ from chaos import backup_storage as chaos_backup, github_intake as chaos_github,
 from parity import journey as parity_journey
 from performance import docker, nearest_rank, run as edge_load
 from process import Wire, check, lifecycle, output, process
-from scenarios import CHAOS, CURRENT, FIRST_OWNER_MFA, HELD_MCP, MCP_WRITE_JOURNEY, RELEASES, SCENARIOS
+from scenarios import AI_EFFECT_CONTROL, CHAOS, CURRENT, FIRST_OWNER_MFA, HELD_MCP, MCP_WRITE_JOURNEY, RELEASES, SCENARIOS
 from surfaces import compare
 from vm import install_samples
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "ci"))
 from host_k3s_lock import host_lock
 from lab_resources import KUBECONFIG
+
+
+AI_DEPLOY_RUNTIME = "TestE2E25DisablesStartedAIDeployment"
 
 
 def write(path, value):
@@ -250,9 +253,10 @@ class Suite:
 
     def e2e25(self):
         report = parity_journey(self.binaries, self.box("parity"), self.env, self.evidence)
-        runtime = "TestE2E25DisablesStartedAIDeployment"
+        runtime = AI_DEPLOY_RUNTIME
         report["runtimeDisable"] = self.go("e2e-25-runtime-disable", (runtime,), "./test/e2e", tags="deploy,integration",
-                                           timeout=480, required_subtests=(f"{runtime}/FirstAdministratorStepUp",
+                                           timeout=600, required_subtests=(f"{runtime}/FirstAdministratorStepUp",
+                                                                          f"{runtime}/ProviderWriteDisable",
                                                                           f"{runtime}/PersistedRiskEscalationMCP"))
         return report
 
@@ -359,8 +363,11 @@ def journeys(results):
         units = list(item.units)
         if key == "E2E-25":
             observation = results.get(item.journey, {}).get("observations", {})
-            if observation.get("runtimeDisable"):
+            runtime = observation.get("runtimeDisable", {})
+            if runtime:
                 units = [unit for unit in units if unit not in (FIRST_OWNER_MFA, HELD_MCP)]
+            if f"{AI_DEPLOY_RUNTIME}/ProviderWriteDisable" in runtime.get("tests", ()):
+                units.remove(AI_EFFECT_CONTROL)
             if observation.get("mcpWriteJourney"):
                 units.remove(MCP_WRITE_JOURNEY)
         records[key] = {

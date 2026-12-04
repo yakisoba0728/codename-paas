@@ -277,8 +277,12 @@ func (s *fullStack) approveRuntimeAIPlan(orgPath, project, environment string, p
 			continue
 		}
 		approval := item.Metadata.Uid.String()
-		proof := s.prove(map[string]string{"operation": "approveApproval", "orgRef": s.org, "projectRef": project,
-			"environmentRef": environment, "targetRef": approval, "requestDigest": plan.Status.Digest})
+		intent := map[string]string{"operation": "approveApproval", "orgRef": s.org, "targetRef": approval,
+			"requestDigest": plan.Status.Digest}
+		if environment != "" {
+			intent["projectRef"], intent["environmentRef"] = project, environment
+		}
+		proof := s.prove(intent)
 		headers := idempotentWith(proof)
 		headers["If-Match"] = etag
 		decode(s.t, s.api.call(s.t, http.MethodPost, orgPath+"/approvals/"+approval+"/approve", s.owner.session,
