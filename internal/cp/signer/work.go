@@ -101,6 +101,8 @@ type CurrentPrincipal struct {
 	PolicyGeneration work.Generation
 	Allowed, Revoked bool
 	ExpiresAt        time.Time
+	// ExpiryCheckedAtAcceptance records the expiry policy for admitted managed work.
+	ExpiryCheckedAtAcceptance bool
 }
 
 type DesiredEffect struct {
@@ -315,7 +317,7 @@ func (p CurrentPrincipal) allows(a WorkApproval, now time.Time) bool {
 	if p.Subject.Kind() == model.SubjectSystem {
 		return p.CredentialID == (work.ID{})
 	}
-	return p.CredentialID != (work.ID{}) && (p.ExpiresAt.IsZero() || now.Before(p.ExpiresAt))
+	return p.CredentialID != (work.ID{}) && (p.ExpiryCheckedAtAcceptance || now.Before(p.ExpiresAt))
 }
 
 func (a WorkAuthority) recomputeTarget(p Proposal, now time.Time) (trust.Identity, error) {
@@ -426,7 +428,7 @@ func (a WorkApproval) allowsBuild(input workcodec.SignerInput, role work.AgentRo
 func makeEnvelope(ref ports.ApprovedStepRef, a WorkAuthority, node trust.Identity, input workcodec.SignerInput, now time.Time) workcodec.SignerEnvelope {
 	scope, resource := a.Effect.Scope, a.Effect.Resource
 	expiry := earliest(now.Add(envelopeTTL), ref.Fence.ExpiresAt, a.Key.ExpiresAt, node.Current.ExpiresAt)
-	if !a.Principal.ExpiresAt.IsZero() {
+	if !a.Principal.ExpiryCheckedAtAcceptance && !a.Principal.ExpiresAt.IsZero() {
 		expiry = earliest(expiry, a.Principal.ExpiresAt)
 	}
 	return workcodec.SignerEnvelope{

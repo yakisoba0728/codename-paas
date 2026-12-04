@@ -283,3 +283,31 @@ func TestSecretDeliveryRejectsRetiredKey(t *testing.T) {
 		t.Fatal("signer authorized a retired sealing key")
 	}
 }
+
+func TestSignerCredentialExpiryPolicy(t *testing.T) {
+	t.Run("missing expiry is denied", func(t *testing.T) {
+		f := newWorkFixture(t)
+		f.store.auth.Principal.ExpiresAt = time.Time{}
+		_, err := f.service.SignApprovedStep(t.Context(), f.ref)
+		requireDenied(t, err)
+		if f.key.calls != 0 {
+			t.Fatal("signature made with no credential expiry policy")
+		}
+	})
+	t.Run("current credential expiry bounds the envelope", func(t *testing.T) {
+		f := newWorkFixture(t)
+		expiry := startTime.Add(time.Second)
+		f.store.auth.Principal.ExpiresAt = expiry
+		if got := f.sign(t).GetExpiresAt().AsTime(); !got.Equal(expiry) {
+			t.Fatalf("envelope expires at %v, want %v", got, expiry)
+		}
+	})
+	t.Run("accepted credential expiry does not bound the envelope", func(t *testing.T) {
+		f := newWorkFixture(t)
+		f.store.auth.Principal.ExpiryCheckedAtAcceptance = true
+		f.store.auth.Principal.ExpiresAt = startTime.Add(-time.Second)
+		if got := f.sign(t).GetExpiresAt().AsTime(); !got.After(startTime) {
+			t.Fatalf("envelope expires at %v, want after %v", got, startTime)
+		}
+	})
+}

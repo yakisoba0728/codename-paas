@@ -269,7 +269,7 @@ func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) 
 					PolicyGeneration: policy, PlanDigest: row.PlanDigest},
 			}},
 		Principal: signer.CurrentPrincipal{Writer: trust.API, Subject: subject, Scope: e.scope, CredentialID: row.Credential,
-			PolicyGeneration: policy, Allowed: true},
+			PolicyGeneration: policy, Allowed: true, ExpiryCheckedAtAcceptance: origin == signer.Managed},
 		Effect: signer.DesiredEffect{Writer: trust.API, GroupID: row.Group, Scope: e.scope, ScopeKind: work.ScopeEnvironment,
 			Resource: e.resource, Role: e.role, CanonicalInput: ports.NewWirePayload(e.approvedBytes)},
 		Bindings: []signer.TargetBinding{{Writer: trust.API, IdentityWriter: trust.Signer, GroupID: row.Group, Scope: e.scope, Node: e.node}},
