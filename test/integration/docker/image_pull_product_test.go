@@ -4,6 +4,7 @@ package docker_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -19,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -27,6 +30,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
@@ -35,8 +39,14 @@ func TestR4ProductPrivateImagePull(t *testing.T) {
 	if os.Getenv("CODENAME_TEST_R4_WORKER") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
 		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
 	}
-	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	t.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -tags=registry_pull_fixture"))
+	t.Run("registry_failure", func(t *testing.T) { testR4ProductPrivateImagePull(t, false) })
+	t.Run("agent_restart_after_delivery", func(t *testing.T) { testR4ProductPrivateImagePull(t, true) })
+}
+
+func testR4ProductPrivateImagePull(t *testing.T, restartAfterDelivery bool) {
+	t.Helper()
+	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
 	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, "privateproduct"), UnixSocket: true})
 	var nodes [3]node
@@ -60,14 +70,29 @@ func TestR4ProductPrivateImagePull(t *testing.T) {
 	f.seedPullCredential(registry, registryLab.PullToken)
 	f.write("registry-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relay.origin.Certificate().Raw}), 0o644)
 	t.Setenv("SSL_CERT_FILE", filepath.Join(f.root, "registry-ca.pem"))
-	f.startPullAgent(strings.TrimPrefix(engine.DaemonHost(), "unix://"), registry+"="+endpoint.String())
-	relay.mode.Store(unavailableOnce)
+	f.configurePullAgent()
+	startAgent := func(log string) func() {
+		return f.startPullAgent(strings.TrimPrefix(engine.DaemonHost(), "unix://"), registry+"="+endpoint.String(), log)
+	}
+	stop := startAgent("agent.log")
+	initialSession := f.waitForPullSession("")
 	api, intake, key := f.startR4RESTAt("https://"+registry, digest)
 	app := api.declareApplicationWithImage("r4-private-registry", repository+":fixture", 0)
+	wantActions := "DeliverSecret:Completed,EnsureRevision:Rejected,DeliverSecret:Completed,EnsureRevision:Completed"
+	if restartAfterDelivery {
+		// Keep the initial lease for approval while delaying the first delivery.
+		stop()
+		wantActions = "DeliverSecret:Completed,DeliverSecret:Completed,EnsureRevision:Completed"
+	} else {
+		relay.mode.Store(unavailableOnce)
+	}
 	op, revision := api.deploy(app, intake, key, digest)
 	operation := work.ID(op.Metadata.Uid).String()
+	if restartAfterDelivery {
+		f.restartAgentAfterPullDelivery(operation, initialSession, startAgent)
+	}
 	f.waitR4Rollout(operation)
-	f.assertPrivatePullReceipts(operation)
+	f.assertPrivatePullReceipts(operation, wantActions)
 	items := must(engine.ContainerList(ctx, client.ContainerListOptions{All: true,
 		Filters: client.Filters{}.Add("label", "codename.example/installation")})).Items
 	if len(items) != 1 || items[0].State != container.StateRunning ||
@@ -97,7 +122,9 @@ func (f *r2Fixture) assertPullCredentialRedacted(token string) {
 			}
 		}
 	}
-	checkLog("agent", f.source(filepath.Join(f.root, "agent.log")))
+	for _, path := range must(filepath.Glob(filepath.Join(f.root, "agent*.log"))) {
+		checkLog(filepath.Base(path), f.source(path))
+	}
 	for role, container := range f.roles {
 		checkLog(role, f.docker("logs", container))
 	}
@@ -146,7 +173,7 @@ func (f *r2Fixture) seedPullCredential(host, password string) {
 	})
 }
 
-func (f *r2Fixture) startPullAgent(socket, registryFixture string) {
+func (f *r2Fixture) configurePullAgent() {
 	f.t.Helper()
 	key := must(ecdh.X25519().GenerateKey(rand.Reader))
 	scalar := key.Bytes()
@@ -166,26 +193,109 @@ func (f *r2Fixture) startPullAgent(socket, registryFixture string) {
 		"ReturnDirectory":  dir, "EnrollmentAddress": "https://" + f.enrollment,
 	}
 	f.write("pull-session.json", must(json.Marshal(session)), 0o600)
-	f.runAgent(filepath.Join(f.root, "pull-session.json"), r2Config{"role": "workload", "runtime": "docker",
+}
+
+func (f *r2Fixture) startPullAgent(socket, registryFixture, log string) func() {
+	f.t.Helper()
+	return f.runAgent(filepath.Join(f.root, "pull-session.json"), r2Config{"role": "workload", "runtime": "docker",
 		"installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent, "dockerSocket": socket},
-		filepath.Join(f.root, "agent.log"), "CODENAME_TEST_REGISTRY_ENDPOINT="+registryFixture)
-	f.wait("the Docker agent has a workload lease", func() bool {
-		var leased bool
-		f.query(`SELECT coalesce((SELECT docker_workload_lease_until>statement_timestamp()
-FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
-		return leased
+		filepath.Join(f.root, log), "CODENAME_TEST_REGISTRY_ENDPOINT="+registryFixture)
+}
+
+func (f *r2Fixture) waitForPullSession(previous string) string {
+	f.t.Helper()
+	var session string
+	f.wait("the Docker agent has a new workload session and lease", func() bool {
+		f.query(`SELECT coalesce((SELECT active_session_id::text FROM agent_progress_checkpoints
+WHERE agent_id=$1 AND docker_workload_lease_until>statement_timestamp()),'')`, &session, r2Agent)
+		return session != "" && session != previous
+	})
+	return session
+}
+
+func (f *r2Fixture) restartAgentAfterPullDelivery(operation, initialSession string, startAgent func(string) func()) {
+	f.t.Helper()
+	defer func() {
+		if f.t.Failed() {
+			var receipts, progress string
+			f.query(`SELECT coalesce(string_agg(format('%s/%s/%s/%s',step_no,phase,result_code,report_counter),','),'')
+FROM work_receipts WHERE operation_id=$1`, &receipts, operation)
+			f.query(`SELECT format('%s/%s/%s',active_session_id,counter,observed_at) FROM agent_progress_checkpoints WHERE agent_id=$1`, &progress, r2Agent)
+			f.t.Logf("private pull receipts (step/phase/code/counter)=%s checkpoint (session/counter/time)=%s", receipts, progress)
+		}
+	}()
+	var delivery uint32
+	f.wait("signer issued the initial private pull delivery", func() bool {
+		f.query(`SELECT coalesce(min(step_no),0) FROM step_signing_intents JOIN signed_envelopes USING (org_id,operation_id,step_no,sequence_no)
+WHERE operation_id=$1 AND authorized_action='DeliverSecret'`, &delivery, operation)
+		return delivery != 0
+	})
+	logical, isDelivery, isPull := work.DockerPullStep(work.StepNumber(delivery))
+	if !isPull || !isDelivery || work.DockerPullRetry(work.StepNumber(delivery)) {
+		f.t.Fatal("the first signed work is outside the initial private pull pair")
+	}
+
+	// Pause rollouts while the worker continues to commit receipts from the gateway.
+	store := must(postgres.OpenWorker(f.ctx, f.dsns["worker"], r2ID(r2Installation), 2, postgres.DefaultLeaseTTL))
+	defer store.Close()
+	resume := must(queue.PauseDefaultForIntegration(f.ctx, store.QueuePool()))
+	paused := true
+	defer func() {
+		if paused {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(f.ctx), 5*time.Second)
+			defer cancel()
+			check(f.t, resume(ctx))
+		}
+	}()
+
+	stop := startAgent("agent-before-restart.log")
+	original := f.waitForPullSession(initialSession)
+	f.wait("signer acknowledged delivery on the original session", func() bool {
+		return f.acknowledgedPullSession(operation, work.StepNumber(delivery)) == original
+	})
+	f.assertPrivatePullReceipts(operation, "DeliverSecret:Completed")
+	stop()
+
+	startAgent("agent-after-restart.log")
+	successor := f.waitForPullSession(original)
+	f.assertPrivatePullReceipts(operation, "DeliverSecret:Completed")
+	check(f.t, resume(f.ctx))
+	paused = false
+	retryDelivery, retryEnsure := work.DockerPullSteps(logical, true)
+	f.waitWithin(45*time.Second, "replacement delivery and pull acknowledged on the new session", func() bool {
+		return f.acknowledgedPullSession(operation, retryDelivery) == successor &&
+			f.acknowledgedPullSession(operation, retryEnsure) == successor
 	})
 }
 
-func (f *r2Fixture) assertPrivatePullReceipts(operation string) {
+func (f *r2Fixture) acknowledgedPullSession(operation string, step work.StepNumber) string {
+	f.t.Helper()
+	var signingBytes, signature []byte
+	check(f.t, f.admin.QueryRow(f.ctx, `SELECT proof.signing_bytes, proof.signature FROM (SELECT 1) AS result
+LEFT JOIN LATERAL (SELECT r.report_signing_bytes, r.report_signature FROM work_receipts r
+JOIN agent_progress_checkpoints c USING (org_id,agent_id)
+WHERE r.operation_id=$1 AND r.step_no=$2 AND r.phase='Completed' AND r.result_code IS NULL
+  AND c.counter>=r.report_counter) AS proof(signing_bytes,signature) ON true`, operation, uint32(step)).Scan(&signingBytes, &signature))
+	if len(signingBytes) == 0 {
+		return ""
+	}
+	if !ed25519.Verify(f.nodeKey.Public().(ed25519.PublicKey), signingBytes, signature) {
+		f.t.Fatal("private pull receipt has an invalid node signature")
+	}
+	report := must(agentwire.DecodeCommittedReceipt(signingBytes, signature))
+	return report.GetReportProof().GetSessionId()
+}
+
+func (f *r2Fixture) assertPrivatePullReceipts(operation, want string) {
 	f.t.Helper()
 	var completed string
-	f.query(`SELECT coalesce(string_agg(i.authorized_action||':'||r.phase, ',' ORDER BY i.step_no),'')
+	f.query(`SELECT coalesce(string_agg(i.authorized_action||':'||coalesce(r.phase,'Pending'), ',' ORDER BY i.step_no),'')
 FROM approved_registry_pulls p JOIN step_signing_intents i USING (org_id,operation_id)
 JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
-JOIN work_receipts r USING (org_id,operation_id,step_no,sequence_no)
-WHERE p.operation_id=$1 AND i.authorized_action IN ('EnsureRevision','DeliverSecret') AND (r.phase='Completed' AND r.result_code IS NULL OR r.phase='Rejected' AND r.result_code='E-RUN-002')`, &completed, operation)
-	if completed != "DeliverSecret:Completed,EnsureRevision:Rejected,DeliverSecret:Completed,EnsureRevision:Completed" {
-		f.t.Fatalf("completed private pull actions: %q", completed)
+LEFT JOIN work_receipts r ON (r.org_id,r.operation_id,r.step_no,r.sequence_no)=(e.org_id,e.operation_id,e.step_no,e.sequence_no)
+  AND (r.phase='Completed' AND r.result_code IS NULL OR r.phase='Rejected' AND r.result_code='E-RUN-002')
+WHERE p.operation_id=$1 AND i.authorized_action IN ('EnsureRevision','DeliverSecret')`, &completed, operation)
+	if completed != want {
+		f.t.Fatalf("signed private pull actions: got %q, want %q", completed, want)
 	}
 }
