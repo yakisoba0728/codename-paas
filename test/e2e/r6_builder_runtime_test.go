@@ -337,7 +337,9 @@ WHERE o.org_id=$1 AND o.id=$2`, s.org, op.Metadata.Uid).Scan(&tokenID, &issuer))
 		_, err := s.admin.Exec(s.ctx, "UPDATE codename.users SET disabled_at=clock_timestamp() WHERE id=$1", issuer)
 		require(t, err)
 		t.Cleanup(func() {
-			_, err := s.admin.Exec(s.ctx, "UPDATE codename.users SET disabled_at=NULL WHERE id=$1", issuer)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 10*time.Second)
+			defer cancel()
+			_, err := s.admin.Exec(ctx, "UPDATE codename.users SET disabled_at=NULL WHERE id=$1", issuer)
 			require(t, err)
 		})
 	} else {
