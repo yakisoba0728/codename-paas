@@ -62,7 +62,7 @@ func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
 	target, passfile := restoreToolConnection(t, dsn)
 	_, err = admin.Exec(ctx, "ALTER DATABASE "+db+" SET default_transaction_read_only=on")
 	must(t, err)
-	requireError(t, postgres.OnEmptyBackupTarget(ctx, target, passfile, doNotRun), postgres.ErrExternalPrimary)
+	requireError(t, postgres.OnEmptyBackupTarget(ctx, target, passfile, doNotRun, nil), postgres.ErrExternalPrimary)
 	_, err = admin.Exec(ctx, "ALTER DATABASE "+db+" RESET default_transaction_read_only")
 	must(t, err)
 	for _, acl := range []struct{ apply, undo string }{
@@ -73,7 +73,7 @@ func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
 	} {
 		_, err = admin.Exec(ctx, acl.apply)
 		must(t, err)
-		requireError(t, postgres.OnEmptyBackupTarget(ctx, target, passfile, doNotRun), postgres.ErrRestoreACL)
+		requireError(t, postgres.OnEmptyBackupTarget(ctx, target, passfile, doNotRun, nil), postgres.ErrRestoreACL)
 		_, err = admin.Exec(ctx, acl.undo)
 		must(t, err)
 	}

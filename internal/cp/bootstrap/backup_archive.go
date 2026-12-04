@@ -84,7 +84,7 @@ func (r archiveCreation) create(ctx context.Context, input ports.BackupArchiveRe
 type archiveVerification struct {
 	archive    *backup.Archive
 	restore    backup.RestoreTarget
-	rehearse   func(context.Context, func(context.Context) error) error
+	rehearse   func(context.Context, func(context.Context) error, func(context.Context) error) error
 	checkpoint func(context.Context, work.ID, ports.BackupDatabaseEvidence) (postgres.CheckpointKeyRef, error)
 	public     ed25519.PublicKey
 	recovery   secretvalue.Value
@@ -108,19 +108,8 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 		clear(staged.Recipients)
 	}()
 	err = r.rehearse(ctx, func(ctx context.Context) error {
-		var err error
-		if manifest.KeyFiles == nil {
-			err = r.archive.Restore(ctx, manifest, input.Installation, r.public, r.recovery, r.restore)
-		} else {
-			err = r.archive.RestoreWithKeyFiles(ctx, manifest, input.Installation, r.public, r.recovery, r.restore,
-				func(_ context.Context, keys backup.KeyFiles) error {
-					staged = keys
-					return nil
-				})
-		}
-		if err != nil {
-			return err
-		}
+		return applyBackupArchive(ctx, r.archive, manifest, input.Installation, r.public, r.recovery, r.restore, &staged)
+	}, func(ctx context.Context) error {
 		key, err := r.checkpoint(ctx, input.Installation, *manifest.Database)
 		if err != nil {
 			return err
@@ -140,6 +129,25 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 		return ports.BackupArchiveResult{}, verificationFailure(err)
 	}
 	return ports.BackupArchiveResult{Artifact: manifest.Digest, Manifest: manifest.EncryptedDigest}, nil
+}
+
+func applyBackupArchive(ctx context.Context, archive *backup.Archive, manifest backup.Manifest, installation work.ID,
+	public ed25519.PublicKey, recoveryKey secretvalue.Value, target backup.RestoreTarget, staged *backup.KeyFiles,
+) error {
+	var err error
+	if manifest.KeyFiles == nil {
+		err = archive.Restore(ctx, manifest, installation, public, recoveryKey, target)
+	} else {
+		err = archive.RestoreWithKeyFiles(ctx, manifest, installation, public, recoveryKey, target,
+			func(_ context.Context, keys backup.KeyFiles) error {
+				*staged = keys
+				return nil
+			})
+	}
+	if err != nil {
+		return verificationFailure(err)
+	}
+	return nil
 }
 
 func verificationFailure(err error) error {
@@ -342,8 +350,8 @@ func (c archiveCommand) verifyExecutor(archive *backup.Archive, tool *backup.Pos
 	clear(identity)
 	runner := archiveVerification{
 		archive: archive, public: key, restore: tool, recovery: recovery,
-		rehearse: func(ctx context.Context, run func(context.Context) error) error {
-			return postgres.OnEmptyBackupTarget(ctx, dsn, c.passfile, run)
+		rehearse: func(ctx context.Context, restore, verify func(context.Context) error) error {
+			return postgres.OnEmptyBackupTarget(ctx, dsn, c.passfile, restore, verify)
 		},
 		checkpoint: func(ctx context.Context, installation work.ID, expected ports.BackupDatabaseEvidence) (postgres.CheckpointKeyRef, error) {
 			return postgres.VerifyRehearsedBackup(ctx, dsn, reader, c.passfile, installation, checkpoint, expected)

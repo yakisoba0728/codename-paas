@@ -127,10 +127,19 @@ func (s restoreStart) restore(ctx context.Context, installation work.ID, input r
 		return err
 	}
 	defer release()
+	return s.importArchive(ctx, installation, input, files, startedRotation, archive, organization)
+}
+
+func (s restoreStart) importArchive(ctx context.Context, installation work.ID, input restoreArchiveInputs,
+	files recoveryDatabaseFiles, startedRotation *bool, archive *backup.Archive, organization work.ID,
+) error {
 	recoveryKey := secretvalue.New([]byte(input.kit.BackupIdentity))
 	defer recoveryKey.Destroy()
 	manifest, err := archive.LoadManifest(ctx, input.artifact, installation, input.public, recoveryKey)
-	if err != nil || manifest.Organization != nil && *manifest.Organization != organization {
+	if err != nil {
+		return verificationFailure(err)
+	}
+	if manifest.Organization != nil && *manifest.Organization != organization {
 		return errcode.BACKUP001
 	}
 	tool, err := backup.NewPostgres(s.tool, s.tool, s.scratch, input.dsn, s.passfile, 20*time.Minute)
@@ -147,14 +156,7 @@ func (s restoreStart) restore(ctx context.Context, installation work.ID, input r
 		return err
 	}
 	return postgres.OnImportedBackupTarget(ctx, input.dsn, s.passfile, func(ctx context.Context) error {
-		if manifest.KeyFiles == nil {
-			return archive.Restore(ctx, manifest, installation, input.public, recoveryKey, tool)
-		}
-		return archive.RestoreWithKeyFiles(ctx, manifest, installation, input.public, recoveryKey, tool,
-			func(_ context.Context, keys backup.KeyFiles) error {
-				staged = keys
-				return nil
-			})
+		return applyBackupArchive(ctx, archive, manifest, installation, input.public, recoveryKey, tool, &staged)
 	}, func(ctx context.Context) error {
 		if err := validateRestoredCheckpointKey(ctx, files.admin, installation, input.kit, staged.CheckpointSigning); err != nil {
 			return err

@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
@@ -33,7 +35,8 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 
 	dir := t.TempDir()
 	requireKeyTest(t, os.Chmod(dir, 0700))
-	archive, err := backup.NewArchive(checkpointArchiveObjects{}, dir, 16<<20)
+	objects := checkpointArchiveObjects{}
+	archive, err := backup.NewArchive(objects, dir, 16<<20)
 	requireKeyTest(t, err)
 	recipient, identity, err := backup.GenerateRecoveryKey()
 	requireKeyTest(t, err)
@@ -133,6 +136,8 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		{"wrong-generation", mismatched, root, errcode.BACKUP001},
 		{"wrong-rows", wrongRows, root, errcode.BACKUP001},
 		{"revoked-read-acl", valid, root, errcode.BACKUP001},
+		{"target-database-acl", valid, root, errcode.BACKUP001},
+		{"archive-object-digest", valid, root, errcode.BACKUP001},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database := "checkpoint_" + strings.ReplaceAll(tc.name, "-", "_")
@@ -151,10 +156,26 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			requireKeyTest(t, err)
 			requireKeyTest(t, os.WriteFile(passfile, append(writerLine, readerLine...), 0600))
 			copiedKeys := false
+			var restore backup.RestoreTarget = checkpointBackupTool(t, dsn, passfile)
+			if tc.name == "target-database-acl" {
+				tool := restore
+				restore = checkpointRestoreFunc(func(ctx context.Context, dump io.Reader) error {
+					if err := tool.Restore(ctx, dump); err != nil {
+						return err
+					}
+					checkpointFixtureSQL(t, ctx, &target, "GRANT TEMP ON DATABASE "+database+" TO PUBLIC;")
+					return nil
+				})
+			}
+			if tc.name == "archive-object-digest" {
+				part := objects["archives/"+tc.manifest.Digest.String()+"/0"]
+				part[len(part)-1] ^= 1
+				t.Cleanup(func() { part[len(part)-1] ^= 1 })
+			}
 			executor := archiveVerification{archive: archive, public: public, recovery: identity,
-				restore: checkpointBackupTool(t, dsn, passfile),
-				rehearse: func(ctx context.Context, restore func(context.Context) error) error {
-					return postgres.OnEmptyBackupTarget(ctx, dsn, passfile, restore)
+				restore: restore,
+				rehearse: func(ctx context.Context, restore, verify func(context.Context) error) error {
+					return postgres.OnEmptyBackupTarget(ctx, dsn, passfile, restore, verify)
 				},
 				checkpoint: func(ctx context.Context, installation work.ID, expected ports.BackupDatabaseEvidence) (postgres.CheckpointKeyRef, error) {
 					if tc.name == "revoked-read-acl" {
@@ -176,10 +197,14 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			if copiedKeys != (tc.want == nil && tc.manifest.KeyFiles != nil) {
 				t.Fatal("rehearsal copied storage keys without valid checkpoint evidence or omitted verified keys")
 			}
-			if tc.name == "legacy" {
+			if tc.name == "archive-object-digest" {
+				checkpointFixtureSQL(t, ctx, &target, "REVOKE CONNECT ON DATABASE "+database+" FROM rehearsal_backup;")
+				assertRestoreDigestError(t, ctx, archive, tc.manifest, public, executor.recovery, installation, org, &target, dsn, passfile)
+			}
+			if tc.name == "legacy" || tc.name == "archive-object-digest" {
 				empty := checkpointFixtureSQL(t, ctx, &target, "SELECT to_regnamespace('codename') IS NULL;")
 				if empty != "t" {
-					t.Fatal("rehearsal applied a dump without signed database evidence")
+					t.Fatal("a rejected archive populated the target database")
 				}
 				return
 			}
@@ -190,6 +215,45 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func assertRestoreDigestError(t *testing.T, ctx context.Context, archive *backup.Archive, manifest backup.Manifest,
+	public ed25519.PublicKey, identity secretvalue.Value, installation, org work.ID, target *url.URL, dsn, passfile string,
+) {
+	t.Helper()
+	logins := []postgres.LoginReplacement{}
+	previous := map[string]string{"backup": "rehearsal_backup", "migrator": "rehearsal_migrator"}
+	for _, role := range []string{"api", "worker", "signer", "gateway", "recovery", "backup", "migrator"} {
+		logins = append(logins, postgres.LoginReplacement{
+			Base: "codename_" + role, Previous: previous[role], Login: "new_" + role, Password: rand.Text(),
+		})
+	}
+	dir := t.TempDir()
+	requireKeyTest(t, os.Chmod(dir, 0700))
+	start := restoreStart{tool: "/usr/lib/postgresql/18/bin/pg_restore", scratch: dir, passfile: passfile,
+		dbaPrepared: true, keyDir: dir, apiUID: 1000, workerUID: 1001}
+	var startedRotation bool
+	err := identity.Reveal(func(raw []byte) error {
+		input := restoreArchiveInputs{artifact: manifest.Digest, public: public, dsn: dsn,
+			kit: restoreKit{BackupIdentity: string(raw), MasterKeyFile: filepath.Join(dir, "master")}}
+		return start.importArchive(ctx, installation, input, recoveryDatabaseFiles{admin: target.String(), logins: logins},
+			&startedRotation, archive, org)
+	})
+	var output bytes.Buffer
+	if status := reportCheckpointError(&output, err); status != 1 || output.String() != errcode.BACKUP001.Error()+"\n" ||
+		strings.Contains(output.String(), backup.ErrIntegrity.Error()) || !errors.Is(err, errcode.BACKUP001) {
+		t.Errorf("restore error = %v, CLI status = %d, output = %q, want %v with no internal error",
+			err, status, output.String(), errcode.BACKUP001)
+	}
+	if startedRotation {
+		t.Fatal("restore started rotating logins for a corrupted archive")
+	}
+}
+
+type checkpointRestoreFunc func(context.Context, io.Reader) error
+
+func (restore checkpointRestoreFunc) Restore(ctx context.Context, dump io.Reader) error {
+	return restore(ctx, dump)
 }
 
 func installCheckpointBackupFixture(t *testing.T, ctx context.Context, source *url.URL) {

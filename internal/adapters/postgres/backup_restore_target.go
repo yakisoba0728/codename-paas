@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"time"
 
@@ -11,10 +12,10 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-// OnEmptyBackupTarget locks a deliberately provisioned rehearsal database.
-// The lock prevents a second verifier from populating it concurrently.
-func OnEmptyBackupTarget(ctx context.Context, dsn, passfile string, restore func(context.Context) error) error {
-	return onEmptyBackupTarget(ctx, dsn, passfile, restore, nil, nil, false)
+// OnEmptyBackupTarget locks a deliberately provisioned rehearsal database until
+// the dump is applied and the optional verification callback has completed.
+func OnEmptyBackupTarget(ctx context.Context, dsn, passfile string, restore, verify func(context.Context) error) error {
+	return onEmptyBackupTarget(ctx, dsn, passfile, restore, verify, nil, false)
 }
 
 type RestoreLoginPlan struct {
@@ -34,7 +35,7 @@ func OnImportedBackupTarget(ctx context.Context, dsn, passfile string,
 }
 
 func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
-	restore, lock func(context.Context) error, loginPlan *RestoreLoginPlan, prepare bool,
+	restore, complete func(context.Context) error, loginPlan *RestoreLoginPlan, prepare bool,
 ) error {
 	connection, err := backupTargetConnection(dsn, passfile)
 	if err != nil || restore == nil {
@@ -70,13 +71,21 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 		AND EXISTS (SELECT FROM pg_roles WHERE rolname='codename_backup' AND rolbypassrls AND NOT rolsuper AND NOT rolcanlogin)`).Scan(&restored); err != nil || !restored {
 		return errcode.BACKUP001
 	}
-	if loginPlan == nil {
-		return nil
+	if err := checkPreparedRestore(ctx, conn); err != nil {
+		if errors.Is(err, ErrRestoreACL) || errors.Is(err, ErrRestoreRole) || errors.Is(err, errLoginMembership) {
+			return errcode.New(errcode.BACKUP001, err)
+		}
+		return errcode.New(errcode.WORK002, err)
 	}
-	if err := checkRestoredBackupTarget(ctx, conn, *loginPlan); err != nil {
-		return err
+	if loginPlan != nil {
+		if err := checkImportedBackupTarget(ctx, conn, *loginPlan); err != nil {
+			return err
+		}
 	}
-	return lock(ctx)
+	if complete != nil {
+		return complete(ctx)
+	}
+	return nil
 }
 
 func backupTargetConnection(dsn, passfile string) (string, error) {
@@ -120,10 +129,7 @@ func preflightBackupTarget(ctx context.Context, conn *pgx.Conn, prepare bool) er
 	return nil
 }
 
-func checkRestoredBackupTarget(ctx context.Context, conn *pgx.Conn, plan RestoreLoginPlan) error {
-	if err := checkPreparedRestore(ctx, conn); err != nil {
-		return err
-	}
+func checkImportedBackupTarget(ctx context.Context, conn *pgx.Conn, plan RestoreLoginPlan) error {
 	if err := checkRestoreLoginIsolation(ctx, plan.AdminDSN, plan.Logins, conn.Config().User, conn.PgConn().PID()); err != nil {
 		return err
 	}

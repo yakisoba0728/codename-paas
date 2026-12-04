@@ -263,11 +263,11 @@ func TestBackupCreateVerifyLiveMinIO(t *testing.T) {
 	passfile := filepath.Join(dir, login+".passfile")
 	must(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, func(ctx context.Context) error {
 		return archive.Restore(ctx, loaded, installation, public, recoveryKey, target)
-	}))
+	}, nil))
 	requireError(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, func(context.Context) error {
 		t.Fatal("a rehearse request reused a populated database")
 		return nil
-	}), errcode.BACKUP001)
+	}, nil), errcode.BACKUP001)
 	if !maps.Equal(tableCounts(t, dbctx, source), tableCounts(t, dbctx, recovered)) {
 		t.Fatal("MinIO archive did not reconstruct the database")
 	}

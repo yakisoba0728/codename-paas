@@ -236,11 +236,11 @@ func assertRestoreEvidence(t *testing.T, ctx context.Context, admin *pgx.Conn, d
 				return nil
 			}
 			err := postgres.OnImportedBackupTarget(ctx, dsn, passfile, altered, noLock, review, false)
-			if mismatch.undo == "" {
-				requireError(t, err, errcode.BACKUP001)
-				err = errors.Unwrap(err)
+			requireError(t, err, errcode.BACKUP001)
+			if mismatch.undo != "" {
+				requireError(t, err, postgres.ErrRestoreACL)
 			}
-			checkLoginError(t, err, mismatch.detail)
+			checkLoginError(t, errors.Unwrap(err), mismatch.detail)
 		})
 	}
 }
