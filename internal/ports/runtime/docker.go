@@ -32,6 +32,7 @@ type DockerPlacement struct {
 	EnvironmentID  ID
 	Operation      DockerOperation
 	Repository     string
+	Pull           DockerImagePull
 	Port           uint16
 	Replicas       uint32
 	Volumes        []DockerVolume
@@ -39,6 +40,12 @@ type DockerPlacement struct {
 	FixedPort      uint16
 	Readiness      BackendHealth
 	DrainTimeout   time.Duration
+}
+
+type DockerImagePull struct {
+	Project, Version  ID
+	ImageReference    Digest
+	Trust, Enrollment work.Generation
 }
 
 type DockerVolume struct {
@@ -117,8 +124,13 @@ func RestartInterruption(availability string, fixedPort, volume bool) string {
 
 func validDockerWorkload(input ResolvedPlacement) bool {
 	spec := input.Docker
-	return input.ImageDigest != (Digest{}) && validate.OCIRepository(spec.Repository) &&
+	return input.ImageDigest != (Digest{}) && validate.OCIRepository(spec.Repository) && spec.Pull.valid() &&
 		spec.Port != 0 && spec.Replicas == 1 && ValidDockerVolumes(input)
+}
+
+func (p DockerImagePull) valid() bool {
+	return p == (DockerImagePull{}) || p.Project != (ID{}) && p.Version != (ID{}) &&
+		p.ImageReference != (Digest{}) && p.Trust != 0 && p.Enrollment != 0
 }
 
 // ValidDockerVolumes is also used by the planner to classify invalid mount inputs.

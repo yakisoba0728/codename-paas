@@ -125,7 +125,13 @@ func (DeploymentStore) ResolveRestart(ctx context.Context, transaction ports.Ten
 		tx.restartGenerations[target.PlacementID.Bytes] = work.Generation(target.PGeneration)
 	}
 	tx.restartReview, err = deploy.AnalyzeRestart(request, result)
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.checkRestartPull(ctx, resource.Resource.ID, tx.restartReview); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.TenantTx, plan model.ChangePlan,

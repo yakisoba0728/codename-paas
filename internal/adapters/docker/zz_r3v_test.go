@@ -9,6 +9,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 func TestR3VDockerErrorCodes(t *testing.T) {
@@ -145,7 +146,7 @@ func TestRegistryErrorUsesStructuredCode(t *testing.T) {
 		ref := imageReference(in)
 		body := encode(map[string]any{"errorDetail": map[string]any{"code": status, "message": "sensitive detail"}}) + "\n"
 		e := fakeExecutor(t, mutate("POST", "/images/create", body))
-		if err := e.pullImage(t.Context(), ref); errcode.Of(err) != wanted || err.Error() != string(wanted) {
+		if err := e.pullImage(t.Context(), ref, client.ImagePullOptions{}); errcode.Of(err) != wanted || err.Error() != string(wanted) {
 			t.Fatalf("레지스트리 상태 %d 분류: %v, 기대 %s", status, err, wanted)
 		}
 	}

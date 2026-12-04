@@ -31,7 +31,7 @@
 
 API에 `CODENAME_SUPPLY_INTAKE=1`, `CODENAME_GITHUB_INTAKE_SOCKET`, `CODENAME_GITHUB_WORKER_UID`를 지정한다. worker 역할 JSON에는 같은 소켓의 `SupplyIntake` 객체를 넣고 `PeerUID`를 API 서비스 UID로 지정한다. GitHub도 쓰는 설치에서는 기존 `GitHub.Intake`를 공유할 수 있다. 두 객체를 지정하면 경로와 UID가 같아야 한다.
 
-API와 worker 각각의 환경에 `CODENAME_OCI_TRUST_KEYS_FILE`을 지정한다. 파일에는 `Organization`, `Registry`, `Generation`, `PublicKey` 객체 배열을 둔다. 조직·레지스트리 ID는 UUID, 세대는 양의 정수, 공개 키는 32바이트 Ed25519 키의 표준 Base64다. 각 서비스 사용자가 읽을 수 있는 개별 `0600` 파일에 같은 키를 배치한다. 개인 키는 외부 CI에서 관리한다. 비공개 레지스트리에는 등록된 읽기 자격을 사용한다.
+API와 worker 각각의 환경에 `CODENAME_OCI_TRUST_KEYS_FILE`을 지정한다. 파일에는 `Organization`, `Registry`, `Generation`, `PublicKey` 객체 배열을 둔다. 조직·레지스트리 ID는 UUID, 세대는 양의 정수, 공개 키는 32바이트 Ed25519 키의 표준 Base64다. 각 서비스 사용자가 읽을 수 있는 개별 `0600` 파일에 같은 키를 배치한다. 개인 키는 외부 CI에서 관리한다. 비공개 레지스트리에는 등록된 읽기 자격을 사용한다. Docker 워크로드의 `registry-pull` 버전에는 공급자가 발급한 해당 저장소의 읽기 전용 단기 자격을 등록한다. 노드 에이전트는 시스템 TLS 신뢰 저장소를 사용해 승인된 HTTPS origin에서 이미지 데이터를 받고, 모든 digest를 검증한 OCI 아카이브를 Docker에 적재한다. 저장소가 별도 토큰 서버를 사용하는 경우 이미 발급된 Bearer 토큰을 등록한다.
 
 1. 외부 CI는 승인된 저장소에 이미지를 올린 뒤 이미지 digest와 플랫폼을 확인한다.
 2. Ed25519로 `codename/registry-image/v1`과 NUL 한 바이트 뒤에 붙인 압축 JSON을 서명한다. JSON 키 순서는 `Organization`, `Registry`, `Generation`, `Repository`, `Digest`, `Platforms`다. `Repository`는 승인된 전체 HTTPS 저장소, `Digest`는 SHA-256의 32바이트 정수 배열, `Platforms`는 사전순 문자열 배열이다. 정확한 인코딩은 `attestation.OCIApprovalMessage`를 따른다.

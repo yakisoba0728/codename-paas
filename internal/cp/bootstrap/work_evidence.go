@@ -41,7 +41,7 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 		if err != nil {
 			return err
 		}
-		retired, route, err := s.approvedEffect(ctx, tx, evidence, node.PublicKey)
+		retired, route, err := s.approvedEffect(ctx, tx, evidence, node)
 		if err != nil {
 			return err
 		}
@@ -62,7 +62,7 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 }
 
 func (s workEvidenceStore) approvedEffect(ctx context.Context, tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence,
-	nodeKey [32]byte) (retiredInstance, []byte, error) {
+	node postgres.AgentIdentityRow) (retiredInstance, []byte, error) {
 	switch evidence.Stage {
 	case postgres.StageShift:
 		if len(evidence.Signature) != 0 {
@@ -78,13 +78,18 @@ func (s workEvidenceStore) approvedEffect(ctx context.Context, tx *postgres.Sign
 			}
 			return retired, nil, nil
 		}
-		retired, err := s.retiring(ctx, tx, evidence, nodeKey)
+		retired, err := s.retiring(ctx, tx, evidence, node.PublicKey)
 		return retired, nil, err
 	case postgres.StagePrepare:
+		if evidence.PullVersion != (work.ID{}) && !evidence.PullDelivery && len(evidence.Signature) == 0 {
+			if err := s.verifyPullDelivery(ctx, tx, evidence, node); err != nil {
+				return retiredInstance{}, nil, err
+			}
+		}
 		if evidence.Action != "planAppRestart" {
 			return retiredInstance{}, nil, nil
 		}
-		return retiredInstance{}, nil, s.approveRestart(ctx, tx, evidence, nodeKey)
+		return retiredInstance{}, nil, s.approveRestart(ctx, tx, evidence, node.PublicKey)
 	case postgres.StageVerify:
 	}
 	return retiredInstance{}, nil, trust.ErrDenied
@@ -130,7 +135,7 @@ func (s workEvidenceStore) retiring(ctx context.Context, tx *postgres.SigningSte
 	if err != nil {
 		return retiredInstance{}, err
 	}
-	prepared := postgres.RolloutStep(evidence.Lease.Key.Step, postgres.StagePrepare)
+	prepared := postgres.DockerPreparedStep(evidence.Lease.Key.Step, evidence.PullVersion)
 	reports, err := tx.ReadinessReports(ctx, prepared, evidence.Target)
 	if err != nil {
 		return retiredInstance{}, err
@@ -177,10 +182,13 @@ func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEv
 			RestartOrdinal: retired.Ordinal, DrainTimeout: evidence.Limits.DrainTimeout,
 		})
 	case postgres.StagePrepare:
+		if evidence.PullDelivery {
+			return approvedPullDelivery(view, row.SealID)
+		}
 		view.action = work.ActionEnsureRevision
 		view.approvedInput, view.approvedBytes, err = agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
 			Application: evidence.Application, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
-			Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: checkedEvidencePort(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
+			Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, PullVersion: evidence.PullVersion, Port: checkedEvidencePort(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
 		})
 	case postgres.StageVerify:
 		return nil, trust.ErrDenied

@@ -108,7 +108,7 @@ type Action struct {
 // input and signature. The executor uses this same action in the verified envelope.
 func NewAction(resource work.ResourceRef, key, destination string, compat bool, keyID work.Digest, secretID, versionID work.ID, purpose string, ciphertext []byte) (Action, error) {
 	entry, err := NewEntry(key, compat)
-	if err != nil || destination == "" || purpose == "" || keyID == (work.Digest{}) ||
+	if err != nil || destination == "" || purpose == "" || purpose == "registry-pull" || keyID == (work.Digest{}) ||
 		secretID == (work.ID{}) || versionID == (work.ID{}) || len(ciphertext) == 0 || len(ciphertext) > 128*1024 {
 		return Action{}, ErrDelivery
 	}

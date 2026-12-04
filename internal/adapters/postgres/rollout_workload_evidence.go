@@ -113,15 +113,20 @@ func matchesRolloutWorkloadEvidence(run *releases.Run, proof runtime.WorkloadEvi
 	if phase := cmd.Token.Phase; phase != releases.Verify && phase != releases.Shift && phase != releases.Drain {
 		return false
 	}
-	kind := work.RuntimeDocker
+	kind, logical := work.RuntimeDocker, proof.Step
 	if proof.Connector {
 		kind = work.RuntimeKubernetes
+	} else if step, delivery, paired := work.DockerPullStep(proof.Step); paired {
+		if delivery {
+			return false
+		}
+		logical = step
 	}
 	prepared, found := lastPrepared(run, cmd.Token.Target)
 	return found && cmd.Token.OperationID == proof.Operation && cmd.Token.Target.TargetID == target &&
 		cmd.Token.Target.AgentID == proof.Agent && cmd.Token.Target.Kind == kind &&
 		cmd.Desired.ID == proof.Revision && cmd.Desired.Digest == proof.ImageDigest && cmd.Ordinal == proof.RestartOrdinal &&
-		work.StepNumber(prepared.Token.Sequence-1) == proof.Step && !proof.ObservedAt.Before(prepared.ObservedAt)
+		work.StepNumber(prepared.Token.Sequence-1) == logical && !proof.ObservedAt.Before(prepared.ObservedAt)
 }
 
 // lastPrepared returns the successful Prepare that opened the target's current candidate.

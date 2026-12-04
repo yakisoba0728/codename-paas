@@ -172,13 +172,19 @@ type BuildDeliveryInput struct {
 }
 
 func EncodeBuildDelivery(in BuildDeliveryInput) ([]byte, error) {
-	if !validBuildMaterial(in.Purpose, in.Key) || in.Artifact == (work.ID{}) || in.Secret == (work.ID{}) ||
-		in.Version == (work.ID{}) || in.KeyID == (work.Digest{}) || len(in.Sealed) == 0 || len(in.Sealed) > 128<<10 {
+	if !validBuildMaterial(in.Purpose, in.Key) || in.Artifact == (work.ID{}) {
+		return nil, ErrWorkDenied
+	}
+	return encodeSealedDelivery("build:"+in.Artifact.String(), in.Key, in.Purpose, in.Secret, in.Version, in.KeyID, in.Sealed)
+}
+
+func encodeSealedDelivery(destination, key, purpose string, secret, version work.ID, keyID work.Digest, sealed []byte) ([]byte, error) {
+	if secret == (work.ID{}) || version == (work.ID{}) || keyID == (work.Digest{}) || len(sealed) == 0 || len(sealed) > 128<<10 {
 		return nil, ErrWorkDenied
 	}
 	return Canonical(&agentv1.WorkInput{Action: &agentv1.WorkInput_DeliverSecret{DeliverSecret: &agentv1.DeliverSecret{
-		DestinationRef: "build:" + in.Artifact.String(), SecretId: in.Secret.String(), DeliveryKeyId: in.KeyID[:],
-		SealedValue: in.Sealed, Secret: &agentv1.SecretVersionRef{Key: in.Key, VersionId: in.Version.String(),
-			Purpose: in.Purpose, Delivery: agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE},
+		DestinationRef: destination, SecretId: secret.String(), DeliveryKeyId: keyID[:],
+		SealedValue: sealed, Secret: &agentv1.SecretVersionRef{Key: key, VersionId: version.String(),
+			Purpose: purpose, Delivery: agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE},
 	}}})
 }

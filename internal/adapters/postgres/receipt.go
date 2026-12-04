@@ -8,6 +8,7 @@ import (
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/jackc/pgx/v5"
@@ -265,6 +266,9 @@ func nodeReceiptCode(code string) pgtype.Text {
 }
 
 func (tx *tenantTx) finishNodeReceipt(ctx context.Context, key ports.StepKey, fence ports.LeaseFence, receipt ports.StepReceipt, cancelling bool) error {
+	if _, delivery, pull := work.DockerPullStep(key.Step); pull && delivery && !cancelling {
+		return clearStepLease(ctx, tx.queries, fence, receipt.Result.Outcome != runtime.OutcomeUnknown)
+	}
 	if !cancelling && key.Step > 1 {
 		buildWork, err := tx.finishBuildReceipt(ctx, key, fence, receipt)
 		if err != nil || buildWork {

@@ -1,0 +1,169 @@
+//go:build integration
+
+package docker_test
+
+import (
+	"bytes"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/secrets"
+	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
+)
+
+func TestR4ProductPrivateImagePull(t *testing.T) {
+	if os.Getenv("CODENAME_TEST_R4_WORKER") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
+		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
+	}
+	t.Setenv("STATE_DIRECTORY", t.TempDir())
+	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, "privateproduct"), UnixSocket: true})
+	var nodes [3]node
+	for i, lab := range labs {
+		nodes[i] = newNode(t, ctx, lab, byte(i))
+	}
+	registryLab := labs[0].TLSRegistry(t, ctx)
+	repository := registryLab.Host + "/fixture/private"
+	fixture := loadFixture(t, ctx, nodes, labs[0].ImageID, &container.HealthConfig{
+		Test:     []string{"CMD", "/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"},
+		Interval: time.Second, Timeout: time.Second, Retries: 3,
+	})
+	engine := nodes[0].engine
+	digest := publishPrivateFixture(t, ctx, engine, registryLab.NestedHost+"/fixture/private", registryLab.PushToken, fixture)
+	f := r2Setup(t, ctx, root, fixture)
+	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
+	f.removeSeedR4Slot()
+	f.seedPullCredential(registryLab.Host, registryLab.PullToken)
+	f.write("registry-ca.pem", registryLab.CA, 0o644)
+	t.Setenv("SSL_CERT_FILE", filepath.Join(f.root, "registry-ca.pem"))
+	f.startPullAgent(strings.TrimPrefix(engine.DaemonHost(), "unix://"))
+	api, intake, key := f.startR4RESTAt("https://"+registryLab.Host, digest)
+	app := api.declareApplicationWithImage("r4-private-registry", repository+":fixture", 0)
+	op, revision := api.deploy(app, intake, key, digest)
+	operation := work.ID(op.Metadata.Uid).String()
+	f.waitR4Rollout(operation)
+	f.assertPrivatePullReceipts(operation)
+	items := must(engine.ContainerList(ctx, client.ContainerListOptions{All: true,
+		Filters: client.Filters{}.Add("label", "codename.example/installation")})).Items
+	if len(items) != 1 || items[0].State != container.StateRunning ||
+		items[0].Labels["codename.example/revision"] != revision.String() || !strings.Contains(items[0].Image, digest.String()) {
+		t.Fatal("the approved private digest did not start the target revision")
+	}
+	if log := f.source(filepath.Join(f.root, "agent.log")); strings.Contains(log, registryLab.PullToken) ||
+		strings.Contains(log, base64.StdEncoding.EncodeToString([]byte(registryLab.PullToken))) {
+		t.Fatal("the agent logged a registry credential")
+	}
+	path := r4RESTEnv + "/applications/" + work.ID(app.Metadata.Uid).String()
+	api.call(http.MethodGet, path, nil, "", http.StatusOK, &app)
+	var problem server.Problem
+	api.call(http.MethodPost, path+"/restart/plan", r2Config{"baseGeneration": app.Metadata.Generation}, "", http.StatusUnprocessableEntity, &problem)
+	if problem.Code != "E-RUN-002" {
+		t.Fatal("a private restart plan was accepted without a registry pull approval")
+	}
+}
+
+func (f *r2Fixture) seedPullCredential(host, password string) {
+	f.t.Helper()
+	const secret = "00000000-0000-4000-8000-000000000510"
+	const version = "00000000-0000-4000-8000-000000000511"
+	const purpose ports.SecretPurpose = "registry-pull"
+	identity, master, err := secrets.GenerateMasterKey()
+	check(f.t, err)
+	defer master.Destroy()
+	recipient, wrapped, err := secrets.GenerateStorageKey(identity, purpose)
+	check(f.t, err)
+	keyID := must(secrets.StorageKeyID(recipient))
+	public := must(secrets.NewPublicKeyring(map[ports.SecretPurpose]string{purpose: recipient}))
+	keys := must(public.Unlock(master, map[ports.SecretPurpose][]secrets.Ciphertext{purpose: {wrapped}}))
+	scope := model.ScopeRef{InstallationID: r2ID(r2Installation), OrganizationID: r2ID(r2Org)}
+	plain := secretvalue.New([]byte(password))
+	defer plain.Destroy()
+	mac := secretvalue.New(bytes.Repeat([]byte{4}, 32))
+	defer mac.Destroy()
+	sealed := must(secrets.SealApprovedVersionStage(keys, mac, ports.SecretStageIntent{
+		Plan: ports.ChangePlan{Scope: scope}, Version: ports.SecretVersionRef{
+			SecretID: r2ID(secret), VersionID: r2ID(version), Purpose: purpose,
+		},
+	}, plain))
+	f.sql("INSERT INTO secret_refs(org_id,id,secret_key,delivery_mode) VALUES ($1,$2,'REGISTRY_PULL_FIXTURE','file')", r2Org, secret)
+	f.sql("INSERT INTO secret_versions(org_id,id,secret_id,version_no,purpose) VALUES ($1,$2,$3,1,'registry-pull')", r2Org, version, secret)
+	f.sql("INSERT INTO secret_payloads(org_id,version_id,key_id,ciphertext,purpose) VALUES ($1,$2,$3,$4,'registry-pull')",
+		r2Org, version, sealed.Payload.KeyID, sealed.Payload.Data)
+	f.sql("UPDATE registry_accounts SET origin=$1,repository='fixture/private',pull_version_id=$2 WHERE org_id=$3", "https://"+host, version, r2Org)
+	f.write("pull-keys.json", must(bootstrap.MarshalSecretKeyManifest([]secrets.WrappedStorageKey{{
+		Purpose: purpose, KeyID: keyID, Wrapped: wrapped, State: secrets.StorageKeyActive,
+	}})), 0o400)
+	check(f.t, master.Reveal(func(raw []byte) error {
+		f.write("pull-master", raw, 0o400)
+		return nil
+	}))
+	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+		"21001", "/lab/pull-master", "/lab/pull-keys.json")
+	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, []string{
+		"-v", f.root + "/pull-master:/pull-master:ro", "-v", f.root + "/pull-keys.json:/pull-keys.json:ro",
+		"-e", "CODENAME_SECRET_MASTER_KEY_FILE=/pull-master", "-e", "CODENAME_SECRET_KEYS_FILE=/pull-keys.json",
+	})
+}
+
+func (f *r2Fixture) startPullAgent(socket string) {
+	f.t.Helper()
+	key := must(ecdh.X25519().GenerateKey(rand.Reader))
+	scalar := key.Bytes()
+	defer clear(scalar)
+	f.sql("UPDATE agent_sealing_keys SET key_id=sha256($1),public_key=$1 WHERE org_id=$2 AND agent_id=$3",
+		key.PublicKey().Bytes(), r2Org, r2Agent)
+	dir := filepath.Join(f.root, "pull-return")
+	f.mkdir("pull-return", 0o700)
+	f.write("pull-return/current.json", must(json.Marshal(r2Config{
+		"EnrollmentGeneration": 2, "SealingKey": scalar, "Certificate": []byte(f.source(filepath.Join(f.root, "node.pem"))),
+	})), 0o600)
+	session := r2Config{"InstallationID": r2Installation, "OrganizationID": r2Org, "AgentID": r2Agent, "TargetID": r2Target,
+		"Certificate": filepath.Join(f.root, "node.pem"), "Identity": filepath.Join(f.root, "node.key"), "CA": filepath.Join(f.root, "ca.pem"),
+		"CAFingerprint": f.caDigest.String(), "Journal": filepath.Join(f.root, "journal.db"), "EnrollmentGeneration": 1,
+		"TrustGeneration": 1, "SigningKeyID": "work-test",
+		"SigningPublicKey": hex.EncodeToString(ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)),
+		"ReturnDirectory":  dir, "EnrollmentAddress": "https://" + f.enrollment,
+	}
+	f.write("pull-session.json", must(json.Marshal(session)), 0o600)
+	f.runAgent(filepath.Join(f.root, "pull-session.json"), r2Config{"role": "workload", "runtime": "docker",
+		"installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent, "dockerSocket": socket},
+		filepath.Join(f.root, "agent.log"))
+	f.wait("the Docker agent has a workload lease", func() bool {
+		var leased bool
+		f.query(`SELECT coalesce((SELECT docker_workload_lease_until>statement_timestamp()
+FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
+		return leased
+	})
+}
+
+func (f *r2Fixture) assertPrivatePullReceipts(operation string) {
+	f.t.Helper()
+	var completed string
+	f.query(`SELECT coalesce(string_agg(i.authorized_action, ',' ORDER BY i.step_no),'')
+FROM approved_registry_pulls p JOIN step_signing_intents i USING (org_id,operation_id)
+JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+JOIN work_receipts r USING (org_id,operation_id,step_no,sequence_no)
+WHERE p.operation_id=$1 AND i.authorized_action IN ('EnsureRevision','DeliverSecret') AND r.phase='Completed'
+  AND r.result_code IS NULL`, &completed, operation)
+	if completed != "DeliverSecret,EnsureRevision" {
+		f.t.Fatalf("completed private pull actions: %q", completed)
+	}
+}

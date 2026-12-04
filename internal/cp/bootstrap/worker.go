@@ -126,7 +126,7 @@ func runWorkerSession(ctx context.Context, config WorkerConfig, deps WorkerDepen
 		deps.productWorker.oci.configure(&deps, store, keys, egress.New())
 	}
 	if deps.productRollouts {
-		deps.ReleaseWork, deps.ReleaseDispatch = productReleaseHandlers(store, signer, principal, config)
+		deps.ReleaseWork, deps.ReleaseDispatch = productReleaseHandlers(store, signer, principal, config, keys.current.Load)
 	}
 	riverConfig, err := workerSupplyConfig(config, deps, store)
 	if err != nil {
@@ -403,7 +403,7 @@ func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.Dock
 	case s.Stage == postgres.StagePrepare && retired == (retiredInstance{}):
 		input, raw, err = agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
 			Application: s.Application, Service: s.Service, Revision: s.Revision, Placement: s.Placement,
-			Slot: s.Slot, Repository: s.Repository, ImageDigest: s.ImageDigest, Port: s.Port, RestartOrdinal: s.RestartOrdinal,
+			Slot: s.Slot, Repository: s.Repository, ImageDigest: s.ImageDigest, PullVersion: s.PullVersion, Port: s.Port, RestartOrdinal: s.RestartOrdinal,
 		})
 	case s.Stage == postgres.StageDrain && retired.Revision != (work.ID{}):
 		input, raw, err = agentwire.PrepareDockerRetirement(agentwire.DockerRetirementInput{
@@ -416,6 +416,11 @@ func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.Dock
 	if err != nil {
 		return nil, work.Digest{}, err
 	}
+	return dockerInputDigest(installation, key, s, input, raw)
+}
+
+func dockerInputDigest(installation work.ID, key ports.StepKey, s postgres.DockerStep, input agentwire.SignerInput,
+	raw []byte) ([]byte, work.Digest, error) {
 	env, err := agentwire.PrepareSignerEnvelope(agentwire.SignerEnvelope{
 		WorkAuthorization: agentwire.WorkAuthorization{
 			WorkAttempt: agentwire.WorkAttempt{OperationID: work.ID(key.OperationID), AgentID: s.Agent, TargetID: s.Target,
