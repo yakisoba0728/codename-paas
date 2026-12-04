@@ -522,6 +522,16 @@ RETURNING placement_id::text`, b.org.String(), b.web.String(), b.revision.String
 	b.conflicted(t, plan, "E-RES-002")
 	b.exec(t, "UPDATE codename.operations SET reason=NULL, phase='PartiallyApplied', finished_at=clock_timestamp() WHERE org_id=$1 AND id=$2",
 		b.org, pending.Metadata.Uid)
+	// Finish the reviewed rollback even when another queued deployment had to be cancelled first.
+	queued := b.accepted(t, otherDigest)
+	b.conflicted(t, plan, "E-RES-002")
+	queuedPath := "/api/v1/operations/" + queued.Metadata.Uid.String()
+	b.accepted(t, b.planned(t, queuedPath+"/cancel/plan", server.BaseGeneration{BaseGeneration: 1}))
+	var cancelled server.Operation
+	b.call(t, false, "GET", queuedPath, b.bearer, nil, 200, &cancelled)
+	if cancelled.Status == nil || cancelled.Status.Phase != server.OperationPhaseCancelled {
+		t.Fatalf("queued deployment %s did not cancel", queued.Metadata.Uid)
+	}
 	rollback := b.accepted(t, plan)
 	var release server.Release
 	b.call(t, false, "GET", path+"/releases/"+work.ID(rollback.Metadata.Uid).String(), b.bearer, nil, 200, &release)

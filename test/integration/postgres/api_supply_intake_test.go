@@ -76,6 +76,9 @@ FROM codename.applications WHERE org_id=$1 AND name='scoped-ci'`, ref.Organizati
 	t.Run("DefersBusyGitHubAppAndRetriesLatestHead", func(t *testing.T) { fixture.checkDeferredGitHubHead(t, store) })
 	t.Run("DeploymentConflictDuringSourceIntake", fixture.checkDeploymentConflictDuringSourceIntake)
 	t.Run("OnlyOneConcurrentSourceApproval", fixture.checkConcurrentSourceApprovals)
+	t.Run("ConflictingSupplyFinalizationFinishesOnlyItsOwnOperation", func(t *testing.T) {
+		fixture.checkConflictingSupplyFinalization(t, f.workerDSN)
+	})
 }
 
 func (f deploymentSupplyFixture) checkDeploymentConflictDuringSourceIntake(t *testing.T) {
@@ -136,6 +139,45 @@ func (f deploymentSupplyFixture) checkConcurrentSourceApprovals(t *testing.T) {
 		t.Fatalf("conflict named %s, want accepted operation %s", got, winner)
 	}
 	finishFixtureRelease(t, f.ctx, f.admin, f.scope.Ref().OrganizationID, winner, model.OperationCancelled)
+}
+
+func (f deploymentSupplyFixture) checkConflictingSupplyFinalization(t *testing.T, workerDSN string) {
+	first := f.apply(t, deploy.Request{OCI: &deploy.OCIInput{Digest: "sha256:" + (work.Digest{95}).String(), RegistryRef: &f.registry}})
+	finishFixtureRelease(t, f.ctx, f.admin, first.Organization, work.ID(first.Operation), model.OperationSucceeded)
+	second := f.apply(t, deploy.Request{OCI: &deploy.OCIInput{Digest: "sha256:" + (work.Digest{96}).String(), RegistryRef: &f.registry}})
+	// Model operations already present when the application-wide guard was installed.
+	f.exec(t, "UPDATE codename.operations SET phase='Queued',finished_at=NULL WHERE (org_id,id)=($1,$2)", first.Organization, first.Operation)
+	job, err := f.intake.Load(f.ctx, second)
+	require(t, err)
+	if job == nil {
+		t.Fatal("could not load the second supply job")
+	}
+	proof := ports.OCIApproval{Platforms: []string{"linux/amd64"}}
+	message, err := attestation.OCIApprovalMessage(*job, proof.Platforms)
+	require(t, err)
+	proof.Signature = ed25519.Sign(f.signature, message)
+	_, err = f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: second, OCI: &proof})
+	expectCode(t, err, errcode.RES002)
+	if errcode.BlockingOperation(err) != work.ID(first.Operation) {
+		t.Fatalf("finalization did not identify the first operation: %v", err)
+	}
+	worker, err := postgres.OpenWorker(f.ctx, workerDSN, f.scope.Ref().InstallationID, 1, time.Second)
+	require(t, err)
+	defer worker.Close()
+	require(t, worker.RejectConflictingSupply(f.ctx, second))
+	var firstPhase, secondPhase, code string
+	var hasRelease bool
+	require(t, f.admin.QueryRow(f.ctx, `SELECT first.phase::text, second.phase::text, second.release_id IS NOT NULL,
+    (SELECT e.payload#>>'{data,reason}' FROM codename.domain_events e
+     WHERE e.org_id=second.org_id AND e.source='/api/v1/operations/' || second.id::text
+       AND e.event_type='example.codename.operation.failed')
+FROM codename.operations first JOIN codename.operations second ON first.org_id=second.org_id
+WHERE (first.org_id,first.id,second.id)=($1,$2,$3)`, first.Organization, first.Operation, second.Operation).
+		Scan(&firstPhase, &secondPhase, &hasRelease, &code))
+	if firstPhase != "Queued" || secondPhase != "Failed" || hasRelease || code != "E-RES-002" {
+		t.Fatalf("first=%s, second=%s, release=%t, code=%s", firstPhase, secondPhase, hasRelease, code)
+	}
+	finishFixtureRelease(t, f.ctx, f.admin, first.Organization, work.ID(first.Operation), model.OperationCancelled)
 }
 
 func (f deploymentSupplyFixture) requireDeploymentConflict(t *testing.T, first ports.SupplyWorkRef, input deploy.Request) {
