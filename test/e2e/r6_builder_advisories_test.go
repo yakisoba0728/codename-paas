@@ -32,6 +32,7 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 				if !maps.Equal(issued, r.issuance(t)) || !slices.Equal(runtime, r.workload.engineState(t)) {
 					t.Error("the verification changed issuance or the deployed workload")
 				}
+				t.Logf("발행 상태 %d개 및 워크로드 자원 %d개 불변", len(issued), len(runtime))
 			})
 		})
 	}
@@ -41,6 +42,7 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 				"baseGeneration": deployed.Metadata.Generation, "git": map[string]any{"sourceSha": strings.Repeat("a", 40), "buildPoolRef": r.pool},
 			})
 			refused(t, reply, http.StatusUnprocessableEntity, "E-RUN-002")
+			t.Log("관측되지 않은 커밋의 배포 계획이 HTTP 422 E-RUN-002로 거부됨")
 		})
 		check(t, "GHSA-jxxj-gmpx-h5rj", func(t *testing.T) {
 			ref := r.builderImageEvidence(t, application, operation)
@@ -63,6 +65,7 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 					t.Fatal("the private builder daemon acquired the released workload image")
 				}
 			}
+			t.Log("서명 영수증의 승인 digest가 실행 노드에 있고 별도 빌더 저장소에는 없음")
 		})
 		check(t, "GHSA-98j8-6vjr-c3xw", func(t *testing.T) {
 			raw := map[string]any{
@@ -77,6 +80,7 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 			}
 			invalid(t, own.plan(t, "release build with a context outside the checkout", r.environment+"/spec/plan",
 				map[string]any{"documents": []any{raw}, "baseGenerations": map[string]int{"Application/r6-traversal": 0}}))
+			t.Log("저장소 밖 빌드 컨텍스트를 포함한 배포 계획이 거부됨")
 		})
 		check(t, "GHSA-5cg9-38qj-8mc3", func(t *testing.T) {
 			r.builderImageEvidence(t, application, operation)
@@ -84,6 +88,7 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 				"name": "r6-non-tls", "origin": "http://" + r.lab.host("registry"), "repository": r6RegistryRepo,
 				"baseGeneration": 0,
 			}))
+			t.Log("실제 배포가 승인 레지스트리 digest에 결속됐으며 비TLS 레지스트리 계획은 거부됨")
 		})
 	})
 }

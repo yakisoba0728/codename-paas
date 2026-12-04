@@ -1,4 +1,16 @@
 {
+  "GHSA-h67g-mpq5-6ph5": [
+    {
+      "suite": "E2E-06",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 런타임 · v0.4 프리뷰",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-06/GHSA-h67g-mpq5-6ph5/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    }
+  ],
   "GHSA-vx6x-6559-x35r": [
     {
       "suite": "CT-POL-01",
@@ -705,6 +717,16 @@
       "required_scope": "v0.1 런타임 · 1.0 출처",
       "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
       "test": "TestCriticalAdvisoryDockerPlacement/CT-POL-01/GHSA-jxxj-gmpx-h5rj"
+    },
+    {
+      "suite": "E2E-06",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 런타임 · 1.0 출처",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-06/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-q9qw-ch66-5hw3": [
@@ -1371,6 +1393,16 @@
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
       "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-98j8-6vjr-c3xw"
+    },
+    {
+      "suite": "E2E-06",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 런타임 · v0.2 볼륨",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-06/GHSA-98j8-6vjr-c3xw/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-9932-qg8x-pr32": [
@@ -2128,6 +2160,16 @@
       "test": "TestCriticalAdvisories/E2E-06/GHSA-5cg9-38qj-8mc3/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-06",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-06/GHSA-5cg9-38qj-8mc3/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }

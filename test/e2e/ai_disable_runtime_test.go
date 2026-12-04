@@ -143,9 +143,13 @@ WHERE p.org_id=$1 AND p.agent_id=$2 AND o.id=$3
 	require(t, s.admin.QueryRow(s.ctx, `
 SELECT
   (SELECT count(*) FROM codename.step_signing_intents i
-   WHERE (i.org_id,i.operation_id)=(o.org_id,o.id) AND i.issued_at >= o.cancel_requested_at),
+   JOIN codename.operations ai ON (ai.org_id,ai.id)=(i.org_id,i.operation_id)
+   JOIN codename.api_tokens tok ON (tok.org_id,tok.id)=(ai.org_id,ai.actor_id)
+   WHERE i.org_id=o.org_id AND tok.kind='ai' AND i.issued_at >= o.cancel_requested_at),
   (SELECT count(*) FROM codename.signed_envelopes e
-   WHERE (e.org_id,e.operation_id)=(o.org_id,o.id) AND e.signed_at >= o.cancel_requested_at),
+   JOIN codename.operations ai ON (ai.org_id,ai.id)=(e.org_id,e.operation_id)
+   JOIN codename.api_tokens tok ON (tok.org_id,tok.id)=(ai.org_id,ai.actor_id)
+   WHERE e.org_id=o.org_id AND tok.kind='ai' AND e.signed_at >= o.cancel_requested_at),
   (SELECT count(*) FROM codename.work_receipts r
    WHERE (r.org_id,r.operation_id)=(o.org_id,o.id) AND r.phase IN ('Completed','Rejected','ResultUnknown'))
 FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, s.org, op).Scan(&newIntents, &newSignatures, &terminalReceipts))
@@ -163,7 +167,8 @@ FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, s.org, op).Scan(&newI
 	if leaks := s.leakedCanaries(t); len(leaks) != 0 {
 		t.Errorf("credential exposure detected: %v", leaks)
 	}
-	t.Logf("중지 수락 %s 뒤 신규 서명 의도 0건, 신규 서명 0건, 종료 영수증 0건, 노드 Docker 자원 불변", time.Since(acceptedAt).Round(time.Second))
+	t.Logf("중지 수락 %s 뒤 조직 전체 AI 신규 서명 의도 및 서명 0건, 대상 작업 종료 영수증 0건, 노드 Docker 자원 불변",
+		time.Since(acceptedAt).Round(time.Second))
 }
 
 func (s *fullStack) approveRuntimeAIPlan(orgPath, project, environment string, plan server.ChangePlan, etag string) {
