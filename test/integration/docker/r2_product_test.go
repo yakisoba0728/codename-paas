@@ -409,37 +409,60 @@ func (f *r2Fixture) startRoleInstance(role, instance string, uid, group int, cfg
 		f.docker(append(chown, files...)...)
 	}
 	var coverageDir string
+	var coverageEngine *client.Client
 	if directory := os.Getenv("CN_TEST_R2_COVERAGE_DIR"); directory != "" {
 		coverageDir = must(os.MkdirTemp(directory, "role-"))
 		check(f.t, os.Chmod(coverageDir, 0o770))
 		args = append(args, "-v", coverageDir+":/coverage", "-e", "GOCOVERDIR=/coverage")
+		coverageEngine = f.roleEngine()
 	}
 	args = append(args, options...)
 	args = append(args, "--entrypoint", "/codename-server", roleImage, "--role", role)
 	f.t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		stopTimeout, cleanupTimeout := "4", 10*time.Second
+		if coverageDir != "" {
+			// A worker can use River's full five-second drain after a database failover.
+			stopTimeout, cleanupTimeout = "15", 20*time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 		defer cancel()
+		output, err := execargv.RunProductFixtureDocker(ctx, "stop", "--timeout", stopTimeout, name)
+		if coverageEngine != nil {
+			if err != nil {
+				f.t.Errorf("stop instrumented role %s: %v: %s", instance, err, output)
+			}
+			f.requireRoleCoverage(ctx, coverageEngine, name, coverageDir)
+		}
 		if f.t.Failed() {
 			output, _ := execargv.RunProductFixtureDocker(ctx, "logs", name)
 			f.t.Logf("%s: %s", role, output)
 		}
-		var countersBefore int
-		if coverageDir != "" {
-			countersBefore = len(r2CoverageCounters(f.t, coverageDir, "covcounters.*"))
-		}
-		output, err := execargv.RunProductFixtureDocker(ctx, "stop", "--timeout", "4", name)
 		_, _ = execargv.RunProductFixtureDocker(ctx, "rm", "-f", name)
-		if coverageDir != "" {
-			if err != nil {
-				f.t.Errorf("stop instrumented role %s: %v: %s", instance, err, output)
-			}
-			if len(r2CoverageCounters(f.t, coverageDir, "covcounters.*")) <= countersBefore {
-				f.t.Errorf("role %s did not write a coverage counter on shutdown", instance)
-			}
-		}
 	})
 	f.docker(args...)
 	f.roles[instance] = name
+}
+
+func (f *r2Fixture) requireRoleCoverage(ctx context.Context, engine *client.Client, name, directory string) {
+	f.t.Helper()
+	container, err := engine.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if err != nil || container.Container.State == nil {
+		f.t.Errorf("inspect instrumented role %s: state unavailable (%v)", name, err)
+		return
+	}
+	started, err := time.Parse(time.RFC3339Nano, container.Container.State.StartedAt)
+	if err != nil {
+		f.t.Errorf("read start time of instrumented role %s: %v", name, err)
+		return
+	}
+	// A role can exit during database failover, or restart with the same container and coverage directory.
+	for _, counter := range r2CoverageCounters(f.t, directory, "covcounters.*") {
+		info, err := os.Stat(counter)
+		if err == nil && info.Size() > 0 && !info.ModTime().Before(started) {
+			return
+		}
+	}
+	f.t.Errorf("role %s did not write a coverage counter for its latest start", name)
 }
 
 func (f *r2Fixture) rejectRevokedApprover() {
