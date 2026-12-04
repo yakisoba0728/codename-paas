@@ -8,6 +8,7 @@ shift
 lab_scope=${CI_LAB_SCOPE:-reference}
 case "$lab_scope" in docker|isolated|host|reference) ;; *) exit 2 ;; esac
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_ACTIONS:-} == true ]]
+unset R3B_CI_HOST_HTTPS_ADDRESS
 tmp=$(mktemp -d /tmp/cn-ci.XXXXXXXX)
 mkdir "$tmp/bin"
 export PATH="$tmp/bin:$PATH"
@@ -143,8 +144,12 @@ if [[ $lab_scope == isolated ]]; then
     fi
     export CODENAME_K3S_IMAGE_ARCHIVE_DIR
 elif [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
+    host_ports=(-p 127.0.0.1::6443)
+    if [[ ${CI_JOB:-} == ir4-mixed ]]; then
+        host_ports+=(-p 127.0.0.1::30443)
+    fi
     k3s_id=$(docker create --privileged --name "cn-ci-k3s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-        -p 127.0.0.1::6443 "$k3s_image" server --snapshotter=native \
+        "${host_ports[@]}" "$k3s_image" server --snapshotter=native \
         --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller)
     docker cp -L "$k3s_id:/bin/k3s" "$tmp/bin/kubectl"
     docker start "$k3s_id" >/dev/null
@@ -170,6 +175,10 @@ elif [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
     "${sudo_cmd[@]}" install -d "$(dirname -- "$kubeconfig")"
     "${sudo_cmd[@]}" install -m 0600 -o "$(id -u)" -- "$config" "$kubeconfig"
     installed_config=1
+    if [[ ${CI_JOB:-} == ir4-mixed ]]; then
+        R3B_CI_HOST_HTTPS_ADDRESS=$(docker port "$k3s_id" 30443/tcp)
+        export R3B_CI_HOST_HTTPS_ADDRESS
+    fi
 fi
 if [[ $lab_scope == reference || $lab_scope == host ]]; then
     export KUBECONFIG=$kubeconfig K3S_SNAPSHOTTER=native

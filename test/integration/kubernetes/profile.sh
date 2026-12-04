@@ -9,6 +9,17 @@ if [[ ${CN_PERF_K3S:-} == 1 && ${R3B_DISPOSABLE_PROFILE:-} != 1 ]]; then
   exit 2
 fi
 : "${KUBECONFIG:?explicit test kubeconfig required}"
+ci_host_https_port=
+if [[ "$profile" == gateway && ${CODENAME_TEST_MIXED:-} == 1 && ${R3B_HOST_PROFILE:-} == 1 &&
+      ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_ACTIONS:-} == true &&
+      -v R3B_CI_HOST_HTTPS_ADDRESS && "$KUBECONFIG" -ef "${CODENAME_HOST_KUBECONFIG:-}" ]]; then
+  if [[ ! $R3B_CI_HOST_HTTPS_ADDRESS =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] ||
+      (( BASH_REMATCH[1] > 65535 )); then
+    printf 'CI k3s의 HTTPS 게시 주소가 올바른 IPv4 루프백 주소가 아닙니다.\n' >&2
+    exit 1
+  fi
+  ci_host_https_port=${BASH_REMATCH[1]}
+fi
 run_id=${CODENAME_INTEGRATION_RUN_ID:-$(openssl rand -hex 6)}
 [[ "$run_id" =~ ^[a-z0-9]{6,16}$ ]]
 ns="cdn-it-$run_id-$profile"
@@ -223,19 +234,28 @@ if [[ "$profile" == gateway ]]; then
 fi
 connector="$ns-runtime"
 helm install "$connector" "$fixtures/connector" -n "$ns" --set-string "profile=$profile,className=$ns,gatewayName=r3b-gateway,gatewayNamespace=$edge_ns"
-if [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 && -n ${R3B_NODEPORT_HTTPS:-} ]]; then
-  # Keep the edge Service intact and give the VM a stable fixture transport.
+published=
+port=
+http_port=
+alternate_port=
+if [[ -n "$ci_host_https_port" ]]; then
+  published='{"443":30443}'
+  port=$ci_host_https_port
+elif [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 && -n ${R3B_NODEPORT_HTTPS:-} ]]; then
   published='{"443":30443}'
   if [[ "$profile" == gateway ]]; then published='{"80":30080,"443":30443,"444":30444}'; fi
+  port=$R3B_NODEPORT_HTTPS
+  http_port=${R3B_NODEPORT_HTTP:-}
+  alternate_port=${R3B_NODEPORT_ALTERNATE:-}
+fi
+if [[ -n "$published" ]]; then
+  # Keep the edge Service intact. The fixture namespace owns the extra Service.
   operator get "svc/$edge_service" -o json |
     jq --argjson published "$published" '
       {apiVersion:"v1",kind:"Service",metadata:{name:"r3b-loopback"},
        spec:{type:"NodePort",selector:.spec.selector,
              ports:[.spec.ports[] | select($published[.port|tostring]) | .nodePort=$published[.port|tostring]]}}' |
     operator create -f -
-  port=$R3B_NODEPORT_HTTPS
-  http_port=${R3B_NODEPORT_HTTP:-}
-  alternate_port=${R3B_NODEPORT_ALTERNATE:-}
 else
   ports=(:443)
   if [[ "$profile" == gateway ]]; then ports+=(:80 :444); fi
@@ -244,9 +264,6 @@ else
   forwarded_port() {
     awk -v target="$1" '$1 == "Forwarding" && $NF == target {split($3,a,":"); print a[2]; exit}' "$tmp/forward"
   }
-  port=
-  http_port=
-  alternate_port=
   for ((attempt=0; attempt<100; attempt++)); do
     port=$(forwarded_port 8443)
     if [[ "$profile" == gateway ]]; then
