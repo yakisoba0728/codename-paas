@@ -190,6 +190,10 @@ FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, s.org, op).Scan(&newI
 	t.Run("ProviderWriteDisable", func(t *testing.T) {
 		s.in(t).checkDisabledProvider(&provider, tunnel, acceptedAt, credential)
 	})
+	// The risk-review fixture queues a new operation on this application.
+	_, err = s.admin.Exec(s.ctx, `UPDATE codename.operations SET phase='Cancelled', reason=NULL, finished_at=clock_timestamp()
+WHERE (org_id,id)=($1,$2) AND phase='Held'`, s.org, op)
+	require(t, err)
 	t.Run("PersistedRiskEscalationMCP", func(t *testing.T) {
 		s.in(t).checkHeldOperationMCP(tenant, project, environment, revision, token)
 	})
