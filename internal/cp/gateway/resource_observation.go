@@ -63,7 +63,7 @@ func (g *Gateway) recordResourceObservation(ctx context.Context, s stream, l liv
 	if !signedByPeer(s, report) {
 		return agentwire.Denied()
 	}
-	digest, digestErr := agentwire.ResourceObservationDigest(report)
+	digest, digestErr := agentwire.ResourceReportCadenceDigest(report, seen.Counter)
 	frame, frameErr := agentwire.ResourceObservationFrame(report)
 	if digestErr != nil || frameErr != nil {
 		return nil

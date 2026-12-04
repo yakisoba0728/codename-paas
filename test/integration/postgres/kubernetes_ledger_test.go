@@ -93,6 +93,10 @@ func TestConnectorLedger(t *testing.T) {
 	if step, err := lab.probe(); err != nil || !reflect.DeepEqual(step, want) {
 		t.Fatalf("worker reading = %+v, %v; want %+v", step, err, want)
 	}
+	lab.exec("UPDATE codename.change_plans SET typed_input=typed_input-'placementRefs' WHERE id='" + ledgerPlan + "'")
+	if step, err := lab.probe(); err != nil || !reflect.DeepEqual(step, want) {
+		t.Fatalf("worker reading without explicit placements = %+v, %v; want %+v", step, err, want)
+	}
 	if _, err := lab.propose(0, work.ActionApplyRoute, []byte("route")); !errors.Is(err, errcode.WORK001) {
 		t.Fatalf("a connector step proposed an edge action: %v", err)
 	}
@@ -120,6 +124,8 @@ func TestConnectorLedger(t *testing.T) {
 		evidence.Lease.Token != fence.Token || evidence.Lease.Key.HolderID != lab.holder || evidence.Lease.WorkDigest != sha256.Sum256(prepare) {
 		t.Fatalf("signer evidence = %+v", evidence)
 	}
+	lab.exec("UPDATE codename.change_plans SET typed_input=typed_input || jsonb_build_object('placementRefs',jsonb_build_array('" +
+		connectorPlacement + "')) WHERE id='" + ledgerPlan + "'")
 
 	// The gateway hands the connector only work the signer signed for it.
 	if _, err := lab.pending(); !errors.Is(err, postgres.ErrNotFound) {
@@ -356,30 +362,42 @@ WHERE id = '00000000-0000-4000-8000-0000000001c7'`, previousArtifact, previousIm
 	// The session is the one the signer admitted for the identity's current
 	// trust and enrollment generations, with the journal counter it last
 	// acknowledged in them.
-	session := func(enrollment uint64) (ports.ID, uint64, error) {
+	session := func(enrollment uint64) (ports.ID, uint64, uint64, error) {
 		var active ports.ID
-		var counter uint64
+		var counter, floor uint64
 		err := lab.signer.InSigningStep(lab.ctx, lab.installation, lab.step(1), func(tx *postgres.SigningStepTx) error {
 			var err error
 			candidate := evidence
 			candidate.Enrollment = enrollment
-			active, counter, _, err = tx.ObservationFloor(lab.ctx, candidate)
+			active, counter, floor, err = tx.ObservationFloor(lab.ctx, candidate)
 			return err
 		})
-		return active, counter, err
+		return active, counter, floor, err
 	}
-	if _, _, err := session(2); !errors.Is(err, postgres.ErrNotFound) {
+	if _, _, _, err := session(2); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("session before admission: %v", err)
 	}
 	admitted := newFixtureID(t)
 	lab.exec(`INSERT INTO codename.agent_progress_checkpoints (org_id,agent_id,enrollment_generation,trust_generation,
 journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,2,1,$3,7,sha256(''::bytea),$4,now())`,
 		observationOrg, connectorAgent, newFixtureID(t).String(), admitted.String())
-	if active, counter, err := session(2); err != nil || active != admitted || counter != 7 {
+	if active, counter, floor, err := session(2); err != nil || active != admitted || counter != 7 || floor != 0 {
 		t.Fatalf("admitted session = %s at %d, %v; want %s at 7", active, counter, err, admitted)
 	}
-	if _, _, err := session(1); !errors.Is(err, postgres.ErrNotFound) {
+	if _, _, _, err := session(1); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("session of an earlier enrollment: %v", err)
+	}
+	lab.exec("UPDATE codename.agent_progress_checkpoints SET observation_heartbeat_sequence=20 WHERE agent_id=$1", connectorAgent)
+	const watermark = `INSERT INTO codename.agent_observation_watermarks
+(org_id,agent_id,session_id,heartbeat_sequence,resource_id,observation_sequence,validated_at)
+VALUES ($1,$2,$3,20,$4,$5,now())`
+	lab.exec(watermark, observationOrg, connectorAgent, admitted, service, 18)
+	if _, _, floor, err := session(2); err != nil || floor != 18 {
+		t.Fatalf("legacy connector readiness floor = %d, %v", floor, err)
+	}
+	lab.exec(watermark, observationOrg, connectorAgent, admitted, work.ConnectorCandidateWatermark(service, revision), 16)
+	if _, _, floor, err := session(2); err != nil || floor != 16 {
+		t.Fatalf("prepared revision readiness floor = %d, %v", floor, err)
 	}
 
 	revoked, unactivated, earlier := lab.newKey(), lab.newKey(), lab.newKey()

@@ -58,21 +58,25 @@ WHERE previous.session_id<>excluded.session_id OR previous.observation_sequence<
 	return nil
 }
 
-// ObservationFloor uses only the resource entry of the signer's latest
-// validated heartbeat and holds the checkpoint through the signing decision.
+// ObservationFloor reads the prepared revision's watermark from the latest
+// validated heartbeat. Older connectors report readiness under the Service.
 func (tx *SigningStepTx) ObservationFloor(ctx context.Context, step KubernetesStepEvidence) (work.ID, uint64, uint64, error) {
 	var session pgtype.UUID
 	var counter, floor int64
 	err := tx.tx.QueryRow(ctx, `
 SELECT checkpoint.active_session_id, checkpoint.counter::bigint, coalesce(mark.observation_sequence,0)
 FROM agent_progress_checkpoints AS checkpoint
-LEFT JOIN agent_observation_watermarks AS mark
-    ON (mark.org_id, mark.agent_id, mark.session_id, mark.heartbeat_sequence) =
-       (checkpoint.org_id, checkpoint.agent_id, checkpoint.active_session_id, checkpoint.observation_heartbeat_sequence)
-    AND mark.resource_id=$5
+LEFT JOIN LATERAL (
+    SELECT wm.observation_sequence FROM agent_observation_watermarks wm
+    WHERE (wm.org_id, wm.agent_id, wm.session_id, wm.heartbeat_sequence) =
+          (checkpoint.org_id, checkpoint.agent_id, checkpoint.active_session_id, checkpoint.observation_heartbeat_sequence)
+      AND wm.resource_id IN ($5,$6)
+    ORDER BY (wm.resource_id=$6) DESC LIMIT 1
+) mark ON true
 WHERE (checkpoint.org_id, checkpoint.agent_id, checkpoint.trust_generation, checkpoint.enrollment_generation)=($1,$2,$3,$4)
 FOR SHARE OF checkpoint`,
 		postgresID(tx.key.OrganizationID), postgresID(step.Agent), signedStepGeneration(uint64(step.Lease.Key.TrustGeneration)),
-		signedStepGeneration(step.Enrollment), postgresID(step.Service)).Scan(&session, &counter, &floor)
+		signedStepGeneration(step.Enrollment), postgresID(step.Service),
+		postgresID(work.ConnectorCandidateWatermark(step.Service, step.Revision))).Scan(&session, &counter, &floor)
 	return session.Bytes, unsignedCounter(counter), unsignedCounter(floor), rowError("could not read the observation watermark", err)
 }

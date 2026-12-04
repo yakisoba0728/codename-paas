@@ -145,17 +145,17 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 	}
 	frame := workcodec.Clone(observation)
 	workload := l.hello.GetTargetKind() == workcodec.ServerTarget && slices.Contains(l.hello.GetRoles(), workcodec.WorkloadRole)
-	resource, change, ok := l.admitServingReport(frame, time.Now(), workload)
-	if !ok {
-		return nil
-	}
-	if (workload || agentwire.KubernetesInventoryPeer(l.hello) && agentwire.IsConnectorCandidate(frame)) &&
-		!l.adjustObservationTime(frame) {
-		return nil
-	}
+	candidate := agentwire.KubernetesInventoryPeer(l.hello) && agentwire.IsConnectorCandidate(frame)
 	head, err := l.Journal.Snapshot(ctx)
 	if err != nil {
 		return err
+	}
+	resource, change, ok := l.admitServingReport(frame, time.Now(), head.Counter, workload || candidate)
+	if !ok {
+		return nil
+	}
+	if (workload || candidate) && !l.adjustObservationTime(frame) {
+		return nil
 	}
 	frame.Sequence = l.sequence.Add(1)
 	if frame.KubernetesInventory != nil {
@@ -165,8 +165,12 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 	if err := l.sendReport(ctx, frame, frame.ReportProof); err != nil {
 		return err
 	}
-	for _, observed := range frame.GetResources() {
-		l.recordObservation(observed.GetResourceId(), frame.Sequence)
+	if candidate {
+		l.recordCandidateWatermark(frame)
+	} else {
+		for _, observed := range frame.GetResources() {
+			l.recordObservation(observed.GetResourceId(), frame.Sequence)
+		}
 	}
 	if resource != "" {
 		if l.servingReports == nil {
@@ -175,6 +179,15 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 		l.servingReports[resource] = change
 	}
 	return nil
+}
+
+func (l *live) recordCandidateWatermark(frame *workcodec.Observation) {
+	item := frame.GetResources()[0]
+	service, serviceErr := work.ParseID(item.GetResourceId())
+	revision, revisionErr := work.ParseID(item.GetRevisionId())
+	if serviceErr == nil && revisionErr == nil && service != (work.ID{}) && revision != (work.ID{}) {
+		l.recordObservation(work.ConnectorCandidateWatermark(service, revision).String(), frame.Sequence)
+	}
 }
 
 func (l *live) adjustObservationTime(frame *workcodec.Observation) bool {
@@ -196,14 +209,14 @@ type servingReport struct {
 
 // Match gateway admission before advancing the resource watermark.
 // The report cadence leaves time for queue and transport jitter.
-func (l *live) admitServingReport(frame *workcodec.Observation, now time.Time, workload bool) (string, servingReport, bool) {
+func (l *live) admitServingReport(frame *workcodec.Observation, now time.Time, counter uint64, readiness bool) (string, servingReport, bool) {
 	if agentwire.HasDockerServing(frame) && !slices.Contains(l.cp.Capabilities, workcodec.DockerServingCapability) {
 		frame.Resources[0].DockerServingRevisions = nil
 		if frame.Resources[0].AppliedOperationId == "" {
 			return "", servingReport{}, false
 		}
 	}
-	if workload || agentwire.IsConnectorCandidate(frame) || len(frame.GetResources()) != 1 || frame.Resources[0] == nil {
+	if readiness || len(frame.GetResources()) != 1 || frame.Resources[0] == nil {
 		return "", servingReport{}, true
 	}
 	item := frame.Resources[0]
@@ -213,7 +226,7 @@ func (l *live) admitServingReport(frame *workcodec.Observation, now time.Time, w
 			return "", servingReport{}, false
 		}
 	}
-	digest, err := agentwire.ResourceObservationDigest(frame)
+	digest, err := agentwire.ResourceReportCadenceDigest(frame, counter)
 	if err != nil {
 		return "", servingReport{}, false
 	}

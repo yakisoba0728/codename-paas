@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"math"
 	"net"
@@ -176,6 +177,19 @@ func ResourceObservationDigest(report *Observation) (work.Digest, error) {
 		return work.Digest{}, ErrFrame
 	}
 	return sha256.Sum256(data), nil
+}
+
+// ResourceReportCadenceDigest refreshes otherwise unchanged serving evidence
+// when a new work receipt advances the journal counter.
+func ResourceReportCadenceDigest(report *Observation, counter uint64) (work.Digest, error) {
+	digest, err := ResourceObservationDigest(report)
+	if err != nil {
+		return work.Digest{}, err
+	}
+	var input [len(work.Digest{}) + 8]byte
+	copy(input[:], digest[:])
+	binary.BigEndian.PutUint64(input[len(digest):], counter)
+	return sha256.Sum256(input[:]), nil
 }
 
 // SignedResourceObservation is the stored form of a node report: the projection callers
