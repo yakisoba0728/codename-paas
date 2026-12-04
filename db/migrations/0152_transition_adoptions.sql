@@ -67,6 +67,28 @@ CREATE POLICY transition_adoptions_org ON transition_adoptions TO codename_api, 
 GRANT SELECT, INSERT ON transition_adoptions TO codename_api;
 GRANT SELECT ON transition_adoptions TO codename_worker, codename_signer;
 
+CREATE TABLE transition_adoption_uses (
+    org_id uuid NOT NULL,
+    adoption_operation_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    step_no integer NOT NULL,
+    sequence_no generation_no NOT NULL,
+    signed_at timestamptz NOT NULL,
+    PRIMARY KEY (org_id, adoption_operation_id),
+    UNIQUE (org_id, operation_id, step_no, sequence_no),
+    FOREIGN KEY (org_id, adoption_operation_id)
+        REFERENCES transition_adoptions (org_id, adoption_operation_id),
+    FOREIGN KEY (org_id, operation_id, step_no, sequence_no)
+        REFERENCES signed_envelopes (org_id, operation_id, step_no, sequence_no),
+    CHECK (adoption_operation_id <> operation_id)
+);
+
+ALTER TABLE transition_adoption_uses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE transition_adoption_uses FORCE ROW LEVEL SECURITY;
+CREATE POLICY transition_adoption_uses_org ON transition_adoption_uses TO codename_signer
+    USING (org_id = tenant_org()) WITH CHECK (org_id = tenant_org());
+GRANT SELECT, INSERT ON transition_adoption_uses TO codename_signer;
+
 CREATE POLICY transition_adoption_mfa_evidence ON mfa_consumptions FOR SELECT TO codename_signer
     USING (EXISTS (
         SELECT FROM transition_adoptions adopted
@@ -78,6 +100,7 @@ CREATE POLICY transition_adoption_mfa_evidence ON mfa_consumptions FOR SELECT TO
 SET LOCAL search_path = codename, pg_catalog;
 
 DROP POLICY transition_adoption_mfa_evidence ON mfa_consumptions;
+DROP TABLE transition_adoption_uses;
 DROP TABLE transition_adoptions;
 DROP TABLE transition_adoption_verifications;
 REVOKE SELECT ON plan_index FROM codename_signer;

@@ -14,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
@@ -57,7 +58,7 @@ func newApprovedSigner(evidence signer.WorkStore, key signer.SigningKey) (approv
 
 func (s approvedSigner) SignApprovedStep(ctx context.Context, ref ports.ApprovedStepRef) (ports.SignedEnvelope, error) {
 	result, err := s.service.SignApprovedStep(ctx, ref)
-	if errors.Is(err, trust.ErrDenied) {
+	if errors.Is(err, trust.ErrDenied) || errors.Is(err, errcode.RUN002) {
 		return ports.SignedEnvelope{}, cpipc.ErrDenied
 	}
 	return result, err

@@ -188,5 +188,8 @@ func (s workEvidenceStore) approvedRouteBaseline(ctx context.Context, tx *postgr
 		seen.RouteWorkloadAgents != e.RouteWorkloadAgents {
 		return work.Digest{}, trust.ErrDenied
 	}
+	if err := tx.UseTransitionBaseline(baseline); err != nil {
+		return work.Digest{}, err
+	}
 	return seen.RouteDigest, nil
 }

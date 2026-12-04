@@ -123,6 +123,9 @@ VALUES ($1,$2,$3,$4,now()+interval '1 minute') ON CONFLICT DO NOTHING`,
 		t.Fatalf("a second adoption apply did not return PLAN005: %v", err)
 	}
 	checkAdoptionRows(t, ctx, admin, parent, stepUp.id)
+	t.Run("SuccessorSignature", func(t *testing.T) {
+		checkAdoptionUse(t, ctx, admin, scope, session, evidence, work.ID(result.Operation.ID))
+	})
 }
 
 func fixtureTransitionEvidence(ref model.ScopeRef, parent work.ID) ports.TransitionAdoptionEvidence {
@@ -170,5 +173,182 @@ FROM codename.operations WHERE id=$1`, parent, work.ID(challenge)).Scan(&phase, 
 	requireOK(t, err)
 	if phase != "Held" || adoptions != 1 || consumptions != 1 {
 		t.Fatalf("held phase=%s, adoptions=%d, MFA consumptions=%d", phase, adoptions, consumptions)
+	}
+}
+
+func checkAdoptionUse(t *testing.T, ctx context.Context, admin *pgx.Conn, scope ports.TenantScope, session ports.HumanSession,
+	evidence ports.TransitionAdoptionEvidence, adoption work.ID,
+) {
+	t.Helper()
+	ref := scope.Ref()
+	signer, err := Open(ctx, fixtureDSN(t, Signer), Signer, 2)
+	requireOK(t, err)
+	defer signer.Close()
+	const step = 2
+	const sequence = 1
+	signature := make([]byte, 64)
+	seedAdoptionIntent(t, ctx, admin, evidence, evidence.Operation, step, evidence.Fence)
+	_, err = admin.Exec(ctx, `INSERT INTO codename.signed_envelopes(org_id,operation_id,step_no,sequence_no,key_id,signature)
+VALUES ($1,$2,$3,$4,'transition-test',$5)`, ref.OrganizationID, evidence.Operation, step, sequence, signature)
+	requireOK(t, err)
+	var operations [3]work.ID
+	for i := range operations {
+		operations[i], err = (id.Random{}).New()
+		requireOK(t, err)
+		seedHeldAdoption(t, ctx, admin, scope, session, operations[i])
+		seedAdoptionIntent(t, ctx, admin, evidence, operations[i], step, evidence.Fence+uint64(i)+1)
+	}
+	sign := func(i int, barrier func() error, finish error) error {
+		key := ports.StepKey{OrganizationID: ref.OrganizationID, OperationID: model.OperationID(operations[i]), Step: step, TrustGeneration: 1}
+		return signer.InSigningStep(ctx, ref.InstallationID, key, func(tx *SigningStepTx) error {
+			baseline, err := tx.ConnectorBaseline(ctx, KubernetesStepEvidence{ManagedStepEvidence: ManagedStepEvidence{
+				Project: ref.ProjectID, Environment: ref.EnvironmentID, Target: evidence.Target, Service: evidence.Resource,
+				Fence: evidence.Fence + uint64(i) + 1,
+			}})
+			if err != nil {
+				return err
+			}
+			if err := tx.UseTransitionBaseline(baseline); err != nil {
+				return err
+			}
+			if barrier != nil {
+				if err := barrier(); err != nil {
+					return err
+				}
+			}
+			if err := tx.StoreSignature(ctx, sequence, "transition-test", signature); err != nil {
+				return err
+			}
+			return finish
+		})
+	}
+	rejected := errors.New("reject the signature transaction")
+	if err := sign(0, nil, rejected); !errors.Is(err, rejected) {
+		t.Fatalf("signature transaction was not rolled back: %v (%v)", err, errors.Unwrap(err))
+	}
+	assertAdoptionUse(t, ctx, admin, adoption, operations, work.ID{})
+
+	ready := make(chan struct{}, 2)
+	start := make(chan struct{})
+	results := make(chan struct {
+		index int
+		err   error
+	}, 2)
+	barrier := func() error {
+		ready <- struct{}{}
+		select {
+		case <-start:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for i := range 2 {
+		go func() {
+			results <- struct {
+				index int
+				err   error
+			}{i, sign(i, barrier, nil)}
+		}()
+	}
+	for range 2 {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			close(start)
+			t.Fatal(ctx.Err())
+		}
+	}
+	close(start)
+	var winner work.ID
+	for range 2 {
+		result := <-results
+		if result.err == nil && winner == (work.ID{}) {
+			winner = operations[result.index]
+		} else if !errors.Is(result.err, errcode.RUN002) {
+			t.Fatalf("second signature accepted or returned an unexpected error: %v (%v)", result.err, errors.Unwrap(result.err))
+		}
+	}
+	if winner == (work.ID{}) {
+		t.Fatal("both competing signatures were denied")
+	}
+	assertAdoptionUse(t, ctx, admin, adoption, operations, winner)
+	for _, phase := range []string{"Rejected", "Completed"} {
+		t.Run(phase, func(t *testing.T) {
+			_, err := admin.Exec(ctx, `
+INSERT INTO codename.work_receipts(org_id,operation_id,step_no,work_digest,sequence_no,attempt,agent_id,target_id,
+ phase,observed_generation,result_code,report_counter,report_content_digest,report_digest,report_signing_bytes,report_key_id,report_signature)
+SELECT org_id,operation_id,step_no,work_digest,sequence_no,attempt,agent_id,target_id,$2,resource_generation,'E-RUN-002',1,
+ sha256('receipt'),sha256('receipt'),'receipt','fixture',$3 FROM codename.step_signing_intents WHERE operation_id=$1`, winner, phase, signature)
+			requireOK(t, err)
+			if err := sign(2, nil, nil); !errors.Is(err, errcode.RUN002) {
+				t.Fatalf("a signed successor with %s receipt permitted another signature: %v", phase, err)
+			}
+			assertAdoptionUse(t, ctx, admin, adoption, operations, winner)
+		})
+	}
+	assertAdoptionUsePrivileges(t, ctx, admin, ref.OrganizationID)
+}
+
+func seedAdoptionIntent(t *testing.T, ctx context.Context, admin *pgx.Conn, evidence ports.TransitionAdoptionEvidence,
+	operation work.ID, step int, fence uint64,
+) {
+	t.Helper()
+	const agent = "00000000-0000-4000-8000-0000000000a6"
+	_, err := admin.Exec(ctx, `INSERT INTO codename.operation_steps(org_id,operation_id,step_no,attempt,work_digest,target_id,agent_id)
+VALUES ($1,$2,$3,1,sha256('fixture'),$4,$5)`, evidence.Scope.OrganizationID, operation, step, evidence.Target, agent)
+	requireOK(t, err)
+	_, err = admin.Exec(ctx, `
+INSERT INTO codename.step_signing_intents(org_id,operation_id,step_no,sequence_no,attempt,target_id,agent_id,role,resource_id,
+ resource_generation,resource_fence,work_digest,nonce,authorized_action,canonical_input,issued_at,expires_at,
+ policy_generation,enrollment_generation,trust_generation,lease_fence)
+VALUES ($1,$2,$3,1,1,$4,$5,'cluster-connector',$6,1,$7,sha256('fixture'),sha256(uuid_send($2)),
+ 'EnsureRevision','fixture',now()-interval '100 seconds',now()-interval '90 seconds',1,1,1,1)`,
+		evidence.Scope.OrganizationID, operation, step, evidence.Target, agent, evidence.Resource, fence)
+	requireOK(t, err)
+}
+
+func assertAdoptionUse(t *testing.T, ctx context.Context, admin *pgx.Conn, adoption work.ID, operations [3]work.ID, winner work.ID) {
+	t.Helper()
+	var signed, used int
+	var exact bool
+	err := admin.QueryRow(ctx, `SELECT
+    (SELECT count(*) FROM codename.signed_envelopes WHERE operation_id IN ($2,$3,$4)),
+    (SELECT count(*) FROM codename.transition_adoption_uses WHERE adoption_operation_id=$1),
+    EXISTS(SELECT FROM codename.transition_adoption_uses u JOIN codename.signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+           WHERE u.adoption_operation_id=$1 AND u.operation_id=$5 AND u.signed_at=e.signed_at)`,
+		adoption, operations[0], operations[1], operations[2], winner).Scan(&signed, &used, &exact)
+	requireOK(t, err)
+	if winner == (work.ID{}) && (signed != 0 || used != 0) || winner != (work.ID{}) && (signed != 1 || used != 1 || !exact) {
+		t.Fatalf("invalid successor ledger: envelopes=%d uses=%d winner=%v exact=%v", signed, used, winner, exact)
+	}
+}
+
+func assertAdoptionUsePrivileges(t *testing.T, ctx context.Context, admin *pgx.Conn, org work.ID) {
+	t.Helper()
+	for _, role := range []Role{API, Worker, Signer} {
+		store, err := Open(ctx, fixtureDSN(t, role), role, 1)
+		requireOK(t, err)
+		t.Cleanup(store.Close)
+		statements := []string{"UPDATE transition_adoption_uses SET signed_at=now()", "DELETE FROM transition_adoption_uses"}
+		if role != Signer {
+			statements = append(statements, "INSERT INTO transition_adoption_uses DEFAULT VALUES")
+		}
+		for _, stmt := range statements {
+			err := store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, "SELECT set_config('app.org_id',$1,true)", org.String()); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, stmt)
+				return err
+			})
+			requireState(t, err, "42501")
+		}
+	}
+	var forced bool
+	requireOK(t, admin.QueryRow(ctx, `SELECT relrowsecurity AND relforcerowsecurity FROM pg_class
+WHERE oid='codename.transition_adoption_uses'::regclass`).Scan(&forced))
+	if !forced {
+		t.Fatal("the transition use ledger did not force tenant isolation")
 	}
 }

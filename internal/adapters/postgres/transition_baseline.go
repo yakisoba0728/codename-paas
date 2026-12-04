@@ -18,6 +18,7 @@ import (
 )
 
 type TransitionBaseline struct {
+	adoption      work.ID
 	Evidence      ports.TransitionAdoptionEvidence
 	PreviousInput []byte
 }
@@ -34,8 +35,9 @@ func (tx *SigningStepTx) transitionBaseline(ctx context.Context, step ManagedSte
 	target, resource work.ID, action, role string) (TransitionBaseline, error) {
 	var result TransitionBaseline
 	var evidence, digest, plan, apply []byte
+	var adoption pgtype.UUID
 	err := tx.tx.QueryRow(ctx, `
-SELECT adopted.evidence,adopted.evidence_digest::bytea,adopted.plan_digest::bytea,
+SELECT adopted.adoption_operation_id,adopted.evidence,adopted.evidence_digest::bytea,adopted.plan_digest::bytea,
        m.action_intent_digest::bytea,prior.canonical_input
 FROM transition_adoptions adopted
 JOIN operations o ON (o.org_id,o.id,o.plan_id,o.plan_digest) =
@@ -59,7 +61,7 @@ WHERE (adopted.org_id,adopted.target_id,adopted.resource_id,o.project_id,o.envir
 ORDER BY adopted.previous_fence DESC LIMIT 1`,
 		postgresID(tx.key.OrganizationID), postgresID(target), postgresID(resource), postgresID(step.Project), postgresID(step.Environment),
 		signedStepGeneration(uint64(tx.key.TrustGeneration)), signedStepGeneration(step.Fence), action, role).
-		Scan(&evidence, &digest, &plan, &apply, &result.PreviousInput)
+		Scan(&adoption, &evidence, &digest, &plan, &apply, &result.PreviousInput)
 	if err != nil {
 		return result, rowError("could not read the adopted transition baseline", err)
 	}
@@ -74,7 +76,41 @@ ORDER BY adopted.previous_fence DESC LIMIT 1`,
 	if err != nil || digestValue(apply) != proof.Digest {
 		return result, errcode.RUN002
 	}
+	result.adoption = adoption.Bytes
 	return result, nil
+}
+
+// UseTransitionBaseline couples a verified baseline to the signature this
+// transaction is about to persist. A replay leaves the existing use intact.
+func (tx *SigningStepTx) UseTransitionBaseline(baseline TransitionBaseline) error {
+	if baseline.adoption == (work.ID{}) || tx.adoption != (work.ID{}) && tx.adoption != baseline.adoption {
+		return errcode.RUN002
+	}
+	tx.adoption = baseline.adoption
+	return nil
+}
+
+func (tx *SigningStepTx) recordTransitionUse(ctx context.Context, sequence uint64) error {
+	if tx.adoption == (work.ID{}) {
+		return nil
+	}
+	result, err := tx.tx.Exec(ctx, `
+INSERT INTO transition_adoption_uses (org_id,adoption_operation_id,operation_id,step_no,sequence_no,signed_at)
+SELECT a.org_id,a.adoption_operation_id,s.operation_id,s.step_no,s.sequence_no,s.signed_at
+FROM signed_envelopes s
+JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
+JOIN transition_adoptions a ON (a.org_id,a.target_id,a.resource_id)=(i.org_id,i.target_id,i.resource_id)
+WHERE (s.org_id,s.operation_id,s.step_no,s.sequence_no)=($1,$2,$3,$4)
+  AND a.adoption_operation_id=$5 AND a.previous_fence<i.resource_fence
+ON CONFLICT DO NOTHING`, postgresID(tx.key.OrganizationID), postgresID(work.ID(tx.key.OperationID)),
+		signedStepNumber(uint32(tx.key.Step)), signedStepGeneration(sequence), postgresID(tx.adoption))
+	if err != nil {
+		return databaseError("could not record the signed transition adoption use", err)
+	}
+	if result.RowsAffected() != 1 {
+		return errcode.RUN002
+	}
+	return nil
 }
 
 func readAdoptedConnector(ctx context.Context, tx pgx.Tx, scope model.ScopeRef, operation, target, resource work.ID) (ports.TransitionAdoptionEvidence, error) {

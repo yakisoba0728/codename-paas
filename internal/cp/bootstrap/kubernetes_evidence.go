@@ -444,6 +444,7 @@ func (h connectorHistory) adoptedConnectorBaseline(prior postgres.ConnectorInten
 	ledger, ok := h.ledger.(interface {
 		ConnectorBaseline(context.Context, postgres.KubernetesStepEvidence) (postgres.TransitionBaseline, error)
 		ConnectorBaselineReview(context.Context, postgres.KubernetesStepEvidence, postgres.TransitionBaseline) (postgres.TransitionReview, error)
+		UseTransitionBaseline(postgres.TransitionBaseline) error
 	})
 	if !ok {
 		return work.ID{}, false, nil
@@ -475,6 +476,9 @@ func (h connectorHistory) adoptedConnectorBaseline(prior postgres.ConnectorInten
 		return work.ID{}, false, errSelectionUnknown
 	}
 	if _, err := h.ledger.PlacedRevision(h.ctx, step, e.Revision); err != nil {
+		return work.ID{}, false, err
+	}
+	if err := ledger.UseTransitionBaseline(baseline); err != nil {
 		return work.ID{}, false, err
 	}
 	return e.Revision, true, nil

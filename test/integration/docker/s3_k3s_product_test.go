@@ -187,7 +187,8 @@ WHERE old.phase='Held' AND a.previous_operation_id=$1 AND a.adoption_operation_i
 	var signed int
 	check(lab.t, lab.r2Fixture.admin.QueryRow(lab.ctx, `SELECT i.canonical_input,i.resource_fence,count(*) OVER ()
 FROM step_signing_intents i JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
-WHERE i.operation_id=$1 AND i.step_no=2 AND i.agent_id=$2`, operation, agent).Scan(&raw, &nextFence, &signed))
+JOIN transition_adoption_uses used USING (org_id,operation_id,step_no,sequence_no)
+WHERE i.operation_id=$1 AND i.step_no=2 AND i.agent_id=$2 AND used.adoption_operation_id=$3`, operation, agent, applied.Metadata.Uid.String()).Scan(&raw, &nextFence, &signed))
 	intent := must(agentwire.ReadConnectorRevision(raw))
 	if signed != 1 || intent.Expected.String() != first.revision || intent.Revision.String() != held.revision || nextFence <= fence {
 		lab.t.Fatal("the first signed connector shift did not use the adopted selector and higher fence")
