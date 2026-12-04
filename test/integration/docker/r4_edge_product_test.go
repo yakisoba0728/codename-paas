@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/netip"
@@ -28,6 +29,7 @@ import (
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/egress/probe"
+	"github.com/jackc/pgx/v5"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
@@ -294,18 +296,21 @@ WHERE r.operation_id=$1 AND r.step_no=$2 AND r.phase='Completed' AND r.result_co
 
 func (f *r2Fixture) assertR4UnknownShift(edge r4Edge, operation, placement, serving string) {
 	f.t.Helper()
-	f.waitWithin(80*time.Second, "an unconfirmed edge Shift is held", func() bool {
-		var state string
-		f.query("SELECT phase::text || ':' || coalesce(reason,'') FROM operations WHERE id=$1", &state, operation)
-		return state == "Held:result-unknown"
-	})
 	var signed, signature []byte
 	var observed uint64
 	var code string
-	check(f.t, f.admin.QueryRow(f.ctx, `
-SELECT report_signing_bytes,report_signature,observed_generation,result_code
-FROM codename.work_receipts WHERE operation_id=$1 AND step_no=2 AND phase='ResultUnknown'
-`, operation).Scan(&signed, &signature, &observed, &code))
+	f.waitWithin(80*time.Second, "an unconfirmed edge Shift is held with a signed receipt", func() bool {
+		err := f.admin.QueryRow(f.ctx, `
+SELECT r.report_signing_bytes,r.report_signature,r.observed_generation,r.result_code
+FROM codename.work_receipts r JOIN codename.operations o ON (o.org_id,o.id)=(r.org_id,r.operation_id)
+WHERE o.id=$1 AND o.phase='Held' AND o.reason='result-unknown' AND r.step_no=2 AND r.phase='ResultUnknown'
+`, operation).Scan(&signed, &signature, &observed, &code)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		check(f.t, err)
+		return true
+	})
 	receipt := must(agentwire.DecodeCommittedReceipt(signed, signature))
 	if !ed25519.Verify(edge.key, signed, signature) || !agentwire.ValidResultUnknown(receipt) ||
 		receipt.Code != agentwire.ResultUnknownCode || code != receipt.Code || observed != 0 {

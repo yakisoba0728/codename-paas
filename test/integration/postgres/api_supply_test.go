@@ -36,7 +36,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
-	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
@@ -53,22 +52,8 @@ type supplyFixture struct {
 	installation, other, project, environment, app, builder, registry work.ID
 }
 
-func migratedSupplyDatabase(t *testing.T) (context.Context, *pgx.Conn, map[string]string) {
-	t.Helper()
-	ctx, dsn := testkit.Postgres(t)
-	admin := connect(t, ctx, dsn)
-	dsns := provision(t, ctx, admin, dsn)
-	envfile := migrationEnv(t, dsns["migrator"], "codename_migrator")
-	migrationDir, err := filepath.Abs("../../../db/migrations")
-	require(t, err)
-	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", migrationDir,
-		"-table", "codename_migrations.goose_db_version", "-timeout", "30s", "up"))
-	checkRegistry(t, ctx, admin)
-	return ctx, admin, dsns
-}
-
 func TestPostgresSupplyREST(t *testing.T) {
-	ctx, admin, dsns := migratedSupplyDatabase(t)
+	ctx, admin, dsns := migratedPostgres(t)
 	var private *authenticatedRegistry
 	if os.Getenv("CODENAME_TEST_PRIVATE_REGISTRY") == "1" {
 		private = startAuthenticatedRegistry(t)
