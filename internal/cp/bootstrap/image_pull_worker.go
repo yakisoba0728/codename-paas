@@ -18,26 +18,94 @@ import (
 
 func (d productReleaseDispatch) issuePrivateRevision(ctx context.Context, app rollout.Application, cmd releases.Command,
 	logical ports.StepKey, source postgres.DockerStep) error {
-	delivery, ensure := logical, logical
-	delivery.Step, ensure.Step = work.DockerPullSteps(logical.Step)
-	result, err := d.store.ImagePullDeliveryReceipt(ctx, delivery, ensure.Step)
-	if err == nil {
-		switch {
-		case result.Phase == "Completed" && result.Code == "" && (result.Fresh || result.EnsureSent):
+	for _, retry := range []bool{false, true} {
+		delivery, ensure := logical, logical
+		delivery.Step, ensure.Step = work.DockerPullSteps(logical.Step, retry)
+		stage, used, err := d.store.ImagePullStages(ctx, logical, delivery.Step, ensure.Step)
+		if err != nil {
+			return err
+		}
+		switch nextPrivatePull(stage, used, retry) {
+		case pullRetry:
+			continue
+		case pullEnsure:
 			return d.issue(ctx, app, cmd, ensure, retiredInstance{})
-		case result.Phase == "ResultUnknown":
+		case pullSettled:
+			return nil
+		case pullUnknown:
 			return d.settle(ctx, app, cmd, logical, releases.Unknown)
-		default:
+		case pullFailed:
 			return d.settle(ctx, app, cmd, logical, releases.Failed)
+		case pullWait:
+			return stagePending(time.Second)
+		case pullDeliver:
+			return d.requestPullDelivery(ctx, app, cmd, logical, delivery, ensure.Step, source)
 		}
 	}
-	if !errors.Is(err, postgres.ErrNotFound) {
-		return err
+	return errcode.WORK001
+}
+
+type privatePullDecision uint8
+
+const (
+	pullDeliver privatePullDecision = iota
+	pullEnsure
+	pullRetry
+	pullSettled
+	pullUnknown
+	pullFailed
+	pullWait
+)
+
+func nextPrivatePull(delivered, consumed postgres.ImagePullStage, retry bool) privatePullDecision {
+	if consumed.Phase == "pending" {
+		return pullEnsure
 	}
+	if consumed.Phase != "" {
+		if !retry && consumed.Phase == "Rejected" && consumed.Code == string(errcode.RUN002) {
+			return pullRetry
+		}
+		return pullSettled
+	}
+	switch delivered.Phase {
+	case "", "pending":
+		return pullDeliver
+	case "ResultUnknown":
+		return pullUnknown
+	case "Rejected":
+		if !retry && delivered.Code == string(errcode.RUN002) {
+			return pullRetry
+		}
+	case "Completed":
+		return nextDeliveredPull(delivered, retry)
+	}
+	return pullFailed
+}
+
+func nextDeliveredPull(delivered postgres.ImagePullStage, retry bool) privatePullDecision {
+	report, err := agentwire.DecodeCommittedReceipt(delivered.Proof.SigningBytes, delivered.Proof.Signature)
+	if err != nil || delivered.Code != "" {
+		return pullFailed
+	}
+	sameSession := delivered.Session != (work.ID{}) && report.GetReportProof().GetSessionId() == delivered.Session.String()
+	if delivered.Fresh && sameSession {
+		return pullEnsure
+	}
+	if !delivered.Expired && (sameSession || delivered.Session == (work.ID{})) {
+		return pullWait
+	}
+	if !retry {
+		return pullRetry
+	}
+	return pullFailed
+}
+
+func (d productReleaseDispatch) requestPullDelivery(ctx context.Context, app rollout.Application, cmd releases.Command,
+	logical, delivery ports.StepKey, ensure work.StepNumber, source postgres.DockerStep) error {
 	if d.keys == nil || d.keys() == nil {
 		return d.settle(ctx, app, cmd, logical, releases.Failed)
 	}
-	if err := d.deliverPull(ctx, app.Scope.Ref(), delivery, ensure.Step, source); err != nil {
+	if err := d.deliverPull(ctx, app.Scope.Ref(), delivery, ensure, source); err != nil {
 		return err
 	}
 	return stagePending(time.Second)

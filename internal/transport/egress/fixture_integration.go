@@ -48,9 +48,10 @@ func DialFixtureUnix(ctx context.Context, path string) (net.Conn, error) {
 	return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", path)
 }
 
-// TestRegistryRoots trusts only the TLS roots of the disposable registry fixture.
-func TestRegistryRoots(roots *x509.CertPool) *Client {
+// TestRegistryEndpoint maps a policy-approved lookup onto the disposable TLS registry.
+func TestRegistryEndpoint(host, port string, endpoint netip.AddrPort, roots *x509.CertPool) *Client {
 	client := New()
 	client.roots = roots
+	setRegistryFixture(client, host, port, endpoint)
 	return client
 }

@@ -1,9 +1,17 @@
 package egress
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strings"
 	"testing"
+
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 )
 
 func TestRegistryRedirectRequiresApprovedOriginAndRepository(t *testing.T) {
@@ -39,5 +47,29 @@ func TestRegistryRedirectRequiresApprovedOriginAndRepository(t *testing.T) {
 				t.Fatal("registry redirect authorization did not match its scope")
 			}
 		})
+	}
+}
+
+func TestRegistryDownloadUsesApprovedDNS(t *testing.T) {
+	var lookups, connections int
+	client := &Client{
+		lookup: func(_ context.Context, _, hostname string) ([]netip.Addr, error) {
+			lookups++
+			if hostname != "registry.example." {
+				t.Errorf("unexpected lookup: %s", hostname)
+			}
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		},
+		dial: func(context.Context, string, string) (net.Conn, error) {
+			connections++
+			return nil, errors.New("unexpected connection")
+		},
+	}
+	material := secretvalue.New([]byte("example-token"))
+	defer material.Destroy()
+	var archive bytes.Buffer
+	err := client.WriteRegistryArchive(t.Context(), &archive, "registry.example/team/image@sha256:"+strings.Repeat("0", 64), material)
+	if err == nil || lookups != 1 || connections != 0 || archive.Len() != 0 {
+		t.Fatalf("download did not apply the approved DNS policy: lookups=%d connections=%d", lookups, connections)
 	}
 }

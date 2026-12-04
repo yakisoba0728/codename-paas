@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -81,10 +82,8 @@ func (s workEvidenceStore) approvedEffect(ctx context.Context, tx *postgres.Sign
 		retired, err := s.retiring(ctx, tx, evidence, node.PublicKey)
 		return retired, nil, err
 	case postgres.StagePrepare:
-		if evidence.PullVersion != (work.ID{}) && !evidence.PullDelivery && len(evidence.Signature) == 0 {
-			if err := s.verifyPullDelivery(ctx, tx, evidence, node); err != nil {
-				return retiredInstance{}, nil, err
-			}
+		if err := s.approvePrivatePrepare(ctx, tx, evidence, node); err != nil {
+			return retiredInstance{}, nil, err
 		}
 		if evidence.Action != "planAppRestart" {
 			return retiredInstance{}, nil, nil
@@ -135,7 +134,14 @@ func (s workEvidenceStore) retiring(ctx context.Context, tx *postgres.SigningSte
 	if err != nil {
 		return retiredInstance{}, err
 	}
-	prepared := postgres.DockerPreparedStep(evidence.Lease.Key.Step, evidence.PullVersion)
+	if len(receipts) == 0 {
+		return retiredInstance{}, trust.ErrDenied
+	}
+	candidate, err := agentwire.DecodeCommittedReceipt(receipts[0].SigningBytes, receipts[0].Signature)
+	if err != nil || !slices.Contains(postgres.DockerPreparedSteps(evidence.Lease.Key.Step, evidence.PullVersion), int32(candidate.Step)) {
+		return retiredInstance{}, trust.ErrDenied
+	}
+	prepared := work.StepNumber(candidate.Step)
 	reports, err := tx.ReadinessReports(ctx, prepared, evidence.Target)
 	if err != nil {
 		return retiredInstance{}, err

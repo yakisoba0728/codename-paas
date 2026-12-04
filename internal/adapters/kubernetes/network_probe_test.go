@@ -63,27 +63,31 @@ func newProbeCluster(t *testing.T, scenario probeScenario, existing ...kuberunti
 		return false, nil, c.client.Tracker().Add(pod)
 	})
 	c.client.PrependReactor("delete", "deployments", func(action k8stesting.Action) (bool, kuberuntime.Object, error) {
-		deletion := action.(k8stesting.DeleteAction)
-		if !scenario.keepPods {
-			pods := core.SchemeGroupVersion.WithResource("pods")
-			list, err := c.client.Tracker().List(pods, core.SchemeGroupVersion.WithKind("Pod"), action.GetNamespace())
-			if err != nil {
-				return true, nil, err
-			}
-			for _, pod := range list.(*core.PodList).Items {
-				if strings.HasPrefix(pod.Name, deletion.GetName()+"-pod") {
-					if err := c.client.Tracker().Delete(pods, pod.Namespace, pod.Name); err != nil {
-						return true, nil, err
-					}
-				}
-			}
-		}
-		return false, nil, nil
+		return false, nil, c.deleteDeploymentPods(action.(k8stesting.DeleteAction))
 	})
 	config := fixtureConfig(runtime.ProfileGateway)
 	config.NetworkProbeImage = networkProbeImage
 	config.WorkloadServiceAccount = "codename-workload"
 	return c, &Executor{config: config, kube: c.client}
+}
+
+func (c *probeCluster) deleteDeploymentPods(action k8stesting.DeleteAction) error {
+	if c.scenario.keepPods {
+		return nil
+	}
+	pods := core.SchemeGroupVersion.WithResource("pods")
+	list, err := c.client.Tracker().List(pods, core.SchemeGroupVersion.WithKind("Pod"), action.GetNamespace())
+	if err != nil {
+		return err
+	}
+	for _, pod := range list.(*core.PodList).Items {
+		if strings.HasPrefix(pod.Name, action.GetName()+"-pod") {
+			if err := c.client.Tracker().Delete(pods, pod.Namespace, pod.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (c *probeCluster) pod(deployment *apps.Deployment, address string, ready bool) *core.Pod {

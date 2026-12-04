@@ -51,30 +51,36 @@ func TestRenewalKeepsPreviousStreamUntilSuccessorReady(t *testing.T) {
 			return ctx.Err()
 		})
 	}()
-	await := func(event <-chan struct{}) {
-		t.Helper()
-		select {
-		case <-event:
-		case <-ctx.Done():
-			t.Fatal("certificate handoff did not reach the expected transition")
-		}
-	}
-	await(firstFailure)
-	await(retryStarted)
-	select {
-	case <-previousStopped:
+	awaitRenewalEvent(t, ctx, firstFailure)
+	awaitRenewalEvent(t, ctx, retryStarted)
+	if renewalEventClosed(previousStopped) {
 		t.Fatal("an unsuccessful replacement stopped the previous stream")
-	default:
 	}
 	close(allowReady)
-	await(activated)
-	select {
-	case <-previousStopped:
-	default:
+	awaitRenewalEvent(t, ctx, activated)
+	if !renewalEventClosed(previousStopped) {
 		t.Fatal("the successor started reporting before the previous stream stopped")
 	}
 	cancel()
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatalf("unexpected session return: %v", err)
+	}
+}
+
+func awaitRenewalEvent(t *testing.T, ctx context.Context, event <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-event:
+	case <-ctx.Done():
+		t.Fatal("certificate handoff did not reach the expected transition")
+	}
+}
+
+func renewalEventClosed(event <-chan struct{}) bool {
+	select {
+	case <-event:
+		return true
+	default:
+		return false
 	}
 }

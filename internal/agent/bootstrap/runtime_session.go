@@ -89,16 +89,35 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	}
 	// A return binds the session again from these components.
 	base := components
-	if returning != nil && s.EnrollmentGeneration > returning.EnrollmentGeneration {
-		if err := retireRuntimeSealing(config, components); err != nil {
-			return components, errcode.New(errcode.AGENT001, err)
-		}
-	}
-	if err := s.bindSealing(config, &components, seal); err != nil {
+	pulls, err := s.bindRuntimeExecutor(&runner, config, &components, bind, action, seal,
+		returning != nil && s.EnrollmentGeneration > returning.EnrollmentGeneration)
+	if err != nil {
 		return components, err
 	}
-	runner.Journal = local
-	engine := executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
+	components.session = &configuredSession{config: s, runner: runner, pins: pins, returning: returning, pulls: pulls}
+	if returning != nil {
+		components.session.rebind = func(ctx context.Context) (RuntimeComponents, error) {
+			return configured.bind(ctx, config, base)
+		}
+	}
+	if config.Role != work.RoleBuilder {
+		components.session.reports = runtimeReportSource{local, components.Executor, config.Target}
+	}
+	return components, nil
+}
+
+func (s runtimeSessionConfig) bindRuntimeExecutor(runner *session.Session, config RuntimeConfig, components *RuntimeComponents,
+	bind executor.Bind, action work.ActionKind, seal []byte, returned bool) (*imagePullRuntime, error) {
+	if returned {
+		if err := retireRuntimeSealing(config, *components); err != nil {
+			return nil, errcode.New(errcode.AGENT001, err)
+		}
+	}
+	if err := s.bindSealing(config, components, seal); err != nil {
+		return nil, err
+	}
+	runner.Journal = components.Journal
+	engine := executor.Executor{Journal: components.Journal, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
 	if _, ok := components.Executor.(executor.EdgeRoutes); ok {
 		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability)
@@ -106,7 +125,7 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	}
 	if config.Role == work.RoleClusterConnector {
 		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, work.CapabilityRestart)
-		configureClusterVerification(&runner, config, components.Executor, s.Organization)
+		configureClusterVerification(runner, config, components.Executor, s.Organization)
 	}
 	pulls, canPull := components.Executor.(*imagePullRuntime)
 	if config.Role == work.RoleBuilder || canPull {
@@ -118,19 +137,10 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	if components.connector != nil {
 		bindConnectorWork(&engine, components.connector, runner.Verify)
 		advertiseConnector(runner.Actions, &runner.Compatibility)
-		runner.ReconnectConnector = components.connector.reconnect(local, runner.Verify)
+		runner.ReconnectConnector = components.connector.reconnect(components.Journal, runner.Verify)
 	}
 	runner.Executor = engine
-	components.session = &configuredSession{config: s, runner: runner, pins: pins, returning: returning, pulls: pulls}
-	if returning != nil {
-		components.session.rebind = func(ctx context.Context) (RuntimeComponents, error) {
-			return configured.bind(ctx, config, base)
-		}
-	}
-	if config.Role != work.RoleBuilder {
-		components.session.reports = runtimeReportSource{local, components.Executor, config.Target}
-	}
-	return components, nil
+	return pulls, nil
 }
 
 func (s runtimeSessionConfig) withReturn(returning *sessionConfig) (runtimeSessionConfig, []byte, error) {
@@ -256,9 +266,8 @@ func (s *configuredSession) connect(ctx context.Context, gateway string) error {
 			return err
 		}
 		defer client.CloseIdleConnections()
-		if s.pulls != nil {
-			defer s.pulls.clear()
-		}
+		ready, release := s.pulls.sessionScope(ready)
+		defer release()
 		runner := s.runner
 		runner.Client, runner.Ready, runner.Renewals = client, ready, renewal.renewals(ctx, cert, next)
 		if s.reports.executor != nil {

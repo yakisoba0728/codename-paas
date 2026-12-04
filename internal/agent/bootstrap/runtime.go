@@ -102,7 +102,7 @@ func OpenRuntime(ctx context.Context, config RuntimeConfig) (RuntimeComponents, 
 
 func (config RuntimeConfig) openDocker(ctx context.Context) (RuntimeComponents, error) {
 	var components RuntimeComponents
-	options := dockerexec.Options{Readiness: config.DockerReadiness, RegistryArchive: egress.New().WriteRegistryArchive}
+	options := dockerexec.Options{Readiness: config.DockerReadiness, RegistryArchive: egress.NewRegistryClient().WriteRegistryArchive}
 	if uplink := config.DockerUplink; uplink != nil {
 		executable, err := os.Executable()
 		if err != nil {

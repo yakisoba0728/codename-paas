@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -97,11 +98,28 @@ func (e *Executor) loadRegistryImage(ctx context.Context, ref string, credential
 	if err != nil {
 		return errcode.RUN002
 	}
-	count, readErr := io.Copy(io.Discard, io.LimitReader(loaded, 1<<20))
-	if err := errors.Join(readErr, loaded.Close()); err != nil || count == 1<<20 {
+	if err := errors.Join(readImageLoadProgress(loaded), loaded.Close()); err != nil {
 		return errcode.RUN002
 	}
 	return nil
+}
+
+func readImageLoadProgress(body io.Reader) error {
+	limit := &io.LimitedReader{R: body, N: 1 << 20}
+	decoder := json.NewDecoder(limit)
+	for {
+		var frame struct {
+			jsonstream.Message
+			LegacyError string `json:"error"`
+		}
+		err := decoder.Decode(&frame)
+		if errors.Is(err, io.EOF) && limit.N > 0 {
+			return nil
+		}
+		if err != nil || frame.Error != nil || frame.LegacyError != "" {
+			return errcode.RUN002
+		}
+	}
 }
 
 func matchesImageDigest(digests []string, ref string) bool {

@@ -10,6 +10,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,6 +36,7 @@ func TestR4ProductPrivateImagePull(t *testing.T) {
 		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
 	}
 	t.Setenv("STATE_DIRECTORY", t.TempDir())
+	t.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -tags=registry_pull_fixture"))
 	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
 	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, "privateproduct"), UnixSocket: true})
 	var nodes [3]node
@@ -41,7 +44,10 @@ func TestR4ProductPrivateImagePull(t *testing.T) {
 		nodes[i] = newNode(t, ctx, lab, byte(i))
 	}
 	registryLab := labs[0].TLSRegistry(t, ctx)
-	repository := registryLab.Host + "/fixture/private"
+	relay := redirectingRegistry(t, registryLab)
+	host, port, endpoint := relay.address()
+	registry := net.JoinHostPort(host, port)
+	repository := registry + "/fixture/private"
 	fixture := loadFixture(t, ctx, nodes, labs[0].ImageID, &container.HealthConfig{
 		Test:     []string{"CMD", "/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"},
 		Interval: time.Second, Timeout: time.Second, Retries: 3,
@@ -51,11 +57,12 @@ func TestR4ProductPrivateImagePull(t *testing.T) {
 	f := r2Setup(t, ctx, root, fixture)
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
-	f.seedPullCredential(registryLab.Host, registryLab.PullToken)
-	f.write("registry-ca.pem", registryLab.CA, 0o644)
+	f.seedPullCredential(registry, registryLab.PullToken)
+	f.write("registry-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relay.origin.Certificate().Raw}), 0o644)
 	t.Setenv("SSL_CERT_FILE", filepath.Join(f.root, "registry-ca.pem"))
-	f.startPullAgent(strings.TrimPrefix(engine.DaemonHost(), "unix://"))
-	api, intake, key := f.startR4RESTAt("https://"+registryLab.Host, digest)
+	f.startPullAgent(strings.TrimPrefix(engine.DaemonHost(), "unix://"), registry+"="+endpoint.String())
+	relay.mode.Store(unavailableOnce)
+	api, intake, key := f.startR4RESTAt("https://"+registry, digest)
 	app := api.declareApplicationWithImage("r4-private-registry", repository+":fixture", 0)
 	op, revision := api.deploy(app, intake, key, digest)
 	operation := work.ID(op.Metadata.Uid).String()
@@ -139,7 +146,7 @@ func (f *r2Fixture) seedPullCredential(host, password string) {
 	})
 }
 
-func (f *r2Fixture) startPullAgent(socket string) {
+func (f *r2Fixture) startPullAgent(socket, registryFixture string) {
 	f.t.Helper()
 	key := must(ecdh.X25519().GenerateKey(rand.Reader))
 	scalar := key.Bytes()
@@ -161,7 +168,7 @@ func (f *r2Fixture) startPullAgent(socket string) {
 	f.write("pull-session.json", must(json.Marshal(session)), 0o600)
 	f.runAgent(filepath.Join(f.root, "pull-session.json"), r2Config{"role": "workload", "runtime": "docker",
 		"installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent, "dockerSocket": socket},
-		filepath.Join(f.root, "agent.log"))
+		filepath.Join(f.root, "agent.log"), "CODENAME_TEST_REGISTRY_ENDPOINT="+registryFixture)
 	f.wait("the Docker agent has a workload lease", func() bool {
 		var leased bool
 		f.query(`SELECT coalesce((SELECT docker_workload_lease_until>statement_timestamp()
@@ -173,13 +180,12 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 func (f *r2Fixture) assertPrivatePullReceipts(operation string) {
 	f.t.Helper()
 	var completed string
-	f.query(`SELECT coalesce(string_agg(i.authorized_action, ',' ORDER BY i.step_no),'')
+	f.query(`SELECT coalesce(string_agg(i.authorized_action||':'||r.phase, ',' ORDER BY i.step_no),'')
 FROM approved_registry_pulls p JOIN step_signing_intents i USING (org_id,operation_id)
 JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
 JOIN work_receipts r USING (org_id,operation_id,step_no,sequence_no)
-WHERE p.operation_id=$1 AND i.authorized_action IN ('EnsureRevision','DeliverSecret') AND r.phase='Completed'
-  AND r.result_code IS NULL`, &completed, operation)
-	if completed != "DeliverSecret,EnsureRevision" {
+WHERE p.operation_id=$1 AND i.authorized_action IN ('EnsureRevision','DeliverSecret') AND (r.phase='Completed' AND r.result_code IS NULL OR r.phase='Rejected' AND r.result_code='E-RUN-002')`, &completed, operation)
+	if completed != "DeliverSecret:Completed,EnsureRevision:Rejected,DeliverSecret:Completed,EnsureRevision:Completed" {
 		f.t.Fatalf("completed private pull actions: %q", completed)
 	}
 }

@@ -12,10 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -47,14 +50,15 @@ func TestDockerPrivateImagePull(t *testing.T) {
 	digest := publishPrivateFixture(t, ctx, selected.engine, registryLab.NestedHost+"/fixture/private",
 		registryLab.PushToken, loadFixture(t, ctx, nodes, labs[0].ImageID))
 	relay := redirectingRegistry(t, registryLab)
-	repository := strings.TrimPrefix(relay.origin.URL, "https://") + "/fixture/private"
+	host, port, endpoint := relay.address()
+	repository := net.JoinHostPort(host, port) + "/fixture/private"
 	ref := repository + "@sha256:" + digest.String()
 	envelope := privateDockerWork(t, selected.target, repository, digest)
 	roots := x509.NewCertPool()
 	roots.AddCert(relay.origin.Certificate())
 	roots.AddCert(relay.foreign.Certificate())
 	executor := must(dockerexec.New(selected.engine, work.ID{1}, selected.target,
-		dockerexec.Options{RegistryArchive: egress.TestRegistryRoots(roots).WriteRegistryArchive}))
+		dockerexec.Options{RegistryArchive: egress.TestRegistryEndpoint(host, port, endpoint, roots).WriteRegistryArchive}))
 
 	if receipt, err := executor.Apply(ctx, envelope); err == nil || receipt.Code != string(errcode.RUN002) {
 		t.Fatal("the node accepted private image work without credential delivery")
@@ -104,12 +108,18 @@ func TestDockerPrivateImagePull(t *testing.T) {
 const (
 	redirectRegistryBlob = 1
 	corruptRegistryBlob  = 2
+	unavailableOnce      = 3
 )
 
 type registryRelay struct {
 	origin, foreign                       *httptest.Server
 	mode, redirects, corruptions          atomic.Int32
 	foreignRequests, foreignAuthorization atomic.Int32
+}
+
+func (relay *registryRelay) address() (host, port string, endpoint netip.AddrPort) {
+	endpoint = must(netip.ParseAddrPort(strings.TrimPrefix(relay.origin.URL, "https://")))
+	return "example.com", strconv.FormatUint(uint64(endpoint.Port()), 10), endpoint
 }
 
 func redirectingRegistry(t *testing.T, fixture testkit.TLSRegistryFixture) *registryRelay {
@@ -131,7 +141,13 @@ func redirectingRegistry(t *testing.T, fixture testkit.TLSRegistryFixture) *regi
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 	t.Cleanup(transport.CloseIdleConnections)
 	proxy.Transport = transport
+	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
+		w.WriteHeader(http.StatusBadGateway)
+	}
 	proxy.ModifyResponse = func(response *http.Response) error {
+		if strings.Contains(response.Request.URL.Path, "/manifests/") && relay.mode.CompareAndSwap(unavailableOnce, 0) {
+			response.StatusCode, response.Status = http.StatusServiceUnavailable, "503 Service Unavailable"
+		}
 		if response.StatusCode != http.StatusOK || !strings.Contains(response.Request.URL.Path, "/blobs/") {
 			return nil
 		}

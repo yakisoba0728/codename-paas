@@ -112,9 +112,10 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 			return errcode.New(errcode.AGENT001, err)
 		}
 		defer client.CloseIdleConnections()
+		ready, release := pulls.sessionScope(ready)
+		defer release()
 		stream := c.session(client, j, rt, private)
 		if pulls != nil {
-			defer pulls.clear()
 			stream.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
 		}
 		stream.Ready, stream.Renewals = ready, c.renewals(ctx, cert, next)

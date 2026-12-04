@@ -25,7 +25,7 @@ func dockerStageSQL(step string) string {
 	physical := step + "::integer"
 	base := strconv.FormatUint(uint64(work.DockerPullStepBase), 10)
 	limit := strconv.FormatUint(uint64(work.DockerPullStepLimit), 10)
-	offset := "(" + physical + "-" + base + ")"
+	offset := "((" + physical + "-" + base + ") % " + strconv.Itoa(work.DockerPullRoundSize) + ")"
 	isPull := physical + " >= " + base + " AND " + physical + " < " + limit
 	return `
 LEFT JOIN approved_docker_route_shifts AS extra_shift
@@ -158,10 +158,12 @@ func (step *DockerStep) bindRoute(approved DockerRouteShift) error {
 	return nil
 }
 
-func DockerPreparedStep(logical work.StepNumber, pullVersion work.ID) work.StepNumber {
+func DockerPreparedSteps(logical work.StepNumber, pullVersion work.ID) []int32 {
 	step := RolloutStep(logical, StagePrepare)
-	if pullVersion != (work.ID{}) {
-		_, step = work.DockerPullSteps(step)
+	if pullVersion == (work.ID{}) {
+		return []int32{signedStepNumber(uint32(step))}
 	}
-	return step
+	_, first := work.DockerPullSteps(step, false)
+	_, retry := work.DockerPullSteps(step, true)
+	return []int32{signedStepNumber(uint32(first)), signedStepNumber(uint32(retry))}
 }

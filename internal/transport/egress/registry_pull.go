@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,7 +16,6 @@ import (
 	"path"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -60,15 +58,18 @@ func (c *Client) WriteRegistryArchive(ctx context.Context, dst io.Writer, pinned
 	if !found || !validate.OCIRepository(repository) || !validRegistryDigest(digest) {
 		return errRegistryImage
 	}
-	transport := &http.Transport{
-		DialContext:        c.dial,
-		TLSClientConfig:    &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: c.roots},
-		DisableCompression: true, MaxResponseHeaderBytes: maxHeaders,
-		TLSHandshakeTimeout: 4 * time.Second, ResponseHeaderTimeout: callTimeout,
+	target := url.URL{Scheme: "https", Host: host, Path: "/v2/" + path + "/"}
+	destination, err := ApproveDestination(target.String())
+	if err != nil {
+		return errRegistryImage
 	}
+	origin, err := destination.ResolveURL(target.String())
+	if err != nil {
+		return errRegistryImage
+	}
+	transport := c.approvedTransport(destination, true)
 	defer transport.CloseIdleConnections()
-	origin := url.URL{Scheme: "https", Host: host, Path: "/v2/" + path + "/"}
-	httpClient := &http.Client{Transport: transport, CheckRedirect: registryRedirect(origin)}
+	httpClient := &http.Client{Transport: transport, CheckRedirect: registryRedirect(*origin)}
 	var authorization []byte
 	if err := credential.Reveal(func(raw []byte) error {
 		value, err := validate.ParseRegistryCredential(raw)
@@ -85,7 +86,7 @@ func (c *Client) WriteRegistryArchive(ctx context.Context, dst io.Writer, pinned
 		return err
 	}
 	defer clear(authorization)
-	pull := registryArchive{client: httpClient, origin: origin, authorization: authorization,
+	pull := registryArchive{client: httpClient, origin: *origin, authorization: authorization,
 		archive: tar.NewWriter(dst), remaining: registryArchiveLimit, written: make(map[string]int64)}
 	return pull.write(ctx, repository, digest)
 }

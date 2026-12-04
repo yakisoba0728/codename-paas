@@ -92,33 +92,7 @@ func runEdgeSession(ctx context.Context, args []string, path string, components 
 			return err
 		default:
 			bound = next
-			_ = runRenewingSession(ctx, bound.certificate, func(ctx context.Context, cert tls.Certificate,
-				ready func(context.Context) error, next chan<- tls.Certificate) error {
-				client := bound.client
-				if !cert.Leaf.Equal(bound.certificate.Leaf) {
-					var err error
-					client, err = config.openClient(strings.TrimSuffix(*endpoint, "/"), cert)
-					if err != nil {
-						return err
-					}
-					defer client.CloseIdleConnections()
-				}
-				edgeSession := bound.session
-				edgeSession.Client = client
-				edgeSession.Ready = func(ctx context.Context) error {
-					if err := ready(ctx); err != nil {
-						return err
-					}
-					current.client.Store(client)
-					return nil
-				}
-				if len(logs.replays) != 0 {
-					edgeSession.ReplayLogs = logs.replay
-				}
-				edgeSession.Renewals = bound.credentials.renewals(ctx, cert, next)
-				edgeSession.Reports = reports.start(ctx)
-				return edgeSession.Run(ctx)
-			})
+			_ = config.serveEdgeBinding(ctx, strings.TrimSuffix(*endpoint, "/"), bound, current, reports, logs)
 		}
 		t := time.NewTimer(retry)
 		select {
@@ -128,6 +102,37 @@ func runEdgeSession(ctx context.Context, args []string, path string, components 
 		t.Stop()
 	}
 	return nil
+}
+
+func (c edgeSessionRegistration) serveEdgeBinding(ctx context.Context, gateway string, bound *edgeBinding,
+	current *edgeClient, reports runtimeReportSource, logs sessionLogs) error {
+	return runRenewingSession(ctx, bound.certificate, func(ctx context.Context, cert tls.Certificate,
+		ready func(context.Context) error, next chan<- tls.Certificate) error {
+		client := bound.client
+		if !cert.Leaf.Equal(bound.certificate.Leaf) {
+			var err error
+			client, err = c.openClient(gateway, cert)
+			if err != nil {
+				return err
+			}
+			defer client.CloseIdleConnections()
+		}
+		edgeSession := bound.session
+		edgeSession.Client = client
+		edgeSession.Ready = func(ctx context.Context) error {
+			if err := ready(ctx); err != nil {
+				return err
+			}
+			current.client.Store(client)
+			return nil
+		}
+		if len(logs.replays) != 0 {
+			edgeSession.ReplayLogs = logs.replay
+		}
+		edgeSession.Renewals = bound.credentials.renewals(ctx, cert, next)
+		edgeSession.Reports = reports.start(ctx)
+		return edgeSession.Run(ctx)
+	})
 }
 
 // edgeClient forwards log replays to the client of the session that runs now.

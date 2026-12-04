@@ -67,6 +67,13 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 		if err := lockNodeRevocation(ctx, tx, key.OrganizationID, false); err != nil {
 			return err
 		}
+		if logical, _, pull := work.DockerPullStep(key.Step); pull {
+			round := key
+			round.Step = logical
+			if err := q.LockStepSigning(ctx, sqlgen.LockStepSigningParams(stepParams(round))); err != nil {
+				return databaseError("could not lock private pull signing", err)
+			}
+		}
 		if err := q.LockStepSigning(ctx, sqlgen.LockStepSigningParams(stepParams(key))); err != nil {
 			return databaseError("could not lock signing step", err)
 		}

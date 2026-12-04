@@ -11,6 +11,7 @@ type ShiftWorkload struct {
 	Agent, Target, Server         work.ID
 	Enrollment, Generation, Fence uint64
 	Address                       string
+	Step                          work.StepNumber
 	Receipt                       RestartReceipt
 }
 
@@ -20,9 +21,10 @@ func (tx *SigningStepTx) ShiftWorkload(ctx context.Context, e ManagedStepEvidenc
 	var item ShiftWorkload
 	var agent, target, server pgtype.UUID
 	var enrollment, gen, fence int64
+	var step int32
 	err := tx.tx.QueryRow(ctx, `
 SELECT i.agent_id,i.target_id,s.id,i.enrollment_generation::bigint,i.resource_generation::bigint,i.resource_fence::bigint,
-       host(s.private_address),i.canonical_input,r.report_signing_bytes,r.report_signature
+       host(s.private_address),i.step_no,i.canonical_input,r.report_signing_bytes,r.report_signature
 FROM signed_envelopes signed
 JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
 JOIN work_receipts r USING (org_id,operation_id,step_no,sequence_no)
@@ -30,15 +32,16 @@ JOIN targets t ON (t.org_id,t.id)=(i.org_id,i.target_id)
 JOIN servers s ON (s.org_id,s.id)=(t.org_id,t.server_id)
 JOIN placements p ON (p.org_id,p.id)=(i.org_id,$6)
 JOIN placement_group_targets gt ON (gt.org_id,gt.group_id,gt.target_id)=(p.org_id,p.group_id,t.id)
-WHERE (i.org_id,i.operation_id,i.step_no,i.resource_id,i.trust_generation)=($1,$2,$3,$4,$5)
-  AND i.role='workload' AND i.authorized_action='EnsureRevision' AND r.phase='Completed'
+WHERE (i.org_id,i.operation_id,i.resource_id,i.trust_generation)=($1,$2,$4,$5) AND i.step_no=ANY($3::integer[])
+  AND i.role='workload' AND i.authorized_action='EnsureRevision' AND r.phase='Completed' AND r.result_code IS NULL
   AND s.private_address IS NOT NULL AND s.decommissioned_at IS NULL
   AND (p.server_pin IS NULL OR p.server_pin=s.id)
-ORDER BY i.sequence_no DESC LIMIT 1`, postgresID(tx.key.OrganizationID), postgresID(work.ID(tx.key.OperationID)),
-		signedStepNumber(uint32(DockerPreparedStep(e.LogicalStep, e.PullVersion))), postgresID(e.Service),
+ORDER BY i.step_no DESC,i.sequence_no DESC LIMIT 1`, postgresID(tx.key.OrganizationID), postgresID(work.ID(tx.key.OperationID)),
+		DockerPreparedSteps(e.LogicalStep, e.PullVersion), postgresID(e.Service),
 		signedStepGeneration(uint64(tx.key.TrustGeneration)), postgresID(e.Placement)).
-		Scan(&agent, &target, &server, &enrollment, &gen, &fence, &item.Address,
+		Scan(&agent, &target, &server, &enrollment, &gen, &fence, &item.Address, &step,
 			&item.Receipt.Input, &item.Receipt.SigningBytes, &item.Receipt.Signature)
+	item.Step = work.StepNumber(unsignedStepNumber(step))
 	item.Agent, item.Target, item.Server = agent.Bytes, target.Bytes, server.Bytes
 	item.Enrollment, item.Generation, item.Fence = unsignedCounter(enrollment), unsignedCounter(gen), unsignedCounter(fence)
 	return item, lookupError(err)

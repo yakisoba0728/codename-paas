@@ -171,6 +171,24 @@ func rejectedPull(resource work.ResourceRef) runtime.Receipt {
 	return runtime.Receipt{Outcome: runtime.OutcomeRejected, Resource: resource, Code: string(errcode.RUN002)}
 }
 
+func (p *imagePullRuntime) sessionScope(ready func(context.Context) error) (func(context.Context) error, func()) {
+	if p == nil {
+		return ready, func() {}
+	}
+	active := false
+	return func(ctx context.Context) error {
+			if err := ready(ctx); err != nil {
+				return err
+			}
+			active = true
+			return nil
+		}, func() {
+			if active {
+				p.clear()
+			}
+		}
+}
+
 func (p *imagePullRuntime) clear() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
