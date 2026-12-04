@@ -7,7 +7,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
-	"os"
 	"path"
 	"testing"
 )
@@ -49,11 +48,11 @@ func NewAgentAdvisoryFixture(t *testing.T, fault string) AgentAdvisoryFixture {
 	}
 	signature := errors.New("artifact signature does not match the agent binary")
 	repo := f.repository(t, func(_ context.Context, artifactPath, bundlePath string) error {
-		binary, err := os.ReadFile(artifactPath)
+		binary, err := ReadFile(artifactPath, int64(len(artifact)))
 		if err != nil {
 			return err
 		}
-		proof, err := os.ReadFile(bundlePath)
+		proof, err := ReadFile(bundlePath, ed25519.SignatureSize)
 		if err != nil {
 			return err
 		}

@@ -102,6 +102,26 @@ func frozenRepository(t *testing.T, dir string, generation *string, artifact fun
 	return repo
 }
 
+func openFrozenRelease(t *testing.T, repo update.Repository) *update.View {
+	t.Helper()
+	view, err := repo.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+func installFrozenRelease(t *testing.T, host SystemHost, repo update.Repository, version string) {
+	t.Helper()
+	binary, err := openFrozenRelease(t, repo).Download(t.Context(), version, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := update.WriteFile(host.binary, binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestE2E18FrozenReleaseJourney is the VM-less part of E2E-18 (06 §7.1, QR-08).
 // The frozen signed v1.0.0 is verified and installed; the frozen v1.1.0
 // candidate fails health and rolls back, applies, is reverted inside its
@@ -121,21 +141,8 @@ func TestE2E18FrozenReleaseJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(unlock)
-	open := func() *update.View {
-		view, err := repo.Open(t.Context())
-		if err != nil {
-			t.Fatalf("frozen generation %s: %v", generation, err)
-		}
-		return view
-	}
 	host := fixtureHost(dir)
-	installed, err := open().Download(t.Context(), priorVersion, nil)
-	if err != nil {
-		t.Fatalf("frozen %s: %v", priorVersion, err)
-	}
-	if err := update.WriteFile(host.binary, installed, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	installFrozenRelease(t, host, repo, priorVersion)
 	generation = "2"
 
 	run := Coordinator{Host: host, Fence: DatabaseFence{Store: fileFence{path: filepath.Join(dir, "fence.json")}, Installation: fixtureInstallation}, Now: time.Now}
@@ -161,7 +168,7 @@ func TestE2E18FrozenReleaseJourney(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := inspect(t, dir)
-		err := step.run(open())
+		err := step.run(openFrozenRelease(t, repo))
 		after := inspect(t, dir)
 		j, loadErr := host.Load()
 		if !errors.Is(err, step.want) || loadErr != nil || after.binary != step.binary+" frozen\n" || j.Held.Version != step.held ||
@@ -191,25 +198,12 @@ func TestReleaseVerificationAdvisories(t *testing.T) {
 			}
 			return name
 		})
-		open := func() *update.View {
-			view, err := repo.Open(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			return view
-		}
 		host := fixtureHost(dir)
-		installed, err := open().Download(t.Context(), priorVersion, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := update.WriteFile(host.binary, installed, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		installFrozenRelease(t, host, repo, priorVersion)
 		run := Coordinator{Host: host, Fence: DatabaseFence{Store: fileFence{path: filepath.Join(dir, "fence.json")}, Installation: fixtureInstallation}, Now: time.Now}
 		generation, substituted = "2", priorVersion
 		before := inspect(t, dir)
-		if err := run.Apply(t.Context(), open(), false); !errors.Is(err, &metadata.ErrLengthOrHashMismatch{}) {
+		if err := run.Apply(t.Context(), openFrozenRelease(t, repo), false); !errors.Is(err, &metadata.ErrLengthOrHashMismatch{}) {
 			t.Fatalf("signed metadata accepted an artifact with a different digest: %v", err)
 		}
 		after := inspect(t, dir)
@@ -221,7 +215,7 @@ func TestReleaseVerificationAdvisories(t *testing.T) {
 		t.Logf("candidate %s digest mismatch: installed bytes unchanged, executions and service restarts 0", nextVersion)
 
 		substituted = ""
-		if err := run.Apply(t.Context(), open(), false); err != nil {
+		if err := run.Apply(t.Context(), openFrozenRelease(t, repo), false); err != nil {
 			t.Fatal(err)
 		}
 		if live := inspect(t, dir); live.binary != nextVersion+" frozen\n" || live.restarts != before.restarts+1 || live.open {
