@@ -458,13 +458,13 @@ func (f *r2Fixture) startR2Agent(rt r2Config, expiredReturn bool) func() {
 }
 
 // runAgent starts the shipped agent with the supplied runtime and session configurations.
-func (f *r2Fixture) runAgent(session string, runtime r2Config, log string) func() {
+func (f *r2Fixture) runAgent(session string, runtime r2Config, log string, extraEnv ...string) func() {
 	f.t.Helper()
 	logFile := must(os.OpenFile(log, os.O_CREATE|os.O_RDWR, 0o600))
 	env := []string{"CODENAME_AGENT_SESSION_CONFIG=" + session,
 		"CODENAME_AGENT_RUNTIME_CONFIG_JSON=" + string(must(json.Marshal(runtime)))}
 
-	process, wait, err := execargv.StartProductFixtureAgent(f.ctx, filepath.Join(f.root, "codename-agent"), "https://"+f.gateway, env, logFile)
+	process, wait, err := execargv.StartProductFixtureAgent(f.ctx, filepath.Join(f.root, "codename-agent"), "https://"+f.gateway, append(env, extraEnv...), logFile)
 	check(f.t, err)
 	stop := sync.OnceFunc(func() {
 		_ = process.Signal(os.Interrupt)

@@ -98,6 +98,7 @@ func runEdgeSession(ctx context.Context, args []string, path string, components 
 				edgeSession.ReplayLogs = logs.replay
 			}
 			run, cancel := context.WithCancel(ctx)
+			edgeSession.Renewals = bound.credentials.renewals(run, cancel, bound.certificate, bound.certificate.PrivateKey.(ed25519.PrivateKey))
 			edgeSession.Reports = reports.start(run)
 			_ = edgeSession.Run(run)
 			cancel()
@@ -121,11 +122,13 @@ func (c *edgeClient) OpenData(ctx context.Context) agentwire.Stream {
 	return c.client.Load().OpenData(ctx)
 }
 
-// edgeBinding is the edge session bound to one enrollment generation of the node.
+// edgeBinding keeps the session and the certificate it uses for mTLS.
 type edgeBinding struct {
-	generation uint64
-	client     *agentwire.Client
-	session    session.Session
+	generation  uint64
+	certificate tls.Certificate
+	credentials sessionConfig
+	client      *agentwire.Client
+	session     session.Session
 }
 
 func (b *edgeBinding) close() {
@@ -145,7 +148,7 @@ func (c edgeSessionRegistration) bind(ctx context.Context, gateway string, compo
 		return nil, err
 	}
 	defer clear(node.sealingKey)
-	if bound != nil && bound.generation == node.config.EnrollmentGeneration {
+	if bound != nil && bound.generation == node.config.EnrollmentGeneration && bound.certificate.Leaf.Equal(node.certificate.Leaf) {
 		return bound, nil
 	}
 	if components.connector != nil {
@@ -164,7 +167,8 @@ func (c edgeSessionRegistration) bind(ctx context.Context, gateway string, compo
 		return nil, err
 	}
 	bound.close()
-	return &edgeBinding{generation: c.Enrollment, client: client, session: runner}, nil
+	return &edgeBinding{generation: c.Enrollment, certificate: node.certificate, credentials: node.config,
+		client: client, session: runner}, nil
 }
 
 // returnSession is the view of the registration that loads the node's credentials and proves its return.

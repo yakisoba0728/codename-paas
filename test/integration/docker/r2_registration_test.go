@@ -92,8 +92,12 @@ func (f *r2Fixture) issuePeerCertificate(peer r2Peer, issued, expires time.Durat
 	now := time.Now().UTC().Truncate(time.Second)
 	seed := must(os.ReadFile(filepath.Join(f.root, "private", "node-ca.seed")))
 	ca := must(pki.New(current.Certificate[1], ed25519.NewKeyFromSeed(seed)))
+	target := peer.target
+	if target == (work.ID{}) {
+		target = r2ID(r2Target)
+	}
 	cert, _, err := ca.Issue(ports.PeerIdentity{InstallationID: r2ID(r2Installation), OrganizationID: r2ID(r2Org),
-		AgentID: r2ID(peer.agent), TargetID: r2ID(r2Target)}, work.Generation(peer.enrollment), 1,
+		AgentID: r2ID(peer.agent), TargetID: target}, work.Generation(peer.enrollment), 1,
 		[32]byte(current.Leaf.PublicKey.(ed25519.PublicKey)), now.Add(issued), now.Add(expires))
 	check(f.t, err)
 	leaf := must(x509.ParseCertificates(cert.ChainDER))[0]
@@ -105,6 +109,7 @@ func (f *r2Fixture) issuePeerCertificate(peer r2Peer, issued, expires time.Durat
 type r2Peer struct {
 	agent, certificate, key, journal string
 	enrollment                       uint64
+	target                           work.ID
 }
 
 func (f *r2Fixture) seededPeer() r2Peer {
