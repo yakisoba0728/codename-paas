@@ -245,21 +245,23 @@ func (f *r2Fixture) startR4REST(images ...work.Digest) (r4REST, postgres.SupplyI
 
 func (f *r2Fixture) seedR4RESTSession(key []byte, installation work.ID) string {
 	f.t.Helper()
-	digest := func(secret []byte, label string, value []byte) []byte {
-		mac := hmac.New(sha256.New, secret)
-		_, _ = mac.Write([]byte(label))
-		_, _ = mac.Write(binary.BigEndian.AppendUint64(nil, uint64(len(value))))
-		_, _ = mac.Write(value)
-		return mac.Sum(nil)
-	}
-	macKey := digest(key, "codename/identity/mac/v1", installation[:])
+
+	macKey := r4IdentityDigest(key, "codename/identity/mac/v1", installation[:])
 	defer clear(macKey)
 	var raw [32]byte
 	rand.Read(raw[:])
 	defer clear(raw[:])
 	f.sql("UPDATE human_sessions SET session_mac=$1 WHERE id='00000000-0000-4000-8000-0000000000df'",
-		digest(macKey, "codename/identity/v1/cdn_session_", raw[:]))
+		r4IdentityDigest(macKey, "codename/identity/v1/cdn_session_", raw[:]))
 	return "cdn_session_" + base64.RawURLEncoding.EncodeToString(raw[:])
+}
+
+func r4IdentityDigest(secret []byte, label string, value []byte) []byte {
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(label))
+	_, _ = mac.Write(binary.BigEndian.AppendUint64(nil, uint64(len(value))))
+	_, _ = mac.Write(value)
+	return mac.Sum(nil)
 }
 
 func (a r4REST) declareApplication(name string, minReady int, ports ...[]r2Config) server.Application {
@@ -331,6 +333,10 @@ func (a r4REST) apply(plan server.ChangePlan) server.Operation {
 }
 
 func (a r4REST) call(method, path string, body any, etag string, status int, out any) {
+	a.callWithHeaders(method, path, body, etag, status, out, nil)
+}
+
+func (a r4REST) callWithHeaders(method, path string, body any, etag string, status int, out any, headers map[string]string) {
 	t := a.f.t
 	t.Helper()
 	var stream io.Reader
@@ -346,11 +352,16 @@ func (a r4REST) call(method, path string, body any, etag string, status int, out
 	if etag != "" {
 		req.Header.Set("If-Match", etag)
 	}
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
 	response := must(a.client.Do(req))
 	defer response.Body.Close()
 	payload := must(io.ReadAll(io.LimitReader(response.Body, 1<<20)))
 	if response.StatusCode != status {
 		t.Fatalf("%s %s returned %d, expected %d: %s", method, path, response.StatusCode, status, payload)
 	}
-	check(t, json.Unmarshal(payload, out))
+	if out != nil {
+		check(t, json.Unmarshal(payload, out))
+	}
 }

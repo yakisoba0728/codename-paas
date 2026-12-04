@@ -294,7 +294,8 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string, apiOpt
 		"EnrollmentTokenKey":     "/private/enrollment-token.key",
 		"EnrollmentLookupSocket": r2Endpoint("/lookup/enrollment.sock", apiUID),
 		"WorkerSocket":           r2Endpoint("/sockets/work.sock", workerUID), "GatewaySocket": r2Endpoint("/sockets/agent.sock", gatewayUID),
-	}, "-v", f.root+"/private:/private:ro", "-v", f.root+"/ca.pem:/ca.pem:ro", "-v", f.root+"/ipc:/sockets", "-v", f.root+"/enrollment-lookup:/lookup:ro")
+	}, "-v", f.root+"/private:/private:ro", "-v", f.root+"/ca.pem:/ca.pem:ro", "-v", f.root+"/ipc:/sockets", "-v", f.root+"/enrollment-lookup:/lookup:ro",
+		"-e", "CODENAME_TRANSITION_SIGNER_SOCKET=/sockets/transition.sock", "-e", "CODENAME_TRANSITION_SIGNER_API_UID="+strconv.Itoa(apiUID))
 	f.wait("role socket availability", func() bool {
 		_, err := os.Stat(filepath.Join(f.root, "ipc/agent.sock"))
 		return err == nil
@@ -329,6 +330,8 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string, apiOpt
 	f.startRole("api", apiUID, group, nil, append([]string{
 		"--tmpfs", fmt.Sprintf("/bootstrap:mode=0700,uid=%d,gid=%d", apiUID, apiUID),
 		"-v", f.root + "/identity.key:/identity.key:ro", "-v", f.root + "/enrollment-lookup:/lookup",
+		"-v", f.root + "/ipc:/sockets:ro",
+		"-e", "CODENAME_TRANSITION_SIGNER_SOCKET=/sockets/transition.sock", "-e", "CODENAME_TRANSITION_SIGNER_UID=" + strconv.Itoa(signerUID),
 		"-e", "CODENAME_ENROLLMENT_LOOKUP_SOCKET=/lookup/enrollment.sock", "-e", "CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID=" + strconv.Itoa(signerUID),
 		"-e", "CODENAME_INSTALLATION_ID=" + r2Installation, "-e", "CODENAME_DATABASE_DSN_FILE=/database",
 		"-e", "CODENAME_IDENTITY_KEY_FILE=/identity.key", "-e", "CODENAME_BOOTSTRAP_SOCKET=/bootstrap/local.sock",

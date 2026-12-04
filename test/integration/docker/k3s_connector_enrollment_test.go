@@ -267,7 +267,7 @@ func (f *r2Fixture) serveEnrolledConnector(node *r2EnrollingNode, target work.ID
 	return f.runAgent("", rt, filepath.Join(node.dir, "runtime.log"))
 }
 
-func (f *r2Fixture) deployUsingEnrolledConnector(t *testing.T, namespace, gateway string, target, agent work.ID) {
+func (f *r2Fixture) deployUsingEnrolledConnector(t *testing.T, namespace, gateway string, target, agent work.ID) (*k3sLab, k3sRelease) {
 	t.Helper()
 	_, admin, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
 	check(t, err)
@@ -301,6 +301,7 @@ AND result_code IS NULL AND agent_id=$2 AND target_id=$3`, &completed, release.o
 		t.Fatalf("registered connector completed %d signed works for the first rollout", completed)
 	}
 	lab.assertNodeLabels(release, required)
+	return lab, release
 }
 
 // attestEncryption records the operator's Secret encryption attestation for
