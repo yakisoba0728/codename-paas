@@ -154,6 +154,28 @@ class PostgresFaults:
         self.outage("connection-exhaustion", inject, lambda: self.fixture.ask("connectionLimit", limit=-1))
         self.steps["connection-exhaustion"]["terminated"] = terminated["terminated"]
 
+    def denied_audit(self, label, before, audit, reply, action, path_ids):
+        # The REST denial is audited in its own transaction after the failed tenant transaction rolls back.
+        added = self.fixture.ask("audit", after=max((row["id"] for row in audit["events"]), default=0),
+                                 afterInstallation=max((row["id"] for row in audit["installation"]), default=0),
+                                 afterElsewhere=max((row["id"] for row in audit["elsewhere"]), default=0))
+        counts = {table: len(rows) for table, rows in added.items()}
+        check(counts == {"events": 1, "installation": 0, "elsewhere": 0},
+              f"{label}: 조직 거부 감사 1건 필요, 실제 {counts}")
+        row = added["events"][0]
+        expected = {
+            "org": self.run.org, "action": action, "result": "denied",
+            "requestId": reply.request_id, "actor": self.run.subject, "operation": "", "plan": "",
+            "fields": {"code": reply.body["code"], "pathIds": path_ids},
+        }
+        observed = {name: value for name, value in row.items() if name != "id"}
+        observed["fields"] = json.loads(row["fields"])
+        check(observed == expected, f"{label}: 실패 요청과 조직 거부 감사 행 불일치")
+        after = self.unchanged(dict(before, auditEvents=before["auditEvents"] + 1), label)
+        check(after["lastPlan"] == before["lastPlan"] and after["lastOperation"] == before["lastOperation"],
+              f"{label}: 최신 계획 또는 작업의 ID가 바뀜")
+        return dict(observed, id=row["id"])
+
     def audited_outage(self, label, expected_error, inject, heal):
         before, idempotency = self.state(), key()
         audit = self.fixture.ask("audit")
@@ -165,31 +187,12 @@ class PostgresFaults:
         finally:
             heal()
         check(refused == expected_error, f"{label}: 장애 응답 불일치 {refused}")
-
-        # The REST denial is audited in its own transaction after the failed tenant transaction rolls back.
-        added = self.fixture.ask("audit", after=max((row["id"] for row in audit["events"]), default=0),
-                                 afterInstallation=max((row["id"] for row in audit["installation"]), default=0),
-                                 afterElsewhere=max((row["id"] for row in audit["elsewhere"]), default=0))
-        counts = {table: len(rows) for table, rows in added.items()}
-        check(counts == {"events": 1, "installation": 0, "elsewhere": 0},
-              f"{label}: 조직 거부 감사 1건 필요, 실제 {counts}")
-        row = added["events"][0]
         app = self.run.apps[self.current]
-        expected = {
-            "org": self.run.org, "action": "planReleaseRollback", "result": "denied",
-            "requestId": reply.request_id, "actor": self.run.subject, "operation": "", "plan": "",
-            "fields": {"code": expected_error["code"], "pathIds": {
-                "orgId": self.run.org, "projectId": app["project"], "environmentId": app["environment"], "appId": app["id"],
-            }},
-        }
-        observed = {name: value for name, value in row.items() if name != "id"}
-        observed["fields"] = json.loads(row["fields"])
-        check(observed == expected, f"{label}: 실패 요청과 조직 거부 감사 행 불일치")
-        after = self.unchanged(dict(before, auditEvents=before["auditEvents"] + 1), label)
-        check(after["lastPlan"] == before["lastPlan"] and after["lastOperation"] == before["lastOperation"],
-              f"{label}: 최신 계획 또는 작업의 ID가 바뀜")
+        denial = self.denied_audit(label, before, audit, reply, "planReleaseRollback", {
+            "orgId": self.run.org, "projectId": app["project"], "environmentId": app["environment"], "appId": app["id"],
+        })
         self.replayed(idempotency, before, label)
-        self.steps[label] = dict(refused, requests=1, uniform=True, audit=dict(observed, id=row["id"]))
+        self.steps[label] = dict(refused, requests=1, uniform=True, audit=denial)
 
     def contention(self):
         self.audited_outage("tenant-lock-contention", {"status": 503, "code": "E-PLATFORM-002", "retryAfter": "1"},
@@ -247,13 +250,15 @@ class PostgresFaults:
     def network(self):
         """netem on the PostgreSQL container: bounded delay keeps serving, total loss ends at the request budget."""
         netem = Netem(self.database.id, self.gate)
-        netem.delay(400)
+        # The request makes multiple database round trips within the API's 15-second budget.
+        delay_ms = 200
+        netem.delay(delay_ms)
         try:
             started = time.monotonic()
             self.state()
             measured = time.monotonic() - started
-            check(measured >= 0.4, f"netem 지연이 왕복에 반영되지 않음 ({measured:.3f}s)")
-            delayed = self.call("GET", "/api/v1/operations/" + self.accepted)
+            check(measured >= delay_ms / 1000, f"netem 지연이 왕복에 반영되지 않음 ({measured:.3f}s)")
+            delayed = self.call("GET", "/api/v1/operations/" + self.accepted, timeout=30)
             self.run.expect(delayed, 200, "지연 중 조회")
         finally:
             netem.clear()
@@ -268,19 +273,22 @@ class PostgresFaults:
         check(refused["status"] == 503 and refused["code"] == "E-PLATFORM-002" and refused["retryAfter"] == "1",
               f"요청 예산 만료가 일시적 가용성 503이 아님 {refused}")
         self.run.expect(self.call("GET", "/api/v1/operations/" + self.accepted), 200, "손실 해제 뒤 조회")
-        self.steps["netem"] = {"delayMs": 400, "measuredS": round(measured, 3), "loss": refused, "lossWaitS": round(waited, 1)}
+        self.steps["netem"] = {"delayMs": delay_ms, "measuredS": round(measured, 3), "loss": refused, "lossWaitS": round(waited, 1)}
 
     def stored_time(self):
         """Fake clock: move stored instants back the way a forward jump of the CP clock would leave them."""
         clock = FakeClock(self.fixture)
         # A plan's expiry is part of its review digest, so moving it is caught as tampering, not taken as expiry.
         plan = self.planned()
-        clock.advance("change_plans", plan["metadata"]["uid"], PLAN_TTL + 1)
-        before = self.state()
-        tampered = failure(self.apply(plan, key()), "만료 시각을 옮긴 계획 적용")
+        plan_id = plan["metadata"]["uid"]
+        clock.advance("change_plans", plan_id, PLAN_TTL + 1)
+        before, audit = self.state(), self.fixture.ask("audit")
+        label = "만료 시각을 옮긴 계획 적용"
+        reply = self.apply(plan, key())
+        tampered = failure(reply, label)
         check(tampered["status"] == 500 and tampered["code"] == "E-PLATFORM-001",
               f"만료 시각을 옮긴 계획이 무결성 오류로 거부되지 않음 {tampered}")
-        self.unchanged(before, "만료 시각을 옮긴 계획 적용")
+        denial = self.denied_audit(label, before, audit, reply, "applyChangePlan", {"planId": plan_id})
         # A token's expiry is compared with the API clock alone, so the same move expires it before any effect.
         token, token_id = self.run.issue_ai_token()
         app = next(self.apps)
@@ -299,7 +307,7 @@ class PostgresFaults:
         after = self.state()
         check(all(after[name] == before[name] for name in ("plans", "operations", "generation")),
               f"만료된 AI 토큰 요청이 행을 남김 {before} → {after}")
-        self.steps["stored-time"] = {"planExpiryMoved": tampered, "tokenExpired": refused,
+        self.steps["stored-time"] = {"planExpiryMoved": dict(tampered, audit=denial), "tokenExpired": refused,
                                      "auditDelta": after["auditEvents"] - before["auditEvents"], "moved": clock.moves}
 
     def run_all(self):
