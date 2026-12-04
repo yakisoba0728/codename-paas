@@ -45,6 +45,7 @@ type tool struct {
 
 var (
 	methods        = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+	defaultSets    = []string{"read", "deploy"}
 	knownSets      = []string{"read", "deploy", "config", "routes", "servers", "backups"}
 	risks          = []string{"read", "safe", "change", "sensitive", "destructive"}
 	toolName       = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
@@ -53,7 +54,7 @@ var (
 
 func loadCatalog(spec io.Reader, sets []string) ([]tool, *jsonschema.Resolved, error) {
 	if len(sets) == 0 {
-		sets = []string{"read", "deploy"}
+		sets = defaultSets
 	}
 	for _, set := range sets {
 		if !slices.Contains(knownSets, set) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -37,7 +38,7 @@ func ServeStdioWithBudget(ctx context.Context, spec io.Reader, api *openapi.Clie
 	if api == nil || api.ClientInterface == nil || budget < 1 || budget > MaxTextBudget {
 		return errTransport
 	}
-	server, err := newServer(spec, api, toolsets, budget)
+	server, err := newServer(ctx, spec, api, toolsets, budget)
 	if err != nil {
 		return err
 	}
@@ -50,15 +51,36 @@ func ServeStdioWithBudget(ctx context.Context, spec io.Reader, api *openapi.Clie
 	return nil
 }
 
-func newServer(spec io.Reader, api *openapi.ClientWithResponses, toolsets []string, budget int) (*mcpsdk.Server, error) {
+func newServer(ctx context.Context, spec io.Reader, api *openapi.ClientWithResponses, toolsets []string, budget int) (*mcpsdk.Server, error) {
 	tools, problemSchema, err := loadCatalog(spec, toolsets)
 	if err != nil {
 		return nil, err
 	}
+	grant, err := fetchToolGrant(ctx, api)
+	if err != nil {
+		return nil, err
+	}
+	if len(toolsets) == 0 {
+		toolsets = defaultSets
+	}
+	sets := slices.DeleteFunc(grant.sets, func(set string) bool { return !slices.Contains(toolsets, set) })
+	var active []tool
+	origins := map[string]bool{}
+	for _, t := range tools {
+		if grant.operations[t.ID] && t.enabled(sets) {
+			active = append(active, t)
+			if t.Risk != "read" && t.ID != "applyChangePlan" {
+				origins[t.ID] = true
+			}
+		}
+	}
 	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "codename", Version: "0.1.0"},
 		&mcpsdk.ServerOptions{SupportedProtocolVersions: []string{protocolVersion}})
 	server.AddReceivingMiddleware(sanitizeToolErrors)
-	for _, t := range tools {
+	for _, t := range active {
+		if t.ID == "applyChangePlan" && len(origins) == 0 {
+			continue
+		}
 		t.textLimit = budget
 		server.AddTool(&mcpsdk.Tool{
 			Name:         t.MCP.Name,
@@ -69,7 +91,7 @@ func newServer(spec io.Reader, api *openapi.ClientWithResponses, toolsets []stri
 				ReadOnlyHint:    t.Risk == "read",
 				DestructiveHint: new(t.Risk != "read"),
 			},
-		}, t.handler(api, problemSchema))
+		}, t.handler(api, problemSchema, origins))
 	}
 	return server, nil
 }
@@ -93,7 +115,7 @@ func internalError() *jsonrpc.Error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: errTransport.Error()}
 }
 
-func (t tool) handler(api *openapi.ClientWithResponses, problem *jsonschema.Resolved) mcpsdk.ToolHandler {
+func (t tool) handler(api *openapi.ClientWithResponses, problem *jsonschema.Resolved, origins map[string]bool) mcpsdk.ToolHandler {
 	return func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		raw := req.Params.Arguments
 		if len(raw) == 0 {
@@ -105,6 +127,12 @@ func (t tool) handler(api *openapi.ClientWithResponses, problem *jsonschema.Reso
 		}
 		ctx, cancel := context.WithTimeout(ctx, restTimeout)
 		defer cancel()
+		if t.ID == "applyChangePlan" {
+			result, err := checkPlanOrigin(ctx, api, args, origins, problem)
+			if result != nil || err != nil {
+				return result, err
+			}
+		}
 		response, err := t.call(ctx, api, raw)
 		if errors.Is(err, errInvalidInput) {
 			return nil, invalidParams()

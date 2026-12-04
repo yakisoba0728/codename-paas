@@ -239,12 +239,11 @@ class MCPSession:
         return result["structuredContent"]
 
     def disabled(self, name, arguments):
-        """D-063 4: until SEC-REQ-030 passes the alpha registers read tools only, so a write tool called by name is refused
-        as invalid input before any REST request; the caller checks that the API saw nothing."""
+        """An unregistered tool is refused as invalid input before any REST request."""
         reply = self.rpc("tools/call", name=name, arguments=arguments)
         error = reply.get("error") or {}
         check("result" not in reply and error.get("code") == -32602 and error.get("message") == "E-MCP-001",
-              f"MCP {name}: 쓰기 도구가 비활성 거부(-32602 E-MCP-001)되지 않음 {reply}")
+              f"MCP {name}: 비활성 도구의 거부(-32602 E-MCP-001) 응답 불일치 {reply}")
         return {"rpcCode": error["code"], "code": error["message"]}
 
     def tools(self):
@@ -956,8 +955,8 @@ class Journey:
             if item.get("actorRef") not in tokens:
                 self.attribution.append(f"listAudit applyChangePlan {item.get('code')}: actorRef {item.get('actorRef') or '없음'}")
         hidden = self.rest.call("GET", path + "disableAI", ai_token)
-        listed = ai_mcp.tool("audit_list", {"orgId": self.org, "action": "disableAI"}, error=True)
-        check(hidden.status == 404 and hidden.body.get("code") == "E-RES-001" and listed["code"] == "E-RES-001",
+        listed = ai_mcp.disabled("audit_list", {"orgId": self.org, "action": "disableAI"})
+        check(hidden.status == 404 and hidden.body.get("code") == "E-RES-001" and listed["code"] == "E-MCP-001",
               f"AI 토큰의 감사 목록 응답 {hidden.status}/{listed.get('code')}")
         return {"actions": sorted(switched), "aiStatus": hidden.status}
 

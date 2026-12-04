@@ -255,7 +255,8 @@ test_providers() (
 parity_tests=(TestSurfaceParity TestSurfaceParity/ExposedOperations TestSurfaceParity/MCPReadTools
     TestSurfaceParity/VerificationCases TestSurfaceParity/HumanCommands TestSurfaceParity/EnrollmentToken
     TestSurfaceParity/ProductionVerification TestSurfaceParity/MCPToolsets TestSurfaceParity/MCPWriteTools
-    TestSurfaceParity/MCPWriteTools/ProviderAccountConnect TestSurfaceParity/MCPWriteTools/BackupVerify TestSurfaceParity/ManagementAccess
+    TestSurfaceParity/MCPWriteTools/TokenCatalog TestSurfaceParity/MCPWriteTools/ProviderAccountConnect
+    TestSurfaceParity/MCPWriteTools/ProviderAccountConnect/OriginalToolset TestSurfaceParity/MCPWriteTools/BackupVerify TestSurfaceParity/ManagementAccess
     TestSurfaceParity/PlanReplayAndEventIDs TestSurfaceParity/OperationStream TestSurfaceParity/ApprovedPlanApply
     TestSurfaceParity/AIRateLimits TestSurfaceParity/AIApplyLimit TestSurfaceParity/AIKillSwitchRace
     TestSurfaceParity/AIWriteGate TestSurfaceParity/ReadOutputSafety TestSurfaceParity/AIExecutionAfterDisable

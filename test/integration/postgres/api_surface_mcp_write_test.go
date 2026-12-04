@@ -6,20 +6,70 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 )
 
 func (s *surfaces) mcpWriteTools(t *testing.T) {
+	t.Run("TokenCatalog", s.mcpTokenCatalog)
 	t.Run("ProviderAccountConnect", s.mcpProviderPlan)
 	t.Run("BackupVerify", s.mcpBackupPlan)
+}
+
+func (s *surfaces) mcpTokenCatalog(t *testing.T) {
+	token := s.newReader(t, []string{"read", "deploy"})
+	tools := s.mcp(t, token, nil).tools()
+	if len(tools) != 64 || !tools["org_show"] || tools["app_deploy"] || tools["plan_apply"] {
+		t.Fatalf("읽기 토큰 기본 도구 %d개, org_show=%t, app_deploy=%t, plan_apply=%t",
+			len(tools), tools["org_show"], tools["app_deploy"], tools["plan_apply"])
+	}
+
+	limited := s.issue(t, identity.TokenSpec{Kind: identity.TokenAI, Scope: s.refAtOrg(),
+		Permissions: []string{"releases:write", "organizations:read"}, Toolsets: []string{"read", "deploy"},
+		Risk: model.RiskSafe, IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+	want := []string{"app_restart", "app_scale", "org_list", "org_show", "plan_apply", "plan_show", "release_rollback"}
+	if got := slices.Sorted(maps.Keys(s.mcp(t, limited, nil).tools())); !slices.Equal(got, want) {
+		t.Fatalf("safe 토큰 기본 도구: %v, 예상 %v", got, want)
+	}
+
+	permissions := map[string]bool{}
+	names := map[string]bool{}
+	for _, op := range s.ops {
+		if op.MCP.Exposure != "tool" {
+			continue
+		}
+		names[op.MCP.Name] = true
+		rule, ok := policy.Lookup(model.Action(op.ID))
+		if !ok {
+			t.Fatalf("도구 %s의 정책 없음", op.MCP.Name)
+		}
+		if !strings.HasPrefix(rule.Permission, "plan-original:") && rule.Permission != "secrets:write-value" {
+			permissions[rule.Permission] = true
+		}
+	}
+	full := s.issue(t, identity.TokenSpec{Kind: identity.TokenAI, Scope: s.refAtOrg(),
+		Permissions: slices.Sorted(maps.Keys(permissions)), Toolsets: allToolsets,
+		Risk: model.RiskDestructive, IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+	// The token contract allows up to 32 permissions. Cover the final permission with a separate token.
+	got := s.mcp(t, full, allToolsets).tools()
+	if len(got) != 99 || got["secret_set"] {
+		t.Fatalf("32개 권한의 MCP 카탈로그 %d개, secret_set=%t", len(got), got["secret_set"])
+	}
+	secret := s.mcpWriter(t, s.refAtOrg(), "secrets:write-value", "config", model.RiskSensitive)
+	maps.Copy(got, s.mcp(t, secret, []string{"config"}).tools())
+	if len(got) != 100 || !maps.Equal(got, names) {
+		t.Fatalf("두 토큰의 MCP 도구 합집합 %d개, 예상 %d개", len(got), len(names))
+	}
 }
 
 func (s *surfaces) mcpWriter(t *testing.T, scope model.ScopeRef, permission, set string, risk model.Risk) string {
@@ -40,10 +90,12 @@ func (s *surfaces) mcpProviderPlan(t *testing.T) {
 	args := s.toolArguments(t, op, string(body))
 	args["Idempotency-Key"] = rand.Text()
 	denied := s.mcpWriter(t, s.refAtOrg(), "providers:write", "deploy", model.RiskSensitive)
-	if result := s.mcp(t, denied, []string{"routes"}).call(op.MCP.Name, args); result.code() != "E-AI-002" {
+	if result := s.mcp(t, denied, []string{"routes"}).call(op.MCP.Name, args); result.code() != "E-MCP-001" {
 		t.Fatalf("routes 범위가 없는 토큰의 공급자 계획: %s", result)
 	}
-	writer := s.mcpWriter(t, s.refAtOrg(), "providers:write", "routes", model.RiskSensitive)
+	writer := s.issue(t, identity.TokenSpec{Kind: identity.TokenAI, Scope: s.refAtOrg(),
+		Permissions: []string{"providers:write", "releases:write"}, Toolsets: []string{"routes", "deploy"}, Risk: model.RiskSensitive,
+		IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
 	session := s.mcp(t, writer, []string{"routes"})
 	plan := s.compareMCPPlan(t, op, session, writer, string(body))
 	if plan.Status.Risk != "sensitive" || plan.Status.Phase != "AwaitingApproval" {
@@ -51,6 +103,20 @@ func (s *surfaces) mcpProviderPlan(t *testing.T) {
 	}
 	args = map[string]any{"planId": plan.Metadata.Uid.String(), "If-Match": `"` + plan.Status.Digest + `"`,
 		"Idempotency-Key": rand.Text()}
+	t.Run("OriginalToolset", func(t *testing.T) {
+		deploy := s.mcp(t, writer, []string{"deploy"})
+		if !deploy.tools()["plan_apply"] {
+			t.Fatal("deploy 묶음의 공통 적용 도구 누락")
+		}
+		var before, after int
+		count := `SELECT count(*) FROM codename.audit_events WHERE org_id=$1 AND action='applyChangePlan'`
+		require(t, s.admin.QueryRow(s.ctx, count, s.orgID()).Scan(&before))
+		denied := deploy.call("plan_apply", args)
+		require(t, s.admin.QueryRow(s.ctx, count, s.orgID()).Scan(&after))
+		if denied.code() != "E-AI-002" || before != after {
+			t.Errorf("routes 계획을 deploy에서 적용: %s, REST 적용 감사 %d→%d", denied, before, after)
+		}
+	})
 	before := s.effects(t)
 	if result := session.call("plan_apply", args); result.code() != "E-APPROVAL-001" {
 		t.Fatalf("사람 승인 전 민감한 계획 적용: %s", result)
@@ -68,7 +134,7 @@ func (s *surfaces) mcpProviderPlan(t *testing.T) {
 	before = s.effects(t)
 	applied := session.call("plan_apply", args)
 	replayed := session.call("plan_apply", args)
-	if !applied.OK || !reflect.DeepEqual(applied, replayed) || s.effects(t).minus(before) != (effects{Audits: 2, Operations: 1}) ||
+	if !applied.OK || !reflect.DeepEqual(applied, replayed) || s.effects(t).minus(before) != (effects{Audits: 4, Operations: 1}) ||
 		s.approvalPhase(t, plan.Metadata.Uid.String()) != "Consumed" {
 		t.Fatalf("MFA 승인 후 적용·재전송: %s, %s", applied, replayed)
 	}

@@ -61,12 +61,14 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 	if err != nil {
 		return nil, err
 	}
+	mcpOperations := catalogMCP(operations)
 	for key, op := range operations {
 		if !deps.exposes(op) {
 			delete(operations, key)
 		}
 	}
 	service := newStrictServer(config, deps, operations)
+	service.mcpOperations = mcpOperations
 	listeners := &Routers{}
 	if deps.RequestAudit != nil {
 		service.authenticationSummaries = newAuthenticationSummaries(deps.RequestAudit)
@@ -273,6 +275,9 @@ func register(service *strictServer, listener surface, origin middleware.Origin,
 	}
 	if registered != 0 {
 		return nil, errors.New("exposed operation is missing a generated HTTP route")
+	}
+	if listener == management && service.deps.Identity != nil {
+		service.registerMCPMetadata(mux, origin, operations)
 	}
 	return mux, nil
 }

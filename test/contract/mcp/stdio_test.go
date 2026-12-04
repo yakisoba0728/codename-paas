@@ -174,7 +174,30 @@ func (r reply) requireError(t *testing.T, code int, message string) {
 
 func newAPI(t *testing.T, handler http.HandlerFunc) *openapi.ClientWithResponses {
 	t.Helper()
-	backend := httptest.NewServer(handler)
+	var actions []string
+	for _, op := range readCatalog(t) {
+		if op.MCP.Exposure == "tool" {
+			actions = append(actions, op.ID)
+		}
+	}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodOptions {
+			handler(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/access":
+			w.Header().Set("Codename-MCP-Toolsets", strings.Join(allSets, ","))
+			w.Header().Set("Codename-MCP-Operations", strings.Join(actions, ","))
+		case "/api/v1/change-plans/" + uid:
+			w.Header().Set("Codename-MCP-Original-Operation", "planAppDeploy")
+		default:
+			t.Errorf("지원하지 않는 MCP 메타데이터 요청: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
 	t.Cleanup(backend.Close)
 	api, err := openapi.NewClientWithResponses(backend.URL, openapi.WithHTTPClient(backend.Client()),
 		openapi.WithRequestEditorFn(func(_ context.Context, r *http.Request) error {
@@ -260,6 +283,7 @@ func architectureTools(t *testing.T) map[string]string {
 var allSets = []string{"read", "deploy", "config", "routes", "servers", "backups"}
 
 type catalogEntry = struct {
+	ID   string `json:"operationId"`
 	Risk string
 	MCP  struct {
 		Exposure, Name string
