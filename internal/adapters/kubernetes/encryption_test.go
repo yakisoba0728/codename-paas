@@ -82,6 +82,9 @@ func TestConnectorProvesSecretsEncryption(t *testing.T) {
 			t.Errorf("%s was not proved", name)
 		}
 	}
+	if _, executor := encryptionCluster(t, attest(t, now, nil)+" \n\t", server); !executor.secretsEncrypted(t.Context(), now, expires) {
+		t.Error("whitespace after a complete attestation was rejected")
+	}
 	// The fake lists nodes by name, so a stale server follows the attested one
 	// in one case and precedes it in the other.
 	for name, cluster := range map[string]struct {
@@ -92,6 +95,8 @@ func TestConnectorProvesSecretsEncryption(t *testing.T) {
 		"malformed attestation":     {`{"target":`, []*core.Node{server}},
 		"an unknown field":          {attest(t, now, map[string]any{"verifiedBy": "operator"}), []*core.Node{server}},
 		"two attestations":          {attest(t, now, nil) + attest(t, now, nil), []*core.Node{server}},
+		"an extra object delimiter": {attest(t, now, nil) + "}", []*core.Node{server}},
+		"an extra array delimiter":  {attest(t, now, nil) + "]", []*core.Node{server}},
 		"another target":            {attest(t, now, map[string]any{"target": work.ID{9}.String()}), []*core.Node{server}},
 		"no target":                 {attest(t, now, map[string]any{"target": nil}), []*core.Node{server}},
 		"an unencrypted result":     {attest(t, now, map[string]any{"result": "identity"}), []*core.Node{server}},
