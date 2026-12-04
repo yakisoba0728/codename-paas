@@ -59,6 +59,7 @@ func TestR2ReturnedTunnelEdgeRestartsWithoutItsOldKey(t *testing.T) {
 				"tokenDirectory": filepath.Join(root, "tokens"), "sealingKeyFile": oldKey, "sealingPublicKey": seal},
 		},
 	}
+	f.replaceCertificate(-time.Minute, 23*time.Hour)
 	f.startRoles()
 	stop := f.runAgent("", runtime, filepath.Join(root, "edge-first.log"))
 	f.waitSession("tunnel edge starts with its provisioned key", agent, 2)

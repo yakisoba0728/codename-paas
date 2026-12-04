@@ -178,8 +178,8 @@ func TestNodeRestartsAfterItsReturnWithoutTheProvisionedKeyFile(t *testing.T) {
 			f.requireReturned(current, 2)
 			committed := f.committed()
 			requireSealingKey(t, role, current, agent, committed.SealingKey)
-			if err := os.Remove(f.path("sealing.key")); err != nil {
-				t.Fatal(err)
+			if _, err := os.Lstat(f.path("sealing.key")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("previous sealing key remains: %v", err)
 			}
 			f.requireRestart(role, first, committed.SealingKey)
 		})
@@ -208,8 +208,8 @@ func TestNodeRestartsAfterItsReturnWithoutTheProvisionedKeyFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		bound.close()
-		if err := os.Remove(f.path("sealing.key")); err != nil {
-			t.Fatal(err)
+		if _, err := os.Lstat(f.path("sealing.key")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("previous sealing key remains: %v", err)
 		}
 		_ = first.Close()
 		restarted, err := openConfiguredRuntime(t.Context())
