@@ -48,14 +48,17 @@ has_migration() {
 }
 adoption=0
 renewal=0
+user_deletion_review=0
 if has_migration transition_adoptions; then adoption=1; fi
 if has_migration agent_renewal_replay; then renewal=1; fi
-awk -v adoption="$adoption" -v renewal="$renewal" '
+if has_migration scope_user_deletion_review; then user_deletion_review=1; fi
+awk -v adoption="$adoption" -v renewal="$renewal" -v user_deletion_review="$user_deletion_review" '
     /^-- 0152 · S-3 / { adoption_section++; omit = !adoption }
     /^-- 0153 · D-054 / { renewal_section++; omit = !renewal }
+    /^-- 0154 · S-2b / { review_section++; omit = !user_deletion_review }
     /^-- [+]goose Down$/ { down++; omit = 0 }
     !omit
-    END { if (adoption_section != 1 || renewal_section != 1 || down != 1) exit 1 }
+    END { if (adoption_section != 1 || renewal_section != 1 || review_section != 1 || down != 1) exit 1 }
 ' "$blueprint/schema/0001_init.sql" > "$scratch/fresh/0001_init.sql"
 
 image=postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328

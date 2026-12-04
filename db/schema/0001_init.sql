@@ -3988,6 +3988,20 @@ ALTER TABLE agent_progress_checkpoints
         AND renewal_replay_after >= 0 AND renewal_replay_through > renewal_replay_after
     );
 
+-- 0154 · S-2b 사용자 삭제 검토 범위
+ALTER POLICY owner_user_delete_review ON users USING (
+    current_setting('app.user_delete_review', true) = 'on'
+    AND installation_id = codename.local_installation()
+    AND EXISTS (
+        SELECT FROM installation_owners own
+        JOIN memberships target ON target.org_id = own.org_id
+        JOIN memberships actor ON actor.org_id = own.org_id
+        WHERE own.installation_id = users.installation_id AND own.org_id = codename.tenant_org()
+            AND target.user_id = users.id
+            AND actor.user_id = codename.tenant_subject() AND actor.role = 'admin' AND actor.revoked_at IS NULL
+    )
+);
+
 -- +goose Down
 -- 빈 DB 왕복과 폐기 가능한 시험 인스턴스에서만 사용한다. 운영 복귀는 보존 가능한 expand/contract를 따른다.
 DROP SCHEMA codename CASCADE;
