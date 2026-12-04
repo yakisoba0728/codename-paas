@@ -53,4 +53,10 @@ rm -f -- "$tmp/ca.key" "$tmp/server.csr" "$tmp/server.ext" "$tmp/ca.srl"
 export CN_R5B_AGENT_BINARY="$tmp/codename-agent"
 CGO_ENABLED=0 go build -o "$CN_R5B_AGENT_BINARY" ./cmd/codename-agent
 
-go test -tags=integration -race -count=1 -timeout=6m -v "$@" ./test/integration/routing
+# The RC ledger runs the candidate's prebuilt routing test binary under test2json (test/security/rc/evidence.py).
+if [[ -n ${CN_R5B_PREBUILT_TEST:-} ]]; then
+    (cd test/integration/routing && go tool test2json -t -p github.com/codename-dev/codename/test/integration/routing \
+        "$CN_R5B_PREBUILT_TEST" -test.v=test2json -test.count=1 -test.timeout=6m "$@")
+else
+    go test -tags=integration -race -count=1 -timeout=6m -v "$@" ./test/integration/routing
+fi

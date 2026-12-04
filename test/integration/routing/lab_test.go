@@ -44,6 +44,8 @@ type lab struct {
 	bridge    *client.Client
 	ca        *x509.CertPool
 	issuerPEM []byte
+	// agent is the edge agent that startEdgeAgent runs.
+	agent testcontainers.Container
 }
 
 func openLab(t *testing.T) *lab {

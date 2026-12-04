@@ -1,0 +1,198 @@
+//go:build integration
+
+package routing_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	"github.com/codename-dev/codename/internal/transport/egress"
+)
+
+// spoolRedactionAdvisories are the CT-SEC-01 cells. Each line carries the advisory's credential shape around a fresh
+// canary; the unit fixture of internal/agent/spool masks the same lines.
+var spoolRedactionAdvisories = []struct{ id, line string }{
+	{"GHSA-56qv-89fq-3h2q", "upload to https://backup-key:%s@s3.example.test/offsite failed"},
+	{"GHSA-7h26-hg47-p9hx", "gitops push rejected Authorization: Bearer %s"},
+	{"GHSA-9889-w3j8-rm22", "credential lookup password=%s"},
+	{"GHSA-9932-qg8x-pr32", "database url postgres://app:%s@db.example.test/app"},
+	{"GHSA-ggrr-wrvr-x83v", "clone copied secret: %s"},
+	{"GHSA-qqrq-r9h4-x6wp", "deploy adapter token=%s"},
+	{"GHSA-qwxj-qch7-whpc", "server credential api_key=%s"},
+	{"GHSA-w9cp-jqfw-4xj9", "-----BEGIN OPENSSH PRIVATE KEY-----\n%s\n-----END OPENSSH PRIVATE KEY-----"},
+	{"GHSA-wg8x-cgq4-vjxj", "enrollment used cdn_ci_%s"},
+	{"GHSA-wx75-vxph-2m2f", "provider response github_pat_%s"},
+}
+
+// TestSpoolRedactionAdvisories binds the v0.1 runtime cells of CT-SEC-01 on the shipped edge agent. Defense map: the
+// local collector's line enters the agent's runtime log source (log_sources.go) → spool.OpenEpoch with the agent's
+// redactor (spool.go:152-153) = the first check specific to the advisory → persistent spool → signed log grant →
+// gateway → worker commit into logs.safe_text. The check sits in the common agent core and the line is not runtime
+// state, so the cells are (나) common: one runtime (the Docker edge) with issuance 0 and adapter calls 0. Each cell is a
+// minimal pair on the same local socket: the control line arrives verbatim, the credential line differs only in its
+// credential shape and must reach the control plane with the canary masked, and the canary must appear neither in
+// the spool, the agent's output nor any stored log line.
+func TestSpoolRedactionAdvisories(t *testing.T) {
+	l := openLab(t)
+	bridge := l.network("spool", true)
+	backend := l.startDinDRouteBackend(bridge)
+	keys := routeCertificates(t)
+	db := openRouteDatabase(t, keys, backend)
+	_, issuer := l.startACMEAuthorities(bridge)
+	edge, storage := l.startACMETraefik(bridge, true)
+	edgeIP := l.ip(edge)
+	public := routeAgentProxy{directory: storage,
+		listener:   l.forwardRoutePort(edgeIP + ":8443"),
+		management: l.forwardRoutePort(edgeIP + ":" + managementPort),
+	}
+	tunnel, tunnelConfig := l.openRouteTunnel(bridge)
+	_ = issuer
+	connector := fixtureRouteConnector{tunnel: tunnel}
+	gatewayAddress := db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{Connector: connector})
+	logs := l.startEdgeAgent(gatewayAddress, public, tunnelConfig, backend, keys, l.issuerPEM)
+	db.waitForSpoolLog(logs)
+	for _, tc := range spoolRedactionAdvisories {
+		t.Run("CT-SEC-01/"+tc.id+"/v0.1 런타임", func(t *testing.T) {
+			nonce := strings.ToLower(rand.Text())
+			control := "backup upload to s3.example.test/offsite completed " + nonce
+			if stored := db.spoolLine(t, logs, control); stored != control {
+				t.Fatalf("control line stored as %q, want it verbatim", stored)
+			}
+			t.Logf("대조군: 평문 줄이 로컬 수집기 → 에이전트 spool → CP logs에 그대로 저장됨")
+			issued, edges := db.issuance(t), edgeState(t, storage)
+			canary := "rc" + strings.ToLower(rand.Text()) + "x"
+			line := fmt.Sprintf(tc.line, canary)
+			stored := db.spoolLine(t, logs, line)
+			if strings.Contains(stored, canary) || stored == line {
+				t.Fatalf("credential line stored unmasked: %q", stored)
+			}
+			t.Logf("공격: 자격 증명 줄이 마스킹되어 저장됨 %q", stored)
+			db.absent(t, canary)
+			absentFromDirectory(t, logs, canary)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if output, err := edgeLogs(ctx, l.agent); err != nil || bytes.Contains(output, []byte(canary)) {
+				t.Fatalf("edge agent output carries the canary or is unreadable: %v", err)
+			}
+			if now := db.issuance(t); now != issued {
+				t.Fatalf("a log line issued work: %s -> %s", issued, now)
+			}
+			if now := edgeState(t, storage); now != edges {
+				t.Fatal("a log line changed the edge's Traefik configuration")
+			}
+			t.Log("runtime dispatch: issuance=0 adapter_calls=0")
+			t.Logf("runtime effect D: Docker 에지 에이전트 spool이 카나리를 가린 채 CP logs에 커밋, spool·에이전트 출력·logs 카나리 0, 발급 %s 불변, 에지 Traefik 구성 %x 불변", issued, edges)
+		})
+	}
+}
+
+// spoolLine sends one line as the local collector and returns the text the control plane committed for it.
+func (db *routeDatabase) spoolLine(t *testing.T, directory, text string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	var next int64
+	check(t, db.admin.QueryRow(ctx, `SELECT coalesce((SELECT next_offset FROM log_spool_offsets
+WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3),0)`, edgeOrg, edgeAgent, edgeLogEpoch).Scan(&next))
+	conn, err := egress.LabLocalConnection(ctx, filepath.Join(directory, "input.sock"))
+	check(t, err)
+	check(t, conn.SetDeadline(time.Now().Add(2*time.Second)))
+	check(t, json.NewEncoder(conn).Encode([]map[string]any{{"At": time.Now(), "Text": text}}))
+	ack, err := io.ReadAll(io.LimitReader(conn, 4))
+	check(t, errorsJoin(err, conn.Close()))
+	if string(ack) != "ok\n" {
+		t.Fatalf("local spool acknowledgement %q", ack)
+	}
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var stored string
+		err := db.admin.QueryRow(ctx, `SELECT safe_text FROM logs WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3
+AND spool_offset=$4 AND application_id=$5 AND service_id=$6 AND stream_type='runtime'`,
+			edgeOrg, edgeAgent, edgeLogEpoch, next, edgeApp, edgeService).Scan(&stored)
+		if err == nil {
+			return stored
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("the line at spool offset %d did not reach the control plane: %v", next, err)
+		}
+	}
+}
+
+// issuance counts the operations, signing intents, signed envelopes and receipts of the installation.
+func (db *routeDatabase) issuance(t *testing.T) string {
+	t.Helper()
+	var counts string
+	check(t, db.admin.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM operations) || '/' || (SELECT count(*) FROM step_signing_intents)
+|| '/' || (SELECT count(*) FROM signed_envelopes) || '/' || (SELECT count(*) FROM work_receipts)`).Scan(&counts))
+	return counts
+}
+
+// absent requires no stored log line and no audit record to carry the canary.
+func (db *routeDatabase) absent(t *testing.T, canary string) {
+	t.Helper()
+	var found int
+	check(t, db.admin.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM logs WHERE strpos(safe_text,$1)>0)
++ (SELECT count(*) FROM audit_events WHERE strpos(audit_events::text,$1)>0)`, canary).Scan(&found))
+	if found != 0 {
+		t.Fatalf("%d stored rows carry the canary", found)
+	}
+}
+
+func absentFromDirectory(t *testing.T, directory, canary string) {
+	t.Helper()
+	check(t, filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err == nil && bytes.Contains(data, []byte(canary)) {
+			t.Fatalf("spool file %s carries the canary", path)
+		}
+		return err
+	}))
+}
+
+// edgeState digests the edge's Traefik configuration directory.
+func edgeState(t *testing.T, directory string) [32]byte {
+	t.Helper()
+	digest := sha256.New()
+	check(t, filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(digest, "%s %s\n", path, entry.Type())
+		if entry.Type().IsRegular() {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			digest.Write(data)
+		}
+		return nil
+	}))
+	return [32]byte(digest.Sum(nil))
+}
+
+func errorsJoin(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

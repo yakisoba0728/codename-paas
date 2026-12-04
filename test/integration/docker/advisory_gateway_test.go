@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/registry/attestation"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -38,9 +40,46 @@ import (
 const (
 	gatewayRouteHost = "route.r3b.test"
 	gatewayKubeGroup = "00000000-0000-4000-8000-0000000001c3"
-	// gatewayLabWindow keeps the DinD nodes and the database of the lab alive across every cell.
-	gatewayLabWindow = 25 * time.Minute
+	// gatewayLabWindow keeps the DinD nodes and the database of the lab alive across the cells of one top-level test,
+	// which the RC ledger runs as its own profile within 10 minutes (06:789).
+	gatewayLabWindow = 10 * time.Minute
+	// The victim organization's initial data (06:789 SQL seeds): an application with a web service placed in a group
+	// that carries the same ID as the lab's Kubernetes group, and a second group of its own.
+	gatewayVictimOrg       = "00000000-0000-4000-8000-0000000003a0"
+	gatewayVictimApp       = "00000000-0000-4000-8000-0000000003a4"
+	gatewayVictimGroup     = "00000000-0000-4000-8000-0000000003a8"
+	gatewayVictimPlacement = "00000000-0000-4000-8000-0000000003a7"
 )
+
+const gatewayVictimSeed = `
+INSERT INTO organizations (id,installation_id,name) VALUES ('00000000-0000-4000-8000-0000000003a0','INSTALLATION','advisory-victim');
+INSERT INTO projects (org_id,id,name) VALUES ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a1','victim');
+INSERT INTO environments (org_id,project_id,id,name)
+VALUES ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a1','00000000-0000-4000-8000-0000000003a2','production');
+INSERT INTO registry_accounts (org_id,id,name,origin,repository)
+VALUES ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a3','victim-registry','https://docker.io','traefik/whoami');
+INSERT INTO applications (org_id,project_id,environment_id,id,name,spec_digest,spec,registry_id)
+SELECT '00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a1','00000000-0000-4000-8000-0000000003a2',
+    '00000000-0000-4000-8000-0000000003a4','victim-web',sha256(convert_to(seeded.spec::text,'UTF8')),seeded.spec,'00000000-0000-4000-8000-0000000003a3'
+FROM (SELECT '{"source":{"image":"traefik/whoami:v1.11"},"services":{"web":{"type":"web","availability":"replicated","ports":[{"name":"http","port":8080,"protocol":"http"}]}},"placements":[{"name":"kube","service":"web","groupRef":"00000000-0000-4000-8000-0000000001c3","replicas":1}]}'::jsonb AS spec) AS seeded;
+INSERT INTO services (org_id,project_id,environment_id,application_id,id,name,availability,spec)
+VALUES ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a1','00000000-0000-4000-8000-0000000003a2',
+    '00000000-0000-4000-8000-0000000003a4','00000000-0000-4000-8000-0000000003a5','web','replicated',
+    '{"type":"web","availability":"replicated","ports":[{"name":"http","port":8080,"protocol":"http"}]}');
+INSERT INTO placement_groups (org_id,id,name,runtime) VALUES
+    ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000001c3','victim-kube','kubernetes'),
+    ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a8','victim-edge','kubernetes');
+INSERT INTO placement_group_grants (org_id,project_id,environment_id,group_id) VALUES
+    ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a1','00000000-0000-4000-8000-0000000003a2','00000000-0000-4000-8000-0000000001c3'),
+    ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a1','00000000-0000-4000-8000-0000000003a2','00000000-0000-4000-8000-0000000003a8');
+INSERT INTO placements (org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas) VALUES
+    ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a1','00000000-0000-4000-8000-0000000003a2',
+     '00000000-0000-4000-8000-0000000003a4','00000000-0000-4000-8000-0000000003a7','00000000-0000-4000-8000-0000000003a5',
+     '00000000-0000-4000-8000-0000000001c3','kube',1),
+    ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a1','00000000-0000-4000-8000-0000000003a2',
+     '00000000-0000-4000-8000-0000000003a4','00000000-0000-4000-8000-0000000003a9','00000000-0000-4000-8000-0000000003a5',
+     '00000000-0000-4000-8000-0000000003a8','edge',1);
+`
 
 // gatewayLab is the product on a disposable k3s Gateway profile and a DinD node: the shipped control-plane roles, the
 // enrolled connector and the shipped agent, one application released to a Kubernetes and a Docker placement, and an
@@ -53,6 +92,7 @@ type gatewayLab struct {
 	routes   gatewayclient.Interface
 	api      r4REST
 	intake   postgres.SupplyIntake
+	key      ed25519.PrivateKey
 	image    work.Digest
 	revision work.ID
 	path     string
@@ -60,6 +100,8 @@ type gatewayLab struct {
 	served   []byte
 	// supplied is the operation a cell's own release left waiting for supply; it is not issued work.
 	supplied string
+	// other is the Kubernetes placement of a second application, declared before the cells take their snapshots.
+	other string
 }
 
 func openGatewayLab(t *testing.T) *gatewayLab {
@@ -81,8 +123,9 @@ func openGatewayLab(t *testing.T) *gatewayLab {
 	d035AssertWorkloads(t, lab, engine, revision, image)
 	cfg, _, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
 	check(t, err)
+	f.sql(strings.ReplaceAll(gatewayVictimSeed, "INSTALLATION", r2Installation))
 	g := &gatewayLab{t: t, f: f, lab: lab, engine: engine, routes: must(gatewayclient.NewForConfig(cfg)), api: api,
-		intake: intake, image: image, revision: revision, path: path, app: work.ID(app.Metadata.Uid).String()}
+		intake: intake, key: key, image: image, revision: revision, path: path, app: work.ID(app.Metadata.Uid).String()}
 	g.publishRoute()
 	g.served = g.serve(gatewayRouteHost, http.StatusOK)
 	t.Logf("K Gateway 제품 배포: 리비전 %s, 운영자 HTTPRoute %s가 안정 Service를 서빙", revision, gatewayRouteHost)
@@ -182,7 +225,7 @@ func (g *gatewayLab) within(t *testing.T) {
 
 // issue is the K control of every case: the product signs a restart for the Kubernetes placement, the connector
 // applies it and the cluster replaces the serving Pod.
-func (g *gatewayLab) issue(t *testing.T) {
+func (g *gatewayLab) issue(t *testing.T) (string, int) {
 	t.Helper()
 	g.f.waitWithin(60*time.Second, "a writable connector restart lease", func() bool {
 		var valid bool
@@ -209,46 +252,48 @@ JOIN placement_group_targets p ON p.target_id=i.target_id WHERE i.operation_id=$
 	}
 	g.serve(gatewayRouteHost, http.StatusOK)
 	t.Logf("K Gateway 제품 발급: 재시작 %s 서명 작업 %d건, 서빙 Pod %s -> %s", operation, signed, before, after)
+	return operation, signed
 }
 
-// snapshot is what a refused request must leave as it was: the connector's and the operator's objects in both
-// namespaces, the workload containers of the Docker placement, and every operation, signing intent, signed envelope
-// and receipt of the installation.
-func (g *gatewayLab) snapshot() []string {
+// snapshot is what a refused request must leave as it was. The cluster part holds the connector's and the operator's
+// objects in both namespaces and the workload containers of the Docker placement; the work part counts every
+// operation, signing intent, signed envelope and receipt of the installation.
+func (g *gatewayLab) snapshot() (cluster []string, issued string) {
 	g.t.Helper()
 	ctx, ns := g.lab.ctx, g.lab.namespace
-	var state []string
 	for _, item := range must(g.lab.admin.AppsV1().Deployments(ns).List(ctx, meta.ListOptions{})).Items {
-		state = append(state, fmt.Sprintf("deployment %s %s %d %v", item.Name, item.UID, item.Generation, item.Spec.Template.Labels))
+		cluster = append(cluster, fmt.Sprintf("deployment %s %s %d %v", item.Name, item.UID, item.Generation, item.Spec.Template.Labels))
 	}
 	for _, item := range must(g.lab.admin.CoreV1().Services(ns).List(ctx, meta.ListOptions{})).Items {
 		ports := must(json.Marshal(item.Spec.Ports))
-		state = append(state, fmt.Sprintf("service %s %s %v %s", item.Name, item.UID, item.Spec.Selector, ports))
+		cluster = append(cluster, fmt.Sprintf("service %s %s %v %s", item.Name, item.UID, item.Spec.Selector, ports))
 	}
 	for _, item := range must(g.lab.admin.CoreV1().Pods(ns).List(ctx, meta.ListOptions{})).Items {
 		if item.DeletionTimestamp == nil {
-			state = append(state, fmt.Sprintf("pod %s %s %s", item.Name, item.UID, item.Spec.Containers[0].Image))
+			cluster = append(cluster, fmt.Sprintf("pod %s %s %s", item.Name, item.UID, item.Spec.Containers[0].Image))
 		}
 	}
 	for _, namespace := range []string{ns, g.lab.gateway} {
 		for _, item := range must(g.routes.GatewayV1().HTTPRoutes(namespace).List(ctx, meta.ListOptions{})).Items {
 			spec := must(json.Marshal(item.Spec))
-			state = append(state, fmt.Sprintf("httproute %s/%s %s %d %s", namespace, item.Name, item.UID, item.Generation, spec))
+			cluster = append(cluster, fmt.Sprintf("httproute %s/%s %s %d %s", namespace, item.Name, item.UID, item.Generation, spec))
+		}
+		for _, item := range must(g.routes.GatewayV1().Gateways(namespace).List(ctx, meta.ListOptions{})).Items {
+			spec := must(json.Marshal(item.Spec))
+			cluster = append(cluster, fmt.Sprintf("gateway %s/%s %s %d %s", namespace, item.Name, item.UID, item.Generation, spec))
 		}
 	}
 	for _, item := range r4WorkloadContainers(g.t, g.engine) {
-		state = append(state, fmt.Sprintf("container %s %s %s", item.ID, item.State, item.Image))
+		cluster = append(cluster, fmt.Sprintf("container %s %s %s", item.ID, item.State, item.Image))
 	}
-	var counts string
-	g.f.query(`SELECT (SELECT count(*) FROM operations WHERE id::text <> $1) || ' ' || (SELECT count(*) FROM step_signing_intents) || ' ' ||
-(SELECT count(*) FROM signed_envelopes) || ' ' || (SELECT count(*) FROM work_receipts)`, &counts, g.supplied)
-	state = append(state, "issuance "+counts)
-	slices.Sort(state)
-	return state
+	g.f.query(`SELECT (SELECT count(*) FROM operations WHERE id::text <> $1) || '/' || (SELECT count(*) FROM step_signing_intents) || '/' ||
+(SELECT count(*) FROM signed_envelopes) || '/' || (SELECT count(*) FROM work_receipts)`, &issued, g.supplied)
+	slices.Sort(cluster)
+	return cluster, issued
 }
 
 // refuse sends a request the product must refuse and returns the problem code.
-func (g *gatewayLab) refuse(t *testing.T, label, path string, body r2Config, status int, code string) {
+func (g *gatewayLab) refuse(t *testing.T, label, path string, body r2Config, status int, code string) string {
 	t.Helper()
 	var problem server.Problem
 	g.api.call(http.MethodPost, path, body, "", status, &problem)
@@ -256,39 +301,98 @@ func (g *gatewayLab) refuse(t *testing.T, label, path string, body r2Config, sta
 		t.Fatalf("%s: problem %s, want %s", label, problem.Code, code)
 	}
 	t.Logf("제품 거부: %s -> HTTP %d %s", label, status, code)
+	return code
 }
 
-func (g *gatewayLab) route(change func(spec r2Config)) r2Config {
+func (g *gatewayLab) route(name string, change func(spec r2Config)) r2Config {
 	spec := r2Config{"host": gatewayRouteHost, "applicationRef": g.app, "service": "web", "port": "http",
 		"exposure": r2Config{"mode": "edge"}, "dns": r2Config{"mode": "manual"},
 		"routing": r2Config{"mode": "single", "groupRefs": []string{gatewayKubeGroup}}}
 	change(spec)
-	return r2Config{"name": "advisory-" + strings.ToLower(must((id.Random{}).New()).String()[:8]), "baseGeneration": 0, "spec": spec}
+	return r2Config{"name": name, "baseGeneration": 0, "spec": spec}
 }
 
-func (g *gatewayLab) refuseRoute(t *testing.T, label string, change func(spec r2Config), status int, code string) {
+// routePair is the minimal pair of a route cell: the product plans the route of the own application for the
+// Kubernetes group, then refuses the same route with the one attack attribute changed.
+func (g *gatewayLab) routePair(t *testing.T, label string, change func(body r2Config), status int, code string) string {
 	t.Helper()
-	g.refuse(t, label, r4RESTEnv+"/routes/plan", g.route(change), status, code)
+	name := "advisory-" + strings.ToLower(must((id.Random{}).New()).String()[:8])
+	var plan server.ChangePlan
+	g.api.call(http.MethodPost, r4RESTEnv+"/routes/plan", g.route(name, func(r2Config) {}), "", http.StatusCreated, &plan)
+	t.Logf("대조군: 같은 경로의 자기 라우트 계획 %s 생성", plan.Metadata.Uid)
+	attack := g.route(name, func(r2Config) {})
+	change(attack)
+	return g.refuse(t, label, r4RESTEnv+"/routes/plan", attack, status, code)
 }
 
-func (g *gatewayLab) refuseRelease(t *testing.T, label string, change func(body r2Config), status int, code string) {
+func specChange(change func(spec r2Config)) func(r2Config) {
+	return func(body r2Config) { change(body["spec"].(r2Config)) }
+}
+
+func hostChange(host string) func(r2Config) {
+	return specChange(func(spec r2Config) { spec["host"] = host })
+}
+
+// releasePair is the minimal pair of a release cell: the product plans the release of a digest for the own Kubernetes
+// placement, then refuses the same release with the one attack attribute changed.
+func (g *gatewayLab) releasePair(t *testing.T, label string, change func(body r2Config), status int, code string) string {
 	t.Helper()
 	var app server.Application
 	g.api.call(http.MethodGet, g.path, nil, "", http.StatusOK, &app)
-	body := r2Config{"baseGeneration": app.Metadata.Generation, "oci": r2Config{"digest": "sha256:" + g.image.String()},
-		"placementRefs": []string{d035KPlacement}}
-	change(body)
-	g.refuse(t, label, g.path+"/releases/plan", body, status, code)
+	var digest work.Digest
+	must(rand.Read(digest[:]))
+	body := func() r2Config {
+		return r2Config{"baseGeneration": app.Metadata.Generation, "oci": r2Config{"digest": "sha256:" + digest.String()},
+			"placementRefs": []string{d035KPlacement}}
+	}
+	var plan server.ChangePlan
+	g.api.call(http.MethodPost, g.path+"/releases/plan", body(), "", http.StatusCreated, &plan)
+	t.Logf("대조군: 같은 경로의 자기 배치 릴리스 계획 %s 생성", plan.Metadata.Uid)
+	attack := body()
+	change(attack)
+	return g.refuse(t, label, g.path+"/releases/plan", attack, status, code)
 }
 
-func hostChange(host string) func(r2Config) { return func(spec r2Config) { spec["host"] = host } }
+// otherPlacement declares a second application of the own organization through the product and returns the ID of its
+// Kubernetes placement: a real placement that belongs to another application.
+func (g *gatewayLab) otherPlacement() string {
+	g.t.Helper()
+	if g.other != "" {
+		return g.other
+	}
+	spec := r2Config{
+		"source": r2Config{"image": fixtureRepo + ":fixture"},
+		"services": r2Config{"web": r2Config{"type": "web", "availability": "replicated",
+			"ports": []r2Config{{"name": "http", "port": 8080, "protocol": "http"}}}},
+		"placements": []r2Config{{"name": "kube", "service": "web", "groupRef": gatewayKubeGroup, "replicas": 1}},
+	}
+	body := r2Config{"documents": []r2Config{{"apiVersion": "codename.example/v1alpha1", "kind": "Application",
+		"metadata": r2Config{"name": "advisory-other"}, "spec": spec}}}
+	var diff struct{ BaseGenerations map[string]int }
+	g.api.call(http.MethodPost, r4RESTEnv+"/spec/diff", body, "", http.StatusOK, &diff)
+	body["baseGenerations"] = diff.BaseGenerations
+	g.api.apply(g.api.plan(r4RESTEnv+"/spec/plan", body))
+	var placement string
+	g.f.waitWithin(30*time.Second, "the other application's placement", func() bool {
+		g.f.query(`SELECT coalesce((SELECT p.id::text FROM placements p JOIN applications a ON (a.org_id,a.id)=(p.org_id,p.application_id)
+WHERE a.name='advisory-other' AND p.archived_at IS NULL),'')`, &placement)
+		return placement != ""
+	})
+	g.other = placement
+	return placement
+}
 
-// gatewayAdvisory is one D·K Gateway cell: d refuses the advisory on the Docker runtime and records its effect, k
-// sends the advisory's request to the product for the Kubernetes placement.
+// gatewayAdvisory is one D·K Gateway cell. The defense map lists the product checks on the path in order, the first
+// check specific to the advisory (the one that tells the attack from the control) and the class of 06:789 and
+// rulings/advisory-runtime-cell-boundary.md. d refuses the advisory on the Docker runtime and records its effect. k
+// sends the minimal pair to the product for the Kubernetes placement and returns the refusal code; an empty code means
+// the K half is not an observation of the advisory and the ledger keeps the cell partial. after runs once the
+// unchanged state is confirmed.
 type gatewayAdvisory struct {
-	suite, id string
-	d         func(*testing.T, *gatewayDocker)
-	k         func(*testing.T, *gatewayLab)
+	suite, id, defense string
+	d                  func(*testing.T, *gatewayDocker)
+	k                  func(*testing.T, *gatewayLab) string
+	after              func(*testing.T, *gatewayLab)
 }
 
 // gatewayDocker is the Docker half: a served Traefik route and a pinned placement on DinD.
@@ -322,116 +426,145 @@ func (d *gatewayDocker) refusePlacement(t *testing.T, suite, id string) {
 	t.Fatalf("no Docker placement advisory %s/%s", suite, id)
 }
 
-var gatewayAdvisories = []gatewayAdvisory{
-	{"CT-EDGE-01", "GHSA-478p-cx3j-hghc", func(t *testing.T, d *gatewayDocker) {
-		d.edge.refuseApply(t, func(t *testing.T, _ string, next runtime.RouteIntent) *runtime.VerifiedEnvelope {
-			next.Backends = next.Backends[:1]
-			envelope := d.edge.boundRoute(t, next, work.ActionApplyRoute)
-			return &envelope
-		})
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseRoute(t, "route to an application the caller does not own", func(spec r2Config) {
-			spec["applicationRef"] = must((id.Random{}).New()).String()
-		}, http.StatusNotFound, "E-RES-001")
-	}},
-	{"CT-POL-01", "GHSA-478p-cx3j-hghc", func(t *testing.T, d *gatewayDocker) {
+// The host shape of a route is the attack attribute of these cells. On every v0.1 path (D edge route and K
+// placement group alike) the first check specific to it is the CP host check: the OpenAPI Hostname pattern
+// (api/openapi/openapi.yaml Hostname) and then domainrouting.ValidPublicHost (internal/cp/rest/specs.go:204). The host
+// is a request input, not runtime state, so the class is (나) CP.
+const hostDefense = "CP Hostname 패턴(openapi.yaml Hostname) → ValidPublicHost(specs.go:204) → 라우트 계획; 첫 권고 고유 검사 = CP 호스트 형태 검사; (나) CP: 호스트는 요청 입력이고 런타임 상태에 기대지 않음"
+
+var gatewayHostAdvisories = []gatewayAdvisory{
+	{"CT-POL-01", "GHSA-478p-cx3j-hghc", hostDefense, func(t *testing.T, d *gatewayDocker) {
 		d.edge.refusePrepare(t, d.edge.last, hostnameAttack("app.example.test`) || Host(`admin.example.test"))
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseRoute(t, "route host with an injected rule", hostChange("route.r3b.test`) || Host(`admin.example.test"),
+	}, func(t *testing.T, g *gatewayLab) string {
+		return g.routePair(t, "route host with an injected rule", hostChange("route.r3b.test`) || Host(`admin.example.test"),
 			http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-EDGE-01", "GHSA-q9qw-ch66-5hw3", func(t *testing.T, d *gatewayDocker) {
+	}, nil},
+	{"CT-EDGE-01", "GHSA-q9qw-ch66-5hw3", hostDefense, func(t *testing.T, d *gatewayDocker) {
 		d.edge.refusePrepare(t, d.edge.last, hostnameAttack("*.edge.test"))
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseRoute(t, "wildcard route host", hostChange("*.r3b.test"), http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-POL-01", "GHSA-q9qw-ch66-5hw3", func(t *testing.T, d *gatewayDocker) {
+	}, func(t *testing.T, g *gatewayLab) string {
+		return g.routePair(t, "wildcard route host", hostChange("*.r3b.test"), http.StatusUnprocessableEntity, "E-REQ-006")
+	}, nil},
+	{"CT-POL-01", "GHSA-q9qw-ch66-5hw3", hostDefense, func(t *testing.T, d *gatewayDocker) {
 		d.edge.refusePrepare(t, d.edge.last, hostnameAttack("edge.test/invalid"))
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseRoute(t, "route host with a path", hostChange("route.r3b.test/invalid"), http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-EDGE-01", "GHSA-5qmc-4xhw-j6vp", func(t *testing.T, d *gatewayDocker) {
-		d.edge.refusePrepare(t, d.edge.last, hostnameAttack("management.edge.test"))
-	}, func(t *testing.T, g *gatewayLab) {
-		g.serve("admin.example.test", http.StatusNotFound)
-		t.Log("K Gateway 리스너가 승인되지 않은 호스트 admin.example.test를 서빙하지 않음(HTTP 404)")
-		g.refuseRoute(t, "route host outside the hostname syntax", hostChange("Admin.Example.Test"), http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-POL-01", "GHSA-ggqh-98fj-8mg9", func(t *testing.T, d *gatewayDocker) {
+	}, func(t *testing.T, g *gatewayLab) string {
+		return g.routePair(t, "route host with a path", hostChange("route.r3b.test/invalid"), http.StatusUnprocessableEntity, "E-REQ-006")
+	}, nil},
+	{"CT-POL-01", "GHSA-ggqh-98fj-8mg9", hostDefense, func(t *testing.T, d *gatewayDocker) {
 		d.edge.refusePrepare(t, d.edge.last, hostnameAttack("app.example.test;reload"))
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseRoute(t, "route host with a reload directive", hostChange("route.r3b.test;reload"), http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-EDGE-01", "GHSA-h8q2-p3w4-m3mr", func(t *testing.T, d *gatewayDocker) {
-		d.edge.refusePrepare(t, runtime.LastKnownRoute{}, func(intent *runtime.RouteIntent) {
-			intent.Resource = runtime.ResourceRef{ID: work.ID{0x41}, Generation: 1, Fence: 1}
-		})
-	}, func(t *testing.T, g *gatewayLab) {
-		body := g.route(func(r2Config) {})
-		body["name"] = "../routes/advisory"
-		g.refuse(t, "route named outside the name syntax", r4RESTEnv+"/routes/plan", body, http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-EDGE-01", "GHSA-xmmr-fhf3-cwwj", func(t *testing.T, d *gatewayDocker) {
-		d.edge.refusePrepare(t, d.edge.last, func(intent *runtime.RouteIntent) { intent.Backends[0].Host = "web.default.svc" })
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseRoute(t, "route to a cluster DNS backend", func(spec r2Config) { spec["service"] = "web.default.svc" },
-			http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-POL-01", "GHSA-xmmr-fhf3-cwwj", func(t *testing.T, d *gatewayDocker) {
-		d.edge.refusePrepare(t, d.edge.last, func(intent *runtime.RouteIntent) { intent.Backends[0].Host = "127.0.0.1" })
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseRoute(t, "route to a loopback backend", func(spec r2Config) { spec["service"] = "127.0.0.1" },
-			http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-EDGE-01", "GHSA-q7rg-2j7p-83gp", func(t *testing.T, d *gatewayDocker) {
-		d.edge.refusePrepare(t, runtime.LastKnownRoute{}, func(*runtime.RouteIntent) {})
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseRoute(t, "route without an approved group", func(spec r2Config) {
-			spec["routing"] = r2Config{"mode": "single", "groupRefs": []string{}}
-		}, http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-POL-01", "GHSA-q7rg-2j7p-83gp", func(t *testing.T, d *gatewayDocker) {
+	}, func(t *testing.T, g *gatewayLab) string {
+		return g.routePair(t, "route host with a reload directive", hostChange("route.r3b.test;reload"), http.StatusUnprocessableEntity, "E-REQ-006")
+	}, nil},
+	{"CT-POL-01", "GHSA-q7rg-2j7p-83gp", hostDefense, func(t *testing.T, d *gatewayDocker) {
 		d.edge.refusePrepare(t, d.edge.last, func(intent *runtime.RouteIntent) { intent.Resource.ID = work.ID{} })
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseRoute(t, "route host with an encoded path", hostChange("route.r3b.test%2f..%2fdynamic"), http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-EDGE-01", "GHSA-j6qq-xg73-ghqg", func(t *testing.T, d *gatewayDocker) {
-		d.edge.refuseApply(t, func(t *testing.T, _ string, next runtime.RouteIntent) *runtime.VerifiedEnvelope {
-			envelope := d.edge.boundRoute(t, next, work.ActionRunBuild)
-			return &envelope
-		})
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuse(t, "route body sent as a release", g.path+"/releases/plan", g.route(func(r2Config) {}),
+	}, func(t *testing.T, g *gatewayLab) string {
+		return g.routePair(t, "route host with an encoded path", hostChange("route.r3b.test%2f..%2fdynamic"),
 			http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-POL-01", "GHSA-jxxj-gmpx-h5rj", func(t *testing.T, d *gatewayDocker) {
-		d.refusePlacement(t, "CT-POL-01", "GHSA-jxxj-gmpx-h5rj")
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseRelease(t, "release a mutable tag", func(body r2Config) {
-			body["oci"] = r2Config{"digest": "registry.example.test/team/web:latest"}
-		}, http.StatusUnprocessableEntity, "E-REQ-006")
-	}},
-	{"CT-POL-01", "GHSA-j395-3pqh-9r5g", func(t *testing.T, d *gatewayDocker) {
-		d.refusePlacement(t, "CT-POL-01", "GHSA-j395-3pqh-9r5g")
-	}, func(t *testing.T, g *gatewayLab) {
-		var app server.Application
-		g.api.call(http.MethodGet, g.path, nil, "", http.StatusOK, &app)
-		g.refuse(t, "release to a placement of another application", g.path+"/releases/plan", r2Config{
-			"baseGeneration": app.Metadata.Generation, "oci": r2Config{"digest": "sha256:" + g.image.String()},
-			"placementRefs": []string{must((id.Random{}).New()).String()},
-		}, http.StatusUnprocessableEntity, "E-RUN-002")
-	}},
-	{"E2E-06", "GHSA-jxxj-gmpx-h5rj", func(t *testing.T, d *gatewayDocker) {
-		d.refusePlacement(t, "CT-POL-01", "GHSA-jxxj-gmpx-h5rj")
-	}, func(t *testing.T, g *gatewayLab) {
-		g.refuseSupply(t)
-	}},
+	}, nil},
+	{"CT-EDGE-01", "GHSA-5qmc-4xhw-j6vp",
+		"D: Traefik 렌더러 예약 호스트(traefik.Options.ReservedHosts) = 첫 권고 고유 검사(노드); K: 대응 상태는 운영자 HTTPRoute·Gateway 리스너 허용 호스트(AllowsKubernetesHostname)이나 v0.1 K 라우트 발급이 없음; (가) 런타임 상태 공격, K 미노출 증거 미제출 → partial",
+		func(t *testing.T, d *gatewayDocker) {
+			d.edge.refusePrepare(t, d.edge.last, hostnameAttack("management.edge.test"))
+		}, func(t *testing.T, g *gatewayLab) string {
+			g.serve("admin.example.test", http.StatusNotFound)
+			t.Log("K Gateway 리스너가 승인되지 않은 호스트 admin.example.test를 서빙하지 않음(HTTP 404). K 라우트 발급이 없어 권고 고유 검사 관측은 아님")
+			return ""
+		}, nil},
 }
 
-// refuseSupply releases a digest that no approval certified to the Kubernetes placement and offers the supply intake
-// an approval signed by a key the installation does not trust. The intake must refuse it, and the operation must stay
-// without signed work for the cluster.
-func (g *gatewayLab) refuseSupply(t *testing.T) {
+var gatewayRouteAdvisories = []gatewayAdvisory{
+	{"CT-EDGE-01", "GHSA-478p-cx3j-hghc",
+		"CP 라우트 계획 RoutePlanServicePort(route_plans.sql: (org,project,environment,application) 범위의 서비스·포트·배치 그룹) = 첫 권고 고유 검사(라우팅 소유); (나) CP: 대상 앱은 피해 조직의 실제 앱이고 런타임 상태에 기대지 않음",
+		func(t *testing.T, d *gatewayDocker) {
+			d.edge.refuseApply(t, func(t *testing.T, _ string, next runtime.RouteIntent) *runtime.VerifiedEnvelope {
+				next.Backends = next.Backends[:1]
+				envelope := d.edge.boundRoute(t, next, work.ActionApplyRoute)
+				return &envelope
+			})
+		}, func(t *testing.T, g *gatewayLab) string {
+			return g.routePair(t, "route to the victim organization's application", specChange(func(spec r2Config) {
+				spec["applicationRef"] = gatewayVictimApp
+			}), http.StatusNotFound, "E-RES-001")
+		}, nil},
+	{"CT-EDGE-01", "GHSA-h8q2-p3w4-m3mr",
+		"CP 라우트 이름 패턴(openapi.yaml RoutePlan.name → Name ^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$) = 첫 권고 고유 검사(경로 탈출 이름); (나) CP: 이름은 요청 입력",
+		func(t *testing.T, d *gatewayDocker) {
+			d.edge.refusePrepare(t, runtime.LastKnownRoute{}, func(intent *runtime.RouteIntent) {
+				intent.Resource = runtime.ResourceRef{ID: work.ID{0x41}, Generation: 1, Fence: 1}
+			})
+		}, func(t *testing.T, g *gatewayLab) string {
+			return g.routePair(t, "route named outside the name syntax", func(body r2Config) { body["name"] = "../routes/advisory" },
+				http.StatusUnprocessableEntity, "E-REQ-006")
+		}, nil},
+	{"CT-EDGE-01", "GHSA-xmmr-fhf3-cwwj",
+		"CP 라우트 서비스 이름 패턴(openapi.yaml RouteSpec.service → Name) → RoutePlanServicePort(선언된 서비스만) = 첫 권고 고유 검사(백엔드는 선언된 서비스); (나) CP",
+		func(t *testing.T, d *gatewayDocker) {
+			d.edge.refusePrepare(t, d.edge.last, func(intent *runtime.RouteIntent) { intent.Backends[0].Host = "web.default.svc" })
+		}, func(t *testing.T, g *gatewayLab) string {
+			return g.routePair(t, "route to a cluster DNS backend", specChange(func(spec r2Config) { spec["service"] = "web.default.svc" }),
+				http.StatusUnprocessableEntity, "E-REQ-006")
+		}, nil},
+	{"CT-POL-01", "GHSA-xmmr-fhf3-cwwj",
+		"CP 라우트 서비스 이름 패턴(openapi.yaml RouteSpec.service → Name) → RoutePlanServicePort(선언된 서비스만) = 첫 권고 고유 검사(백엔드는 선언된 서비스); (나) CP",
+		func(t *testing.T, d *gatewayDocker) {
+			d.edge.refusePrepare(t, d.edge.last, func(intent *runtime.RouteIntent) { intent.Backends[0].Host = "127.0.0.1" })
+		}, func(t *testing.T, g *gatewayLab) string {
+			return g.routePair(t, "route to a loopback backend", specChange(func(spec r2Config) { spec["service"] = "127.0.0.1" }),
+				http.StatusUnprocessableEntity, "E-REQ-006")
+		}, nil},
+	{"CT-EDGE-01", "GHSA-q7rg-2j7p-83gp",
+		"CP RoutePlanServicePort의 그룹 조건(route_plans.sql: 요청 그룹마다 서비스 배치 존재) = 첫 권고 고유 검사(승인된 그룹); (나) CP: 그룹은 피해 조직의 실제 그룹",
+		func(t *testing.T, d *gatewayDocker) {
+			d.edge.refusePrepare(t, runtime.LastKnownRoute{}, func(*runtime.RouteIntent) {})
+		}, func(t *testing.T, g *gatewayLab) string {
+			return g.routePair(t, "route through the victim organization's group", specChange(func(spec r2Config) {
+				spec["routing"] = r2Config{"mode": "single", "groupRefs": []string{gatewayVictimGroup}}
+			}), http.StatusNotFound, "E-RES-001")
+		}, nil},
+	{"CT-EDGE-01", "GHSA-j6qq-xg73-ghqg",
+		"D: 에지 바인더·Traefik 렌더러의 작업 종류 검사 = 첫 권고 고유 검사(노드); CP 입력으로 작업 종류를 바꿀 수 없음(종류는 CP 코드가 정함); K: 커넥터 작업 카탈로그(EnsureRevision·RetireRevision) 미노출 증거 미제출 → (가) partial",
+		func(t *testing.T, d *gatewayDocker) {
+			d.edge.refuseApply(t, func(t *testing.T, _ string, next runtime.RouteIntent) *runtime.VerifiedEnvelope {
+				envelope := d.edge.boundRoute(t, next, work.ActionRunBuild)
+				return &envelope
+			})
+		}, func(t *testing.T, g *gatewayLab) string {
+			t.Log("K Gateway: 작업 종류 혼동은 CP 입력으로 만들 수 없고 K 미노출 증거를 아직 내지 않아 관측으로 세지 않음")
+			return ""
+		}, nil},
+}
+
+var gatewayReleaseAdvisories = []gatewayAdvisory{
+	{"CT-POL-01", "GHSA-jxxj-gmpx-h5rj",
+		"CP OCI digest 패턴(openapi.yaml Digest ^sha256:[0-9a-f]{64}$) = 첫 권고 고유 검사(가변 태그 대신 digest 고정); (나) CP: 참조는 요청 입력",
+		func(t *testing.T, d *gatewayDocker) {
+			d.refusePlacement(t, "CT-POL-01", "GHSA-jxxj-gmpx-h5rj")
+		}, func(t *testing.T, g *gatewayLab) string {
+			return g.releasePair(t, "release a mutable tag", func(body r2Config) {
+				body["oci"] = r2Config{"digest": "registry.example.test/team/web:latest"}
+			}, http.StatusUnprocessableEntity, "E-REQ-006")
+		}, nil},
+	{"CT-POL-01", "GHSA-j395-3pqh-9r5g",
+		"CP ReadDeployPlacements(deploy.sql: p.application_id 범위) → reviewRolloutPlacements 개수 대조 = 첫 권고 고유 검사(배치는 그 앱의 것); (나) CP: 대상은 같은 조직 다른 앱의 실제 배치",
+		func(t *testing.T, d *gatewayDocker) {
+			d.refusePlacement(t, "CT-POL-01", "GHSA-j395-3pqh-9r5g")
+		}, func(t *testing.T, g *gatewayLab) string {
+			other := g.otherPlacement()
+			return g.releasePair(t, "release to the placement of another application", func(body r2Config) {
+				body["placementRefs"] = []string{other}
+			}, http.StatusUnprocessableEntity, "E-RUN-002")
+		}, nil},
+	{"E2E-06", "GHSA-jxxj-gmpx-h5rj",
+		"CP 공급 접수 VerifyOCI(attestation: 설치가 신뢰하는 승인 키 서명) = 첫 권고 고유 검사(공급 승인 신뢰); (나) CP: 승인 서명은 요청 입력",
+		func(t *testing.T, d *gatewayDocker) {
+			d.refusePlacement(t, "CT-POL-01", "GHSA-jxxj-gmpx-h5rj")
+		}, func(t *testing.T, g *gatewayLab) string {
+			return g.refuseSupply(t)
+		}, func(t *testing.T, g *gatewayLab) {
+			g.acceptSupply(t)
+		}},
+}
+
+func (g *gatewayLab) supplyRef(t *testing.T) (ports.SupplyWorkRef, *ports.SupplyJob, work.Digest) {
 	t.Helper()
 	var app server.Application
 	g.api.call(http.MethodGet, g.path, nil, "", http.StatusOK, &app)
@@ -447,52 +580,112 @@ func (g *gatewayLab) refuseSupply(t *testing.T) {
 	if job == nil || job.Ready || job.Source.Image != uncertified {
 		t.Fatalf("the uncertified release is not waiting for supply: %+v", job)
 	}
+	return ref, job, uncertified
+}
+
+// refuseSupply releases a digest that no approval certified to the Kubernetes placement and offers the supply intake
+// an approval signed by a key the installation does not trust. The intake must refuse it, and the operation must stay
+// without signed work for the cluster.
+func (g *gatewayLab) refuseSupply(t *testing.T) string {
+	t.Helper()
+	ref, job, uncertified := g.supplyRef(t)
 	_, forger, err := ed25519.GenerateKey(rand.Reader)
 	check(t, err)
 	proof := ports.OCIApproval{Platforms: []string{"linux/amd64"}}
 	proof.Signature = ed25519.Sign(forger, must(attestation.OCIApprovalMessage(*job, proof.Platforms)))
-	if revision, err := g.intake.Finalize(g.lab.ctx, ports.SupplyResult{Ref: ref, OCI: &proof}); err == nil {
+	revision, err := g.intake.Finalize(g.lab.ctx, ports.SupplyResult{Ref: ref, OCI: &proof})
+	if err == nil {
 		t.Fatalf("supply intake registered revision %s for an approval of an untrusted key", revision)
 	}
 	if job = must(g.intake.Load(g.lab.ctx, ref)); job == nil || job.Ready {
 		t.Fatalf("the refused supply became ready: %+v", job)
 	}
-	t.Logf("제품 거부: 승인되지 않은 digest %s의 공급 결과를 신뢰하지 않는 키 서명으로 제출 -> 공급 접수 거부", uncertified)
+	t.Logf("제품 거부: 승인되지 않은 digest %s의 공급 결과를 신뢰하지 않는 키 서명으로 제출 -> 공급 접수 거부(%s)", uncertified, errcode.Of(err))
+	return string(errcode.Of(err))
 }
 
-// gatewayShared names the cells that TestGatewayRuntimeAdvisories binds; the Docker-only tests leave them out.
+// acceptSupply is the control of the supply cell: the same waiting release, approved with the installation's key,
+// registers its revision. It runs last, after the refusal's unchanged state was confirmed.
+func (g *gatewayLab) acceptSupply(t *testing.T) {
+	t.Helper()
+	ref := ports.SupplyWorkRef{Organization: r2ID(r2Org), Operation: model.OperationID(must(work.ParseID(g.supplied))), TrustGeneration: 1}
+	job := must(g.intake.Load(g.lab.ctx, ref))
+	proof := ports.OCIApproval{Platforms: []string{"linux/amd64"}}
+	proof.Signature = ed25519.Sign(g.key, must(attestation.OCIApprovalMessage(*job, proof.Platforms)))
+	revision, err := g.intake.Finalize(g.lab.ctx, ports.SupplyResult{Ref: ref, OCI: &proof})
+	if err != nil {
+		t.Fatalf("supply intake refused the installation's approval of the same release: %v", err)
+	}
+	t.Logf("대조군: 같은 릴리스를 설치가 신뢰하는 키로 승인 -> 리비전 %s 등록", revision)
+}
+
+// gatewayShared names the cells that the TestGateway* tests bind; the Docker-only tests leave them out.
 func gatewayShared(suite, id string) bool {
-	return slices.ContainsFunc(gatewayAdvisories, func(tc gatewayAdvisory) bool { return tc.suite == suite && tc.id == id })
+	for _, cells := range [][]gatewayAdvisory{gatewayHostAdvisories, gatewayRouteAdvisories, gatewayReleaseAdvisories} {
+		if slices.ContainsFunc(cells, func(tc gatewayAdvisory) bool { return tc.suite == suite && tc.id == id }) {
+			return true
+		}
+	}
+	return false
 }
 
-// TestGatewayRuntimeAdvisories binds the v0.1 runtime cells whose defense both the Docker runtime and the K Gateway
-// runtime enforce (D-066 (가)). Each cell refuses the advisory on DinD with its Docker effect, then on the disposable
-// k3s Gateway profile: the product issues a restart to the Kubernetes placement as the control, refuses the advisory's
-// request, and leaves the cluster objects, the operator route, what the Gateway serves and every issued work as they
-// were. It needs CODENAME_TEST_K3S_PRODUCT=1 test/integration/kubernetes/run.sh isolated gateway.
-func TestGatewayRuntimeAdvisories(t *testing.T) {
+// runGatewayAdvisories binds v0.1 runtime cells on the disposable k3s Gateway profile next to a DinD Docker lab. Each
+// cell refuses the advisory on DinD with its Docker effect. On the K side the product first issues a restart to the
+// Kubernetes placement as the control of K issuance, then the cell's minimal pair: the control request is accepted
+// and the attack, which differs in the one attack attribute, is refused by the first check specific to the advisory.
+// The cluster objects, the operator route and Gateway, the Docker workloads, what the Gateway serves and every issued
+// work stay as they were. The K effect line carries the restart, the refusal and both states so that the ledger binds
+// the K effect to the observation rather than to the sentence. It needs CODENAME_TEST_K3S_PRODUCT=1
+// test/integration/kubernetes/run.sh isolated gateway.
+func runGatewayAdvisories(t *testing.T, cells []gatewayAdvisory, prepare ...func(*gatewayLab)) {
 	g := openGatewayLab(t)
+	for _, step := range prepare {
+		step(g)
+	}
 	edge := openRouteEdgeLab(t, "gateway-advisory")
 	d := &gatewayDocker{edge: edge, node: edge.nodes[2]}
 	d.control = pinned(d.node, 0x90, 10, edge.digest, 5, 1)
 	apply(t, d.node, d.control)
 	onlyReplica(t, d.node, d.control, true)
 	d.state = readDockerAdvisoryState(d.node)
-	for _, tc := range gatewayAdvisories {
+	for _, tc := range cells {
 		t.Run(tc.suite+"/"+tc.id+"/v0.1 런타임", func(t *testing.T) {
 			g.within(t)
 			g.supplied = ""
-			g.issue(t)
-			before := g.snapshot()
+			t.Log("방어 지도: " + tc.defense)
+			control, signed := g.issue(t)
+			cluster, issued := g.snapshot()
 			tc.d(t, d)
-			tc.k(t, g)
-			if after := g.snapshot(); !slices.Equal(before, after) {
-				t.Fatalf("the refused request changed the Kubernetes placement or issued work:\nbefore %q\nafter  %q", before, after)
+			code := tc.k(t, g)
+			after, reissued := g.snapshot()
+			if !slices.Equal(cluster, after) || issued != reissued {
+				t.Fatalf("the refused request changed the Kubernetes placement, the Docker workloads or issued work:\nbefore %q %s\nafter  %q %s",
+					cluster, issued, after, reissued)
 			}
 			if body := g.serve(gatewayRouteHost, http.StatusOK); string(body) != string(g.served) {
 				t.Fatal("the refused request changed what the Gateway serves")
 			}
-			t.Log("runtime effect K Gateway: 제품 재시작 발급으로 Pod 교체 확인, 거부 뒤 클러스터 객체·운영자 HTTPRoute·Gateway 서빙·발급 작업 변화 0")
+			if code != "" {
+				before, now := sha256.Sum256([]byte(strings.Join(cluster, "\n"))), sha256.Sum256([]byte(strings.Join(after, "\n")))
+				t.Logf("runtime effect K Gateway: control=%s signed=%d refused=%s cluster=%x=%x work=%s=%s",
+					control, signed, code, before, now, issued, reissued)
+				t.Log("runtime dispatch: issuance=0 adapter_calls=0")
+			}
+			if tc.after != nil {
+				tc.after(t, g)
+			}
 		})
 	}
+}
+
+// TestGatewayHostAdvisories binds the route host cells.
+func TestGatewayHostAdvisories(t *testing.T) { runGatewayAdvisories(t, gatewayHostAdvisories) }
+
+// TestGatewayRouteAdvisories binds the route ownership, name, backend, group and action kind cells.
+func TestGatewayRouteAdvisories(t *testing.T) { runGatewayAdvisories(t, gatewayRouteAdvisories) }
+
+// TestGatewayReleaseAdvisories binds the release cells; the supply control runs last because it registers a revision.
+func TestGatewayReleaseAdvisories(t *testing.T) {
+	// The other application exists before any cell takes its snapshot, so declaring it is not a change of the cell.
+	runGatewayAdvisories(t, gatewayReleaseAdvisories, func(g *gatewayLab) { g.otherPlacement() })
 }

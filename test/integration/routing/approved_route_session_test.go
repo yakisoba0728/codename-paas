@@ -116,6 +116,7 @@ func (l *lab) startEdgeAgent(address string, edge, tunnel routeAgentProxy, backe
 			}
 		}
 	})
+	l.agent = agent
 	t.Cleanup(func() {
 		if t.Failed() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

@@ -422,22 +422,22 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-478p-cx3j-hghc/v0.1_런타임",
+      "test": "TestGatewayRouteAdvisories/CT-EDGE-01/GHSA-478p-cx3j-hghc/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-478p-cx3j-hghc/v0.1_런타임",
+      "test": "TestGatewayHostAdvisories/CT-POL-01/GHSA-478p-cx3j-hghc/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-56g6-wjr4-5q7p": [
@@ -481,10 +481,9 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestDeployAdvisories/CT-SEC-01/GHSA-56qv-89fq-3h2q/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/routing",
+      "test": "TestSpoolRedactionAdvisories/CT-SEC-01/GHSA-56qv-89fq-3h2q/v0.1_런타임",
       "tags": [
-        "deploy",
         "integration"
       ],
       "runtime_boundary": "common"
@@ -1032,22 +1031,22 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · 1.0 출처",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
+      "test": "TestGatewayReleaseAdvisories/CT-POL-01/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-06",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · 1.0 출처",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/E2E-06/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
+      "test": "TestGatewayReleaseAdvisories/E2E-06/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-q9qw-ch66-5hw3": [
@@ -1056,22 +1055,22 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
+      "test": "TestGatewayHostAdvisories/CT-EDGE-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
+      "test": "TestGatewayHostAdvisories/CT-POL-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-VOL-01",
@@ -1391,10 +1390,9 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestDeployAdvisories/CT-SEC-01/GHSA-wx75-vxph-2m2f/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/routing",
+      "test": "TestSpoolRedactionAdvisories/CT-SEC-01/GHSA-wx75-vxph-2m2f/v0.1_런타임",
       "tags": [
-        "deploy",
         "integration"
       ],
       "runtime_boundary": "common"
@@ -1749,11 +1747,12 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-5qmc-4xhw-j6vp/v0.1_런타임",
+      "test": "TestGatewayHostAdvisories/CT-EDGE-01/GHSA-5qmc-4xhw-j6vp/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "shared",
+      "partial": "(가) 런타임 상태 공격. D는 Traefik 렌더러 예약 호스트로 관측했다. K 대응 상태(운영자 HTTPRoute·Gateway 리스너 허용 호스트)에 닿는 v0.1 K 라우트 발급이 없고, K 미노출 증거(작업 카탈로그·능력 검사)를 아직 내지 않았다(rulings/advisory-runtime-cell-boundary.md 5)."
     }
   ],
   "GHSA-86jc-q5q3-78vv": [
@@ -1959,10 +1958,9 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestDeployAdvisories/CT-SEC-01/GHSA-9889-w3j8-rm22/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/routing",
+      "test": "TestSpoolRedactionAdvisories/CT-SEC-01/GHSA-9889-w3j8-rm22/v0.1_런타임",
       "tags": [
-        "deploy",
         "integration"
       ],
       "runtime_boundary": "common"
@@ -2057,16 +2055,16 @@
         "deploy",
         "integration"
       ],
-      "runtime_boundary": "common"
+      "runtime_boundary": "common",
+      "partial": "(다) 미노출 근거 미제출. v0.1 배포 선언(ApplicationService)에는 command·args 필드가 없어 사용자 입력이 고정 실행 경계(execargv 정책)에 닿는 경로가 없다. 배포 스택 시험은 닫힌 스키마의 미지 필드 거부(범용 거부)만 관측하므로 권고 고유 검사 관측으로 세지 않는다(rulings/advisory-runtime-cell-boundary.md 1·5)."
     },
     {
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestDeployAdvisories/CT-SEC-01/GHSA-9932-qg8x-pr32/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/routing",
+      "test": "TestSpoolRedactionAdvisories/CT-SEC-01/GHSA-9932-qg8x-pr32/v0.1_런타임",
       "tags": [
-        "deploy",
         "integration"
       ],
       "runtime_boundary": "common"
@@ -2203,11 +2201,11 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-h8q2-p3w4-m3mr/v0.1_런타임",
+      "test": "TestGatewayRouteAdvisories/CT-EDGE-01/GHSA-h8q2-p3w4-m3mr/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-VOL-01",
@@ -2520,10 +2518,9 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestDeployAdvisories/CT-SEC-01/GHSA-w9cp-jqfw-4xj9/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/routing",
+      "test": "TestSpoolRedactionAdvisories/CT-SEC-01/GHSA-w9cp-jqfw-4xj9/v0.1_런타임",
       "tags": [
-        "deploy",
         "integration"
       ],
       "runtime_boundary": "common"
@@ -2677,11 +2674,11 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-xmmr-fhf3-cwwj/v0.1_런타임",
+      "test": "TestGatewayRouteAdvisories/CT-EDGE-01/GHSA-xmmr-fhf3-cwwj/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-POL-01",
@@ -2699,11 +2696,11 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-xmmr-fhf3-cwwj/v0.1_런타임",
+      "test": "TestGatewayRouteAdvisories/CT-POL-01/GHSA-xmmr-fhf3-cwwj/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -2908,10 +2905,9 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestDeployAdvisories/CT-SEC-01/GHSA-wg8x-cgq4-vjxj/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/routing",
+      "test": "TestSpoolRedactionAdvisories/CT-SEC-01/GHSA-wg8x-cgq4-vjxj/v0.1_런타임",
       "tags": [
-        "deploy",
         "integration"
       ],
       "runtime_boundary": "common"
@@ -3195,22 +3191,22 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-q7rg-2j7p-83gp/v0.1_런타임",
+      "test": "TestGatewayRouteAdvisories/CT-EDGE-01/GHSA-q7rg-2j7p-83gp/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-q7rg-2j7p-83gp/v0.1_런타임",
+      "test": "TestGatewayHostAdvisories/CT-POL-01/GHSA-q7rg-2j7p-83gp/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-VOL-01",
@@ -3240,10 +3236,9 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestDeployAdvisories/CT-SEC-01/GHSA-qwxj-qch7-whpc/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/routing",
+      "test": "TestSpoolRedactionAdvisories/CT-SEC-01/GHSA-qwxj-qch7-whpc/v0.1_런타임",
       "tags": [
-        "deploy",
         "integration"
       ],
       "runtime_boundary": "common"
@@ -3472,10 +3467,9 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestDeployAdvisories/CT-SEC-01/GHSA-ggrr-wrvr-x83v/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/routing",
+      "test": "TestSpoolRedactionAdvisories/CT-SEC-01/GHSA-ggrr-wrvr-x83v/v0.1_런타임",
       "tags": [
-        "deploy",
         "integration"
       ],
       "runtime_boundary": "common"
@@ -3574,16 +3568,16 @@
         "deploy",
         "integration"
       ],
-      "runtime_boundary": "common"
+      "runtime_boundary": "common",
+      "partial": "(다) 미노출 근거 미제출. v0.1 배포 선언(ApplicationService)에는 command·args 필드가 없어 사용자 입력이 고정 실행 경계(execargv 정책)에 닿는 경로가 없다. 배포 스택 시험은 닫힌 스키마의 미지 필드 거부(범용 거부)만 관측하므로 권고 고유 검사 관측으로 세지 않는다(rulings/advisory-runtime-cell-boundary.md 1·5)."
     },
     {
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestDeployAdvisories/CT-SEC-01/GHSA-qqrq-r9h4-x6wp/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/routing",
+      "test": "TestSpoolRedactionAdvisories/CT-SEC-01/GHSA-qqrq-r9h4-x6wp/v0.1_런타임",
       "tags": [
-        "deploy",
         "integration"
       ],
       "runtime_boundary": "common"
@@ -3620,11 +3614,11 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-j395-3pqh-9r5g/v0.1_런타임",
+      "test": "TestGatewayReleaseAdvisories/CT-POL-01/GHSA-j395-3pqh-9r5g/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -3751,10 +3745,9 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestDeployAdvisories/CT-SEC-01/GHSA-7h26-hg47-p9hx/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/routing",
+      "test": "TestSpoolRedactionAdvisories/CT-SEC-01/GHSA-7h26-hg47-p9hx/v0.1_런타임",
       "tags": [
-        "deploy",
         "integration"
       ],
       "runtime_boundary": "common"
@@ -3867,11 +3860,11 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-ggqh-98fj-8mg9/v0.1_런타임",
+      "test": "TestGatewayHostAdvisories/CT-POL-01/GHSA-ggqh-98fj-8mg9/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-VOL-01",
@@ -3891,11 +3884,12 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-j6qq-xg73-ghqg/v0.1_런타임",
+      "test": "TestGatewayRouteAdvisories/CT-EDGE-01/GHSA-j6qq-xg73-ghqg/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared"
+      "runtime_boundary": "shared",
+      "partial": "(가) 작업 종류 혼동은 CP 입력으로 만들 수 없다(작업 종류는 CP 코드가 정한다). D는 에지 바인더·Traefik 렌더러의 종류 검사로 관측했다. K 커넥터 작업 카탈로그의 미노출 증거를 아직 내지 않았다(rulings/advisory-runtime-cell-boundary.md 5)."
     },
     {
       "suite": "CT-VOL-01",

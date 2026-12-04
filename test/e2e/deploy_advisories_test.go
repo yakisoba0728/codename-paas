@@ -53,7 +53,6 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 		{"CH-03", delayedDeployCases(own, victim, reader)},
 		{"CT-POL-01", append(deployedPolicyCases(own), deployedInputCases(own)...)},
 		{"CT-UNSUP-01", deployedUnsupportedCases(own, deployments)},
-		{"CT-SEC-01", deployedRedactionCases(own)},
 		{"CT-GEN-01", deployedGenerationCases(own, victim)},
 		{"CT-VOL-01", deployedSpoolCases(own)},
 	} {

@@ -5,12 +5,12 @@ package e2e
 import (
 	"bytes"
 	"crypto/rand"
-	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -158,44 +158,6 @@ func deployedInputCases(own *deployTenant) []deployCase {
 	return cases
 }
 
-// deployedRedactionCases are the CT-SEC-01 cells. The unit fixture masks a credential line in the agent spool. On the
-// product the line rides on a refused workload declaration: the refusal, the role logs, the released agent's output and
-// every file in its directory must not carry the credential, while the control line validates as a plain value.
-func deployedRedactionCases(own *deployTenant) []deployCase {
-	const control = "backup upload to s3.example.test/offsite completed"
-	var cases []deployCase
-	for _, tc := range []struct{ id, line string }{
-		{"GHSA-56qv-89fq-3h2q", "upload to https://backup-key:%s@s3.example.test/offsite failed"},
-		{"GHSA-7h26-hg47-p9hx", "gitops push rejected Authorization: Bearer %s"},
-		{"GHSA-9889-w3j8-rm22", "credential lookup password=%s"},
-		{"GHSA-9932-qg8x-pr32", "database url postgres://app:%s@db.example.test/app"},
-		{"GHSA-ggrr-wrvr-x83v", "clone copied secret: %s"},
-		{"GHSA-qqrq-r9h4-x6wp", "deploy adapter token=%s"},
-		{"GHSA-qwxj-qch7-whpc", "server credential api_key=%s"},
-		{"GHSA-w9cp-jqfw-4xj9", "-----BEGIN OPENSSH PRIVATE KEY-----\n%s\n-----END OPENSSH PRIVATE KEY-----"},
-		{"GHSA-wg8x-cgq4-vjxj", "enrollment used cdn_ci_%s"},
-		{"GHSA-wx75-vxph-2m2f", "provider response github_pat_%s"},
-	} {
-		cases = append(cases, deployCase{tc.id, func(t *testing.T) {
-			spec := own.appSpec()
-			webService(spec)["env"] = map[string]any{"RC_NOTE": control}
-			reply := own.owner.send(t, "validate a plain workload value", http.MethodPost,
-				own.environment+"/spec/validate", documents(deployedAppDocument(spec)), nil)
-			if valid, ok := validation(reply); !ok || !valid {
-				t.Fatal("the control line did not validate as a plain workload value")
-			}
-		}, func(t *testing.T) {
-			secret := canaryValue(own, "credential line")
-			line := fmt.Sprintf(tc.line, secret)
-			reply := denySpec(t, own, "refuse a workload declaration carrying a credential line", func(spec map[string]any) {
-				webService(spec)["labels"] = map[string]any{"rc.note": line}
-			})
-			absentFromAgent(t, own.node, secret, reply)
-		}})
-	}
-	return cases
-}
-
 // deployedGenerationCases are the CT-GEN-01 cells. The agent executor and journal refuse stale or misaddressed work;
 // the product refuses the requests that would sign it.
 func deployedGenerationCases(own, victim *deployTenant) []deployCase {
@@ -207,18 +169,32 @@ func deployedGenerationCases(own, victim *deployTenant) []deployCase {
 		allowed(t, reply, http.StatusCreated)
 		return reply
 	}
-	var reviewed apiReply
+	var reviewed, superseded apiReply
 	return []deployCase{
 		{"GHSA-jj6h-388v-9rwm", func(t *testing.T) { restartOwn(t) }, func(t *testing.T) {
 			hidden(t, owner.plan(t, "address the restart to the victim placement", restart,
 				with(current(), map[string]any{"placementRef": victim.placement})))
 		}},
-		{"GHSA-87rx-r765-9c93", func(t *testing.T) { reviewed = restartOwn(t) }, func(t *testing.T) {
-			var plan struct{ Metadata struct{ UID string } }
+		// Defense map: ParseIfMatch (canonical.go:20, format) → loadApplication plan digest comparison (apply.go:247) =
+		// the first check specific to the advisory. The attack carries the real, well-formed digest of an earlier reviewed
+		// plan of the same restart, so only the comparison tells it from the plan's own digest. (나) CP.
+		{"GHSA-87rx-r765-9c93", func(t *testing.T) {
+			superseded = restartOwn(t)
+			reviewed = restartOwn(t)
+		}, func(t *testing.T) {
+			type planReply struct {
+				Metadata struct{ UID string }
+				Status   struct{ Digest string }
+			}
+			var plan, earlier planReply
 			decode(t, reviewed, http.StatusCreated, "reviewed restart plan", &plan)
+			decode(t, superseded, http.StatusCreated, "earlier reviewed restart plan", &earlier)
+			if !strings.HasPrefix(earlier.Status.Digest, "sha256:") || earlier.Status.Digest == plan.Status.Digest {
+				t.Fatalf("the earlier plan digest %q is not a distinct reviewed digest of %q", earlier.Status.Digest, plan.Status.Digest)
+			}
 			headers := idempotent()
-			headers["If-Match"] = staleDigest()
-			refused(t, owner.send(t, "apply the reviewed restart against a superseded digest", http.MethodPost,
+			headers["If-Match"] = strconv.Quote(earlier.Status.Digest)
+			refused(t, owner.send(t, "apply the reviewed restart against the digest of an earlier reviewed plan", http.MethodPost,
 				"/api/v1/change-plans/"+plan.Metadata.UID+"/apply", map[string]any{}, headers), http.StatusPreconditionFailed, "E-PLAN-001")
 		}},
 		{"GHSA-2jv8-39rp-cqqr", func(t *testing.T) { restartOwn(t) }, func(t *testing.T) {

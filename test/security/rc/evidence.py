@@ -31,7 +31,18 @@ COMMON_DISPATCH = "runtime dispatch: issuance=0 adapter_calls=0"
 K_GATEWAY_PACKAGE = MODULE + "/test/integration/docker"
 K_GATEWAY_LAB = ("test/integration/kubernetes/run.sh", "isolated", "gateway")
 K_GATEWAY_SHARD = "k-gateway"
-K_GATEWAY_BUDGET = "2400s"
+K_GATEWAY_TESTS = "TestGateway"
+# Each top-level D·K Gateway test runs in its own profile so that one (package, tags) run stays within 10 minutes.
+K_GATEWAY_BUDGET = "600s"
+# A K Gateway effect names the product's control restart and the refusal, and shows the cluster objects and the issued
+# work unchanged across it, so that a bare sentence cannot stand in for the observation.
+K_GATEWAY_EFFECT = re.compile(
+    r"runtime effect K Gateway: control=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12} signed=[1-9][0-9]* "
+    r"refused=E-[A-Z]+-[0-9]{3} cluster=([0-9a-f]{64})=\1 work=([0-9]+(?:/[0-9]+){3})=\2(?: \S.*)?")
+# The edge agent's log spool cells run in the access lab, which owns Traefik, Pebble and the edge agent binary.
+ACCESS_PACKAGE = MODULE + "/test/integration/routing"
+ACCESS_LAB = ("timeout", "--signal=TERM", "--kill-after=20s", "600s", "deploy/lab/access/run.sh")
+ACCESS_SHARD = "access-lab"
 PRIVATE_ARTIFACT = {"package": MODULE + "/test/integration/postgres",
                     "test": "TestPostgresSupplyREST/PrivateArtifact", "tags": ["integration"]}
 # Public releases of final/06-quality-release.md §1.5; the ledger starts at Alpha v0.1 (06:723).
@@ -208,8 +219,13 @@ def registered(row, candidate, bindings):
 
 def group(case):
     package, tags = case["package"], tuple(case.get("tags", []))
-    if package == K_GATEWAY_PACKAGE and case.get("runtime_boundary") in ("shared", "k-gateway"):
-        return package, tags, K_GATEWAY_SHARD
+    top = case["test"].split("/", 1)[0]
+    # The profile runs the K Gateway boundaries and every TestGateway* test, including cells that the CP case
+    # reclassified to the common boundary but that still observe the K placement (06:789 다음 줄).
+    if package == K_GATEWAY_PACKAGE and (case.get("runtime_boundary") in ("shared", "k-gateway") or top.startswith(K_GATEWAY_TESTS)):
+        return package, tags, K_GATEWAY_SHARD + "+" + top
+    if package == ACCESS_PACKAGE:
+        return package, tags, ACCESS_SHARD
     # The enrolled builder and backup journeys exceed the package budget when run together.
     shard = case["test"].split("/", 1)[0] if package == MODULE + "/test/e2e" and tags == ("integration",) else ""
     return package, tags, shard
@@ -298,10 +314,14 @@ def execute(source, scratch, staging, cases):
         if binary is None:
             runs[package, tags, shard] = dict(run, failure="후보 커밋의 시험 바이너리 빌드 실패")
             continue
-        if shard == K_GATEWAY_SHARD and os.getenv("CODENAME_TEST_RC_K3S") == "1":
-            status = gateway_cells(source, scratch, binary, package, names, log)
+        if shard.startswith(K_GATEWAY_SHARD + "+") and os.getenv("CODENAME_TEST_RC_K3S") == "1":
+            status = gateway_cells(source, scratch / shard, binary, package, names, log)
             if status:
                 run["failure"] = f"일회용 K Gateway 프로필 실패(종료 코드 {status})"
+        elif shard == ACCESS_SHARD:
+            status = access_cells(source, binary, package, names, log)
+            if status:
+                run["failure"] = f"접근 실험실 실패(종료 코드 {status})"
         else:
             with log.open("wb") as output:
                 go(["tool", "test2json", "-t", "-p", package, str(binary), "-test.v=test2json", "-test.paniconexit0",
@@ -319,7 +339,7 @@ def gateway_cells(source, scratch, binary, package, names, log):
 
     The profile runs the prebuilt binary under test2json; the profile budget bounds it. Its own output stays next to
     the event log; only the package's test2json events become the run's record."""
-    prebuilt = scratch / K_GATEWAY_SHARD
+    prebuilt = scratch
     prebuilt.mkdir(exist_ok=True)
     shutil.copyfile(binary, prebuilt / (package.rsplit("/", 1)[1] + ".test"))
     (prebuilt / (package.rsplit("/", 1)[1] + ".test")).chmod(0o755)
@@ -332,9 +352,24 @@ def gateway_cells(source, scratch, binary, package, names, log):
     environment = dict(os.environ, GOWORK="off", GOTOOLCHAIN="local", CODENAME_TEST_K3S_PRODUCT="1",
                        R3B_PREBUILT_TEST_DIR=str(prebuilt), R3B_TEST_RUN=f"^({'|'.join(sorted(names))})$",
                        R3B_PROFILE_BUDGET=K_GATEWAY_BUDGET)
+    return lab_events(K_GATEWAY_LAB, source, environment, package, log)
+
+
+def access_cells(source, binary, package, names, log):
+    """Run the candidate's routing cells inside the access lab (deploy/lab/access/run.sh), which starts Traefik, Pebble
+    and the edge agent it builds from the candidate. The lab runs the prebuilt binary under test2json within the
+    (package, tags) budget of 06:789."""
+    environment = dict(os.environ, GOWORK="off", GOTOOLCHAIN="local", CN_R5B_PREBUILT_TEST=str(binary))
+    command = (*ACCESS_LAB, f"-test.run=^({'|'.join(sorted(names))})$")
+    return lab_events(command, source, environment, package, log)
+
+
+def lab_events(command, source, environment, package, log):
+    """Run a lab script; its own output stays next to the event log and only the package's test2json events become
+    the run's record."""
     profile = log.with_suffix(".log")
     with profile.open("wb") as output:
-        status = subprocess.run(K_GATEWAY_LAB, cwd=source, env=environment, stdout=output, stderr=subprocess.STDOUT,
+        status = subprocess.run(command, cwd=source, env=environment, stdout=output, stderr=subprocess.STDOUT,
                                 check=False).returncode
     with log.open("w", encoding="utf-8") as output:
         for line in profile.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -376,8 +411,9 @@ def runtime_gap(case, tags, observations):
     if "e2e" in tags and boundary != "common":
         return "CP 태그로 실행한 시험은 공통 경계에만 적용"
     messages = {re.sub(r"^[^:]+:[0-9]+: ", "", line) for line in observations}
-    runtimes = {runtime for runtime in ("D", "K Gateway")
-                if any(re.fullmatch(rf"runtime effect {runtime}: \S.*", message) for message in messages)}
+    runtimes = {"D"} if any(re.fullmatch(r"runtime effect D: \S.*", message) for message in messages) else set()
+    if any(K_GATEWAY_EFFECT.fullmatch(message) for message in messages):
+        runtimes.add("K Gateway")
     if boundary == "common":
         if not runtimes or COMMON_DISPATCH not in messages:
             return "공통 경계의 실제 런타임 관측·발급 0·어댑터 호출 0 증거 누락"

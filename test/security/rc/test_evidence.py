@@ -172,7 +172,13 @@ class LedgerTest(unittest.TestCase):
         event = {"Package": PACKAGE, "Test": case["test"]}
         moment = "2026-12-05T00:00:00Z"
         d = "fixture_test.go:12: runtime effect D: engine unchanged"
-        k = "fixture_test.go:13: runtime effect K Gateway: route unchanged"
+        same, other = "a" * 64, "b" * 64
+        control = "00000000-0000-4000-8000-0000000001e1"
+        k = f"fixture_test.go:13: runtime effect K Gateway: control={control} signed=1 refused=E-AGENT-003 cluster={same}={same} work=4/9/9/9=4/9/9/9"
+        bare = "fixture_test.go:13: runtime effect K Gateway: route unchanged"
+        changed = f"fixture_test.go:13: runtime effect K Gateway: control={control} signed=1 refused=E-AGENT-003 cluster={same}={other} work=4/9/9/9=4/9/9/9"
+        issued = f"fixture_test.go:13: runtime effect K Gateway: control={control} signed=1 refused=E-AGENT-003 cluster={same}={same} work=4/9/9/9=5/9/9/9"
+        unissued = f"fixture_test.go:13: runtime effect K Gateway: control={control} signed=0 refused=E-AGENT-003 cluster={same}={same} work=4/9/9/9=4/9/9/9"
         dispatch = "fixture_test.go:14: runtime dispatch: issuance=0 adapter_calls=0"
         for boundary, registered, actual, outputs, want in (
                 ("docker", [], [], [d], "partial"),
@@ -183,6 +189,10 @@ class LedgerTest(unittest.TestCase):
                 ("shared", ["integration"], ["integration"], [d, dispatch], "partial"),
                 ("shared", ["integration"], ["integration"], [k], "partial"),
                 ("shared", ["integration"], ["integration"], [d, k], "passed"),
+                ("shared", ["integration"], ["integration"], [d, bare], "partial"),
+                ("shared", ["integration"], ["integration"], [d, changed], "partial"),
+                ("shared", ["integration"], ["integration"], [d, issued], "partial"),
+                ("shared", ["integration"], ["integration"], [d, unissued], "partial"),
                 ("common", ["integration"], ["integration"], [d], "partial"),
                 ("common", ["e2e", "integration"], ["e2e", "integration"], [d, dispatch], "passed"),
                 ("k-gateway", ["integration"], ["integration"], [k], "passed")):
@@ -205,10 +215,15 @@ class LedgerTest(unittest.TestCase):
     def test_gateway_cells_run_in_the_disposable_profile(self):
         docker = {"package": evidence.K_GATEWAY_PACKAGE, "test": "TestGatewayRuntimeAdvisories/CT-POL-01/id",
                   "tags": ["integration"], "runtime_boundary": "shared"}
-        self.assertEqual(evidence.group(docker)[-1], evidence.K_GATEWAY_SHARD)
-        self.assertEqual(evidence.group(dict(docker, runtime_boundary="k-gateway"))[-1], evidence.K_GATEWAY_SHARD)
-        self.assertEqual(evidence.group(dict(docker, runtime_boundary="docker"))[-1], "")
-        self.assertNotEqual(evidence.group(dict(docker, package=evidence.MODULE + "/test/e2e"))[-1], evidence.K_GATEWAY_SHARD)
+        shard = evidence.K_GATEWAY_SHARD + "+TestGatewayRuntimeAdvisories"
+        self.assertEqual(evidence.group(docker)[-1], shard)
+        self.assertEqual(evidence.group(dict(docker, runtime_boundary="k-gateway"))[-1], shard)
+        # Each top-level test is its own profile run within the (package, tags) budget of 06:789.
+        self.assertNotEqual(evidence.group(dict(docker, test="TestGatewayRouteAdvisories/CT-POL-01/id")), evidence.group(docker))
+        self.assertEqual(evidence.K_GATEWAY_BUDGET, "600s")
+        self.assertEqual(evidence.group(dict(docker, runtime_boundary="docker", test="TestDockerRouteAdvisories/CT-POL-01/id"))[-1], "")
+        self.assertEqual(evidence.group(dict(docker, runtime_boundary="common"))[-1], shard)
+        self.assertFalse(evidence.group(dict(docker, package=evidence.MODULE + "/test/e2e"))[-1].startswith(evidence.K_GATEWAY_SHARD))
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             binary, log = directory / "built.test", directory / "run.json"
@@ -226,6 +241,28 @@ class LedgerTest(unittest.TestCase):
             with mock.patch.object(evidence.subprocess, "run", profile), mock.patch.object(evidence, "go", return_value=built):
                 status = evidence.gateway_cells(directory, directory, binary, package, {"TestB", "TestA"}, log)
             self.assertEqual(status, 3)
+            self.assertEqual([json.loads(line)["Action"] for line in log.read_text().splitlines()], ["run", "pass"])
+
+    def test_routing_cells_run_in_the_access_lab(self):
+        case = {"package": evidence.ACCESS_PACKAGE, "test": "TestSpoolRedactionAdvisories/CT-SEC-01/id",
+                "tags": ["integration"], "runtime_boundary": "common"}
+        self.assertEqual(evidence.group(case)[-1], evidence.ACCESS_SHARD)
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            binary, log = directory / "routing.test", directory / "run.json"
+            package = evidence.ACCESS_PACKAGE
+            lines = ["정리 cn-r5b-x", json.dumps({"Action": "run", "Package": package, "Test": "TestA"}),
+                     json.dumps({"Action": "pass", "Package": "other"}), json.dumps({"Action": "pass", "Package": package})]
+            def lab(command, cwd, env, stdout, **_):
+                self.assertEqual(tuple(command[:-1]), evidence.ACCESS_LAB)
+                self.assertEqual(command[-1], "-test.run=^(TestA)$")
+                self.assertIn("600s", command)
+                self.assertEqual(env["CN_R5B_PREBUILT_TEST"], str(binary))
+                stdout.write("\n".join(lines).encode())
+                return subprocess.CompletedProcess(command, 0)
+            with mock.patch.object(evidence.subprocess, "run", lab):
+                status = evidence.access_cells(directory, binary, package, {"TestA"}, log)
+            self.assertEqual(status, 0)
             self.assertEqual([json.loads(line)["Action"] for line in log.read_text().splitlines()], ["run", "pass"])
 
     def test_forged_records_do_not_replace_a_missing_test(self):
