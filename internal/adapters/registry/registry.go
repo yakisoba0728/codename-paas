@@ -20,7 +20,6 @@ type scopedCall = ociregistry.Call
 
 type Client struct {
 	*ociregistry.Client
-	send scopedCall
 }
 
 func New(origin, name string, send scopedCall) (*Client, error) {
@@ -28,7 +27,7 @@ func New(origin, name string, send scopedCall) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Client: client, send: send}, nil
+	return &Client{Client: client}, nil
 }
 
 // Deleter binds GC to the configured registry repository and its write credential.
@@ -38,19 +37,18 @@ type Deleter struct {
 }
 
 func (d Deleter) Delete(ctx context.Context, digest work.Digest) error {
-	if d.Client == nil || d.Client.send == nil || digest == (work.Digest{}) {
+	if d.Client == nil {
 		return ErrReference
 	}
-	response, err := ociregistry.Request(ctx, d.Client.send, "DELETE", d.Client.ManifestEndpoint()+"/sha256:"+digest.String(),
-		make(map[string][]string), nil, d.Credential)
+	status, err := d.Client.DeleteManifest(ctx, digest, d.Credential)
 	if err != nil {
 		return err
 	}
-	switch response.Status() {
+	switch status {
 	case 202, 404:
 		return nil
 	default:
-		return &DeleteResponseError{Status: response.Status()}
+		return &DeleteResponseError{Status: status}
 	}
 }
 

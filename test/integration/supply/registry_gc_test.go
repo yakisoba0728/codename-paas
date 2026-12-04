@@ -161,9 +161,10 @@ func distributionClient(t *testing.T, server *httptest.Server) *registry.Client 
 
 func distributionTransport(t *testing.T, server *httptest.Server) func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error) {
 	httpClient := server.Client()
+	repository := server.URL + "/v2/fixture/gc"
 	return func(ctx context.Context, scope, method, address string,
 		headers map[string][]string, body []byte) (int, map[string][]string, []byte, error) {
-		if scope != address || !strings.HasPrefix(address, server.URL+"/v2/fixture/gc/") {
+		if scope != repository || !strings.HasPrefix(address, repository+"/") {
 			t.Errorf("registry request left approved repository: %s", address)
 		}
 		req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))

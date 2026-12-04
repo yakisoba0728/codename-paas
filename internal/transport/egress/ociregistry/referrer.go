@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"mime"
-	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -69,11 +68,11 @@ func (client *Client) ReadReferrerManifest(ctx context.Context, subject work.Dig
 
 func (client *Client) referrerIndex(ctx context.Context, subject work.Digest, credential secretvalue.Value) (response, error) {
 	header := map[string][]string{"Accept": {ociIndex}}
-	address := strings.TrimSuffix(client.scope, "/manifests") + "/referrers/" + digestText(subject)
+	address := client.scope + "/referrers/" + digestText(subject)
 	result, err := client.requestAt(ctx, "GET", address, header, nil, credential)
 	if err == nil && result.status == 404 {
 		// The OCI fallback tag locates the index. The selected artifact is still read by digest.
-		address = client.scope + "/sha256-" + subject.String()
+		address = client.ManifestEndpoint() + "/sha256-" + subject.String()
 		return client.requestAt(ctx, "GET", address, header, nil, credential)
 	}
 	return result, err

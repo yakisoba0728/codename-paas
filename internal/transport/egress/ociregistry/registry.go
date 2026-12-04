@@ -62,7 +62,7 @@ func New(origin, name string, send Call) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	scope := base.String() + "/v2/" + name + "/manifests"
+	scope := base.String() + "/v2/" + name
 	return &Client{scope: scope, image: base.Host + "/" + name, send: send}, nil
 }
 
@@ -147,22 +147,17 @@ func (client *Client) request(ctx context.Context, method, reference string, cre
 	header := map[string][]string{
 		"Accept": {strings.Join([]string{ociManifest, ociIndex, dockerManifest, dockerIndex}, ", ")},
 	}
-	address := client.scope + "/" + reference
+	address := client.ManifestEndpoint() + "/" + reference
 	return client.requestAt(ctx, method, address, header, nil, credential)
 }
 
 func (client *Client) requestAt(ctx context.Context, method, address string, header map[string][]string,
 	body []byte, credential secretvalue.Value) (response, error) {
-	return Request(ctx, client.send, method, address, header, body, credential)
-}
-
-func Request(ctx context.Context, send Call, method, address string, header map[string][]string,
-	body []byte, credential secretvalue.Value) (response, error) {
-	if send == nil {
+	if client.send == nil {
 		return response{}, ErrReference
 	}
 	if credential == (secretvalue.Value{}) {
-		status, headers, body, err := send(ctx, address, method, address, header, body)
+		status, headers, body, err := client.send(ctx, client.scope, method, address, header, body)
 		return response{status: status, header: headers, body: body}, err
 	}
 	var result response
@@ -174,7 +169,7 @@ func Request(ctx context.Context, send Call, method, address string, header map[
 		defer clear(authorization)
 		header["Authorization"] = []string{string(authorization)}
 		defer delete(header, "Authorization")
-		result.status, result.header, result.body, err = send(ctx, address, method, address, header, body)
+		result.status, result.header, result.body, err = client.send(ctx, client.scope, method, address, header, body)
 		return err
 	})
 	return result, err
@@ -260,7 +255,7 @@ func (client *Client) ReadConfig(ctx context.Context, digest string, credential 
 	if !ValidDigest(digest) {
 		return nil, ErrManifest
 	}
-	address := strings.TrimSuffix(client.scope, "/manifests") + "/blobs/" + digest
+	address := client.scope + "/blobs/" + digest
 	headers := map[string][]string{"Accept": {"application/octet-stream, application/vnd.oci.image.config.v1+json"}}
 	config, err := client.requestAt(ctx, "GET", address, headers, nil, credential)
 	if err != nil {
@@ -272,7 +267,14 @@ func (client *Client) ReadConfig(ctx context.Context, digest string, credential 
 	return config.body, nil
 }
 
-// Status exposes the status of a scoped registry request.
-func (r response) Status() int { return r.status }
+// DeleteManifest requests deletion of the digest in the approved repository.
+func (client *Client) DeleteManifest(ctx context.Context, digest work.Digest, credential secretvalue.Value) (int, error) {
+	if client == nil || digest == (work.Digest{}) {
+		return 0, ErrReference
+	}
+	address := client.ManifestEndpoint() + "/" + digestText(digest)
+	reply, err := client.requestAt(ctx, "DELETE", address, make(map[string][]string), nil, credential)
+	return reply.status, err
+}
 
-func (client *Client) ManifestEndpoint() string { return client.scope }
+func (client *Client) ManifestEndpoint() string { return client.scope + "/manifests" }

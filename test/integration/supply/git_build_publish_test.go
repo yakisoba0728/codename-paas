@@ -181,17 +181,17 @@ func publishFixtureApproval(t *testing.T, ctx context.Context, send approvalRegi
 		requireNoError(t, err)
 		return raw
 	}
+	manifests := client.ManifestEndpoint()
+	base := strings.TrimSuffix(manifests, "/manifests")
 	request := func(method, address, mediaType string, raw []byte, want int) http.Header {
 		t.Helper()
-		status, headers, response, err := send(ctx, address, method, address, http.Header{"Content-Type": {mediaType}}, raw)
+		status, headers, response, err := send(ctx, base, method, address, http.Header{"Content-Type": {mediaType}}, raw)
 		requireNoError(t, err)
 		if status != want {
 			t.Fatalf("registry fixture %s returned %d: %s", method, status, response)
 		}
 		return http.Header(headers)
 	}
-	manifests := client.ManifestEndpoint()
-	base := strings.TrimSuffix(manifests, "/manifests")
 	config := []byte("{}")
 	configDigest := "sha256:" + work.Digest(sha256.Sum256(config)).String()
 	headers := request("POST", base+"/blobs/uploads/", "application/octet-stream", nil, http.StatusAccepted)

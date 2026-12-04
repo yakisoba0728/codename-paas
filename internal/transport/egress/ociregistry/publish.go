@@ -45,7 +45,7 @@ func (client *Client) PublishOCI(ctx context.Context, digest work.Digest, manife
 			return PinnedImage{}, err
 		}
 	}
-	address := client.scope + "/" + digestText(digest)
+	address := client.ManifestEndpoint() + "/" + digestText(digest)
 	response, err := client.requestAt(ctx, "PUT", address, map[string][]string{"Content-Type": {ociManifest}}, manifest, credential)
 	if err != nil {
 		return PinnedImage{}, err
@@ -65,7 +65,7 @@ func (client *Client) publishBlob(ctx context.Context, blob manifestBlob, open O
 	if !ValidDigest(blob.Digest) || blob.Size < 0 || blob.Size > 1<<30 {
 		return ErrManifest
 	}
-	blobs := strings.TrimSuffix(client.scope, "/manifests") + "/blobs/"
+	blobs := client.scope + "/blobs/"
 	probe, err := client.requestAt(ctx, "HEAD", blobs+blob.Digest, map[string][]string{}, nil, credential)
 	if err != nil {
 		return err
