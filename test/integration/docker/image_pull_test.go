@@ -115,6 +115,7 @@ type registryRelay struct {
 	origin, foreign                       *httptest.Server
 	mode, redirects, corruptions          atomic.Int32
 	foreignRequests, foreignAuthorization atomic.Int32
+	basicPulls                            atomic.Int32
 }
 
 func (relay *registryRelay) address() (host, port string, endpoint netip.AddrPort) {
@@ -122,7 +123,7 @@ func (relay *registryRelay) address() (host, port string, endpoint netip.AddrPor
 	return "example.com", strconv.FormatUint(uint64(endpoint.Port()), 10), endpoint
 }
 
-func redirectingRegistry(t *testing.T, fixture testkit.TLSRegistryFixture) *registryRelay {
+func redirectingRegistry(t *testing.T, fixture testkit.TLSRegistryFixture, basic ...string) *registryRelay {
 	t.Helper()
 	relay := &registryRelay{}
 	relay.foreign = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,9 +176,29 @@ func redirectingRegistry(t *testing.T, fixture testkit.TLSRegistryFixture) *regi
 		}
 		return nil
 	}
-	relay.origin = httptest.NewTLSServer(proxy)
+	var handler http.Handler = proxy
+	if len(basic) != 0 {
+		handler = relay.basicRegistryProxy(proxy, basic[0], fixture.PullToken)
+	}
+	relay.origin = httptest.NewTLSServer(handler)
 	t.Cleanup(relay.origin.Close)
 	return relay
+}
+
+// Require Basic on the real agent-to-registry connection. The backing registry
+// still checks its own repository-scoped pull token.
+func (relay *registryRelay) basicRegistryProxy(proxy http.Handler, credential, pullToken string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, password, ok := r.BasicAuth()
+		if !ok || user+":"+password != credential {
+			w.Header().Set("WWW-Authenticate", `Basic realm="private pull fixture"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		relay.basicPulls.Add(1)
+		r.Header.Set("Authorization", "Bearer "+pullToken)
+		proxy.ServeHTTP(w, r)
+	})
 }
 
 func privateDockerWork(t *testing.T, target work.TargetRef, repository string, digest work.Digest) runtime.VerifiedEnvelope {

@@ -26,6 +26,7 @@ import (
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -40,11 +41,20 @@ func TestR4ProductPrivateImagePull(t *testing.T) {
 		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
 	}
 	t.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -tags=registry_pull_fixture"))
-	t.Run("registry_failure", func(t *testing.T) { testR4ProductPrivateImagePull(t, false) })
-	t.Run("agent_restart_after_delivery", func(t *testing.T) { testR4ProductPrivateImagePull(t, true) })
+	t.Run("registry_failure", func(t *testing.T) { testR4ProductPrivateImagePull(t, pullRegistryFailure) })
+	t.Run("agent_restart_after_delivery", func(t *testing.T) { testR4ProductPrivateImagePull(t, pullAgentRestart) })
+	t.Run("certificate_renewal_after_delivery", func(t *testing.T) { testR4ProductPrivateImagePull(t, pullCertificateRenewal) })
 }
 
-func testR4ProductPrivateImagePull(t *testing.T, restartAfterDelivery bool) {
+type privatePullDisruption int
+
+const (
+	pullRegistryFailure privatePullDisruption = iota
+	pullAgentRestart
+	pullCertificateRenewal
+)
+
+func testR4ProductPrivateImagePull(t *testing.T, disruption privatePullDisruption) {
 	t.Helper()
 	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
@@ -54,7 +64,10 @@ func testR4ProductPrivateImagePull(t *testing.T, restartAfterDelivery bool) {
 	lab := labs[0]
 	target := newNode(t, ctx, lab, 0)
 	registryLab := lab.TLSRegistry(t, ctx)
-	relay := redirectingRegistry(t, registryLab)
+	const basicUser = "product-pull"
+	password := must((id.Random{}).New()).String()
+	credential := basicUser + ":" + password
+	relay := redirectingRegistry(t, registryLab, credential)
 	host, port, endpoint := relay.address()
 	registry := net.JoinHostPort(host, port)
 	repository := registry + "/fixture/private"
@@ -70,7 +83,11 @@ func testR4ProductPrivateImagePull(t *testing.T, restartAfterDelivery bool) {
 	f := r2SetupDatabase(t, ctx, root, fixture, dsn, time.Minute)
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
-	f.seedPullCredential(registry, registryLab.PullToken)
+	f.seedPullCredential(registry, credential)
+	if disruption == pullCertificateRenewal {
+		// The renewal window starts after the first delivery has been acknowledged.
+		f.replacePeerCertificate(f.seededPeer(), -20*time.Second, 70*time.Second)
+	}
 	f.write("registry-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relay.origin.Certificate().Raw}), 0o644)
 	t.Setenv("SSL_CERT_FILE", filepath.Join(f.root, "registry-ca.pem"))
 	f.configurePullAgent()
@@ -82,7 +99,7 @@ func testR4ProductPrivateImagePull(t *testing.T, restartAfterDelivery bool) {
 	api, intake, key := f.startR4RESTAt("https://"+registry, digest)
 	app := api.declareApplicationWithImage("r4-private-registry", repository+":fixture", 0)
 	wantActions := "DeliverSecret:Completed,EnsureRevision:Rejected,DeliverSecret:Completed,EnsureRevision:Completed"
-	if restartAfterDelivery {
+	if disruption != pullRegistryFailure {
 		// Keep the initial lease for approval while delaying the first delivery.
 		stop()
 		wantActions = "DeliverSecret:Completed,DeliverSecret:Completed,EnsureRevision:Completed"
@@ -91,8 +108,8 @@ func testR4ProductPrivateImagePull(t *testing.T, restartAfterDelivery bool) {
 	}
 	op, revision := api.deploy(app, intake, key, digest)
 	operation := work.ID(op.Metadata.Uid).String()
-	if restartAfterDelivery {
-		f.restartAgentAfterPullDelivery(operation, initialSession, startAgent)
+	if disruption != pullRegistryFailure {
+		f.replacePullSessionAfterDelivery(operation, initialSession, startAgent, disruption)
 	}
 	f.waitR4Rollout(operation)
 	f.assertPrivatePullReceipts(operation, wantActions)
@@ -102,7 +119,10 @@ func testR4ProductPrivateImagePull(t *testing.T, restartAfterDelivery bool) {
 		items[0].Labels["codename.example/revision"] != revision.String() || !strings.Contains(items[0].Image, digest.String()) {
 		t.Fatal("the approved private digest did not start the target revision")
 	}
-	f.assertPullCredentialRedacted(registryLab.PullToken)
+	if relay.basicPulls.Load() == 0 {
+		t.Fatal("the approved private pull did not send Basic credentials")
+	}
+	f.assertPullCredentialRedacted(credential, password)
 	path := r4RESTEnv + "/applications/" + work.ID(app.Metadata.Uid).String()
 	api.call(http.MethodGet, path, nil, "", http.StatusOK, &app)
 	var problem server.Problem
@@ -112,11 +132,14 @@ func testR4ProductPrivateImagePull(t *testing.T, restartAfterDelivery bool) {
 	}
 }
 
-func (f *r2Fixture) assertPullCredentialRedacted(token string) {
+func (f *r2Fixture) assertPullCredentialRedacted(values ...string) {
 	f.t.Helper()
-	raw := []byte(token)
-	forms := []string{token, base64.StdEncoding.EncodeToString(raw), base64.URLEncoding.EncodeToString(raw),
-		base64.RawStdEncoding.EncodeToString(raw), base64.RawURLEncoding.EncodeToString(raw)}
+	var forms []string
+	for _, value := range values {
+		raw := []byte(value)
+		forms = append(forms, value, base64.StdEncoding.EncodeToString(raw), base64.URLEncoding.EncodeToString(raw),
+			base64.RawStdEncoding.EncodeToString(raw), base64.RawURLEncoding.EncodeToString(raw))
+	}
 	checkLog := func(role, log string) {
 		f.t.Helper()
 		for _, form := range forms {
@@ -130,7 +153,9 @@ func (f *r2Fixture) assertPullCredentialRedacted(token string) {
 	}
 	for role, container := range f.roles {
 		checkLog(role, f.docker("logs", container))
+		f.t.Logf("%s: Basic pull credential and encoded forms absent", role)
 	}
+	f.t.Log("agent: Basic pull credential and encoded forms absent")
 }
 
 func (f *r2Fixture) seedPullCredential(host, password string) {
@@ -216,7 +241,8 @@ WHERE agent_id=$1 AND docker_workload_lease_until>statement_timestamp()),'')`, &
 	return session
 }
 
-func (f *r2Fixture) restartAgentAfterPullDelivery(operation, initialSession string, startAgent func(string) func()) {
+func (f *r2Fixture) replacePullSessionAfterDelivery(operation, initialSession string, startAgent func(string) func(),
+	disruption privatePullDisruption) {
 	f.t.Helper()
 	defer func() {
 		if f.t.Failed() {
@@ -262,9 +288,20 @@ WHERE operation_id=$1 AND authorized_action='DeliverSecret'`, &delivery, operati
 		return actual == original
 	})
 	f.assertPrivatePullReceipts(operation, "DeliverSecret:Completed")
-	stop()
-
-	startAgent("agent-after-restart.log")
+	switch disruption {
+	case pullAgentRestart:
+		stop()
+		startAgent("agent-after-restart.log")
+	case pullCertificateRenewal:
+		f.waitWithin(time.Minute, "automatic certificate rotation after original delivery", func() bool {
+			var activated bool
+			f.query(`SELECT EXISTS (SELECT FROM audit_events WHERE action='agent.certificate.renewal'
+AND safe_fields->>'event'='activated')`, &activated)
+			return activated
+		})
+	case pullRegistryFailure:
+		f.t.Fatal("registry failure does not replace the pull session")
+	}
 	successor := f.waitForPullSession(original)
 	f.assertPrivatePullReceipts(operation, "DeliverSecret:Completed")
 	check(f.t, resume(f.ctx))
