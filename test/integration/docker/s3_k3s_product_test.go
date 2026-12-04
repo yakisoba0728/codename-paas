@@ -44,7 +44,8 @@ func TestS3ProductKubernetesTransitionAdoption(t *testing.T) {
 		t.Fatalf("connector enrollment returned %d: %s", code, enrollment.output())
 	}
 	stop := f.serveEnrolledConnector(node, target, namespace, gatewayNamespace)
-	human.waitClusterVerified(cluster)
+	// The connector proves NetworkPolicy enforcement before signing its first observation.
+	human.waitClusterVerifiedWithin(cluster, 90*time.Second)
 	lab, first := f.deployUsingEnrolledConnector(t, namespace, gatewayNamespace, target, agent)
 	lab.publishS3FixtureRoute()
 	lab.assertS3GatewayRevision(first.revision)

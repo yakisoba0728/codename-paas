@@ -101,9 +101,14 @@ func (a *r2RESTApprover) verifyCluster(cluster work.ID) (int, []byte) {
 
 func (a *r2RESTApprover) waitClusterVerified(cluster work.ID) {
 	a.f.t.Helper()
+	a.waitClusterVerifiedWithin(cluster, 20*time.Second)
+}
+
+func (a *r2RESTApprover) waitClusterVerifiedWithin(cluster work.ID, limit time.Duration) {
+	a.f.t.Helper()
 	var status int
 	var response []byte
-	a.f.wait("the release API accepts signed cluster verification", func() bool {
+	a.f.waitWithin(limit, "the release API accepts signed cluster verification", func() bool {
 		status, response = a.verifyCluster(cluster)
 		if status == http.StatusUnprocessableEntity {
 			return false
