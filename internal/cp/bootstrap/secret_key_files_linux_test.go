@@ -11,6 +11,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
@@ -67,13 +68,13 @@ func TestRootKeyFilesInitializeBackupAndRestore(t *testing.T) {
 	if !maps.Equal(restored.ActiveKeyIDs(), grown.ActiveKeyIDs()) {
 		t.Fatal("restored key files hold other keys")
 	}
-	if err := target.restoreKeys(t.Context(), kit, saved); !errors.Is(err, errSecretKeyConfiguration) {
+	if err := target.restoreKeys(t.Context(), kit, saved); !errors.Is(err, errcode.REQ006) {
 		t.Fatalf("restore replaced existing key files: %v", err)
 	}
 	swapped := grown.ActiveRecipients()
 	swapped["runtime"], swapped["build"] = swapped["build"], swapped["runtime"]
 	other := secretKeyFilesIn(t.TempDir(), f.APIUID, f.WorkerUID)
-	if err := other.restoreKeys(t.Context(), kit, backup.KeyFiles{Wrapped: saved.Wrapped, Recipients: marshalKeyTest(t, swapped)}); !errors.Is(err, errSecretKeyConfiguration) ||
+	if err := other.restoreKeys(t.Context(), kit, backup.KeyFiles{Wrapped: saved.Wrapped, Recipients: marshalKeyTest(t, swapped)}); !errors.Is(err, errcode.BACKUP001) ||
 		!absent(other.Master, other.Manifest, other.Recipients) {
 		t.Fatalf("restore accepted recipients that the wrapped keys do not open: %v", err)
 	}

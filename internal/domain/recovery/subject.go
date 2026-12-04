@@ -14,16 +14,17 @@ type SubjectRef string
 type SubjectKind string
 
 const (
-	SubjectInstallation SubjectKind = "installation"
-	SubjectDestination  SubjectKind = "destination"
-	SubjectAccount      SubjectKind = "account"
-	SubjectSession      SubjectKind = "session"
-	SubjectMembership   SubjectKind = "membership"
-	SubjectProjectGrant SubjectKind = "project-grant"
-	SubjectToken        SubjectKind = "token"
-	SubjectNode         SubjectKind = "node"
-	SubjectCertificate  SubjectKind = "certificate"
-	SubjectProvider     SubjectKind = "provider"
+	SubjectInstallation  SubjectKind = "installation"
+	SubjectDestination   SubjectKind = "destination"
+	SubjectCheckpointKey SubjectKind = "checkpoint-key"
+	SubjectAccount       SubjectKind = "account"
+	SubjectSession       SubjectKind = "session"
+	SubjectMembership    SubjectKind = "membership"
+	SubjectProjectGrant  SubjectKind = "project-grant"
+	SubjectToken         SubjectKind = "token"
+	SubjectNode          SubjectKind = "node"
+	SubjectCertificate   SubjectKind = "certificate"
+	SubjectProvider      SubjectKind = "provider"
 )
 
 // SubjectKey includes the scope and every component needed to identify the row.
@@ -31,7 +32,7 @@ type SubjectKey struct {
 	Kind                                   SubjectKind
 	Organization, Project, User, Agent, ID work.ID
 	Serial                                 string
-	Destination                            work.Digest
+	Destination, CheckpointKey             work.Digest
 }
 
 type subjectShape struct {
@@ -42,6 +43,7 @@ type subjectShape struct {
 var subjectShapes = []subjectShape{
 	{SubjectInstallation, "installation/:id"},
 	{SubjectDestination, "installation/:id/destination/:destination"},
+	{SubjectCheckpointKey, "installation/:id/checkpoint-key/:checkpoint-key"},
 	{SubjectAccount, "user/:user"},
 	{SubjectSession, "user/:user/session/:id"},
 	{SubjectMembership, "org/:org/member/:user"},
@@ -78,6 +80,8 @@ func (key SubjectKey) format(path string) SubjectRef {
 			parts[index] = key.Serial
 		} else if part == ":destination" {
 			parts[index] = key.Destination.String()
+		} else if part == ":checkpoint-key" {
+			parts[index] = key.CheckpointKey.String()
 		}
 	}
 	return SubjectRef(strings.Join(parts, "/"))
@@ -144,18 +148,26 @@ func (key *SubjectKey) parsePart(part, value string) bool {
 		key.Serial = hex.EncodeToString(serial)
 		return true
 	case ":destination":
-		if len(value) != hex.EncodedLen(len(key.Destination)) {
-			return false
-		}
-		_, err := hex.Decode(key.Destination[:], []byte(value))
-		return err == nil && key.Destination != (work.Digest{})
+		return parseSubjectDigest(&key.Destination, value)
+	case ":checkpoint-key":
+		return parseSubjectDigest(&key.CheckpointKey, value)
 	default:
 		return value == part
 	}
 }
 
+func parseSubjectDigest(digest *work.Digest, value string) bool {
+	if len(value) != hex.EncodedLen(len(digest)) {
+		return false
+	}
+	_, err := hex.Decode(digest[:], []byte(value))
+	return err == nil && *digest != (work.Digest{})
+}
+
 func (key SubjectKey) matches(event EventKind, installation work.ID) bool {
 	switch event {
+	case CheckpointKeyDelegated:
+		return key.Kind == SubjectCheckpointKey && key.ID == installation
 	case TrustAdvanced:
 		return key.Kind == SubjectInstallation && key.ID == installation
 	case DestinationMoved:

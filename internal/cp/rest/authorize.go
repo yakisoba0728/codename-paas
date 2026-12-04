@@ -99,7 +99,7 @@ func (s *strictServer) authorizeBearer(ctx context.Context, op operation, token 
 	if err != nil {
 		return nil, err
 	}
-	if auth.Operation == string(model.PlanAgentRevoke) && principal.Kind() != model.SubjectHuman {
+	if (auth.Operation == string(model.PlanAgentRevoke) || model.CheckpointRevocationPlan(model.Action(auth.Operation))) && principal.Kind() != model.SubjectHuman {
 		return nil, errcode.AUTH002
 	}
 	response, err := next(context.WithValue(ctx, principalKey{}, principal), w, r, request)

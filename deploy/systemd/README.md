@@ -102,3 +102,9 @@ API와 worker 각각의 환경에 `CODENAME_OCI_TRUST_KEYS_FILE`을 지정한다
 - 등록 토큰을 발급하는 API에 `CODENAME_ENROLLMENT_URL`(HTTPS 7444), `CODENAME_ENROLLMENT_CA_FILE`(PEM), `CODENAME_ENROLLMENT_TOKEN_KEY_FILE`(32바이트 MAC 키)을 지정한다. 등록 커넥터는 발급자와 같은 MAC 키를 사용하며 작업 서명 키는 별도로 관리한다.
 - 라우트의 TXT 확인에는 설치에서 승인한 두 공개 DNS 서버를 `CODENAME_ROUTE_AUTHORITY_IP`와 `CODENAME_ROUTE_RECURSOR_IP`로 지정한다.
 - 공급자 범위 검증과 Tailnet 자격 수령은 `CODENAME_EDGE_CHECK_SOCKET`을 통해 워커에서 실행한다. API의 `CODENAME_EDGE_CHECK_WORKER_UID`와 워커의 `CODENAME_EDGE_CHECK_API_UID`는 서로의 UID를 지정한다. 워커에 `CODENAME_SECRET_MASTER_KEY_FILE`과 목적별 age 래핑 키 JSON인 `CODENAME_EDGE_CHECK_KEYS_FILE`을 제공한다. `tailnet-join` 키를 열 수 있는 워커가 준비되면 API 상태에 수령 가능 여부가 표시된다.
+
+## 온라인 복구 체크포인트
+
+설치 DB와 복구 키트를 준비한 뒤 일반 서비스를 열기 전에 로컬 root로 `codename-server checkpoint key init --recovery-key <복구 시드 파일> --backup-recipient <백업 age 공개 수신 키>`를 실행한다. 명령은 `CODENAME_INSTALLATION_ID`와 `CODENAME_RECOVERY_DATABASE_DSN_FILE`을 사용한다. 복구 시드는 32바이트 원시 Ed25519 시드다. 키트의 `checkpoint_verify_key`가 시드의 공개 키와 일치하는지 확인하고, 초기화 뒤 호스트에 임시 제공한 시드 파일을 제거한다.
+
+키 초기화 전에 signer 계정과 그룹 `codename-signer`에 고정 UID와 GID를 할당한다. `/etc/codename/checkpoint-keys/`는 root 소유 0710이며 signer가 자기 시드만 읽는다. 백업은 같은 age 수신 키로 포장한 사본을 포함한다. 백업 수신 키를 바꿀 때는 로컬 root의 `checkpoint key rotate --recovery-key <파일> --backup-recipient <새 수신 키>`로 새 체크포인트 키를 위임하고, 새 백업을 만들어 검증한다. 같은 호스트의 시드 파일만 유실됐다면 검증한 백업과 복구 키트로 `checkpoint key restore --from <백업 digest> --recovery-kit <파일>`을 실행한다. 이 명령의 읽기 전용 저장소 구성 파일은 `CODENAME_BACKUP_CREDENTIAL_FILE`에서 읽는다.

@@ -84,6 +84,7 @@ type Store interface {
 
 type Tx interface {
 	Effects
+	CheckpointVerifier(context.Context, ed25519.PublicKey) (CheckpointVerifier, error)
 	AppendCheckpointSuffix(context.Context, []Checkpoint, ed25519.PublicKey) error
 	SaveRecoveryState(context.Context, State) error
 }
@@ -133,7 +134,16 @@ func LockedState(restored History, highestObserved work.Generation) (State, erro
 func (r *Recovery) Replay(ctx context.Context, installation work.ID, expected Head, entries []Checkpoint, key ed25519.PublicKey) error {
 	var verification error
 	err := r.step(ctx, installation, AwaitingCheckpoint, AwaitingFence, func(ctx context.Context, tx Tx, state *State) error {
-		if err := VerifyChain(installation, state.Checkpoint, expected, entries, key); err != nil {
+		verifier, err := tx.CheckpointVerifier(ctx, key)
+		if errors.Is(err, ErrCheckpoint) {
+			verification = err
+			state.Stage = CheckpointUnavailable
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := verifier.Verify(expected, entries); err != nil {
 			verification = err
 			state.Stage = CheckpointUnavailable
 			return nil
@@ -142,7 +152,7 @@ func (r *Recovery) Replay(ctx context.Context, installation work.ID, expected He
 			return err
 		}
 		for _, entry := range entries {
-			if entry.Kind == TrustAdvanced || entry.Kind == DestinationMoved {
+			if !entry.IsDenial() {
 				continue
 			}
 			subject, err := ParseSubjectRef(string(entry.Subject))

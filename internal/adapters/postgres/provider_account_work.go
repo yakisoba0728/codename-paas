@@ -185,6 +185,10 @@ func (tx *tenantTx) activateProviderAccount(ctx context.Context, step ports.Appr
 	if err != nil {
 		return materialRowError(err)
 	}
+	scope := tx.session.scope.Ref()
+	if err := checkProviderNotRevoked(ctx, tx.raw, scope.InstallationID, scope.OrganizationID, row.AccountID.Bytes); err != nil {
+		return errors.Join(errcode.PROVIDER001, err)
+	}
 	if row.Outcome.Valid && row.Outcome.String == string(evidence.Outcome) {
 		return nil
 	}

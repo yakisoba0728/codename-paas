@@ -18,7 +18,10 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-var ErrPostgres = errors.New("postgres backup command failed")
+var (
+	ErrPostgres              = errors.New("postgres backup command failed")
+	ErrPostgresConfiguration = errors.New("postgres backup command configuration rejected")
+)
 
 type backupSnapshot func(context.Context, string, func(context.Context, string) error) (ports.BackupDatabaseEvidence, error)
 
@@ -34,8 +37,14 @@ type Postgres struct {
 // NewPostgres takes local configuration. Passwords live in the provisioned libpq passfile.
 func NewPostgres(dump, restore, dir, dsn, passfile string, timeout time.Duration) (*Postgres, error) {
 	connection, err := postgresConnection(dsn, passfile)
-	if err != nil || timeout <= 0 || !privateDirectory(dir) {
+	if err != nil {
+		return nil, err
+	}
+	if timeout <= 0 {
 		return nil, ErrPostgres
+	}
+	if err := checkPrivateDirectory(dir); err != nil {
+		return nil, errors.Join(ErrPostgres, err)
 	}
 	return &Postgres{dump: dump, restore: restore, dir: dir, connection: connection, timeout: timeout}, nil
 }
@@ -102,8 +111,14 @@ func validatePassfile(passfile string) error {
 	if passfile == "" {
 		return nil
 	}
+	if !filepath.IsAbs(passfile) {
+		return ErrPostgres
+	}
 	info, err := os.Lstat(passfile)
-	if err != nil || !filepath.IsAbs(passfile) || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
+	if err != nil {
+		return errors.Join(ErrPostgres, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
 		!validate.OwnedByRootOrUser(info) {
 		return ErrPostgres
 	}
@@ -162,11 +177,11 @@ func (p *Postgres) run(ctx context.Context, dump bool, snapshot string, copyArch
 	defer func() { _ = os.RemoveAll(dir) }()
 	fifo := filepath.Join(dir, "archive")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		return err
+		return &os.PathError{Op: "mkfifo", Path: fifo, Err: err}
 	}
 	executable, args, err := p.executable(dir, fifo, dump, snapshot)
 	if err != nil {
-		return err
+		return errors.Join(ErrPostgresConfiguration, err)
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -223,6 +238,9 @@ func restorePipe(ctx context.Context, root *os.Root, run func() error, copyArchi
 		return errors.Join(err, <-result)
 	}
 	err = copyArchive(stream)
+	if errors.Is(err, syscall.EPIPE) {
+		err = ErrPostgres
+	}
 	closeErr := stream.Close()
 	if err != nil {
 		cancel()

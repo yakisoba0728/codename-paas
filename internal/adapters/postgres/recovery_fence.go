@@ -24,6 +24,7 @@ type RecoveryFence struct {
 	WorkKey           ed25519.PublicKey
 	Key               ed25519.PublicKey
 	Sign              func([]byte) ([]byte, error)
+	CheckpointFiles   CheckpointKeyFiles
 	Proof             func(keyID string, previous, next work.Generation, manifest work.Digest) ([]byte, error)
 }
 
@@ -48,6 +49,9 @@ func installRecoveryFence(ctx context.Context, tx pgx.Tx, state recovery.State, 
 	}
 	keyID, err := trustedRecoveryKey(ctx, tx, state.Installation, keys.Key, now)
 	if err != nil {
+		return err
+	}
+	if err := lockCheckpointAppend(ctx, tx, state.Installation); err != nil {
 		return err
 	}
 	base, err := loadCheckpointHead(ctx, tx, state.Installation)
@@ -116,22 +120,38 @@ func commitRecoveryFence(ctx context.Context, tx pgx.Tx, state recovery.State, k
 		return databaseError("could not record signed trust transition", err)
 	}
 	locked := recoveryTx{tx: tx, current: state}
-	if err := locked.AppendCheckpointSuffix(ctx, []recovery.Checkpoint{entry}, keys.Key); err != nil {
+	verifier, err := locked.CheckpointVerifier(ctx, keys.Key)
+	if err != nil {
 		return err
+	}
+	hadOnlineKey := len(verifier.OnlineKey()) != 0
+	if err := appendVerifiedCheckpoint(ctx, tx, &verifier, entry); err != nil {
+		return err
+	}
+	if hadOnlineKey || keys.CheckpointFiles != nil {
+		if keys.CheckpointFiles == nil {
+			return recovery.ErrCheckpoint
+		}
+		if err := quarantineCheckpointKeys(ctx, tx, state.Installation, keys.CheckpointFiles); err != nil {
+			return err
+		}
+		if err := delegateCheckpoint(ctx, tx, &verifier, state.Installation, entry.Generation, entry.At, keys.Sign, keys.CheckpointFiles, nil); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE installations SET trust_generation=$2,issuance_locked=true WHERE id=$1`, installation, entry.Generation)
 	if err != nil {
 		return databaseError("could not fence the restored installation", err)
 	}
 	advanced := state
-	advanced.Generation, advanced.Floor, advanced.Checkpoint = entry.Generation, entry.Generation, entry.Head
+	advanced.Generation, advanced.Floor, advanced.Checkpoint = entry.Generation, entry.Generation, verifier.Head()
 	advanced.Stage = recovery.AwaitingAdministrator
 	if err := locked.SaveRecoveryState(ctx, advanced); err != nil {
 		return err
 	}
 	return writeCheckpointAudit(ctx, tx, state.Installation, "restore.fence",
 		map[string]any{"previousCPStopped": true, "previousGeneration": state.Floor, "restoredGeneration": state.Generation,
-			"trustGeneration": advanced.Generation, "checkpoint": entry.Sequence})
+			"trustGeneration": advanced.Generation, "checkpoint": verifier.Head().Sequence})
 }
 
 func insertFreshRecoveryKey(ctx context.Context, tx pgx.Tx, entry recovery.Checkpoint, purpose string, key ed25519.PublicKey, expiry time.Time) error {

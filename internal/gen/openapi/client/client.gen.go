@@ -4676,6 +4676,12 @@ type RevisionStatus struct {
 	Phase              CommonPhase `json:"phase"`
 }
 
+// RevocationSourcePlan defines model for RevocationSourcePlan.
+type RevocationSourcePlan struct {
+	// Reason 영구 차단을 승인한 사유. 적용 감사에 남긴다.
+	Reason string `json:"reason"`
+}
+
 // Risk defines model for Risk.
 type Risk string
 
@@ -6670,6 +6676,15 @@ type GetProviderAccountParams struct {
 	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
 }
 
+// PlanProviderAccountRevokeParams defines parameters for PlanProviderAccountRevoke.
+type PlanProviderAccountRevokeParams struct {
+	// IdempotencyKey 주체·범위·작업·입력에 결속한 키.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+
+	// AcceptLanguage 표시용 메시지 언어 선택.
+	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
+}
+
 // VerifyProviderAccountParams defines parameters for VerifyProviderAccount.
 type VerifyProviderAccountParams struct {
 	// AcceptLanguage 표시용 메시지 언어 선택.
@@ -6958,6 +6973,15 @@ type PlanTunnelRotateParams struct {
 	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
 }
 
+// PlanUserAccountDeleteParams defines parameters for PlanUserAccountDelete.
+type PlanUserAccountDeleteParams struct {
+	// IdempotencyKey 주체·범위·작업·입력에 결속한 키.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+
+	// AcceptLanguage 표시용 메시지 언어 선택.
+	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
+}
+
 // ApproveApprovalBatchJSONRequestBody defines body for ApproveApprovalBatch for application/json ContentType.
 type ApproveApprovalBatchJSONRequestBody = ApproveApprovalBatchInput
 
@@ -7111,6 +7135,9 @@ type ValidateSpecJSONRequestBody = SpecInput
 // PlanProviderAccountConnectJSONRequestBody defines body for PlanProviderAccountConnect for application/json ContentType.
 type PlanProviderAccountConnectJSONRequestBody = ProviderAccountPlan
 
+// PlanProviderAccountRevokeJSONRequestBody defines body for PlanProviderAccountRevoke for application/json ContentType.
+type PlanProviderAccountRevokeJSONRequestBody = RevocationSourcePlan
+
 // VerifyProviderAccountJSONRequestBody defines body for VerifyProviderAccount for application/json ContentType.
 type VerifyProviderAccountJSONRequestBody = Empty
 
@@ -7155,6 +7182,9 @@ type PlanTunnelDeleteJSONRequestBody = BaseGeneration
 
 // PlanTunnelRotateJSONRequestBody defines body for PlanTunnelRotate for application/json ContentType.
 type PlanTunnelRotateJSONRequestBody = TunnelRotationPlan
+
+// PlanUserAccountDeleteJSONRequestBody defines body for PlanUserAccountDelete for application/json ContentType.
+type PlanUserAccountDeleteJSONRequestBody = RevocationSourcePlan
 
 // AsAppSource0 returns the union data inside the AppSource as a AppSource0
 func (t AppSource) AsAppSource0() (AppSource0, error) {
@@ -9818,6 +9848,24 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId} (the `GetProviderAccount` operationId).
 	GetProviderAccount(ctx context.Context, orgId OrgId, providerAccountId ProviderAccountId, params *GetProviderAccountParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// PlanProviderAccountRevokeWithBody 공급자 계정의 영구 폐기 계획을 만든다.
+	//
+	// 조직의 인가된 사람이 공급자 계정 폐기를 요청한다. 적용은 해당 계정의 새 승인·임대·발급과 공급자 송신을 차단한다. 기존 원격 자원 정리와 공유 자격의 다른 사용처는 별도 승인을 따른다. signer가 승인 원본을 확인해 provider-revoked를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/revoke/plan (the `PlanProviderAccountRevoke` operationId).
+	PlanProviderAccountRevokeWithBody(ctx context.Context, orgId OrgId, providerAccountId ProviderAccountId, params *PlanProviderAccountRevokeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PlanProviderAccountRevoke 공급자 계정의 영구 폐기 계획을 만든다.
+	//
+	// 조직의 인가된 사람이 공급자 계정 폐기를 요청한다. 적용은 해당 계정의 새 승인·임대·발급과 공급자 송신을 차단한다. 기존 원격 자원 정리와 공유 자격의 다른 사용처는 별도 승인을 따른다. signer가 승인 원본을 확인해 provider-revoked를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/revoke/plan (the `PlanProviderAccountRevoke` operationId).
+	PlanProviderAccountRevoke(ctx context.Context, orgId OrgId, providerAccountId ProviderAccountId, params *PlanProviderAccountRevokeParams, body PlanProviderAccountRevokeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// VerifyProviderAccountWithBody 승인 대상의 공급자 범위를 검사한다.
 	//
 	// Takes any type of body and a specified content type.
@@ -10104,6 +10152,24 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/tunnels/{tunnelId}/rotate/plan (the `PlanTunnelRotate` operationId).
 	PlanTunnelRotate(ctx context.Context, orgId OrgId, tunnelId TunnelId, params *PlanTunnelRotateParams, body PlanTunnelRotateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PlanUserAccountDeleteWithBody 설치 사용자 계정의 영구 삭제 계획을 만든다.
+	//
+	// 설치 소유 조직의 인가된 사람만 요청한다. 적용은 계정 로그인·기존 세션·그 사람에게 결속된 자격을 차단하고 사용자 키와 감사 참조를 보존한다. 마지막 복구 가능 설치 관리자는 E-RES-002(409)로 보호한다. signer가 승인 원본을 확인해 account-deleted를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/users/{userId}/delete/plan (the `PlanUserAccountDelete` operationId).
+	PlanUserAccountDeleteWithBody(ctx context.Context, orgId OrgId, userId UID, params *PlanUserAccountDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PlanUserAccountDelete 설치 사용자 계정의 영구 삭제 계획을 만든다.
+	//
+	// 설치 소유 조직의 인가된 사람만 요청한다. 적용은 계정 로그인·기존 세션·그 사람에게 결속된 자격을 차단하고 사용자 키와 감사 참조를 보존한다. 마지막 복구 가능 설치 관리자는 E-RES-002(409)로 보호한다. signer가 승인 원본을 확인해 account-deleted를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/users/{userId}/delete/plan (the `PlanUserAccountDelete` operationId).
+	PlanUserAccountDelete(ctx context.Context, orgId OrgId, userId UID, params *PlanUserAccountDeleteParams, body PlanUserAccountDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // GetAccess 관리 수신 주소·포트, 공개 여부, TLS 종단, 관리자 MFA와 로그인 제한 상태를 조회한다.
@@ -12675,6 +12741,44 @@ func (c *Client) GetProviderAccount(ctx context.Context, orgId OrgId, providerAc
 	return c.Client.Do(req)
 }
 
+// PlanProviderAccountRevokeWithBody 공급자 계정의 영구 폐기 계획을 만든다.
+//
+// 조직의 인가된 사람이 공급자 계정 폐기를 요청한다. 적용은 해당 계정의 새 승인·임대·발급과 공급자 송신을 차단한다. 기존 원격 자원 정리와 공유 자격의 다른 사용처는 별도 승인을 따른다. signer가 승인 원본을 확인해 provider-revoked를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/revoke/plan (the `PlanProviderAccountRevoke` operationId).
+func (c *Client) PlanProviderAccountRevokeWithBody(ctx context.Context, orgId OrgId, providerAccountId ProviderAccountId, params *PlanProviderAccountRevokeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanProviderAccountRevokeRequestWithBody(c.Server, orgId, providerAccountId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PlanProviderAccountRevoke 공급자 계정의 영구 폐기 계획을 만든다.
+//
+// 조직의 인가된 사람이 공급자 계정 폐기를 요청한다. 적용은 해당 계정의 새 승인·임대·발급과 공급자 송신을 차단한다. 기존 원격 자원 정리와 공유 자격의 다른 사용처는 별도 승인을 따른다. signer가 승인 원본을 확인해 provider-revoked를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/revoke/plan (the `PlanProviderAccountRevoke` operationId).
+func (c *Client) PlanProviderAccountRevoke(ctx context.Context, orgId OrgId, providerAccountId ProviderAccountId, params *PlanProviderAccountRevokeParams, body PlanProviderAccountRevokeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanProviderAccountRevokeRequest(c.Server, orgId, providerAccountId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // VerifyProviderAccountWithBody 승인 대상의 공급자 범위를 검사한다.
 //
 // Takes any type of body and a specified content type.
@@ -13382,6 +13486,44 @@ func (c *Client) PlanTunnelRotateWithBody(ctx context.Context, orgId OrgId, tunn
 // Corresponds with POST /api/v1/organizations/{orgId}/tunnels/{tunnelId}/rotate/plan (the `PlanTunnelRotate` operationId).
 func (c *Client) PlanTunnelRotate(ctx context.Context, orgId OrgId, tunnelId TunnelId, params *PlanTunnelRotateParams, body PlanTunnelRotateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPlanTunnelRotateRequest(c.Server, orgId, tunnelId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PlanUserAccountDeleteWithBody 설치 사용자 계정의 영구 삭제 계획을 만든다.
+//
+// 설치 소유 조직의 인가된 사람만 요청한다. 적용은 계정 로그인·기존 세션·그 사람에게 결속된 자격을 차단하고 사용자 키와 감사 참조를 보존한다. 마지막 복구 가능 설치 관리자는 E-RES-002(409)로 보호한다. signer가 승인 원본을 확인해 account-deleted를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/users/{userId}/delete/plan (the `PlanUserAccountDelete` operationId).
+func (c *Client) PlanUserAccountDeleteWithBody(ctx context.Context, orgId OrgId, userId UID, params *PlanUserAccountDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanUserAccountDeleteRequestWithBody(c.Server, orgId, userId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PlanUserAccountDelete 설치 사용자 계정의 영구 삭제 계획을 만든다.
+//
+// 설치 소유 조직의 인가된 사람만 요청한다. 적용은 계정 로그인·기존 세션·그 사람에게 결속된 자격을 차단하고 사용자 키와 감사 참조를 보존한다. 마지막 복구 가능 설치 관리자는 E-RES-002(409)로 보호한다. signer가 승인 원본을 확인해 account-deleted를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/users/{userId}/delete/plan (the `PlanUserAccountDelete` operationId).
+func (c *Client) PlanUserAccountDelete(ctx context.Context, orgId OrgId, userId UID, params *PlanUserAccountDeleteParams, body PlanUserAccountDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanUserAccountDeleteRequest(c.Server, orgId, userId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -21637,6 +21779,84 @@ func NewGetProviderAccountRequest(server string, orgId OrgId, providerAccountId 
 	return req, nil
 }
 
+// NewPlanProviderAccountRevokeRequest calls the generic PlanProviderAccountRevoke builder with application/json body
+func NewPlanProviderAccountRevokeRequest(server string, orgId OrgId, providerAccountId ProviderAccountId, params *PlanProviderAccountRevokeParams, body PlanProviderAccountRevokeJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPlanProviderAccountRevokeRequestWithBody(server, orgId, providerAccountId, params, "application/json", bodyReader)
+}
+
+// NewPlanProviderAccountRevokeRequestWithBody constructs an http.Request for the PlanProviderAccountRevoke method, with any body, and a specified content type
+func NewPlanProviderAccountRevokeRequestWithBody(server string, orgId OrgId, providerAccountId ProviderAccountId, params *PlanProviderAccountRevokeParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "orgId", orgId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "providerAccountId", providerAccountId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/organizations/" + pathParam0 + "/provider-accounts/" + pathParam1 + "/revoke/plan"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam0)
+
+		if params.AcceptLanguage != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Accept-Language", *params.AcceptLanguage, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Accept-Language", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewVerifyProviderAccountRequest calls the generic VerifyProviderAccount builder with application/json body
 func NewVerifyProviderAccountRequest(server string, orgId OrgId, providerAccountId ProviderAccountId, params *VerifyProviderAccountParams, body VerifyProviderAccountJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -23831,6 +24051,84 @@ func NewPlanTunnelRotateRequestWithBody(server string, orgId OrgId, tunnelId Tun
 	return req, nil
 }
 
+// NewPlanUserAccountDeleteRequest calls the generic PlanUserAccountDelete builder with application/json body
+func NewPlanUserAccountDeleteRequest(server string, orgId OrgId, userId UID, params *PlanUserAccountDeleteParams, body PlanUserAccountDeleteJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPlanUserAccountDeleteRequestWithBody(server, orgId, userId, params, "application/json", bodyReader)
+}
+
+// NewPlanUserAccountDeleteRequestWithBody constructs an http.Request for the PlanUserAccountDelete method, with any body, and a specified content type
+func NewPlanUserAccountDeleteRequestWithBody(server string, orgId OrgId, userId UID, params *PlanUserAccountDeleteParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "orgId", orgId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "userId", userId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/organizations/" + pathParam0 + "/users/" + pathParam1 + "/delete/plan"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam0)
+
+		if params.AcceptLanguage != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Accept-Language", *params.AcceptLanguage, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Accept-Language", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
 func (c *Client) applyEditors(ctx context.Context, req *http.Request, additionalEditors []RequestEditorFn) error {
 	for _, r := range c.RequestEditors {
 		if err := r(ctx, req); err != nil {
@@ -25000,6 +25298,24 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId} (the `GetProviderAccount` operationId).
 	GetProviderAccountWithResponse(ctx context.Context, orgId OrgId, providerAccountId ProviderAccountId, params *GetProviderAccountParams, reqEditors ...RequestEditorFn) (*GetProviderAccountResponse, error)
 
+	// PlanProviderAccountRevokeWithBodyWithResponse 공급자 계정의 영구 폐기 계획을 만든다.
+	//
+	// 조직의 인가된 사람이 공급자 계정 폐기를 요청한다. 적용은 해당 계정의 새 승인·임대·발급과 공급자 송신을 차단한다. 기존 원격 자원 정리와 공유 자격의 다른 사용처는 별도 승인을 따른다. signer가 승인 원본을 확인해 provider-revoked를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/revoke/plan (the `PlanProviderAccountRevoke` operationId).
+	PlanProviderAccountRevokeWithBodyWithResponse(ctx context.Context, orgId OrgId, providerAccountId ProviderAccountId, params *PlanProviderAccountRevokeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanProviderAccountRevokeResponse, error)
+
+	// PlanProviderAccountRevokeWithResponse 공급자 계정의 영구 폐기 계획을 만든다.
+	//
+	// 조직의 인가된 사람이 공급자 계정 폐기를 요청한다. 적용은 해당 계정의 새 승인·임대·발급과 공급자 송신을 차단한다. 기존 원격 자원 정리와 공유 자격의 다른 사용처는 별도 승인을 따른다. signer가 승인 원본을 확인해 provider-revoked를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/revoke/plan (the `PlanProviderAccountRevoke` operationId).
+	PlanProviderAccountRevokeWithResponse(ctx context.Context, orgId OrgId, providerAccountId ProviderAccountId, params *PlanProviderAccountRevokeParams, body PlanProviderAccountRevokeJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanProviderAccountRevokeResponse, error)
+
 	// VerifyProviderAccountWithBodyWithResponse 승인 대상의 공급자 범위를 검사한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -25312,6 +25628,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/tunnels/{tunnelId}/rotate/plan (the `PlanTunnelRotate` operationId).
 	PlanTunnelRotateWithResponse(ctx context.Context, orgId OrgId, tunnelId TunnelId, params *PlanTunnelRotateParams, body PlanTunnelRotateJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanTunnelRotateResponse, error)
+
+	// PlanUserAccountDeleteWithBodyWithResponse 설치 사용자 계정의 영구 삭제 계획을 만든다.
+	//
+	// 설치 소유 조직의 인가된 사람만 요청한다. 적용은 계정 로그인·기존 세션·그 사람에게 결속된 자격을 차단하고 사용자 키와 감사 참조를 보존한다. 마지막 복구 가능 설치 관리자는 E-RES-002(409)로 보호한다. signer가 승인 원본을 확인해 account-deleted를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/users/{userId}/delete/plan (the `PlanUserAccountDelete` operationId).
+	PlanUserAccountDeleteWithBodyWithResponse(ctx context.Context, orgId OrgId, userId UID, params *PlanUserAccountDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanUserAccountDeleteResponse, error)
+
+	// PlanUserAccountDeleteWithResponse 설치 사용자 계정의 영구 삭제 계획을 만든다.
+	//
+	// 설치 소유 조직의 인가된 사람만 요청한다. 적용은 계정 로그인·기존 세션·그 사람에게 결속된 자격을 차단하고 사용자 키와 감사 참조를 보존한다. 마지막 복구 가능 설치 관리자는 E-RES-002(409)로 보호한다. signer가 승인 원본을 확인해 account-deleted를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/users/{userId}/delete/plan (the `PlanUserAccountDelete` operationId).
+	PlanUserAccountDeleteWithResponse(ctx context.Context, orgId OrgId, userId UID, params *PlanUserAccountDeleteParams, body PlanUserAccountDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanUserAccountDeleteResponse, error)
 }
 
 // GetAccessResponse200Headers the declared response headers of an HTTP 200 response for GetAccess
@@ -38253,6 +38587,154 @@ func (r GetProviderAccountResponse) ContentType() string {
 	return ""
 }
 
+// PlanProviderAccountRevokeResponse201Headers the declared response headers of an HTTP 201 response for PlanProviderAccountRevoke
+type PlanProviderAccountRevokeResponse201Headers struct {
+	CacheControl *string
+	ETag         *string
+	Location     *string
+}
+
+// PlanProviderAccountRevokeResponse401Headers the declared response headers of an HTTP 401 response for PlanProviderAccountRevoke
+type PlanProviderAccountRevokeResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+// PlanProviderAccountRevokeResponse429Headers the declared response headers of an HTTP 429 response for PlanProviderAccountRevoke
+type PlanProviderAccountRevokeResponse429Headers struct {
+	RetryAfter *int
+}
+
+type PlanProviderAccountRevokeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *PlanCreated
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
+	ApplicationproblemJSON410 *Gone
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *TooLarge
+	// ApplicationproblemJSON415 the response for an HTTP 415 `application/problem+json` response
+	ApplicationproblemJSON415 *UnsupportedMediaType
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *Problem
+	// Headers201 the parsed response headers for an HTTP 201 response
+	Headers201 *PlanProviderAccountRevokeResponse201Headers
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *PlanProviderAccountRevokeResponse401Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *PlanProviderAccountRevokeResponse429Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r PlanProviderAccountRevokeResponse) GetJSON201() *PlanCreated {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON410() *Gone {
+	return r.ApplicationproblemJSON410
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON413() *TooLarge {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON415 returns the response for an HTTP 415 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON415() *UnsupportedMediaType {
+	return r.ApplicationproblemJSON415
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r PlanProviderAccountRevokeResponse) GetApplicationproblemJSONDefault() *Problem {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r PlanProviderAccountRevokeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PlanProviderAccountRevokeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PlanProviderAccountRevokeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PlanProviderAccountRevokeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // VerifyProviderAccountResponse401Headers the declared response headers of an HTTP 401 response for VerifyProviderAccount
 type VerifyProviderAccountResponse401Headers struct {
 	WWWAuthenticate *string
@@ -41852,6 +42334,154 @@ func (r PlanTunnelRotateResponse) ContentType() string {
 	return ""
 }
 
+// PlanUserAccountDeleteResponse201Headers the declared response headers of an HTTP 201 response for PlanUserAccountDelete
+type PlanUserAccountDeleteResponse201Headers struct {
+	CacheControl *string
+	ETag         *string
+	Location     *string
+}
+
+// PlanUserAccountDeleteResponse401Headers the declared response headers of an HTTP 401 response for PlanUserAccountDelete
+type PlanUserAccountDeleteResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+// PlanUserAccountDeleteResponse429Headers the declared response headers of an HTTP 429 response for PlanUserAccountDelete
+type PlanUserAccountDeleteResponse429Headers struct {
+	RetryAfter *int
+}
+
+type PlanUserAccountDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *PlanCreated
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
+	ApplicationproblemJSON410 *Gone
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *TooLarge
+	// ApplicationproblemJSON415 the response for an HTTP 415 `application/problem+json` response
+	ApplicationproblemJSON415 *UnsupportedMediaType
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *Problem
+	// Headers201 the parsed response headers for an HTTP 201 response
+	Headers201 *PlanUserAccountDeleteResponse201Headers
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *PlanUserAccountDeleteResponse401Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *PlanUserAccountDeleteResponse429Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r PlanUserAccountDeleteResponse) GetJSON201() *PlanCreated {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON410() *Gone {
+	return r.ApplicationproblemJSON410
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON413() *TooLarge {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON415 returns the response for an HTTP 415 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON415() *UnsupportedMediaType {
+	return r.ApplicationproblemJSON415
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r PlanUserAccountDeleteResponse) GetApplicationproblemJSONDefault() *Problem {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r PlanUserAccountDeleteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PlanUserAccountDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PlanUserAccountDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PlanUserAccountDeleteResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // GetAccessWithResponse 관리 수신 주소·포트, 공개 여부, TLS 종단, 관리자 MFA와 로그인 제한 상태를 조회한다.
 //
 // Returns a wrapper object for the known response body format(s).
@@ -43907,6 +44537,36 @@ func (c *ClientWithResponses) GetProviderAccountWithResponse(ctx context.Context
 	return ParseGetProviderAccountResponse(rsp)
 }
 
+// PlanProviderAccountRevokeWithBodyWithResponse 공급자 계정의 영구 폐기 계획을 만든다.
+//
+// 조직의 인가된 사람이 공급자 계정 폐기를 요청한다. 적용은 해당 계정의 새 승인·임대·발급과 공급자 송신을 차단한다. 기존 원격 자원 정리와 공유 자격의 다른 사용처는 별도 승인을 따른다. signer가 승인 원본을 확인해 provider-revoked를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/revoke/plan (the `PlanProviderAccountRevoke` operationId).
+func (c *ClientWithResponses) PlanProviderAccountRevokeWithBodyWithResponse(ctx context.Context, orgId OrgId, providerAccountId ProviderAccountId, params *PlanProviderAccountRevokeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanProviderAccountRevokeResponse, error) {
+	rsp, err := c.PlanProviderAccountRevokeWithBody(ctx, orgId, providerAccountId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanProviderAccountRevokeResponse(rsp)
+}
+
+// PlanProviderAccountRevokeWithResponse 공급자 계정의 영구 폐기 계획을 만든다.
+//
+// 조직의 인가된 사람이 공급자 계정 폐기를 요청한다. 적용은 해당 계정의 새 승인·임대·발급과 공급자 송신을 차단한다. 기존 원격 자원 정리와 공유 자격의 다른 사용처는 별도 승인을 따른다. signer가 승인 원본을 확인해 provider-revoked를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/revoke/plan (the `PlanProviderAccountRevoke` operationId).
+func (c *ClientWithResponses) PlanProviderAccountRevokeWithResponse(ctx context.Context, orgId OrgId, providerAccountId ProviderAccountId, params *PlanProviderAccountRevokeParams, body PlanProviderAccountRevokeJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanProviderAccountRevokeResponse, error) {
+	rsp, err := c.PlanProviderAccountRevoke(ctx, orgId, providerAccountId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanProviderAccountRevokeResponse(rsp)
+}
+
 // VerifyProviderAccountWithBodyWithResponse 승인 대상의 공급자 범위를 검사한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -44476,6 +45136,36 @@ func (c *ClientWithResponses) PlanTunnelRotateWithResponse(ctx context.Context, 
 		return nil, err
 	}
 	return ParsePlanTunnelRotateResponse(rsp)
+}
+
+// PlanUserAccountDeleteWithBodyWithResponse 설치 사용자 계정의 영구 삭제 계획을 만든다.
+//
+// 설치 소유 조직의 인가된 사람만 요청한다. 적용은 계정 로그인·기존 세션·그 사람에게 결속된 자격을 차단하고 사용자 키와 감사 참조를 보존한다. 마지막 복구 가능 설치 관리자는 E-RES-002(409)로 보호한다. signer가 승인 원본을 확인해 account-deleted를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/users/{userId}/delete/plan (the `PlanUserAccountDelete` operationId).
+func (c *ClientWithResponses) PlanUserAccountDeleteWithBodyWithResponse(ctx context.Context, orgId OrgId, userId UID, params *PlanUserAccountDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanUserAccountDeleteResponse, error) {
+	rsp, err := c.PlanUserAccountDeleteWithBody(ctx, orgId, userId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanUserAccountDeleteResponse(rsp)
+}
+
+// PlanUserAccountDeleteWithResponse 설치 사용자 계정의 영구 삭제 계획을 만든다.
+//
+// 설치 소유 조직의 인가된 사람만 요청한다. 적용은 계정 로그인·기존 세션·그 사람에게 결속된 자격을 차단하고 사용자 키와 감사 참조를 보존한다. 마지막 복구 가능 설치 관리자는 E-RES-002(409)로 보호한다. signer가 승인 원본을 확인해 account-deleted를 기록한다. 요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다. 계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다. 승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다. 보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409), 기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다. 공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410), 다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/users/{userId}/delete/plan (the `PlanUserAccountDelete` operationId).
+func (c *ClientWithResponses) PlanUserAccountDeleteWithResponse(ctx context.Context, orgId OrgId, userId UID, params *PlanUserAccountDeleteParams, body PlanUserAccountDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanUserAccountDeleteResponse, error) {
+	rsp, err := c.PlanUserAccountDelete(ctx, orgId, userId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanUserAccountDeleteResponse(rsp)
 }
 
 // ParseGetAccessResponse parses an HTTP response from a GetAccessWithResponse call
@@ -57348,6 +58038,163 @@ func ParseGetProviderAccountResponse(rsp *http.Response) (*GetProviderAccountRes
 	return response, nil
 }
 
+// ParsePlanProviderAccountRevokeResponse parses an HTTP response from a PlanProviderAccountRevokeWithResponse call
+func ParsePlanProviderAccountRevokeResponse(rsp *http.Response) (*PlanProviderAccountRevokeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PlanProviderAccountRevokeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest PlanCreated
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
+		var dest Gone
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON410 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest TooLarge
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest UnsupportedMediaType
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 201:
+		var headers PlanProviderAccountRevokeResponse201Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "uri-reference"}); err != nil {
+				return nil, err
+			}
+			headers.Location = &value
+		}
+		response.Headers201 = &headers
+	case rsp.StatusCode == 401:
+		var headers PlanProviderAccountRevokeResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	case rsp.StatusCode == 429:
+		var headers PlanProviderAccountRevokeResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseVerifyProviderAccountResponse parses an HTTP response from a VerifyProviderAccountWithResponse call
 func ParseVerifyProviderAccountResponse(rsp *http.Response) (*VerifyProviderAccountResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -60958,6 +61805,163 @@ func ParsePlanTunnelRotateResponse(rsp *http.Response) (*PlanTunnelRotateRespons
 		response.Headers401 = &headers
 	case rsp.StatusCode == 429:
 		var headers PlanTunnelRotateResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePlanUserAccountDeleteResponse parses an HTTP response from a PlanUserAccountDeleteWithResponse call
+func ParsePlanUserAccountDeleteResponse(rsp *http.Response) (*PlanUserAccountDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PlanUserAccountDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest PlanCreated
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
+		var dest Gone
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON410 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest TooLarge
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest UnsupportedMediaType
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 201:
+		var headers PlanUserAccountDeleteResponse201Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "uri-reference"}); err != nil {
+				return nil, err
+			}
+			headers.Location = &value
+		}
+		response.Headers201 = &headers
+	case rsp.StatusCode == 401:
+		var headers PlanUserAccountDeleteResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	case rsp.StatusCode == 429:
+		var headers PlanUserAccountDeleteResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

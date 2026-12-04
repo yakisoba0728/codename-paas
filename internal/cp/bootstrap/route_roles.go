@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -42,11 +43,11 @@ func routeRoleEndpoint(pathEnv, uidEnv string) (*cpipc.Endpoint, error) {
 
 func runRouteSignerRole(ctx context.Context, output io.Writer) int {
 	endpoints, err := readSignerEndpoints()
-	if err == nil && endpoints.edge == nil && endpoints.recovery == nil && endpoints.gateway == nil && endpoints.transition == nil {
+	if err == nil && endpoints.edge == nil && endpoints.recovery == nil && endpoints.gateway == nil && endpoints.transition == nil && os.Getenv("CODENAME_DATABASE_DSN_FILE") == "" {
 		log.WaitForShutdown(ctx, output, "signer")
 		return 0
 	}
-	if err != nil || serveRouteSigner(ctx, endpoints) != nil {
+	if err != nil || serveRouteSigner(ctx, endpoints, output) != nil {
 		_, _ = io.WriteString(output, "signer startup or serving failed\n")
 		return 1
 	}
@@ -72,7 +73,7 @@ func readSignerEndpoints() (configuredSignerSockets, error) {
 	return configuredSignerSockets{edge: edge, recovery: recovery, gateway: gateway, transition: transition}, err
 }
 
-func serveRouteSigner(ctx context.Context, sockets configuredSignerSockets) error {
+func serveRouteSigner(ctx context.Context, sockets configuredSignerSockets, output io.Writer) error {
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil || installation == (work.ID{}) {
 		return cpipc.ErrConfig
@@ -87,8 +88,42 @@ func serveRouteSigner(ctx context.Context, sockets configuredSignerSockets) erro
 	servers, err := sockets.start(run, store, installation)
 	if err != nil {
 		cancel()
+		return waitSignerServers(cancel, servers, err)
 	}
-	return waitSignerServers(cancel, servers, err)
+	record := func() error {
+		return runCheckpointRecorder(run, store, installation, func() {
+			_, _ = io.WriteString(output, "checkpoint revocation recording incomplete\n")
+		})
+	}
+	if len(servers) == 0 {
+		return record()
+	}
+	return waitProductPair(cancel, record, func() error { return waitSignerServers(cancel, servers, nil) })
+}
+
+func runCheckpointRecorder(ctx context.Context, store *postgres.Store, installation work.ID, warn func()) error {
+	const interval = 10 * time.Second
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	files := checkpointKeyFiles{path: checkpointKeysPath, signerUID: os.Geteuid()}
+	for {
+		cycle, cancel := context.WithTimeout(ctx, interval-time.Second)
+		for cycle.Err() == nil {
+			n, err := store.RecordCheckpointRevocations(cycle, installation, files.read)
+			if err != nil && ctx.Err() == nil {
+				warn()
+			}
+			if err != nil || n == 0 {
+				break
+			}
+		}
+		cancel()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
 }
 
 func (s configuredSignerSockets) start(ctx context.Context, store *postgres.Store, installation work.ID) ([]*cpipc.Server, error) {

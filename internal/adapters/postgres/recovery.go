@@ -184,6 +184,17 @@ func (tx *recoveryTx) ReapplyDenial(ctx context.Context, entry recovery.Checkpoi
 			return err
 		}
 	}
+	if entry.Kind == recovery.ProviderRevoked || entry.Kind == recovery.AccountDeleted {
+		if err := tx.replayPermanentCheckpointDenial(ctx, entry, subject); err != nil {
+			return err
+		}
+	}
+	return tx.reapplyCheckpointTarget(ctx, entry, subject, target, args)
+}
+
+func (tx *recoveryTx) reapplyCheckpointTarget(ctx context.Context, entry recovery.Checkpoint, subject recovery.SubjectKey,
+	target revocationTarget, args []any,
+) error {
 	revoked, err := target.reapply(ctx, tx.tx, entry.At, postgresID(entry.Installation), args)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return writeCheckpointAudit(ctx, tx.tx, entry.Installation, "checkpoint-revocation-subject-missing",
@@ -260,7 +271,7 @@ func recoveryRevocation(entry recovery.Checkpoint, subject recovery.SubjectKey) 
 	case recovery.SubjectProvider:
 		return revocationTarget{"provider_accounts", "org_id=$1 AND id=$2", ""},
 			[]any{org, postgresID(subject.ID)}
-	case recovery.SubjectInstallation, recovery.SubjectDestination:
+	case recovery.SubjectInstallation, recovery.SubjectDestination, recovery.SubjectCheckpointKey:
 		return revocationTarget{}, nil
 	default:
 		return revocationTarget{}, nil

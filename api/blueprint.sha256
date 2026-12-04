@@ -1,4 +1,4 @@
-aa2d9526ea7ad35162ab8832ddd98862bc80e129bb2d32bd310289fdd729e762  api/openapi/openapi.yaml
+3d34d1025672896aabefa42b65b1f6ca0868c225ee5053567dfe4c64505c080b  api/openapi/openapi.yaml
 8a230a4b80f148b0438bd5789edd7d94107b3788748ce463ec9b722cfe161251  api/openapi/redocly.yml
 5006ae94fc442eade2674ba3f4893c718b87a807e90843c07bd8c34b29793013  api/openapi/.redocly.lint-ignore.yaml
 ff97094ea53c56fbbe9e1d6823c9fe8759ef4e1f0ab8e8d9d1107e96e596fefe  api/openapi/oasdiff-severity.txt
@@ -7,6 +7,6 @@ ff97094ea53c56fbbe9e1d6823c9fe8759ef4e1f0ab8e8d9d1107e96e596fefe  api/openapi/oa
 89fd792085c52e1a808c9e3b4c2a6b525658e1e3c1d24b81d4c9f430269313a7  test/contract/testdata/agent-preimages.json
 1b20867c36b13678f5e929e2b817ee3bdb75f91f13714521fbc64d15aebf117b  api/proto/buf.gen.yaml
 121ff55f43e0fda93afba77b29747adf93961b9b70e0c9d67bdeee29114f2b84  api/proto/buf.yaml
-1df70624a65c877ca9d06f0e9d79b3a4434c3003a15a0ae1110f2ac5e54aed54  api/proto/codename/agent/v1/agent.proto
+5a88fc223e04c19cb03e990e91c565e69c68ae8d9cc8083862efc17d6e01ed91  api/proto/codename/agent/v1/agent.proto
 1016dfa338c21e9a0ae42da41fc22023dd6c638091d4f768aff58bf957766b72  api/proto/codename/agent/v1/enrollment.proto
 fc00afd9e491a6bf9e23af6684d77839ad8c897b50a0ddf3007be0a62ae39272  api/proto/codename/agent/v1/work.proto

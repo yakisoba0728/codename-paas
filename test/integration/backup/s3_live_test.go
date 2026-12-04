@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,11 +31,12 @@ import (
 )
 
 type s3LiveEgress struct {
-	t          *testing.T
-	client     *http.Client
-	fixtureURL string
-	wantHost   string
-	wantDial   string
+	t                    *testing.T
+	client               *http.Client
+	fixtureURL           string
+	wantHost             string
+	wantDial             string
+	allowMissingKeyFiles bool
 }
 
 func (e s3LiveEgress) Do(ctx context.Context, scope ports.ApprovedDestination, input ports.BoundedRequest) (ports.BoundedResponse, error) {
@@ -59,7 +61,9 @@ func (e s3LiveEgress) Do(ctx context.Context, scope ports.ApprovedDestination, i
 	}
 	defer func() { _ = res.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(res.Body, backup.ObjectSize+1))
-	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPreconditionFailed && res.StatusCode != http.StatusNoContent {
+	missingKeyFiles := e.allowMissingKeyFiles && res.StatusCode == http.StatusNotFound &&
+		input.Method == http.MethodGet && strings.Contains(canonical.Path, "/key-files/")
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPreconditionFailed && res.StatusCode != http.StatusNoContent && !missingKeyFiles {
 		e.t.Errorf("S3 returned HTTP %d for %s with Host %s", res.StatusCode, input.Method, req.Host)
 	}
 	return ports.BoundedResponse{Status: res.StatusCode, Body: body}, err
@@ -261,13 +265,13 @@ func TestBackupCreateVerifyLiveMinIO(t *testing.T) {
 	login := targetDSN.User.Username()
 	passwordless.User = url.User(login)
 	passfile := filepath.Join(dir, login+".passfile")
-	must(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, func(ctx context.Context) error {
+	must(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, "", func(ctx context.Context) error {
 		return archive.Restore(ctx, loaded, installation, public, recoveryKey, target)
-	}))
-	requireError(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, func(context.Context) error {
+	}, nil))
+	requireError(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, "", func(context.Context) error {
 		t.Fatal("a rehearse request reused a populated database")
 		return nil
-	}), errcode.BACKUP001)
+	}, nil), errcode.BACKUP001)
 	if !maps.Equal(tableCounts(t, dbctx, source), tableCounts(t, dbctx, recovered)) {
 		t.Fatal("MinIO archive did not reconstruct the database")
 	}

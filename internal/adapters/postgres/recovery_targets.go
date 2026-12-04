@@ -85,8 +85,9 @@ func recoveryTargetCompleted(ctx context.Context, tx pgx.Tx, state recovery.Stat
 			WHERE org_id=$1 AND id=$2 AND trust_generation=$3 AND revoked_at IS NULL)`,
 			postgresID(ref.Organization), postgresID(ref.ID), state.Generation).Scan(&completed)
 	case recovery.ProviderTarget:
-		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM provider_accounts WHERE org_id=$1 AND id=$2 AND active)`,
-			postgresID(ref.Organization), postgresID(ref.ID)).Scan(&completed)
+		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM provider_accounts WHERE org_id=$1 AND id=$2 AND active)
+			OR EXISTS (SELECT FROM provider_account_revocations WHERE (org_id,account_id,installation_id)=($1,$2,$3))`,
+			postgresID(ref.Organization), postgresID(ref.ID), postgresID(state.Installation)).Scan(&completed)
 	default:
 		return false, recovery.ErrRestore
 	}

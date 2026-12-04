@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"math"
 	"time"
@@ -18,15 +19,16 @@ const checkpointPurpose = "codename/recovery-checkpoint/1\x00"
 type EventKind string
 
 const (
-	TokenRevoked       EventKind = "token-revoked"
-	SessionRevoked     EventKind = "session-revoked"
-	CertificateRevoked EventKind = "certificate-revoked"
-	ProviderRevoked    EventKind = "provider-revoked"
-	AccountDisabled    EventKind = "account-disabled"
-	AccountDeleted     EventKind = "account-deleted"
-	RoleRemoved        EventKind = "role-removed"
-	TrustAdvanced      EventKind = "trust-advanced"
-	DestinationMoved   EventKind = "destination-moved"
+	TokenRevoked           EventKind = "token-revoked"
+	SessionRevoked         EventKind = "session-revoked"
+	CertificateRevoked     EventKind = "certificate-revoked"
+	ProviderRevoked        EventKind = "provider-revoked"
+	AccountDisabled        EventKind = "account-disabled"
+	AccountDeleted         EventKind = "account-deleted"
+	RoleRemoved            EventKind = "role-removed"
+	TrustAdvanced          EventKind = "trust-advanced"
+	DestinationMoved       EventKind = "destination-moved"
+	CheckpointKeyDelegated EventKind = "checkpoint-key-delegated"
 )
 
 type Head struct {
@@ -50,6 +52,7 @@ type Checkpoint struct {
 	At        time.Time
 	Previous  work.Digest
 	Signature []byte
+	PublicKey string `json:"public_key,omitempty"`
 }
 
 func (c Checkpoint) digest() work.Digest {
@@ -107,18 +110,119 @@ func (c Checkpoint) signingInput() []byte {
 	return append([]byte(checkpointPurpose), c.Digest[:]...)
 }
 
+// SignCheckpointDelegation adds the public key bound by the recovery-signed subject.
+func SignCheckpointDelegation(previous Head, installation work.ID, generation work.Generation, public ed25519.PublicKey,
+	at time.Time, sign func([]byte) ([]byte, error)) (Checkpoint, error) {
+	if len(public) != ed25519.PublicKeySize {
+		return Checkpoint{}, ErrCheckpoint
+	}
+	subject, err := (SubjectKey{Kind: SubjectCheckpointKey, ID: installation, CheckpointKey: sha256.Sum256(public)}).Ref()
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	entry, err := SignCheckpoint(previous, installation, generation, CheckpointKeyDelegated, subject, at, sign)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	entry.PublicKey = hex.EncodeToString(public)
+	return entry, nil
+}
+
+// DelegatedPublicKey checks the advisory public key against the signed key ID.
+func (c Checkpoint) DelegatedPublicKey() (ed25519.PublicKey, bool) {
+	subject, err := ParseSubjectRef(string(c.Subject))
+	if c.Kind != CheckpointKeyDelegated || err != nil || !subject.matches(c.Kind, c.Installation) || len(c.PublicKey) != 64 {
+		return nil, false
+	}
+	public, err := hex.DecodeString(c.PublicKey)
+	if err != nil || hex.EncodeToString(public) != c.PublicKey || sha256.Sum256(public) != subject.CheckpointKey {
+		return nil, false
+	}
+	return ed25519.PublicKey(public), true
+}
+
+// A delegation is active only at the head where the verifier proved it.
+type CheckpointVerifier struct {
+	installation work.ID
+	head         Head
+	recovery     ed25519.PublicKey
+	delegated    ed25519.PublicKey
+}
+
+func NewCheckpointVerifier(installation work.ID, base Head, key ed25519.PublicKey) (CheckpointVerifier, error) {
+	if installation == (work.ID{}) || len(key) != ed25519.PublicKeySize || !base.valid() {
+		return CheckpointVerifier{}, ErrCheckpoint
+	}
+	return CheckpointVerifier{installation: installation, head: base, recovery: key}, nil
+}
+
+func (v CheckpointVerifier) Initialized() bool { return v.installation != (work.ID{}) }
+
+func (v CheckpointVerifier) Head() Head { return v.head }
+
+func (v CheckpointVerifier) OnlineKey() ed25519.PublicKey {
+	return append(ed25519.PublicKey(nil), v.delegated...)
+}
+
+func (v *CheckpointVerifier) Accept(entry Checkpoint) error {
+	_, err := v.AcceptSigner(entry)
+	return err
+}
+
+// AcceptSigner advances the verified head and returns the public key that signed the entry.
+func (v *CheckpointVerifier) AcceptSigner(entry Checkpoint) (ed25519.PublicKey, error) {
+	signer := v.recovery
+	if entry.Kind == CheckpointKeyDelegated {
+		public, ok := entry.DelegatedPublicKey()
+		if !ok || public.Equal(v.recovery) || !entry.verify(v.installation, v.head, v.recovery) {
+			return nil, ErrCheckpoint
+		}
+		v.delegated = public
+	} else if entry.PublicKey != "" {
+		return nil, ErrCheckpoint
+	} else if entry.verify(v.installation, v.head, v.recovery) {
+		if entry.Kind == TrustAdvanced {
+			v.delegated = nil
+		}
+	} else if len(v.delegated) == 0 || !entry.IsDenial() || entry.Generation != v.head.Generation ||
+		!entry.verify(v.installation, v.head, v.delegated) {
+		return nil, ErrCheckpoint
+	} else {
+		signer = v.delegated
+	}
+	v.head = entry.Head
+	return signer, nil
+}
+
+func (c Checkpoint) IsDenial() bool {
+	switch c.Kind {
+	case TokenRevoked, SessionRevoked, CertificateRevoked, ProviderRevoked, AccountDisabled, AccountDeleted, RoleRemoved:
+		return true
+	case TrustAdvanced, DestinationMoved, CheckpointKeyDelegated:
+		return false
+	}
+	return false
+}
+
 // VerifyChain compares the complete suffix to a head obtained independently of the backup.
 func VerifyChain(installation work.ID, base, expected Head, entries []Checkpoint, key ed25519.PublicKey) error {
-	if installation == (work.ID{}) || len(key) != ed25519.PublicKeySize || !base.valid() || !expected.valid() || expected.Sequence == 0 {
+	verifier, err := NewCheckpointVerifier(installation, base, key)
+	if err != nil {
+		return err
+	}
+	return verifier.Verify(expected, entries)
+}
+
+func (v CheckpointVerifier) Verify(expected Head, entries []Checkpoint) error {
+	if !expected.valid() || expected.Sequence == 0 {
 		return ErrCheckpoint
 	}
 	for _, entry := range entries {
-		if !entry.verify(installation, base, key) {
-			return ErrCheckpoint
+		if err := v.Accept(entry); err != nil {
+			return err
 		}
-		base = entry.Head
 	}
-	if base != expected {
+	if v.head != expected {
 		return ErrCheckpoint
 	}
 	return nil
@@ -126,6 +230,13 @@ func VerifyChain(installation work.ID, base, expected Head, entries []Checkpoint
 
 // MatchesHead authenticates a remote copy of an independently trusted head.
 func (c Checkpoint) MatchesHead(installation work.ID, expected Head, key ed25519.PublicKey) bool {
+	if c.Kind == CheckpointKeyDelegated {
+		if _, ok := c.DelegatedPublicKey(); !ok {
+			return false
+		}
+	} else if c.PublicKey != "" {
+		return false
+	}
 	return installation != (work.ID{}) && c.Installation == installation &&
 		expected.Sequence != 0 && expected.valid() && c.Head == expected && c.digest() == expected.Digest &&
 		len(key) == ed25519.PublicKeySize && ed25519.Verify(key, c.signingInput(), c.Signature)

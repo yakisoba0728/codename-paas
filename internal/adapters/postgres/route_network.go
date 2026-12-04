@@ -183,7 +183,7 @@ func (store *Store) BeginRouteProviderAttempt(ctx context.Context, fence ports.L
 		if _, err := markProviderAttempt(ctx, q, fence.Key); err != nil {
 			return err
 		}
-		return send.bind(ctx, tx)
+		return send.bind(ctx, tx, store.installation, fence.Key.OrganizationID, approved.Account)
 	})
 	if err != nil {
 		return nil, err

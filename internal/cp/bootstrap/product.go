@@ -241,7 +241,13 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 		}
 		servers = append(servers, server)
 	}
-	return waitSignerServers(cancel, servers, nil)
+	return waitProductPair(cancel, func() error {
+		return waitSignerServers(cancel, servers, nil)
+	}, func() error {
+		return runCheckpointRecorder(ctx, store, c.Installation, func() {
+			slog.WarnContext(ctx, "checkpoint revocation recording incomplete")
+		})
+	})
 }
 
 func waitProductPair(cancel context.CancelFunc, first, second func() error) error {

@@ -67,7 +67,7 @@ func (r *planRows) Boundary(ctx context.Context, principal ports.Principal, acti
 	if r.store.evaluate == nil {
 		return plans.Boundary{}, errcode.AUTH002
 	}
-	if action == model.PlanAgentRevoke || action == model.PlanTransitionAdoption || IsBackupConfiguration(action) || IsBackupJob(action) || plans.EdgeConfiguration(action) {
+	if action == model.PlanAgentRevoke || model.CheckpointRevocationPlan(action) || action == model.PlanTransitionAdoption || IsBackupConfiguration(action) || IsBackupJob(action) || plans.EdgeConfiguration(action) {
 		if _, err := policy.Evaluate(access, principal, action, resource, boundary.Policy, false); err != nil {
 			return plans.Boundary{}, err
 		}

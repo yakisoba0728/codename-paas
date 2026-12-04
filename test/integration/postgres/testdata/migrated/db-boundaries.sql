@@ -461,6 +461,7 @@ ROLLBACK;
 BEGIN;
 SET LOCAL ROLE codename_api;
 SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+SELECT set_config('app.installation_id','00000000-0000-4000-8000-000000000001',true);
 DO $membership$
 DECLARE affected integer;
 BEGIN

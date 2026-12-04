@@ -164,7 +164,7 @@ func readDestinationTrail(ctx context.Context, lookup HandoverLookup, location w
 			// Nothing to authenticate: an empty location shows neither the chain nor a branch of it.
 			return Trail{}, nil, errors.Join(ErrCheckpoint, errDestinationEmpty)
 		}
-		if err := supplementCheckpointPrefix(ctx, endpoint, installation, end, base, readBackup); err != nil {
+		if err := supplementCheckpointPrefix(ctx, endpoint, installation, end, base, key, readBackup); err != nil {
 			return Trail{}, nil, err
 		}
 		end, err = endpoint.CheckpointEnd(ctx)
@@ -173,34 +173,77 @@ func readDestinationTrail(ctx context.Context, lookup HandoverLookup, location w
 		}
 	}
 	trail := Trail{Final: location, Head: base}
-	if base.Sequence > 0 {
-		entry, err := decodeDestinationEntry(ctx, endpoint, base.Sequence)
-		if err != nil || !entry.MatchesHead(installation, base, key) {
-			return Trail{}, nil, ErrCheckpoint
-		}
+	verifier, err := destinationVerifier(ctx, endpoint, installation, base, key, readBackup)
+	if err != nil {
+		return Trail{}, nil, err
 	}
 	if end == base.Sequence {
 		return trail, endpoint, nil
 	}
-	last, err := decodeDestinationEntry(ctx, endpoint, end)
-	if err != nil || last.Sequence != end {
-		return Trail{}, nil, ErrCheckpoint
+	last, err := decodeCheckpoint(ctx, endpoint, end)
+	if err != nil {
+		return Trail{}, nil, errors.Join(ErrCheckpoint, err)
 	}
 	trail.Head = last.Head
-	trail.Entries, err = ReadSuffix(ctx, endpoint, installation, base, last.Head, key)
+	trail.Entries, err = verifier.readSuffix(ctx, endpoint, last.Head)
+	if err != nil && readBackup == nil && base.Sequence != 0 {
+		// Older callers can supply just a recovery-signed anchor. A delegated suffix also needs its prefix.
+		if full, fullErr := remoteCheckpointPrefix(ctx, endpoint, installation, base, key); fullErr == nil {
+			trail.Entries, err = full.readSuffix(ctx, endpoint, last.Head)
+		}
+	}
 	if err != nil {
 		return Trail{}, nil, err
 	}
 	return trail, endpoint, nil
 }
 
-func decodeDestinationEntry(ctx context.Context, endpoint HandoverReplica, sequence uint64) (Checkpoint, error) {
-	body, err := endpoint.GetCheckpoint(ctx, sequence)
-	var entry Checkpoint
-	if err != nil || len(body) > 4096 || json.Unmarshal(body, &entry) != nil {
-		return Checkpoint{}, ErrCheckpoint
+func destinationVerifier(ctx context.Context, endpoint HandoverReplica, installation work.ID,
+	base Head, key ed25519.PublicKey, readBackup CheckpointPage,
+) (CheckpointVerifier, error) {
+	if base.Sequence == 0 {
+		return NewCheckpointVerifier(installation, base, key)
 	}
-	return entry, nil
+	entry, err := decodeCheckpoint(ctx, endpoint, base.Sequence)
+	if err != nil {
+		return CheckpointVerifier{}, errors.Join(ErrCheckpoint, err)
+	}
+	if readBackup != nil {
+		verified, err := CheckpointPrefix(ctx, installation, base, key, readBackup)
+		if err != nil {
+			return verified, err
+		}
+		if entry.MatchesHead(installation, base, key) || entry.MatchesHead(installation, base, verified.OnlineKey()) {
+			return verified, nil
+		}
+		return verified, ErrCheckpoint
+	}
+	if entry.Kind != CheckpointKeyDelegated && entry.MatchesHead(installation, base, key) {
+		return NewCheckpointVerifier(installation, base, key)
+	}
+	return remoteCheckpointPrefix(ctx, endpoint, installation, base, key)
+}
+
+func remoteCheckpointPrefix(ctx context.Context, endpoint HandoverReplica, installation work.ID,
+	base Head, key ed25519.PublicKey,
+) (CheckpointVerifier, error) {
+	verifier, err := NewCheckpointVerifier(installation, Head{}, key)
+	if err != nil {
+		return verifier, err
+	}
+	for verifier.Head().Sequence < base.Sequence {
+		entry, err := decodeCheckpoint(ctx, endpoint, verifier.Head().Sequence+1)
+		if err != nil {
+			return verifier, err
+		}
+		if err := verifier.Accept(entry); err != nil {
+			return verifier, err
+		}
+	}
+	if verifier.Head() != base {
+		return verifier, ErrCheckpoint
+	}
+	return verifier, nil
 }
 
 func lastArrival(trail Trail, installation work.ID) uint64 {

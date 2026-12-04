@@ -48,15 +48,15 @@ func backupArchivePath(path string) bool {
 func ServeBackupArchive(parent context.Context, path string, workerUID uint32, execute ports.BackupArchiveExecutor) error {
 	if !backupArchivePath(path) || os.Geteuid() != 0 || workerUID == 0 || execute == nil ||
 		!ownedSocketDirectory(filepath.Dir(path)) {
-		return ErrConfig
+		return errcode.New(errcode.REQ006, ErrConfig)
 	}
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
-		return ErrUnavailable
+		return errcode.New(errcode.PLATFORM001, ErrUnavailable)
 	}
 	defer func() { _ = listener.Close() }()
 	if err := os.Chmod(path, 0o660); err != nil {
-		return ErrUnavailable
+		return errcode.New(errcode.PLATFORM001, ErrUnavailable)
 	}
 	stop := context.AfterFunc(parent, func() { _ = listener.Close() })
 	defer stop()
@@ -109,11 +109,18 @@ func archiveCall(parent context.Context, conn *net.UnixConn, workerUID uint32, e
 		_ = writeFrame(conn, reply{Status: "denied"})
 		return false, err
 	}
-	if errors.Is(err, errcode.WORK002) {
-		return true, errors.Join(errcode.WORK002, writeFrame(conn, reply{Status: "backup-unverified"}))
-	}
 	if err != nil {
-		return true, errors.Join(errcode.BACKUP001, writeFrame(conn, reply{Status: "backup-failed"}))
+		if errors.Is(err, errcode.WORK002) || errors.Is(err, errcode.REQ006) ||
+			errors.Is(err, errcode.PLATFORM001) || errors.Is(err, errcode.PLATFORM002) {
+			// Local setup and I/O failures leave the backup's integrity unverified.
+			return true, errors.Join(err, writeFrame(conn, reply{Status: "backup-unverified"}))
+		}
+		// The wire reply carries only the classification. The local operator can
+		// still receive fixed preflight guidance from the original coded error.
+		if !errors.Is(err, errcode.BACKUP001) {
+			err = errcode.BACKUP001
+		}
+		return true, errors.Join(err, writeFrame(conn, reply{Status: "backup-failed"}))
 	}
 	return true, writeFrame(conn, reply{Body: value})
 }

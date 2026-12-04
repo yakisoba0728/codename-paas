@@ -124,6 +124,7 @@ func (w EdgeWorkerChecks) VerifyProvider(ctx context.Context, org work.ID, accou
 		return result, err
 	}
 	scope := model.ScopeRef{InstallationID: w.Installation, OrganizationID: org}
+	w.Egress = providerVerificationEgress{Egress: w.Egress, store: w.Store, scope: scope, account: work.ID(account)}
 	var checkErr error
 	err = w.Keys.WithProviderVersion(scope, material.Version, material.Payload, func(value secretvalue.Value) error {
 		checkErr = w.checkProviderScope(ctx, account, material, value)

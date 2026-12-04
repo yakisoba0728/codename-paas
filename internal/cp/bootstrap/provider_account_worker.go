@@ -12,6 +12,7 @@ import (
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
@@ -85,6 +86,7 @@ func (w ProviderAccountWorker) check(ctx context.Context, step ports.ApprovedSte
 	var zones map[string]string
 	var checkErr error
 	scope := model.ScopeRef{InstallationID: w.Installation, OrganizationID: step.Key.OrganizationID}
+	w.Egress = providerVerificationEgress{Egress: w.Egress, store: w.Store, scope: scope, account: work.ID(task.Account)}
 	keyErr := w.Keys.WithProviderVersion(scope, task.Credential, task.Payload, func(value secretvalue.Value) error {
 		zones, checkErr = w.checkWithCredential(ctx, task, value)
 		return nil
@@ -161,4 +163,18 @@ func tailnetClient(outbound ports.Egress, account ports.ProviderAccountRef, exte
 		return nil, nil, err
 	}
 	return client, secret.Destroy, nil
+}
+
+type providerVerificationEgress struct {
+	ports.Egress
+	store   *postgres.Store
+	scope   model.ScopeRef
+	account work.ID
+}
+
+func (e providerVerificationEgress) Do(ctx context.Context, target ports.ApprovedDestination, request ports.BoundedRequest) (ports.BoundedResponse, error) {
+	if err := e.store.CheckProviderNotRevoked(ctx, e.scope.InstallationID, e.scope.OrganizationID, e.account); err != nil {
+		return ports.BoundedResponse{}, err
+	}
+	return e.Egress.Do(ctx, target, request)
 }

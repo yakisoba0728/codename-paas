@@ -52,7 +52,7 @@ func TestRecoveryTargetsExclusion(t *testing.T) {
 	account := targetRef(t, "provider/00000000-0000-4000-8000-000000000043")
 	revalidated := targetRef(t, "provider/00000000-0000-4000-8000-000000000044")
 	requireError(t, service.Exclude(ctx, installation, node, "wrong stage"), recovery.ErrRestore)
-	replayTargetInventory(t, ctx, admin, service, account)
+	replayTargetInventory(t, ctx, admin, service)
 	status, err = service.Status(ctx, installation)
 	must(t, err)
 	if status.Stage != recovery.AwaitingFence || len(status.Targets) != 4 ||
@@ -75,7 +75,7 @@ func TestRecoveryTargetsExclusion(t *testing.T) {
 
 func installRecoveryTargetsSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 	t.Helper()
-	for _, migration := range []string{"recovery_revocation_permissions", "recovery_execution_read", "recovery_targets", "recovery_provider_exclusion_fence", "recovery_provider_shutdown"} {
+	for _, migration := range []string{"recovery_revocation_permissions", "recovery_execution_read", "recovery_targets", "recovery_provider_exclusion_fence", "recovery_provider_shutdown", "checkpoint_signing"} {
 		applyRecoveryMigration(t, ctx, conn, migration)
 	}
 }
@@ -148,7 +148,7 @@ func seedRecoveryTargets(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	must(t, err)
 }
 
-func replayTargetInventory(t *testing.T, ctx context.Context, admin *pgx.Conn, service *postgres.RecoveryStore, account recovery.TargetRef) {
+func replayTargetInventory(t *testing.T, ctx context.Context, admin *pgx.Conn, service *postgres.RecoveryStore) {
 	t.Helper()
 	key, private, err := ed25519.GenerateKey(rand.Reader)
 	must(t, err)
@@ -158,7 +158,7 @@ func replayTargetInventory(t *testing.T, ctx context.Context, admin *pgx.Conn, s
 		VALUES ($1,'target-fixture','recovery',2,$2,$3::timestamptz - interval '1 day',$3::timestamptz + interval '1 day')`,
 		installation.String(), []byte(key), now)
 	must(t, err)
-	signed, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.ProviderRevoked, account.Reference(), now,
+	signed, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.TrustAdvanced, recovery.SubjectRef("installation/"+installation.String()), now,
 		func(b []byte) ([]byte, error) { return ed25519.Sign(private, b), nil })
 	must(t, err)
 	must(t, service.Replay(ctx, installation, signed.Head, []recovery.Checkpoint{signed}, key))

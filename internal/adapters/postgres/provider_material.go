@@ -119,7 +119,7 @@ func (store *Store) readProviderMaterial(ctx context.Context, installation ports
 		if err := tx.beginMaterialAttempt(ctx, &result, recovering); err != nil {
 			return err
 		}
-		return send.bind(ctx, tx.raw)
+		return send.bind(ctx, tx.raw, installation, step.Key.OrganizationID, binding.Account)
 	})
 	if err != nil {
 		return ports.ApprovedProviderMaterial{}, err
@@ -203,14 +203,18 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 			binding.ExpiresAt = started.Time.Add(10 * time.Minute)
 		}
 	}
+	if tx.store.role == API {
+		ref := recovery.TargetRef{Kind: recovery.ProviderTarget, Organization: key.OrganizationID, ID: binding.Account}
+		if err := lockRecoveryTarget(ctx, tx.raw, install.Bytes, ref); err != nil {
+			return binding, err
+		}
+	}
+	if err := checkProviderNotRevoked(ctx, tx.raw, install.Bytes, key.OrganizationID, binding.Account); err != nil {
+		return binding, err
+	}
 	if action == string(recovery.ReissueProvider) {
 		binding.recovery = true
 		job := recoveryProviderJob(install.Bytes, key.TrustGeneration, key.OrganizationID, binding.Account)
-		if tx.store.role == API {
-			if err := lockRecoveryTarget(ctx, tx.raw, job.Installation, job.Target); err != nil {
-				return binding, err
-			}
-		}
 		if err := checkRecoveryJob(ctx, tx.raw, job); err != nil {
 			return binding, errors.Join(errcode.SECRET001, err)
 		}

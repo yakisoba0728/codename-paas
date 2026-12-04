@@ -12,6 +12,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/policy"
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -215,8 +216,14 @@ func evaluateProviderAccount(ctx context.Context, tx *tenantTx, req providerConf
 		return configurationSubject{}, err
 	}
 	subject, err := edgeConfigurationSubject(ctx, tx, "planProviderAccountConnect", req.Name)
-	if err != nil || subject.generation == 0 {
+	if err != nil {
 		return subject, err
+	}
+	if err := tx.checkProviderReconnect(ctx, subject.id); err != nil {
+		return subject, err
+	}
+	if subject.generation == 0 {
+		return subject, nil
 	}
 	if subject.providerType != spec.Type || subject.externalAccount != spec.AccountID {
 		return subject, errcode.REQ006
@@ -232,6 +239,28 @@ func evaluateProviderAccount(ctx context.Context, tx *tenantTx, req providerConf
 		return subject, errcode.PROVIDER001
 	}
 	return subject, nil
+}
+
+func (tx *tenantTx) checkProviderReconnect(ctx context.Context, account work.ID) error {
+	scope := tx.session.scope.Ref()
+	if err := tx.queries.ShareTrustLock(ctx, postgresID(scope.InstallationID)); err != nil {
+		return databaseError("could not lock provider approval trust", err)
+	}
+	ref := recovery.TargetRef{Kind: recovery.ProviderTarget, Organization: scope.OrganizationID, ID: account}
+	if err := lockRecoveryTarget(ctx, tx.raw, scope.InstallationID, ref); err != nil {
+		return err
+	}
+	revoked, err := providerAccountRevoked(ctx, tx.raw, scope.InstallationID, scope.OrganizationID, account)
+	if err != nil {
+		return databaseError("could not check provider revocation", err)
+	}
+	if revoked {
+		if tx.applyingPlan {
+			return errcode.PLAN003
+		}
+		return errcode.RES002
+	}
+	return nil
 }
 
 func duplicateScopeEntries(values []string) bool {

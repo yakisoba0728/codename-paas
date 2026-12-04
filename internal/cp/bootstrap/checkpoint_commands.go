@@ -36,6 +36,9 @@ type checkpointCommand struct {
 }
 
 func runCheckpointCommand(ctx context.Context, args []string, input io.Reader, output io.Writer) int {
+	if len(args) > 0 && args[0] == "key" {
+		return runCheckpointKeys(ctx, args[1:], output)
+	}
 	command, err := parseCheckpointCommand(args)
 	if err != nil || os.Geteuid() != 0 {
 		_, _ = fmt.Fprintln(output, checkpointUsage)
@@ -115,6 +118,14 @@ func checkpointWorkerUID() (int, error) {
 }
 
 func reportCheckpointError(output io.Writer, err error) int {
+	if code := errcode.Of(err); errors.Is(err, code) {
+		_, _ = fmt.Fprintln(output, code)
+		if advice := postgres.RestorePreflightAdvice(err); advice != "" {
+			_, _ = fmt.Fprintln(output, advice)
+		}
+		entry, _ := errcode.Lookup(code)
+		return entry.CLIExit
+	}
 	_, _ = fmt.Fprintln(output, err)
 	return 1
 }
@@ -186,6 +197,7 @@ func (r checkpointLocal) verifyCandidate(ctx context.Context, credential checkpo
 }
 
 func (r checkpointLocal) copyCheckpointChain(ctx context.Context, remote *backup.S3) (recovery.Head, error) {
+	var verifier recovery.CheckpointVerifier
 	var base recovery.Head
 	for {
 		batch, err := r.Store.ReadCheckpointBatch(ctx, r.Installation, base.Sequence)
@@ -196,7 +208,13 @@ func (r checkpointLocal) copyCheckpointChain(ctx context.Context, remote *backup
 			return base, r.verifyCheckpointEnd(ctx, remote, base, io.Discard)
 		}
 		head := batch.Entries[len(batch.Entries)-1].Head
-		base, err = recovery.Replicate(ctx, recovery.CheckpointReplica(remote), r.Installation, base, head, batch.Entries, batch.Key)
+		if !verifier.Initialized() {
+			verifier, err = recovery.NewCheckpointVerifier(r.Installation, base, batch.Key)
+			if err != nil {
+				return base, err
+			}
+		}
+		base, err = verifier.Replicate(ctx, remote, head, batch.Entries)
 		if err != nil {
 			return base, err
 		}
@@ -330,6 +348,7 @@ type checkpointExportSource interface {
 
 func exportCheckpoints(ctx context.Context, store checkpointExportSource, installation work.ID, output io.Writer) error {
 	encoder := json.NewEncoder(output)
+	var verifier recovery.CheckpointVerifier
 	var base recovery.Head
 	for {
 		batch, err := store.ReadCheckpointBatch(ctx, installation, base.Sequence)
@@ -337,10 +356,16 @@ func exportCheckpoints(ctx context.Context, store checkpointExportSource, instal
 			return err
 		}
 		head := batch.Entries[len(batch.Entries)-1].Head
-		if err := recovery.VerifyChain(installation, base, head, batch.Entries, batch.Key); err != nil {
-			return err
+		if !verifier.Initialized() {
+			verifier, err = recovery.NewCheckpointVerifier(installation, base, batch.Key)
+			if err != nil {
+				return err
+			}
 		}
 		for _, entry := range batch.Entries {
+			if err := verifier.Accept(entry); err != nil {
+				return err
+			}
 			if err := encoder.Encode(entry); err != nil {
 				return err
 			}

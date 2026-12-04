@@ -168,14 +168,14 @@ func transportError(err error) error {
 
 func readResponse(response *http.Response, limit int64) (BoundedResponse, error) {
 	if response.ContentLength > limit {
-		return BoundedResponse{}, errcode.New(errcode.PROVIDER002, ErrResponseSize)
+		return BoundedResponse{Status: response.StatusCode}, errcode.New(errcode.PROVIDER002, ErrResponseSize)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
 		return BoundedResponse{}, transportError(err)
 	}
 	if int64(len(data)) > limit {
-		return BoundedResponse{}, errcode.New(errcode.PROVIDER002, ErrResponseSize)
+		return BoundedResponse{Status: response.StatusCode}, errcode.New(errcode.PROVIDER002, ErrResponseSize)
 	}
 	return BoundedResponse{Status: response.StatusCode, Header: response.Header, Body: data}, nil
 }

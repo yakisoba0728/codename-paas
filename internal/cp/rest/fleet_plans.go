@@ -72,3 +72,13 @@ func (s *strictServer) planClusterRemove(ctx context.Context, req server.PlanClu
 	value, err := s.planFleet(ctx, model.PlanClusterRemove, req.OrgId, req.ClusterId, "", req.Params.IdempotencyKey, req.Body)
 	return server.PlanClusterRemove201JSONResponse{PlanCreatedJSONResponse: value}, err
 }
+
+func (s *strictServer) planProviderAccountRevoke(ctx context.Context, req server.PlanProviderAccountRevokeRequestObject) (server.PlanProviderAccountRevokeResponseObject, error) {
+	value, err := s.planFleet(ctx, model.PlanProviderAccountRevoke, req.OrgId, req.ProviderAccountId, "", req.Params.IdempotencyKey, req.Body)
+	return server.PlanProviderAccountRevoke201JSONResponse{PlanCreatedJSONResponse: value}, err
+}
+
+func (s *strictServer) planUserAccountDelete(ctx context.Context, req server.PlanUserAccountDeleteRequestObject) (server.PlanUserAccountDeleteResponseObject, error) {
+	value, err := s.planFleet(ctx, model.PlanUserAccountDelete, req.OrgId, req.UserId, "", req.Params.IdempotencyKey, req.Body)
+	return server.PlanUserAccountDelete201JSONResponse{PlanCreatedJSONResponse: value}, err
+}

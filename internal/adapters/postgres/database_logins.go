@@ -53,7 +53,7 @@ func checkRestoreLoginIsolation(ctx context.Context, dsn string, logins []LoginR
 			return err
 		}
 		previous := loginInventory(logins, false)
-		if err := checkDatabaseMemberships(ctx, conn, previous, false); err != nil {
+		if err := checkBackupTargetLoginInventory(ctx, conn, previous, writer); err != nil {
 			return err
 		}
 		if err := checkRestoreWriter(ctx, conn, writer, previous[migratorRole]); err != nil {
@@ -67,7 +67,7 @@ func checkRestoreLoginIsolation(ctx context.Context, dsn string, logins []LoginR
 				return err
 			}
 		}
-		return checkLoginConnectACL(ctx, conn, map[string]string{migratorRole: writer})
+		return nil
 	})
 }
 
@@ -105,6 +105,9 @@ func RotateRestoredLogins(ctx context.Context, dsn string, installation work.ID,
 	authorize := func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		state, err = importedArchiveState(ctx, tx, installation, floor)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return restoreEvidenceMismatch("restored installation is missing")
+		}
 		return err
 	}
 	return rotateDatabaseLogins(ctx, dsn, installation, logins, authorize, func(ctx context.Context, tx pgx.Tx) error {

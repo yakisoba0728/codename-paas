@@ -18,6 +18,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
@@ -57,6 +58,9 @@ func localRoot() bool { return os.Getuid() == 0 && os.Geteuid() == 0 }
 
 func runRestoreCommand(ctx context.Context, args []string, output io.Writer) int {
 	if !localRoot() {
+		if len(args) > 0 && strings.HasPrefix(args[0], "--") {
+			return reportCheckpointError(output, errcode.REQ006)
+		}
 		_, _ = fmt.Fprintln(output, "restore requires the local root operator")
 		return 2
 	}

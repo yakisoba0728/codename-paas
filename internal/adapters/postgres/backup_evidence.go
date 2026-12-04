@@ -8,12 +8,17 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 )
 
 var ErrRestoreEvidence = errors.New("restored database differs from the signed backup evidence")
+
+func restoreEvidenceMismatch(detail string) error {
+	return errcode.New(errcode.BACKUP001, fmt.Errorf("%w: %s", ErrRestoreEvidence, detail))
+}
 
 // CaptureBackupEvidence holds the same snapshot open for both the catalog checks and pg_dump.
 func CaptureBackupEvidence(ctx context.Context, connection string, dump func(context.Context, string) error) (ports.BackupDatabaseEvidence, error) {
@@ -36,7 +41,14 @@ func CaptureBackupEvidence(ctx context.Context, connection string, dump func(con
 			return databaseError("could not export the backup snapshot", err)
 		}
 		var err error
+		if err := checkBackupDefaultPrivileges(ctx, tx); err != nil {
+			return backupTargetFailure(err)
+		}
 		evidence, err = readDatabaseEvidence(ctx, tx)
+		if err != nil {
+			return err
+		}
+		evidence.CheckpointSigning, err = archivedCheckpointKey(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -50,22 +62,30 @@ var databaseEvidenceSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, Acces
 func checkRestoredDatabaseEvidence(ctx context.Context, dsn string, expected ports.BackupDatabaseEvidence) error {
 	return onExternalDatabase(ctx, dsn, 20*time.Minute, func(ctx context.Context, conn *pgx.Conn) error {
 		return pgx.BeginTxFunc(ctx, conn, databaseEvidenceSnapshot, func(tx pgx.Tx) error {
-			if err := checkRestoredTenantBoundaries(ctx, tx); err != nil {
-				return err
-			}
-			actual, err := readDatabaseEvidence(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if actual.Catalog != expected.Catalog {
-				return fmt.Errorf("%w: schema or object ACLs, RLS or FORCE RLS", ErrRestoreEvidence)
-			}
-			if actual.Rows != expected.Rows {
-				return fmt.Errorf("%w: organization row counts", ErrRestoreEvidence)
-			}
-			return nil
+			return verifyRestoredDatabaseEvidence(ctx, tx, expected)
 		})
 	})
+}
+
+func verifyRestoredDatabaseEvidence(ctx context.Context, tx pgx.Tx, expected ports.BackupDatabaseEvidence) error {
+	if err := checkRestoredTenantBoundaries(ctx, tx); err != nil {
+		return err
+	}
+	catalog, err := archivedCatalogDigest(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if catalog != expected.Catalog {
+		return restoreEvidenceMismatch("schema or object ACLs, RLS or FORCE RLS")
+	}
+	rows, err := archivedRowCounts(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if rows != expected.Rows {
+		return restoreEvidenceMismatch("organization row counts")
+	}
+	return nil
 }
 
 func checkRestoredTenantBoundaries(ctx context.Context, tx pgx.Tx) error {
@@ -79,7 +99,7 @@ func checkRestoredTenantBoundaries(ctx context.Context, tx pgx.Tx) error {
 		return databaseError("could not verify restored tenant RLS", err)
 	}
 	if !intact {
-		return fmt.Errorf("%w: tenant table ownership, RLS or FORCE RLS", ErrRestoreEvidence)
+		return restoreEvidenceMismatch("tenant table ownership, RLS or FORCE RLS")
 	}
 	return nil
 }
@@ -111,6 +131,7 @@ const archiveCatalog = `
 			ARRAY(SELECT a::text FROM unnest(typacl) a ORDER BY a::text COLLATE "C"))::text
 			FROM pg_type t JOIN schemas ON schemas.oid=typnamespace WHERE typacl IS NOT NULL
 		UNION ALL
+		-- A schema-scoped pg_dump carries only default ACLs attached to those schemas.
 		SELECT json_build_array('default ACL', nspname, pg_get_userbyid(defaclrole), defaclobjtype,
 			ARRAY(SELECT a::text FROM unnest(defaclacl) a ORDER BY a::text COLLATE "C"))::text
 			FROM pg_default_acl JOIN schemas ON schemas.oid=defaclnamespace
@@ -123,22 +144,48 @@ const archiveCatalog = `
 	) SELECT entry FROM entries ORDER BY entry COLLATE "C"`
 
 func readDatabaseEvidence(ctx context.Context, tx pgx.Tx) (ports.BackupDatabaseEvidence, error) {
-	var result ports.BackupDatabaseEvidence
+	catalog, err := archivedCatalogDigest(ctx, tx)
+	if err != nil {
+		return ports.BackupDatabaseEvidence{}, err
+	}
+	rows, err := archivedRowCounts(ctx, tx)
+	return ports.BackupDatabaseEvidence{Catalog: catalog, Rows: rows}, err
+}
+
+func archivedCatalogDigest(ctx context.Context, tx pgx.Tx) (work.Digest, error) {
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path=pg_catalog,pg_temp"); err != nil {
-		return result, databaseError("could not set the backup evidence search path", err)
+		return work.Digest{}, databaseError("could not set the backup evidence search path", err)
 	}
 	catalog, err := tx.Query(ctx, archiveCatalog)
 	if err != nil {
-		return result, databaseError("could not read archived ACL and row security state", err)
+		return work.Digest{}, databaseError("could not read archived ACL and row security state", err)
 	}
 	entries, err := pgx.CollectRows(catalog, pgx.RowTo[string])
 	if err != nil {
-		return result, databaseError("could not read archived ACL and row security state", err)
+		return work.Digest{}, databaseError("could not read archived ACL and row security state", err)
 	}
 	encoded, _ := json.Marshal(entries)
-	result.Catalog = sha256.Sum256(encoded)
-	result.Rows, err = archivedRowCounts(ctx, tx)
-	return result, err
+	return sha256.Sum256(encoded), nil
+}
+
+func checkBackupDefaultPrivileges(ctx context.Context, db databaseCatalog) error {
+	var allowed bool
+	// Each of the three schemas needs one table and one sequence grant.
+	err := db.QueryRow(ctx, `SELECT count(*)=6
+			AND count(DISTINCT (d.defaclnamespace,d.defaclobjtype))=6
+			AND bool_and(d.defaclrole='codename_migrator'::regrole
+				AND coalesce(n.nspname IN ('codename','codename_queue','codename_migrations'),false)
+				AND d.defaclobjtype IN ('r','S') AND a.privilege_type='SELECT' AND NOT a.is_grantable)
+		FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
+		CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+		WHERE a.grantee='codename_backup'::regrole`).Scan(&allowed)
+	if err != nil {
+		return databaseError("could not verify archived default privileges", err)
+	}
+	if !allowed {
+		return restoreBackupDefaults
+	}
+	return nil
 }
 
 type archiveRelation struct {

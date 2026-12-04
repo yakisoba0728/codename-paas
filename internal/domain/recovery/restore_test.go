@@ -44,6 +44,10 @@ func (r *recoveryStore) ReapplyDenial(_ context.Context, entry recovery.Checkpoi
 	r.subjects = append(r.subjects, subject)
 	return nil
 }
+func (r *recoveryStore) CheckpointVerifier(_ context.Context, key ed25519.PublicKey) (recovery.CheckpointVerifier, error) {
+	return recovery.NewCheckpointVerifier(r.state.Installation, r.state.Checkpoint, key)
+}
+
 func (r *recoveryStore) AppendCheckpointSuffix(_ context.Context, entries []recovery.Checkpoint, _ ed25519.PublicKey) error {
 	r.checkpoints = append(r.checkpoints, entries...)
 	return nil

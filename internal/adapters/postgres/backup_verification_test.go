@@ -32,13 +32,15 @@ func (db *verificationWrites) Exec(_ context.Context, query string, args ...any)
 
 func TestBackupVerificationRecordsFailureWithoutChangingPhaseOnTransientError(t *testing.T) {
 	for _, tc := range []struct {
-		failure     errcode.Code
+		name        string
+		failure     error
 		code, phase string
 	}{
-		{errcode.WORK002, string(errcode.WORK002), ""},
-		{errcode.BACKUP001, string(errcode.BACKUP001), "VerifyFailed"},
+		{"unverified", errcode.WORK002, string(errcode.WORK002), ""},
+		{"unverified with remote cause", errcode.New(errcode.WORK002, errcode.BACKUP001), string(errcode.WORK002), ""},
+		{"integrity failure", errcode.BACKUP001, string(errcode.BACKUP001), "VerifyFailed"},
 	} {
-		t.Run(string(tc.failure), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			db := &verificationWrites{}
 			if err := recordBackupVerification(t.Context(), sqlgen.New(db), pgtype.UUID{}, pgtype.UUID{}, BackupJob{}, tc.failure); err != nil {
 				t.Fatal(err)

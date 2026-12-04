@@ -34,7 +34,10 @@ func openKeyDirectory(path string) (*os.Root, error) {
 	parent := filepath.Dir(path)
 	for cur := parent; ; cur = filepath.Dir(cur) {
 		info, err := os.Lstat(cur)
-		if err != nil || !rootKeyDirectory(info, cur != parent) {
+		if err != nil {
+			return nil, secretKeyFileError(err)
+		}
+		if !rootKeyDirectory(info, cur != parent) {
 			return nil, errSecretKeyPermissions
 		}
 		if cur == filepath.Dir(cur) {
@@ -43,14 +46,18 @@ func openKeyDirectory(path string) (*os.Root, error) {
 	}
 	dir, err := os.OpenRoot(parent)
 	if err != nil {
-		return nil, err
+		return nil, secretKeyFileError(err)
 	}
 	info, err := dir.Stat(".")
-	if err == nil && rootKeyDirectory(info, false) {
-		return dir, nil
+	if err != nil {
+		_ = dir.Close()
+		return nil, secretKeyFileError(err)
 	}
-	_ = dir.Close()
-	return nil, errSecretKeyPermissions
+	if !rootKeyDirectory(info, false) {
+		_ = dir.Close()
+		return nil, errSecretKeyPermissions
+	}
+	return dir, nil
 }
 
 func rootKeyDirectory(info os.FileInfo, stickyAllowed bool) bool {

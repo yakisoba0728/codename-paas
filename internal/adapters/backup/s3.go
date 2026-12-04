@@ -16,6 +16,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const ObjectSize = 1 << 20
@@ -120,11 +121,15 @@ func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]by
 	response, err := s.egress.Do(ctx, s.scope, ports.BoundedRequest{
 		Method: method, URL: signed.URL, Header: signed.SignedHeader, Body: body,
 	})
+	if method == "GET" && response.Status == 200 &&
+		(errors.Is(err, egress.ErrResponseSize) || len(response.Body) > ObjectSize) {
+		return nil, errors.Join(ErrStorage, ErrIntegrity)
+	}
 	if err != nil {
 		return nil, ErrStorage
 	}
 	switch {
-	case method == "GET" && response.Status == 200 && len(response.Body) <= ObjectSize:
+	case method == "GET" && response.Status == 200:
 		return response.Body, nil
 	case method == "PUT" && response.Status == 200:
 		return nil, nil

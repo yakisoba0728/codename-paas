@@ -22,6 +22,7 @@ import (
 var (
 	ErrManifest    = errors.New("invalid backup manifest")
 	ErrIntegrity   = errors.New("backup integrity check failed")
+	ErrObjectRead  = errors.New("backup object could not be read")
 	ErrArchiveSize = errors.New("backup archive exceeded configured size")
 )
 
@@ -65,8 +66,11 @@ type Archive struct {
 }
 
 func NewArchive(objects Objects, dir string, maxSize int64) (*Archive, error) {
-	if objects == nil || maxSize <= 0 || !privateDirectory(dir) {
+	if objects == nil || maxSize <= 0 {
 		return nil, ErrManifest
+	}
+	if err := checkPrivateDirectory(dir); err != nil {
+		return nil, errors.Join(ErrManifest, err)
 	}
 	return &Archive{objects: objects, dir: dir, maxSize: maxSize}, nil
 }
@@ -122,13 +126,9 @@ func (a *Archive) create(ctx context.Context, source DumpSource, installation wo
 	}
 	m.Size = a.maxSize - bounded.remaining
 	digest.Sum(m.Digest[:0])
-	var keyMember []byte
-	if keys != nil {
-		keyMember, err = sealKeyFiles(ctx, keys, recipient)
-		if err != nil {
-			return Manifest{}, err
-		}
-		m.KeyFiles = &KeyFileManifest{Digest: sha256.Sum256(keyMember), Size: len(keyMember)}
+	keyMember, err := archiveKeyMember(ctx, &m, recipient, keys)
+	if err != nil {
+		return Manifest{}, err
 	}
 	if m.Signature, err = sign(m.signingInput()); err != nil || len(m.Signature) != ed25519.SignatureSize {
 		return Manifest{}, ErrManifest
@@ -161,6 +161,26 @@ func (a *Archive) create(ctx context.Context, source DumpSource, installation wo
 	return m, nil
 }
 
+func archiveKeyMember(ctx context.Context, m *Manifest, recipient age.Recipient, keys KeyFileSource) ([]byte, error) {
+	var delegated *ports.BackupCheckpointKey
+	if m.Database != nil {
+		delegated = m.Database.CheckpointSigning
+		m.Database.CheckpointSigning = nil
+	}
+	if delegated != nil && (keys == nil || delegated.Installation != m.Installation) {
+		return nil, ErrManifest
+	}
+	if keys == nil {
+		return nil, nil
+	}
+	member, err := sealKeyFiles(ctx, keys, recipient, delegated)
+	if err != nil {
+		return nil, err
+	}
+	m.KeyFiles = &KeyFileManifest{Digest: sha256.Sum256(member), Size: len(member)}
+	return member, nil
+}
+
 func sealManifest(m Manifest, recipient age.Recipient) ([]byte, error) {
 	var buf bytes.Buffer
 	writer, err := age.Encrypt(&buf, recipient)
@@ -188,7 +208,7 @@ func GenerateRecoveryKey() (string, secretvalue.Value, error) {
 	return key.Recipient().String(), secretvalue.New(raw), nil
 }
 
-func recoveryIdentity(key secretvalue.Value) (identity age.Identity, err error) {
+func recoveryIdentity(key secretvalue.Value) (identity *age.HybridIdentity, err error) {
 	err = key.Reveal(func(raw []byte) error {
 		key, err := age.ParseHybridIdentity(string(raw))
 		if err == nil {
@@ -209,7 +229,7 @@ func (a *Archive) LoadManifest(ctx context.Context, digest work.Digest, installa
 	if err != nil {
 		return Manifest{}, err
 	}
-	encoded, err := a.objects.Get(ctx, manifestKey(digest))
+	encoded, err := a.readObject(ctx, manifestKey(digest))
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -258,6 +278,20 @@ func (a *Archive) Restore(ctx context.Context, m Manifest, installation work.ID,
 	return a.open(ctx, m, installation, key, recoveryKey, target, nil)
 }
 
+// VerifiedKeyFiles returns the metadata from a signed and hash-verified archive.
+func (a *Archive) VerifiedKeyFiles(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey,
+	recoveryKey secretvalue.Value,
+) (KeyFiles, error) {
+	if !a.validManifest(m, installation, key) || m.KeyFiles == nil {
+		return KeyFiles{}, ErrManifest
+	}
+	identity, err := recoveryIdentity(recoveryKey)
+	if err != nil {
+		return KeyFiles{}, err
+	}
+	return a.openKeyFiles(ctx, m, identity)
+}
+
 // RestoreWithKeyFiles restores the two encrypted metadata files with the dump.
 func (a *Archive) RestoreWithKeyFiles(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey,
 	recoveryKey secretvalue.Value, target RestoreTarget, keys KeyFileTarget) error {
@@ -288,8 +322,8 @@ func (a *Archive) open(ctx context.Context, m Manifest, installation work.ID, ke
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(io.Discard, plain); err != nil {
-		return ErrIntegrity
+	if err := authenticateArchive(plain); err != nil {
+		return err
 	}
 	keyFiles, err := a.openKeyFiles(ctx, m, identity)
 	if err != nil {
@@ -325,7 +359,7 @@ func (a *Archive) download(ctx context.Context, m Manifest, file io.Writer) erro
 	digest := sha256.New()
 	out := io.MultiWriter(file, digest)
 	err := a.transfer(ctx, m, func(key string, size int) error {
-		part, err := a.objects.Get(ctx, key)
+		part, err := a.readObject(ctx, key)
 		if err != nil {
 			return err
 		}
@@ -365,11 +399,36 @@ func decryptFile(file *os.File, identity age.Identity) (io.Reader, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	reader, err := age.Decrypt(file, identity)
-	if err != nil {
+	return decryptArchive(file, identity)
+}
+
+func decryptArchive(source io.Reader, identity age.Identity) (io.Reader, error) {
+	reader, err := age.Decrypt(source, identity)
+	return reader, archiveReadFailure(err)
+}
+
+func authenticateArchive(plain io.Reader) error {
+	_, err := io.Copy(io.Discard, plain)
+	return archiveReadFailure(err)
+}
+
+func archiveReadFailure(err error) error {
+	var file *os.PathError
+	if err == nil || errors.As(err, &file) {
+		return err
+	}
+	return ErrIntegrity
+}
+
+func (a *Archive) readObject(ctx context.Context, key string) ([]byte, error) {
+	body, err := a.objects.Get(ctx, key)
+	if errors.Is(err, ErrIntegrity) {
 		return nil, ErrIntegrity
 	}
-	return reader, nil
+	if err != nil {
+		return nil, errors.Join(ErrObjectRead, err)
+	}
+	return body, nil
 }
 
 func validTime(at time.Time) bool { return !at.IsZero() && at.Year() > 0 && at.Year() <= 9999 }

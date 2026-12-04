@@ -34,6 +34,7 @@ type CheckpointWorker struct {
 
 	location             recovery.CheckpointLocation
 	base                 recovery.Head
+	verifier             recovery.CheckpointVerifier
 	initialized, delayed bool
 	forked, forkAudited  bool
 	forkSequence         uint64
@@ -96,6 +97,7 @@ func (w *CheckpointWorker) selectLocation(location recovery.CheckpointLocation) 
 		return
 	}
 	w.location, w.base = location, recovery.Head{}
+	w.verifier = recovery.CheckpointVerifier{}
 	w.initialized, w.delayed, w.forked, w.forkAudited = false, false, false, false
 	w.forkSequence = 0
 }
@@ -121,7 +123,13 @@ func (w *CheckpointWorker) replicate(ctx context.Context, location recovery.Chec
 		return nil, nil
 	}
 	previous := w.base.Sequence
-	w.base, err = recovery.Replicate(ctx, remote, w.Installation, w.base, batch.Entries[len(batch.Entries)-1].Head, batch.Entries, batch.Key)
+	if !w.verifier.Initialized() {
+		w.verifier, err = recovery.NewCheckpointVerifier(w.Installation, w.base, batch.Key)
+		if err != nil {
+			return batch.Entries, err
+		}
+	}
+	w.base, err = w.verifier.Replicate(ctx, remote, batch.Entries[len(batch.Entries)-1].Head, batch.Entries)
 	if w.IsConflict(err) {
 		return nil, w.markFork(w.base.Sequence + 1)
 	}
@@ -162,7 +170,13 @@ func (w *CheckpointWorker) matchRemoteHead(ctx context.Context, remote recovery.
 	if !bytes.Equal(remoteBody, localBody) {
 		return w.markFork(sequence)
 	}
-	w.base = entry.Head
+	verifier, err := recovery.CheckpointPrefix(ctx, w.Installation, entry.Head, batch.Key, func(ctx context.Context, after uint64) (recovery.CheckpointBatch, error) {
+		return w.Source.ReadCheckpointBatch(ctx, w.Installation, after)
+	})
+	if err != nil {
+		return err
+	}
+	w.verifier, w.base = verifier, entry.Head
 	return nil
 }
 

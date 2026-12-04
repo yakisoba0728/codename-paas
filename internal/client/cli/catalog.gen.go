@@ -1180,6 +1180,18 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
+	{Operation: Operation{ID: "planProviderAccountRevoke", Command: "provider-account revoke", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "provider-account-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.PlanProviderAccountRevokeParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.PlanProviderAccountRevokeWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
 	{Operation: Operation{ID: "planRegistrySet", Command: "registry set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanRegistrySetParams](input.params)
@@ -1356,6 +1368,18 @@ var operations = []operation{
 				return reply{}, err
 			}
 			response, err := api.PlanTunnelRotateWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
+	{Operation: Operation{ID: "planUserAccountDelete", Command: "user delete", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "user-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.PlanUserAccountDeleteParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.PlanUserAccountDeleteWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}

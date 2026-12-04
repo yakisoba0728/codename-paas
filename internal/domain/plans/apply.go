@@ -147,6 +147,7 @@ type application struct {
 	match       work.Digest
 	hash        work.Digest
 	now         time.Time
+	stepUp      ports.StepUpReceipt
 }
 
 func (s *Service) apply(ctx context.Context, tx ports.TenantTx, rows Rows, request ApplyRequest) (ApplyResult, error) {
@@ -173,7 +174,7 @@ func (s *Service) apply(ctx context.Context, tx ports.TenantTx, rows Rows, reque
 	if err := input.checkCurrent(); err != nil {
 		return settleUnavailable(ctx, rows, input.plan, err)
 	}
-	if err := s.consumeEvidence(ctx, tx, rows, input); err != nil {
+	if err := s.consumeEvidence(ctx, tx, rows, &input); err != nil {
 		return ApplyResult{}, err
 	}
 	return s.acceptOperation(ctx, tx, rows, input)
@@ -253,7 +254,7 @@ func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows R
 	}
 	typedInput := metadata.Input
 	if plan.Phase == model.PlanApplied && (ports.IsSupplyPlan(plan.Action) ||
-		plan.Action == model.PlanAgentRevoke || plan.Action == model.PlanTransitionAdoption || model.FleetRemovalPlan(plan.Action)) {
+		plan.Action == model.PlanAgentRevoke || model.CheckpointRevocationPlan(plan.Action) || plan.Action == model.PlanTransitionAdoption || model.FleetRemovalPlan(plan.Action)) {
 		typedInput = nil
 	}
 	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, typedInput)
@@ -345,7 +346,7 @@ func checkBoundary(plan model.ChangePlan, meta Metadata, live Boundary) error {
 	return nil
 }
 
-func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows Rows, input application) error {
+func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows Rows, input *application) error {
 	if input.meta.Credential == policy.AI {
 		if err := rows.CheckActiveOperations(ctx, input.plan.Subject); err != nil {
 			return err
@@ -379,7 +380,7 @@ func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows R
 	}
 }
 
-func (s *Service) consumeFreshApplyEvidence(ctx context.Context, tx ports.TenantTx, rows Rows, input application) error {
+func (s *Service) consumeFreshApplyEvidence(ctx context.Context, tx ports.TenantTx, rows Rows, input *application) error {
 	if input.request.Confirmation != nil || (input.requirement == policy.FreshMFA && input.request.ApprovalID != (work.ID{})) {
 		return errcode.APPROVAL002
 	}
@@ -387,7 +388,7 @@ func (s *Service) consumeFreshApplyEvidence(ctx context.Context, tx ports.Tenant
 	if err != nil {
 		return err
 	}
-	receipt, err := s.stepUp.ConsumeInTx(ctx, tx, input.request.Session, intent, input.request.StepUp)
+	input.stepUp, err = s.stepUp.ConsumeInTx(ctx, tx, input.request.Session, intent, input.request.StepUp)
 	if err != nil {
 		return err
 	}
@@ -396,7 +397,7 @@ func (s *Service) consumeFreshApplyEvidence(ctx context.Context, tx ports.Tenant
 		if !ok {
 			return errcode.PLATFORM001
 		}
-		recorder.SetTransitionAdoptionMFA(receipt)
+		recorder.SetTransitionAdoptionMFA(input.stepUp)
 	}
 	if input.requirement == policy.FreshMFA {
 		return nil
@@ -424,6 +425,18 @@ func consumeApproval(ctx context.Context, rows Rows, plan model.ChangePlan, id w
 	return rows.ConsumeApproval(ctx, id, plan.ID)
 }
 
+type appliedRevocationKey struct{}
+
+type AppliedRevocation struct {
+	Operation model.OperationID
+	MFA       model.ChallengeID
+}
+
+func AppliedRevocationFromContext(ctx context.Context) AppliedRevocation {
+	value, _ := ctx.Value(appliedRevocationKey{}).(AppliedRevocation)
+	return value
+}
+
 func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows Rows, input application) (ApplyResult, error) {
 	handler, ok := s.registry.Lookup(input.plan.Action)
 	if !ok || handler == nil {
@@ -444,6 +457,9 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	}
 	if err := s.writeOperation(ctx, tx, rows, input, op); err != nil {
 		return ApplyResult{}, err
+	}
+	if model.CheckpointRevocationPlan(input.plan.Action) {
+		ctx = context.WithValue(ctx, appliedRevocationKey{}, AppliedRevocation{Operation: op.ID, MFA: input.stepUp.ChallengeID})
 	}
 	if err := handler(ctx, tx, input.plan); err != nil {
 		return ApplyResult{}, err

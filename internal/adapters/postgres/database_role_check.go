@@ -2,7 +2,7 @@ package postgres
 
 import (
 	"context"
-	"fmt"
+	"maps"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -13,6 +13,17 @@ type databaseCatalog interface {
 }
 
 func checkDatabaseMemberships(ctx context.Context, db databaseCatalog, expected map[string]string, retiring bool) error {
+	actual, err := databaseMemberships(ctx, db, retiring)
+	if err != nil {
+		return err
+	}
+	if expected != nil && !maps.Equal(expected, actual) {
+		return errLoginMembership
+	}
+	return nil
+}
+
+func databaseMemberships(ctx context.Context, db databaseCatalog, retiring bool) (map[string]string, error) {
 	rows, err := db.Query(ctx, `
 		SELECT base.rolname, coalesce(login.rolname::text, ''),
 			NOT (base.rolcanlogin OR base.rolinherit OR base.rolsuper OR base.rolcreatedb OR
@@ -31,32 +42,38 @@ func checkDatabaseMemberships(ctx context.Context, db databaseCatalog, expected 
 		WHERE base.rolname IN ('codename_api','codename_worker','codename_signer','codename_gateway',
 			'codename_recovery','codename_backup','codename_migrator')`, retiring)
 	if err != nil {
-		return databaseError("could not verify database memberships", err)
+		return nil, databaseError("could not verify database memberships", err)
 	}
 	defer rows.Close()
-	seen := make(map[string]bool, len(runtimeRoles))
+	seen := make(map[string]string, len(runtimeRoles))
 	for rows.Next() {
 		var base, login string
 		var valid bool
 		if err := rows.Scan(&base, &login, &valid); err != nil {
-			return databaseError("could not verify database membership", err)
+			return nil, databaseError("could not verify database membership", err)
 		}
 		if !valid {
-			return errLoginMembership
+			return nil, errLoginMembership
 		}
-		want, listed := expected[base]
-		if seen[base] || (expected != nil && (!listed || want != login)) {
-			return errLoginMembership
+		if _, listed := seen[base]; listed {
+			return nil, errLoginMembership
 		}
-		seen[base] = true
+		seen[base] = login
 	}
 	if err := rows.Err(); err != nil {
-		return databaseError("could not verify database membership inventory", err)
+		return nil, databaseError("could not verify database membership inventory", err)
 	}
 	if len(seen) != len(runtimeRoles) {
-		return errLoginMembership
+		return nil, errLoginMembership
 	}
-	return nil
+	return seen, nil
+}
+
+func checkBackupTargetLoginInventory(ctx context.Context, conn *pgx.Conn, expected map[string]string, allowed ...string) error {
+	if err := checkDatabaseMemberships(ctx, conn, expected, false); err != nil {
+		return err
+	}
+	return checkDatabaseConnectACL(ctx, conn, allowed)
 }
 
 func checkPreparedDatabaseConnect(ctx context.Context, db databaseCatalog) error {
@@ -68,18 +85,22 @@ func checkPreparedDatabaseConnect(ctx context.Context, db databaseCatalog) error
 		return databaseError("could not verify PUBLIC database CONNECT", err)
 	}
 	if !private {
-		return fmt.Errorf("%w: PUBLIC still has CONNECT", ErrRestoreACL)
+		return restorePublicConnect
 	}
 	return nil
 }
 
 func checkLoginConnectACL(ctx context.Context, db databaseCatalog, expected map[string]string) error {
-	if err := checkPreparedDatabaseConnect(ctx, db); err != nil {
-		return err
-	}
 	names := make([]string, 0, len(expected))
 	for _, login := range expected {
 		names = append(names, login)
+	}
+	return checkDatabaseConnectACL(ctx, db, names)
+}
+
+func checkDatabaseConnectACL(ctx context.Context, db databaseCatalog, names []string) error {
+	if err := checkPreparedDatabaseConnect(ctx, db); err != nil {
+		return err
 	}
 	var permitted bool
 	err := db.QueryRow(ctx, `SELECT NOT EXISTS (

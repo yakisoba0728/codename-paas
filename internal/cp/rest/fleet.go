@@ -205,7 +205,7 @@ func fleetPolicy(action, policy string) bool {
 		return policy == "inventory:read"
 	case "approveEnrollment", "releaseAgentQuarantine":
 		return policy == "human-fresh-mfa"
-	case "listEnrollment", "getEnrollment", model.PlanAgentRevoke:
+	case "listEnrollment", "getEnrollment", model.PlanAgentRevoke, model.PlanProviderAccountRevoke, model.PlanUserAccountDelete:
 		return policy == "human-mfa"
 	default:
 		return false
