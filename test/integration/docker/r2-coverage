@@ -25,6 +25,8 @@ phase_time r2.coverage.build go test -tags integration -c -o "$binary" ./test/in
 phase_time r2.coverage.enrollment product_coverage '^TestR2(AgentEnrollmentCommand|RegistrationProcesses|SignerEnrollmentIndex)$'
 phase_time r2.coverage.product product_coverage \
     '^Test(R2(ProductProcesses|WorkerRecoversAfterPostgresOutage|ProductRetriesExpiredUnsignedStep|ProductIssuesStageOne|LockedSessionReportsWithoutLeaseRenewal|IdentityQuarantineSurvivesGatewayRestart|GatewayRejectsPublicTLSKey)|R4Product(RecordsVerifiedPrepareReceipt|BindsRestartOrdinalToNodeReceipt))$'
+phase_time r2.coverage.node-lifecycle product_coverage \
+    '^TestR2(NodeRevocationClosesProductStream|NonWorkloadSessionCertificateRenewal|ReturnedTunnelEdgeRestartsWithoutItsOldKey)$'
 phase_time r2.coverage.return-and-route product_coverage '^Test(R2ReturnApprovalOverREST|R4ProductDockerLifecycle)$'
 
 if grep -E '^[[:space:]]*--- SKIP:|warning: no tests to run' "$evidence/r2-process.log"; then
