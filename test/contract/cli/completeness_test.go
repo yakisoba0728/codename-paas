@@ -36,8 +36,8 @@ func TestCommandHelpAndExamples(t *testing.T) {
 			})
 		}
 	}
-	if count != 131 {
-		t.Fatalf("checked %d operations, want 131", count)
+	if want := len(cli.Catalog()); count != want {
+		t.Fatalf("OpenAPI has %d operations, CLI catalog has %d", count, want)
 	}
 }
 
