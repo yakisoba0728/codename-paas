@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -232,12 +233,28 @@ func TestStdioCatalog(t *testing.T) {
 		checkCatalog(t, start(t, spec, api, nil), catalogNames(catalog, []string{"read", "deploy"}))
 	})
 	t.Run("전체", func(t *testing.T) {
-		expected := catalogNames(catalog, allSets)
-		if len(expected) != 64 {
-			t.Fatalf("전체 읽기 도구 수: %d", len(expected))
-		}
-		checkCatalog(t, start(t, spec, api, allSets), expected)
+		checkCatalog(t, start(t, spec, api, allSets), architectureTools(t))
 	})
+}
+
+func architectureTools(t *testing.T) map[string]string {
+	t.Helper()
+	table, err := os.ReadFile("../testdata/architecture-a9.1.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := regexp.MustCompile("(?m)^\\| [^|]+ ↔ `([a-z0-9_]+)` \\| A[.]9 \\| [^|]+ · `(read|safe|change|sensitive|destructive)`[^|]*\\| v0[.]1 ·")
+	tools := map[string]string{}
+	for _, match := range row.FindAllStringSubmatch(string(table), -1) {
+		if _, exists := tools[match[1]]; exists {
+			t.Fatalf("A.9.1 중복 도구: %s", match[1])
+		}
+		tools[match[1]] = match[2]
+	}
+	if len(tools) != 100 {
+		t.Fatalf("A.9.1 v0.1 도구 수 = %d, 예상 = 100", len(tools))
+	}
+	return tools
 }
 
 var allSets = []string{"read", "deploy", "config", "routes", "servers", "backups"}
@@ -263,43 +280,33 @@ func readCatalog(t *testing.T) []catalogEntry {
 	return catalog
 }
 
-// D-063 4: the alpha exposes read tools only.
-func catalogNames(catalog []catalogEntry, sets []string) []string {
-	var names []string
+func catalogNames(catalog []catalogEntry, sets []string) map[string]string {
+	names := map[string]string{}
 	for _, op := range catalog {
-		if op.MCP.Exposure == "tool" && op.Risk == "read" &&
+		if op.MCP.Exposure == "tool" &&
 			slices.ContainsFunc(op.MCP.Toolset, func(set string) bool { return slices.Contains(sets, set) }) {
-			names = append(names, op.MCP.Name)
+			names[op.MCP.Name] = op.Risk
 		}
 	}
 	return names
 }
 
-func writeToolNames(catalog []catalogEntry) []string {
-	var names []string
-	for _, op := range catalog {
-		if op.MCP.Exposure == "tool" && op.Risk != "read" {
-			names = append(names, op.MCP.Name)
-		}
-	}
-	return names
-}
-
-func checkCatalog(t *testing.T, w *wire, names []string) {
+func checkCatalog(t *testing.T, w *wire, names map[string]string) {
 	t.Helper()
 	w.startSession()
 	tools := w.listTools()
 	if len(tools) != len(names) {
 		t.Fatalf("[mutation assertion] 도구 수 = %d, 예상 = %d", len(tools), len(names))
 	}
-	for _, name := range names {
+	for name := range names {
 		if _, exists := tools[name]; !exists {
 			t.Errorf("도구 누락: %s", name)
 		}
 	}
 	for name, tool := range tools {
-		if !tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint {
-			t.Errorf("읽기 전용 주석 누락: %s", name)
+		read := names[name] == "read"
+		if tool.Annotations.ReadOnlyHint != read || tool.Annotations.DestructiveHint == read {
+			t.Errorf("%s 위험 등급의 도구 주석 불일치: %s", names[name], name)
 		}
 		for _, field := range []string{"scope", "Codename-Step-Up", "Codename-Confirmation", "follow"} {
 			if tool.InputSchema.Properties[field] != nil {
@@ -308,7 +315,7 @@ func checkCatalog(t *testing.T, w *wire, names []string) {
 		}
 	}
 	logs := tools["app_logs"]
-	if !logs.Annotations.ReadOnlyHint || logs.InputSchema.Properties["follow"] != nil {
+	if logs.Name != "" && (!logs.Annotations.ReadOnlyHint || logs.InputSchema.Properties["follow"] != nil) {
 		t.Errorf("로그 입력/주석: %+v", logs)
 	}
 }

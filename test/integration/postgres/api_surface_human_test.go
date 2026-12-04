@@ -42,26 +42,7 @@ func (s *surfaces) approvedPlanApply(t *testing.T) {
 	if apply(rand.Text(), 403, &problem); problem.Code != "E-APPROVAL-001" {
 		t.Fatalf("승인 전 적용: %s", problem.Code)
 	}
-	var approval string
-	require(t, s.admin.QueryRow(s.ctx, "SELECT id::text FROM codename.approvals WHERE org_id=$1 AND plan_id=$2", s.orgID(), plan).Scan(&approval))
-	id, err := work.ParseID(approval)
-	require(t, err)
-	digest, err := plans.ParseIfMatch(`"` + planned.Status.Digest + `"`)
-	require(t, err)
-	intent, err := plans.ApprovalIntent(s.refAtOrg(), []plans.ApprovalItem{{ID: id, PlanID: model.PlanID(planned.Metadata.Uid), Digest: digest}}, false)
-	require(t, err)
-	path := s.org + "/approvals/" + approval + "/approve"
-	headers := func() map[string]string {
-		return map[string]string{"If-Match": plans.ETag(digest), "Idempotency-Key": rand.Text(), "Codename-Step-Up": s.prove(t, intent)}
-	}
-	if result := s.send(s.ctx, false, "POST", path, ai, map[string]string{}, headers()); result.status < 400 || s.approvalPhase(t, plan) != "Pending" {
-		t.Fatalf("AI 자격의 승인: HTTP %d, 승인 %s", result.status, s.approvalPhase(t, plan))
-	}
-	legacy, err := json.Marshal([]plans.ApprovalItem{{ID: id, PlanID: model.PlanID(planned.Metadata.Uid), Digest: digest}})
-	require(t, err)
-	intent.Digest = sha256.Sum256(append([]byte("codename/approval-intent/v1\x00"), legacy...))
-	s.runHumanMutation(t, s.ops["approveApproval"], s.token, []string{approval, "--org-id", s.orgID().String(), "--if-match", plans.ETag(digest)}, "{}", s.prove(t, intent), "E-AUTH-003")
-	s.runPublicMFAMutation(t, "approveApproval", "{}", approval, "--org-id", s.orgID().String(), "--if-match", plans.ETag(digest))
+	s.checkPlanApproval(t, ai, planned)
 	apply(rand.Text(), 202, nil)
 	if apply(rand.Text(), 409, &problem); problem.Code != "E-PLAN-005" {
 		t.Fatalf("승인 재사용: %s", problem.Code)
@@ -73,6 +54,39 @@ func (s *surfaces) approvedPlanApply(t *testing.T) {
 	}
 }
 
+func (s *surfaces) pendingPlanApproval(t *testing.T, plan server.ChangePlan) plans.ApprovalItem {
+	t.Helper()
+	var approval string
+	require(t, s.admin.QueryRow(s.ctx, "SELECT id::text FROM codename.approvals WHERE org_id=$1 AND plan_id=$2",
+		s.orgID(), plan.Metadata.Uid.String()).Scan(&approval))
+	id, err := work.ParseID(approval)
+	require(t, err)
+	digest, err := plans.ParseIfMatch(`"` + plan.Status.Digest + `"`)
+	require(t, err)
+	return plans.ApprovalItem{ID: id, PlanID: model.PlanID(plan.Metadata.Uid), Digest: digest}
+}
+
+func (s *surfaces) checkPlanApproval(t *testing.T, ai string, planned server.ChangePlan) {
+	t.Helper()
+	plan := planned.Metadata.Uid.String()
+	item := s.pendingPlanApproval(t, planned)
+	approval, digest := item.ID.String(), item.Digest
+	intent, err := plans.ApprovalIntent(s.refAtOrg(), []plans.ApprovalItem{item}, false)
+	require(t, err)
+	path := s.org + "/approvals/" + approval + "/approve"
+	headers := func() map[string]string {
+		return map[string]string{"If-Match": plans.ETag(digest), "Idempotency-Key": rand.Text(), "Codename-Step-Up": s.prove(t, intent)}
+	}
+	if result := s.send(s.ctx, false, "POST", path, ai, map[string]string{}, headers()); result.status < 400 || s.approvalPhase(t, plan) != "Pending" {
+		t.Fatalf("AI 자격의 승인: HTTP %d, 승인 %s", result.status, s.approvalPhase(t, plan))
+	}
+	legacy, err := json.Marshal([]plans.ApprovalItem{item})
+	require(t, err)
+	intent.Digest = sha256.Sum256(append([]byte("codename/approval-intent/v1\x00"), legacy...))
+	s.runHumanMutation(t, s.ops["approveApproval"], s.token, []string{approval, "--org-id", s.orgID().String(), "--if-match", plans.ETag(digest)}, "{}", s.prove(t, intent), "E-AUTH-003")
+	s.runPublicMFAMutation(t, "approveApproval", "{}", approval, "--org-id", s.orgID().String(), "--if-match", plans.ETag(digest))
+}
+
 func (s *surfaces) approvalPhase(t *testing.T, plan string) string {
 	t.Helper()
 	var phase string
@@ -80,7 +94,6 @@ func (s *surfaces) approvalPhase(t *testing.T, plan string) string {
 	return phase
 }
 
-// D-063 4: an AI credential delegated for writes still reaches no write tool, and the kill switch holds REST writes.
 func (s *apiFixture) runHumanMutation(t *testing.T, op surfaceOp, token string, args []string, body, proof, want string) outcome {
 	t.Helper()
 	var stdout, stderr bytes.Buffer

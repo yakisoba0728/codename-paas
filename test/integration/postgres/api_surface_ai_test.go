@@ -21,7 +21,6 @@ import (
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/operations"
 	"github.com/codename-dev/codename/internal/domain/plans"
-	"github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
@@ -38,7 +37,7 @@ func (s *surfaces) aiWriteGate(t *testing.T) {
 		Toolsets:    allToolsets, Risk: model.RiskDestructive, IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
 	var before int
 	require(t, s.admin.QueryRow(s.ctx, "SELECT count(*) FROM codename.change_plans WHERE org_id=$1", s.orgID()).Scan(&before))
-	session := s.mcp(t, writer, allToolsets)
+	session := s.mcp(t, writer, []string{"read"})
 	tools := session.tools()
 	for _, op := range s.ops {
 		if op.MCP.Exposure == "tool" && op.Risk != "read" && tools[op.MCP.Name] {
@@ -69,11 +68,11 @@ func (s *surfaces) aiWriteGate(t *testing.T) {
 		t.Fatalf("CLI 킬 스위치: %s", off)
 	}
 	started := time.Now()
-	var denied struct{ Code string }
-	s.callHeaders(t, false, "POST", s.org+"/projects/plan", writer, client.NamedPlan{Name: "after-kill-switch"},
-		map[string]string{"Idempotency-Key": rand.Text()}, 403, &denied)
-	if denied.Code != "E-AI-001" || time.Since(started) > time.Minute {
-		t.Fatalf("킬 스위치 뒤 AI 쓰기: %s", denied.Code)
+	writerSession := s.mcp(t, writer, allToolsets)
+	blocked := writerSession.call("project_create", map[string]any{"orgId": s.orgID().String(), "Idempotency-Key": rand.Text(),
+		"body": map[string]any{"name": "after-kill-switch", "baseGeneration": 0}})
+	if blocked.code() != "E-AI-001" || time.Since(started) > time.Minute {
+		t.Fatalf("킬 스위치 뒤 AI 쓰기: %s", blocked)
 	}
 	if result := session.call("org_show", map[string]any{"orgId": s.orgID().String()}); result.code() != "ok" {
 		t.Fatalf("킬 스위치가 읽기 도구까지 막음: %s", result)

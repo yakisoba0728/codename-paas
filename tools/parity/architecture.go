@@ -14,7 +14,7 @@ var (
 	architectureRow = regexp.MustCompile("^\\| (.*?) \\| A\\.9 \\| (.*?) → `(\\w+)` · `([A-Z]+ /[^`]+)` · (.*?) \\| (.*?) \\|.*$")
 	surfaceCell     = regexp.MustCompile("^`([^`]+)`(?:(?: ↔ `([^`]+)`)|(?: · 제외 · (.+))|(?: · MCP 제외\\((.+)\\)))$")
 
-	architectureRisk    = regexp.MustCompile("^`?(read|safe|change|sensitive|destructive)`?(?:\\.| |$)")
+	architectureRisk    = regexp.MustCompile("^`?(read|safe|change|sensitive|destructive)`?(?:[.( ]|$)")
 	featureID           = regexp.MustCompile(`^F-[A-Z0-9]+-[0-9]+$`)
 	architectureToolset = regexp.MustCompile("toolset `([^`]+)`")
 	releaseToken        = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)

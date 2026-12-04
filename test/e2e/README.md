@@ -33,7 +33,7 @@ API 프로세스 시험은 기존 PostgreSQL 게이트를 재사용해 로컬 �
    - 마지막 프로세스도 정상 종료하며 종료 행을 쓴다.
    API는 `started` 로그를 쓴 뒤에 집계를 시작할 수 있어, 재기동마다 설치 소켓의 응답 하나를 받은 다음 감사를 읽는다. 시작·종료·유실 표지 행의 동작 이름(`authenticationSummaryStarted`·`authenticationSummaryStopped`·`authenticationSummaryLossPossible`)은 REST 감사 배치의 구현을 따른다.
 
-알파의 MCP는 결정 D-063 4의 대체 게이트에 따라 읽기 도구만 등록한다. 여정은 MCP의 조회와 계획 검토를 REST·CLI와 비교하고, 쓰기 단계에서는 "쓰기 도구 비활성 확인"을 단언한다. 도구 목록의 모든 도구가 `readOnlyHint`이고 `app_deploy`·`release_rollback`·`plan_apply`가 없으며, 이름으로 직접 불러도 `-32602`·`E-MCP-001`로 거부되고 감사 행과 작업이 생기지 않아야 한다. 사람이 거부할 세 번째 배포 계획과 동시 작업 상한을 채우는 세 번째 되돌리기는 REST로 만든다. 여정 P-9(AI plan → apply)는 "미통과(읽기 전용)"로 남는다.
+이 여정은 결정 D-063 4의 알파 읽기 전용 프로필(`--toolsets=read`)로 MCP를 실행한다. 여정은 MCP의 조회와 계획 검토를 REST·CLI와 비교하고, 쓰기 단계에서는 "쓰기 도구 비활성 확인"을 단언한다. 도구 목록의 모든 도구가 `readOnlyHint`이고 `app_deploy`·`release_rollback`·`plan_apply`가 없으며, 이름으로 직접 불러도 `-32602`·`E-MCP-001`로 거부되고 감사 행과 작업이 생기지 않아야 한다. 사람이 거부할 세 번째 배포 계획과 동시 작업 상한을 채우는 세 번째 되돌리기는 REST로 만든다. 여정 P-9(AI plan → apply)는 "미통과(읽기 전용)"로 남는다.
 
 AI 쓰기 중지(`disableAI`·`enableAI`)는 사람 세션의 REST 요청이고, 재개에는 요청 본문에 결속한 step-up 증명이 필요하다. 결정 D-048 보강/정정에 따라 중지는 AI 쓰기만 멈춘다.
 - 조직 정책 세대는 중지와 재개에서 그대로이고, 다른 세대를 준 중지는 `E-PLAN-003`이다.

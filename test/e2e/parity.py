@@ -208,7 +208,7 @@ class CLI:
 
 class MCPSession:
     def __init__(self, binary, env, scanner):
-        self.child = subprocess.Popen([binary, "mcp", "serve"], env=env, stdin=subprocess.PIPE,
+        self.child = subprocess.Popen([binary, "mcp", "serve", "--toolsets=read"], env=env, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.stderr = Drain(self.child.stderr)
         self.wire = Wire(self.child.stdout)

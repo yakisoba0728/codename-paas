@@ -35,7 +35,7 @@ func TestDocsExamples(t *testing.T) {
 		t.Fatalf("docs/mcp.md 예제 블록 %d개가 요청·응답 쌍이 아니거나 재생하지 않는 코드 블록이 있음", len(blocks))
 	}
 	spec := specJSON(t)
-	session := start(t, spec, newAPI(t, docsREST(t, spec)), nil)
+	session := start(t, spec, newAPI(t, docsREST(t, spec)), []string{"read"})
 	for i := 0; i < len(blocks); i += 2 {
 		if blocks[i][1] != "request" || blocks[i+1][1] != "response" {
 			t.Fatalf("docs/mcp.md 예제 %d: 요청 다음에 응답이 와야 함", i/2+1)
