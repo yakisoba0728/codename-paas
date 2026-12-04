@@ -48,18 +48,29 @@ class ParallelTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "산출물 누락"):
                 CI["aggregate"](args)
 
+    def test_batch_preserves_all_lab_and_coverage_jobs(self):
+        full = CI["definitions"]("pr", 0)
+        self.assertEqual(CI["definitions"]("batch", 0),
+                         [job for job in full if job["id"] not in {"vuln", "sbom"}])
+        self.assertEqual(CI["definitions"]("nightly", 0), full)
+
     def test_presubmit_includes_isolated_product_jobs(self):
         jobs = {job["id"]: job for job in CI["definitions"]("pr", 0) if "product" in job}
         expected = {
             "product-enrollment": "docker", "product-docker": "docker",
-            "product-k3s": "isolated", "product-runbuild": "docker", "product-runtime-e2e": "docker",
+            "product-k3s": "isolated", "product-k3s-enrollment": "isolated",
+            "product-runbuild": "docker", "product-runtime-e2e": "docker",
+            "product-cp-e2e": "docker",
         }
         self.assertEqual({name: job["lab"] for name, job in jobs.items()}, expected)
-        self.assertEqual(jobs["product-k3s"]["product"]["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "1")
-        e2e = jobs["product-runtime-e2e"]
-        self.assertIn("TestCriticalAdvisories", e2e["product"]["cp_required"])
-        self.assertIn("product-runtime-e2e-cp.test.jsonl", e2e["files"])
-        self.assertIn("product-runtime-e2e-cp.lab.json", e2e["files"])
+        self.assertEqual(jobs["product-k3s"]["product"]["required"], ["TestK3sProductRollout"])
+        enrollment = jobs["product-k3s-enrollment"]["product"]
+        self.assertEqual(enrollment["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "1")
+        self.assertEqual(enrollment["required"], ["TestK3sConnectorEnrollmentProduct"])
+        self.assertEqual(enrollment["required_subtests"], ["TestK3sConnectorEnrollmentProduct/first_rollout"])
+        cp = jobs["product-cp-e2e"]
+        self.assertIn("TestCriticalAdvisories", cp["product"]["required"])
+        self.assertIn("postgres-cp-coverage.out", cp["files"])
         for name, job in jobs.items():
             self.assertEqual(job["class"], "lab")
             self.assertIn(f"{name}.test.jsonl", job["files"])
@@ -81,10 +92,12 @@ class ParallelTest(unittest.TestCase):
     def test_postgres_shards_enforce_the_combined_coverage(self):
         expected = {
             "postgres": ("adapter", "api", "integration"),
-            "postgres-labs": ("backup", "queue", "restore", "routing"),
+            "postgres-backup": ("backup", "restore"),
+            "postgres-routing": ("routing",),
+            "postgres-queue": ("queue",),
             "postgres-r2": ("r2",),
             "product-runbuild": ("runbuild",),
-            "product-runtime-e2e": ("cp",),
+            "product-cp-e2e": ("cp",),
         }
         jobs = [job for job in CI["definitions"]("pr", 0) if job["id"] in expected]
         self.assertEqual({job["id"] for job in jobs}, set(expected))
@@ -106,11 +119,11 @@ class ParallelTest(unittest.TestCase):
             gateway = CI["MODULE"] + "/internal/cp/gateway/gateway.go"
             signer = CI["MODULE"] + "/internal/cp/signer/edge.go"
             adapter = results["postgres"] / "postgres-adapter-coverage.out"
-            backup = results["postgres-labs"] / "postgres-backup-coverage.out"
-            routing = results["postgres-labs"] / "postgres-routing-coverage.out"
+            backup = results["postgres-backup"] / "postgres-backup-coverage.out"
+            routing = results["postgres-routing"] / "postgres-routing-coverage.out"
             r2 = results["postgres-r2"] / "postgres-r2-coverage.out"
             runbuild = results["product-runbuild"] / "postgres-runbuild-coverage.out"
-            cp = results["product-runtime-e2e"] / "postgres-cp-coverage.out"
+            cp = results["product-cp-e2e"] / "postgres-cp-coverage.out"
             adapter.write_text(f"mode: atomic\n{src}:1.1,2.1 5 1\n{src}:3.1,4.1 1 0\n")
             backup.write_text(f"mode: atomic\n{src}:5.1,6.1 2 0\n")
             route_profile = f"mode: atomic\n{gateway}:1.1,2.1 1 1\n{signer}:1.1,2.1 1 1\n"

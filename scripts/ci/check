@@ -111,14 +111,19 @@ test_migrations() (
     trap 'rm -rf -- "$work"' EXIT
     python3 -I "$quality/executable-paths.py" "$work"
     evidence=$(realpath -- "$evidence")
-    if [[ $part != labs ]]; then
-        test_migrations_database "$work"
-    fi
-    if [[ $part == database ]]; then
-        exit "$integration_status"
-    fi
+    case "$part" in
+        database) test_migrations_database "$work"; exit "$integration_status" ;;
+        backup) test_migrations_backup "$work"; exit ;;
+        routing) test_migrations_routing; exit ;;
+        queue) test_migrations_queue; exit ;;
+        all) test_migrations_database "$work" ;;
+        labs) ;;
+        *) exit 2 ;;
+    esac
 
-    test_migrations_labs "$work"
+    test_migrations_backup "$work"
+    test_migrations_routing
+    test_migrations_queue
     if [[ $part == labs ]]; then
         exit 0
     fi
@@ -141,10 +146,11 @@ test_migrations() (
 )
 
 test_migrations_database() {
-    local work=$1 goose adapter api integration process coverdir
+    local work=$1 goose adapter api suite integration process coverdir
     goose=$("$install_tool" goose)
     adapter="$work/postgres.test"
     api="$work/codename-server"
+    suite="$work/integration.test"
     integration="$evidence/postgres-integration-coverage.out"
     process="$evidence/postgres-api-coverage.out"
     coverdir="$evidence/postgres-api-covdata"
@@ -154,15 +160,28 @@ test_migrations_database() {
         -coverpkg=./cmd/codename-server,./internal/adapters/postgres -o "$api" ./cmd/codename-server
     chmod 0700 "$adapter" "$api"
     install -m 0700 "$goose" "$work/goose"
-    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_PRIVATE_REGISTRY=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" CN_TEST_API_BINARY="$api" \
+    phase_time test-migrations.build-integration go test -tags integration -race -covermode=atomic \
+        -coverpkg=./internal/adapters/postgres -c -o "$suite" ./test/integration/postgres
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_PRIVATE_REGISTRY=1 \
+        CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" CN_TEST_API_BINARY="$api" \
         CN_TEST_PG_COVERPROFILE="$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
-        phase_time test-migrations.database go test -tags integration -race -count=1 -timeout=20m -covermode=atomic -coverpkg=./internal/adapters/postgres \
-            -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres || integration_status=$?
+        phase_time test-migrations.database scripts/ci/postgres-template bash -c '
+        cd test/integration/postgres
+        exec "$1" -test.count=1 -test.timeout=20m -test.coverprofile="$2" -test.v -test.skip "^TestGitHubWebhook(Verify)?Peer$"
+    ' bash "$suite" "$integration" | tee "$evidence/postgres-integration.test.log" || integration_status=$?
+    require_no_skips "$evidence/postgres-integration.test.log" || integration_status=1
     go tool covdata textfmt -i="$coverdir" -o="$process"
     test -s "$process"
 }
 
-test_migrations_labs() {
+require_no_skips() {
+    if grep -E '^[[:space:]]*--- SKIP:' "$1"; then
+        printf '%s\n' "실환경 시험을 건너뛰었습니다: $1" >&2
+        return 1
+    fi
+}
+
+test_migrations_backup() {
     # Retain coverage from the privileged restore CLI and from the PostgreSQL storage used by
     # the MinIO and route labs. The gate checks the same complete adapter package.
     local work=$1 backupdir backup_process backup_dirs
@@ -173,16 +192,28 @@ test_migrations_labs() {
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_S3=1 \
         CN_TEST_CHECKPOINT_CREDENTIAL_BINARY="$work/checkpoint.test" CN_TEST_BACKUP_COVERDIR="$backupdir" \
         phase_time test-migrations.backup go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
-            -coverprofile="$evidence/postgres-backup-coverage.out" -v ./test/integration/backup
+            -coverprofile="$evidence/postgres-backup-coverage.out" -v ./test/integration/backup |
+        tee "$evidence/postgres-backup.test.log"
+    require_no_skips "$evidence/postgres-backup.test.log"
     backup_dirs=$(printf '%s,' "$backupdir"/restore-*)
     go tool covdata textfmt -i="${backup_dirs%,}" -o="$backup_process"
     test -s "$backup_process"
+}
+
+test_migrations_routing() {
     CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 phase_time test-migrations.routing deploy/lab/access/run.sh \
         -covermode=atomic -coverpkg=./internal/adapters/postgres,./internal/cp/gateway,./internal/cp/signer \
-        -coverprofile="$evidence/postgres-routing-coverage.out"
-    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 \
+        -coverprofile="$evidence/postgres-routing-coverage.out" | tee "$evidence/postgres-routing.test.log"
+    require_no_skips "$evidence/postgres-routing.test.log"
+}
+
+test_migrations_queue() {
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 \
         phase_time test-migrations.queue go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
-            -coverprofile="$evidence/postgres-queue-coverage.out" -v ./test/integration/queue
+            -skip '^Test(CrashedConsumerChild|UpgradeCrashDriver)$' \
+            -coverprofile="$evidence/postgres-queue-coverage.out" -v ./test/integration/queue |
+        tee "$evidence/postgres-queue.test.log"
+    require_no_skips "$evidence/postgres-queue.test.log"
 }
 
 test_providers() (
@@ -326,13 +357,16 @@ test_e2e() (
     return "$result"
 )
 
-k3s_profile() {
+k3s_profile() (
     local profile=${1:-}
-    if [[ $profile != host ]]; then
-        phase_time k3s.prepare-go scripts/ci/prepare-runner k3s-go "${profile:-gateway}"
+    if [[ $profile == gateway || $profile == ingress ]]; then
+        export R3B_PREBUILT_TEST_DIR
+        R3B_PREBUILT_TEST_DIR=$(mktemp -d /tmp/cn-k3s-tests.XXXXXXXX)
+        trap 'rm -rf -- "$R3B_PREBUILT_TEST_DIR"' EXIT
+        phase_time k3s.prepare-go scripts/ci/prepare-runner k3s-go "$profile" "$R3B_PREBUILT_TEST_DIR"
     fi
     CN_CI_K3S_PROFILE=$profile python3 -I scripts/ci/round-suites.py "$evidence" 3 test/integration/kubernetes
-}
+)
 
 run() {
     printf '\n[%s]\n' "$1"
@@ -385,6 +419,9 @@ dispatch() {
         test-migrations) test_migrations ;;
         test-migrations-database) test_migrations database ;;
         test-migrations-labs) test_migrations labs ;;
+        test-migrations-backup) test_migrations backup ;;
+        test-migrations-routing) test_migrations routing ;;
+        test-migrations-queue) test_migrations queue ;;
         test-migrations-r2) test/integration/docker/r2-coverage "$evidence" --collect ;;
         test-parity) test_parity ;;
         test-security) CN_MUTATION_REPORT="$evidence/mutation.json" ./test/security/run ;;
@@ -456,7 +493,7 @@ fi
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
-    ci-pr|ci-round|cover|test-race|test-migrations|test-migrations-database|test-migrations-labs|test-migrations-r2|test-parity|test-security|test-providers|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|test-upgrade-restore|vuln|scan-security|sbom)
+    ci-pr|ci-round|cover|test-race|test-migrations|test-migrations-database|test-migrations-labs|test-migrations-backup|test-migrations-routing|test-migrations-queue|test-migrations-r2|test-parity|test-security|test-providers|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|test-upgrade-restore|vuln|scan-security|sbom)
         evidence_root=${CI_EVIDENCE_ROOT:-dist/ci}
         mkdir -p "$evidence_root"
         evidence=$(mktemp -d "$evidence_root/run.XXXXXXXX")

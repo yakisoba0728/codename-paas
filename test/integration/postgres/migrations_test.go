@@ -64,14 +64,7 @@ func TestPostgresMigrations(t *testing.T) {
 
 func migratedPostgres(t *testing.T) (context.Context, *pgx.Conn, map[string]string) {
 	t.Helper()
-	ctx, dsn := testkit.Postgres(t)
-	admin := connect(t, ctx, dsn)
-	dsns := provision(t, ctx, admin, dsn)
-	envfile := migrationEnv(t, dsns["migrator"], "codename_migrator")
-	migrationDir, err := filepath.Abs("../../../db/migrations")
-	require(t, err)
-	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", migrationDir,
-		"-table", "codename_migrations.goose_db_version", "-timeout", "30s", "up"))
+	ctx, admin, dsns := migratedFixture(t)
 	checkRegistry(t, ctx, admin)
 	return ctx, admin, dsns
 }

@@ -58,6 +58,9 @@ cleanup() {
   trap '' INT TERM
   set +e
   if [[ -n "$forward" ]]; then kill "$forward" 2>/dev/null; wait "$forward" 2>/dev/null; fi
+  if (( rc != 0 )) && [[ -f "$tmp/forward" ]]; then
+    sed '/^Handling connection for /d' "$tmp/forward" >&2
+  fi
   if [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 ]]; then
     # The job owns the entire cluster. Its launcher removes the container and volumes.
     if (( rc != 0 )); then
@@ -220,27 +223,42 @@ if [[ "$profile" == gateway ]]; then
 fi
 connector="$ns-runtime"
 helm install "$connector" "$fixtures/connector" -n "$ns" --set-string "profile=$profile,className=$ns,gatewayName=r3b-gateway,gatewayNamespace=$edge_ns"
-ports=(:443)
-if [[ "$profile" == gateway ]]; then ports+=(:80 :444); fi
-kubectl -n "$edge_ns" port-forward --address 127.0.0.1 "svc/$edge_service" "${ports[@]}" > "$tmp/forward" 2>&1 &
-forward=$!
-forwarded_port() {
-  awk -v target="$1" '$1 == "Forwarding" && $NF == target {split($3,a,":"); print a[2]; exit}' "$tmp/forward"
-}
-port=
-http_port=
-alternate_port=
-for ((attempt=0; attempt<100; attempt++)); do
-  port=$(forwarded_port 8443)
-  if [[ "$profile" == gateway ]]; then
-    http_port=$(forwarded_port 8000)
-    alternate_port=$(forwarded_port 8444)
-  fi
-  if [[ -n "$port" ]] && { [[ "$profile" != gateway ]] || [[ -n "$http_port" && -n "$alternate_port" ]]; }; then break; fi
-  kill -0 "$forward" 2>/dev/null
-  sleep .1
-done
-(( attempt < 100 )) || { cat "$tmp/forward" >&2; exit 1; }
+if [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 && -n ${R3B_NODEPORT_HTTPS:-} ]]; then
+  # Keep the edge Service intact and give the VM a stable fixture transport.
+  published='{"443":30443}'
+  if [[ "$profile" == gateway ]]; then published='{"80":30080,"443":30443,"444":30444}'; fi
+  operator get "svc/$edge_service" -o json |
+    jq --argjson published "$published" '
+      {apiVersion:"v1",kind:"Service",metadata:{name:"r3b-loopback"},
+       spec:{type:"NodePort",selector:.spec.selector,
+             ports:[.spec.ports[] | select($published[.port|tostring]) | .nodePort=$published[.port|tostring]]}}' |
+    operator create -f -
+  port=$R3B_NODEPORT_HTTPS
+  http_port=${R3B_NODEPORT_HTTP:-}
+  alternate_port=${R3B_NODEPORT_ALTERNATE:-}
+else
+  ports=(:443)
+  if [[ "$profile" == gateway ]]; then ports+=(:80 :444); fi
+  kubectl -n "$edge_ns" port-forward --address 127.0.0.1 "svc/$edge_service" "${ports[@]}" > "$tmp/forward" 2>&1 &
+  forward=$!
+  forwarded_port() {
+    awk -v target="$1" '$1 == "Forwarding" && $NF == target {split($3,a,":"); print a[2]; exit}' "$tmp/forward"
+  }
+  port=
+  http_port=
+  alternate_port=
+  for ((attempt=0; attempt<100; attempt++)); do
+    port=$(forwarded_port 8443)
+    if [[ "$profile" == gateway ]]; then
+      http_port=$(forwarded_port 8000)
+      alternate_port=$(forwarded_port 8444)
+    fi
+    if [[ -n "$port" ]] && { [[ "$profile" != gateway ]] || [[ -n "$http_port" && -n "$alternate_port" ]]; }; then break; fi
+    kill -0 "$forward" 2>/dev/null
+    sleep .1
+  done
+  (( attempt < 100 )) || exit 1
+fi
 if [[ ${CN_PERF_K3S:-} == 1 ]]; then
   python3 -E -B test/e2e/k3s_revision.py "$profile" "$ns" "$edge_ns" "$port" "$tmp/ca.pem"
   exit
@@ -259,5 +277,19 @@ if [[ -n ${R3B_INVENTORY_NODE:-} ]]; then tags+=,k3s_inventory; fi
 if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then target=./test/integration/mixed; fi
 # The product rollout drives the control-plane roles of the Docker product fixture against this namespace.
 if [[ ${CODENAME_TEST_K3S_PRODUCT:-} == 1 ]]; then target=./test/integration/docker; fi
+run_profile_tests() {
+  if [[ -z ${R3B_PREBUILT_TEST_DIR:-} ]]; then
+    go test -tags="$tags" -p 4 -count=1 -v "${test_flags[@]}" "${coverage_flags[@]}" "$target"
+    return
+  fi
+  local -a args=(-test.v=test2json -test.count=1)
+  if [[ -n ${R3B_COVERPROFILE:-} ]]; then args+=("-test.coverprofile=$R3B_COVERPROFILE"); fi
+  if [[ -n ${R3B_TEST_RUN:-} ]]; then args+=("-test.run=$R3B_TEST_RUN"); fi
+  (
+    cd "$target"
+    go tool test2json -t -p "github.com/codename-dev/codename/${target#./}" \
+      "$R3B_PREBUILT_TEST_DIR/${target##*/}.test" "${args[@]}"
+  )
+}
 R3B_CNI_VERIFIED=1 R3B_PROFILE="$profile" R3B_NAMESPACE="$ns" R3B_GATEWAY_NAMESPACE="$edge_ns" R3B_CONNECTOR="$connector" R3B_PORT="$port" \
-  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_CA="$(cat "$tmp/ca.pem")" go test -tags="$tags" -p 4 -count=1 -v "${test_flags[@]}" "${coverage_flags[@]}" "$target"
+  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_CA="$(cat "$tmp/ca.pem")" run_profile_tests

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -18,17 +17,12 @@ import (
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/testkit"
 )
 
 func TestCrossOrganizationREST(t *testing.T) {
-	ctx, dsn := testkit.Postgres(t)
-	admin := connect(t, ctx, dsn)
+	ctx, admin, dsns := migratedFixture(t)
 	root, err := filepath.Abs("../../..")
 	require(t, err)
-	dsns := provision(t, ctx, admin, dsn)
-	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migrationEnv(t, dsns["migrator"], "codename_migrator"),
-		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up"))
 	testAPIProcessWith(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation, otherOrg work.ID, key []byte) {
 		h := newHierarchyFixture(t, f, admin, installation, otherOrg, dsns["api"], key)
 		h.crossOrganizationResponses(t)

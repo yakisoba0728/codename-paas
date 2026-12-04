@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -260,6 +261,22 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 			t.Fatal(err)
 		}
 		nodes = append(nodes, node)
+	}
+	if directory := os.Getenv("CODENAME_CI_DIND_SAMPLE_DIR"); directory != "" {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(run.ctx), 15*time.Second)
+			defer cancel()
+			if err := waitReady(ctx, func(context.Context) error {
+				for _, node := range nodes {
+					if _, err := os.Stat(filepath.Join(directory, node.node.GetContainerID())); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Errorf("DinD resource sampling: %v", err)
+			}
+		})
 	}
 	return run.ctx, nodes
 }
