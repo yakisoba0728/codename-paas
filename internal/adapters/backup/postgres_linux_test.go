@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -140,7 +139,8 @@ func TestPostgresPreservesPassfileReadFailure(t *testing.T) {
 		t.Skip("Linux passfile read failure fixture unavailable")
 	}
 	_, err = NewPostgres("", "", privateDir(t), "postgres://backup@localhost/db", passfile, time.Second)
-	if !errors.Is(err, syscall.EIO) || !errors.Is(err, ErrPostgres) {
+	var readErr *os.PathError
+	if !errors.As(err, &readErr) || readErr.Op != "read" || !errors.Is(err, ErrPostgres) {
 		t.Fatalf("NewPostgres returned %v, want the passfile read failure", err)
 	}
 }

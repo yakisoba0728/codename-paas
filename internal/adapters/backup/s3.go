@@ -121,16 +121,13 @@ func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]by
 	response, err := s.egress.Do(ctx, s.scope, ports.BoundedRequest{
 		Method: method, URL: signed.URL, Header: signed.SignedHeader, Body: body,
 	})
-	if method == "GET" && response.Status == 200 &&
-		(errors.Is(err, egress.ErrResponseSize) || len(response.Body) > ObjectSize) {
-		return nil, errors.Join(ErrStorage, ErrIntegrity)
+	if method == "GET" && response.Status == 200 {
+		return readS3Object(response, err)
 	}
 	if err != nil {
 		return nil, ErrStorage
 	}
 	switch {
-	case method == "GET" && response.Status == 200:
-		return response.Body, nil
 	case method == "PUT" && response.Status == 200:
 		return nil, nil
 	case method == "PUT" && (response.Status == 409 || response.Status == 412):
@@ -197,4 +194,14 @@ func (s *S3) presign(ctx context.Context, method, key string) (*v4.PresignedHTTP
 	// The shared egress sets the signed Host from the canonical request authority.
 	result.SignedHeader.Del("Host")
 	return result, nil
+}
+
+func readS3Object(response ports.BoundedResponse, err error) ([]byte, error) {
+	if errors.Is(err, egress.ErrResponseSize) || len(response.Body) > ObjectSize {
+		return nil, errors.Join(ErrStorage, ErrIntegrity)
+	}
+	if err != nil {
+		return nil, ErrStorage
+	}
+	return response.Body, nil
 }
