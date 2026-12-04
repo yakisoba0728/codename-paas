@@ -81,7 +81,7 @@ func (s *strictServer) planRegistrySet(ctx context.Context, req server.PlanRegis
 	b := req.Body
 	// The store checks the origin again; refusing it here keeps an internal destination out of every plan record.
 	if _, err := ports.ApproveDestination(b.Origin); err != nil {
-		return nil, errcode.REQ006
+		return nil, errcode.Invalid("/origin")
 	}
 	scope, err := s.supplyScope(ctx, req.OrgId, server.UID{}, server.UID{})
 	if err != nil {

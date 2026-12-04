@@ -94,8 +94,14 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 			path := r.orgPath + "/registries/plan"
 			body := map[string]any{"name": "r6-non-tls", "origin": "http://" + r.lab.host("registry"),
 				"repository": r6RegistryRepo, "baseGeneration": 0}
-			invalid(t, own.plan(t, "non-TLS build registry", path, body))
-			// The registry origin rejection has no errors array. Change only the origin to isolate the rejected field.
+			reply := own.plan(t, "non-TLS build registry", path, body)
+			invalid(t, reply)
+			var problem server.Problem
+			decode(t, reply, http.StatusUnprocessableEntity, "registry origin problem", &problem)
+			if problem.Errors == nil || len(*problem.Errors) != 1 || (*problem.Errors)[0].Code != "E-REQ-006" ||
+				(*problem.Errors)[0].Path != "/origin" {
+				t.Fatal("the rejection did not identify the registry origin as its only invalid field")
+			}
 			body["origin"] = "https://" + r.lab.host("registry")
 			decode(t, own.plan(t, "the same registry with a TLS origin", path, body), http.StatusCreated,
 				"accept the registry with only its origin corrected", nil)
