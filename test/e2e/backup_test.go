@@ -48,15 +48,19 @@ func TestE2E08DockerPostgresRestore(t *testing.T) {
 	source, target := openDB(t, ctx, sourceDSN), openDB(t, ctx, targetDSN)
 
 	original := rand.Text()
-	_, err := source.Exec(ctx, `CREATE ROLE codename_backup NOLOGIN NOINHERIT BYPASSRLS;
+	for _, conn := range []*pgx.Conn{source, target} {
+		_, err := conn.Exec(ctx, `CREATE ROLE codename_backup NOLOGIN NOINHERIT BYPASSRLS;
+			CREATE ROLE codename_migrator NOLOGIN NOINHERIT;
+			GRANT CREATE ON DATABASE `+pgx.Identifier{conn.Config().Database}.Sanitize()+` TO codename_migrator`)
+		require(t, err)
+	}
+	_, err := source.Exec(ctx, `SET ROLE codename_migrator;
 		CREATE SCHEMA codename; CREATE SCHEMA codename_queue; CREATE SCHEMA codename_migrations;
 		CREATE TABLE codename.readings (id int PRIMARY KEY, value text NOT NULL);
 		ALTER TABLE codename.readings ENABLE ROW LEVEL SECURITY;
 		ALTER TABLE codename.readings FORCE ROW LEVEL SECURITY;
 		GRANT USAGE ON SCHEMA codename, codename_queue, codename_migrations TO codename_backup;
-		GRANT SELECT ON codename.readings TO codename_backup`)
-	require(t, err)
-	_, err = target.Exec(ctx, "CREATE ROLE codename_backup NOLOGIN NOINHERIT BYPASSRLS")
+		GRANT SELECT ON codename.readings TO codename_backup; RESET ROLE`)
 	require(t, err)
 	dumpDSN := testkit.BackupLogin(t, ctx, source, sourceDSN)
 	require(t, err)
