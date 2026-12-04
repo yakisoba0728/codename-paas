@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,8 +37,9 @@ func TestR2ReturnedTunnelEdgeRestartsWithoutItsOldKey(t *testing.T) {
 	f.mkdir("routes", 0o700)
 	f.mkdir("state", 0o700)
 	f.mkdir("tunnel-routes", 0o700)
-	f.write("sealing.key", []byte("AGE-SECRET-KEY-1QQQSYQCYQ5RQWZQFPG9SCRGWPUGPZYSNZS23V9CCRYDPK8QARC0SWRYDWG"), 0o600)
-	oldKey := filepath.Join(root, "sealing.key")
+	f.mkdir("old-keys", 0o700)
+	f.write("old-keys/sealing.key", []byte("AGE-SECRET-KEY-1QQQSYQCYQ5RQWZQFPG9SCRGWPUGPZYSNZS23V9CCRYDPK8QARC0SWRYDWG"), 0o600)
+	oldKey := filepath.Join(root, "old-keys", "sealing.key")
 	signingKey := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
 	nodeKeyID := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
 	runtime := r2Config{
@@ -75,7 +77,9 @@ func TestR2ReturnedTunnelEdgeRestartsWithoutItsOldKey(t *testing.T) {
 	f.assertReturned(&r2EnrollingNode{dir: root}, agent, request, intent, f.peerFingerprint(peer), 3)
 	stop()
 
-	check(t, os.Remove(oldKey))
+	if _, err := os.Lstat(oldKey); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the agent did not remove its previous sealing key: %v", err)
+	}
 	var stoppedAt time.Time
 	f.query("SELECT clock_timestamp()", &stoppedAt)
 	f.runAgent("", runtime, filepath.Join(root, "edge-restart.log"))

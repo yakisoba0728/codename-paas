@@ -88,6 +88,11 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	}
 	// A return binds the session again from these components.
 	base := components
+	if returning != nil && s.EnrollmentGeneration > returning.EnrollmentGeneration {
+		if err := retireRuntimeSealing(config, components); err != nil {
+			return components, errcode.New(errcode.AGENT001, err)
+		}
+	}
 	if err := s.bindSealing(config, &components, seal); err != nil {
 		return components, err
 	}
@@ -136,6 +141,17 @@ func (s runtimeSessionConfig) withReturn(returning *sessionConfig) (runtimeSessi
 	}
 	s.EnrollmentGeneration, s.CertificateFile = current.EnrollmentGeneration, current.Certificate
 	return s, seal, nil
+}
+
+func retireRuntimeSealing(config RuntimeConfig, components RuntimeComponents) error {
+	if config.Role == work.RoleBuilder {
+		provisioned := sealingKeyFile{file: config.Builder.SealingKeyFile, public: config.Builder.SealingPublicKey}
+		return provisioned.retire()
+	}
+	if components.connector != nil {
+		return components.connector.provisioned.retire()
+	}
+	return nil
 }
 
 func (s runtimeSessionConfig) bindSealing(config RuntimeConfig, components *RuntimeComponents, seal []byte) error {

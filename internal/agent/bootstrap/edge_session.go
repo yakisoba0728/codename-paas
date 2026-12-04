@@ -152,6 +152,11 @@ func (c edgeSessionRegistration) bind(ctx context.Context, gateway string, compo
 		return bound, nil
 	}
 	if components.connector != nil {
+		if node.config.EnrollmentGeneration > c.Enrollment {
+			if err := components.connector.provisioned.retire(); err != nil {
+				return nil, err
+			}
+		}
 		if components.connector, err = components.connector.withSealingKey(node.sealingKey); err != nil {
 			return nil, err
 		}
