@@ -51,6 +51,8 @@ func (p *controlPlane) fault(command planeCommand) (any, error) {
 		return p.githubSource()
 	case "github":
 		return p.github()
+	case "cancelTriggeredFixture":
+		return p.cancelTriggeredFixture(command.ID, command.Transition)
 	case "backupStorage":
 		return p.backupStorage(command)
 	}
@@ -287,12 +289,13 @@ type githubTransition struct {
 }
 
 type githubState struct {
-	Deliveries  map[string]int64   `json:"deliveries"`
-	Processed   int64              `json:"processed"`
-	Transitions []githubTransition `json:"transitions"`
-	Head        string             `json:"head"`
-	HeadNumber  int64              `json:"headNumber"`
-	Triggered   int64              `json:"triggered"`
+	Deliveries         map[string]int64   `json:"deliveries"`
+	Processed          int64              `json:"processed"`
+	Transitions        []githubTransition `json:"transitions"`
+	Head               string             `json:"head"`
+	HeadNumber         int64              `json:"headNumber"`
+	Triggered          int64              `json:"triggered"`
+	DeferredTransition int64              `json:"deferredTransition"`
 }
 
 // github reports what receipt and head admission stored: deliveries by ID, every transition and the triggered builds.
@@ -327,9 +330,22 @@ FROM codename.trigger_observations WHERE org_id=$1 ORDER BY transition_no`, p.or
  (SELECT count(*) FROM codename.webhook_deliveries WHERE org_id=$1 AND processed_at IS NOT NULL),
  COALESCE((SELECT head_sha FROM codename.trigger_observation_heads WHERE org_id=$1), ''),
  COALESCE((SELECT transition_no::bigint FROM codename.trigger_observation_heads WHERE org_id=$1), 0),
- (SELECT count(*) FROM codename.operations WHERE org_id=$1 AND authority='github-trigger')`, p.org).
-		Scan(&state.Processed, &state.Head, &state.HeadNumber, &state.Triggered)
+ (SELECT count(*) FROM codename.operations WHERE org_id=$1 AND authority='github-trigger'),
+ COALESCE((SELECT transition_no::bigint FROM codename.deferred_github_triggers WHERE org_id=$1), 0)`, p.org).
+		Scan(&state.Processed, &state.Head, &state.HeadNumber, &state.Triggered, &state.DeferredTransition)
 	return state, err
+}
+
+// The API-only fixture has no rollout worker. Cancel exactly the queued build
+// for the transition before asking the API to admit another build on the app.
+func (p *controlPlane) cancelTriggeredFixture(source string, transition int64) (any, error) {
+	var operation string
+	err := p.admin.QueryRow(p.ctx, `UPDATE codename.operations o SET phase='Cancelled',finished_at=clock_timestamp()
+FROM codename.trigger_observations t
+WHERE (t.org_id,t.source_id,t.transition_no)=($1,$2,$3) AND (o.org_id,o.trigger_ref)=(t.org_id,t.id)
+  AND o.authority='github-trigger' AND o.phase='Queued' AND o.finished_at IS NULL
+RETURNING o.id::text`, p.org, source, transition).Scan(&operation)
+	return map[string]string{"operation": operation}, err
 }
 
 // intakeStep is the harness's wire form of one worker head lookup step: begin a lookup of the approved branch, or

@@ -602,10 +602,13 @@ class GitHubBoundary:
         self.steps[label] = {"transitions": transitions, "triggered": triggered}
         return state
 
-    def looked(self, label, sha, transitions, admitted, **fields):
+    def looked(self, label, sha, transitions, admitted, *, triggered=None, **fields):
         """One whole lookup: begin, then complete under the fence it was given."""
         self.complete(label, self.begin(label)["fence"], sha, admitted=admitted, **fields)
-        return self.settled(label, transitions, sha, transitions)
+        return self.settled(label, transitions, sha, transitions if triggered is None else triggered)
+
+    def cancel_triggered_fixture(self, transition):
+        self.fixture.ask("cancelTriggeredFixture", id=self.source["source"], transition=transition)
 
     def transitions(self):
         a, b, c, d = "1" * 40, "2" * 40, "3" * 40, "4" * 40
@@ -616,11 +619,19 @@ class GitHubBoundary:
         self.complete("not-modified", begun["fence"], etag=begun["etag"], notModified=True)
         self.settled("not-modified", 1, a, 1)
         hooked = str(uuid.uuid4())
-        state = self.looked("move-to-b", b, 2, True, delivery=hooked)
+        state = self.looked("move-to-b", b, 2, True, triggered=1, delivery=hooked)
         check(state["transitions"][-1]["delivery"] == hooked, "웹훅 관측의 전달 ID가 전이에 남지 않음")
+        check(state["deferredTransition"] == 2, "진행 중인 빌드가 있는 앱의 두 번째 전이가 미뤄지지 않음")
+        self.steps["move-to-b"]["deferredTransition"] = state["deferredTransition"]
+        self.cancel_triggered_fixture(1)
+        state = self.looked("retry-deferred-b", b, 2, False)
+        check(state["deferredTransition"] == 0, "미룬 빌드 재접수 뒤에도 미룸 행이 남음")
+        self.cancel_triggered_fixture(2)
         self.looked("back-to-a", a, 3, True)
+        self.cancel_triggered_fixture(3)
         self.race(c)
         self.stale(b, c)
+        self.cancel_triggered_fixture(4)
         return self.late_answer(c, d)
 
     def race(self, c):

@@ -66,6 +66,9 @@ VALUES ($1,$2,$3,'protected',true),($1,$2,$4,'open',false),($1,$5,$6,'outside',t
 		}
 		apps[entry.name] = app
 		statements = append(statements, rows...)
+		// This journey seeds revisions as previous deployments, then reviews new operations on each app.
+		statements = append(statements, seedStatement{`UPDATE codename.operations SET phase='Succeeded',finished_at=clock_timestamp()
+WHERE (org_id,id)=($1,$2)`, []any{p.org, app.Operation}})
 	}
 	tx, err := p.admin.Begin(p.ctx)
 	if err != nil {

@@ -80,6 +80,7 @@ type planeCommand struct {
 	Hold        bool   `json:"hold"`
 	Table       string `json:"table"`
 	ID          string `json:"id"`
+	Transition  int64  `json:"transition"`
 	Seconds     int64  `json:"seconds"`
 	Directory   string `json:"directory"`
 }
