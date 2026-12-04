@@ -3,7 +3,7 @@ run-name: ${{ inputs.cache_only && 'Prepare CI caches' || github.event_name == '
 
 on:
   push:
-    branches: [ci/wave2-ready, ci/main-ready]
+    branches: [ci/wave2-ready, ci/main-ready, ci/speedup]
   schedule:
     - cron: '42 18 * * *'
   workflow_dispatch:
@@ -28,7 +28,7 @@ on:
         type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.profile || 'auto' }}-${{ inputs.cache_only || false }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.profile || 'auto' }}-${{ inputs.cache_only || false }}-loopback-verify
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 permissions:
