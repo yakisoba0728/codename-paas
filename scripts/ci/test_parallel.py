@@ -291,8 +291,9 @@ class ParallelTest(unittest.TestCase):
                 CI["verify_postgres_coverage"](reference, results, destination)
 
     def test_runbuild_retries_the_same_pinned_image_fetch(self):
-        load = runpy.run_path("scripts/ci/runbuild-lab.py")["load_image"]
-        reference = "docker.io/library/busybox:1.37.0@sha256:" + "1" * 64
+        runbuild = runpy.run_path("scripts/ci/runbuild-lab.py")
+        load = runbuild["load_image"]
+        reference = "@".join(runbuild["pins"]()["image", "busybox"][:2])
         source = ["ctr"]
         fetch = mock.call(*source, "content", "fetch", "--platform", "linux/amd64",
                           "--skip-metadata", reference)

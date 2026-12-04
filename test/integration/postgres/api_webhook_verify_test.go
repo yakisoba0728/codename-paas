@@ -23,7 +23,9 @@ import (
 
 func startWebhookVerifyPeer(t *testing.T, workerUID int, org, version work.ID, key string) string {
 	t.Helper()
-	directory := testkit.ShortUnixSocketDir(t)
+	// The verifier owns its bind mount. Keep the parent directory owned by this test.
+	directory := filepath.Join(testkit.ShortUnixSocketDir(t), "verify")
+	require(t, os.Mkdir(directory, 0o700))
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	container, err := execargv.StartFixtureWebhookVerifier(ctx, directory, workerUID, org.String(), version.String(), key)
