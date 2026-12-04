@@ -112,17 +112,17 @@ WHERE i.org_id=$1 AND i.operation_id=$2 AND i.agent_id=$3 AND i.attempt=s.attemp
 	t.Logf("중지 전 AI 작업 %s에서 실제 워커의 유효 리스와 서명 의도 %d건 확인. AI 서명 봉투 %d건, 사람 배포 대조군 서명 봉투 %d건",
 		op, intents, signedAtStart, controlSignatures)
 
-	resumeWorker := s.pauseWorker()
+	s.stopProviderWorker()
 	tunnel := s.applyRuntimeAIPlan(treatment.reply, treatment.plan, treatment.token)
 	var disabled server.AIDisabled
 	reply := s.api.call(t, http.MethodPost, tenant.orgPath()+"/ai/disable", s.owner.session,
 		server.BaseGeneration{BaseGeneration: base}, idempotent())
 	acceptedAt := time.Now()
-	resumeWorker()
 	decode(t, reply, http.StatusOK, "disable AI writes", &disabled)
 	if !disabled.Disabled || disabled.PolicyGeneration != int64(base) {
 		t.Fatalf("unexpected AI disable response: %+v", disabled)
 	}
+	s.restartRole("worker")
 	var cancelling bool
 	require(t, s.admin.QueryRow(s.ctx, `
 SELECT cancellation_reason='ai-disabled' AND EXISTS (

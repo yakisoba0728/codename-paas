@@ -51,10 +51,10 @@ func (s *fullStack) prepareProviderControls(provider *ch17Provider, account work
 	s.startWorker()
 
 	before := len(provider.calls(t))
-	resume := s.pauseWorker()
+	s.stopProviderWorker()
 	op := s.applyRuntimeAIPlan(control.reply, control.plan, control.token)
 	acceptedAt := time.Now()
-	resume()
+	s.restartRole("worker")
 	s.wait("the provider to accept the approved AI tunnel", "worker", func() bool {
 		var persisted bool
 		require(t, s.admin.QueryRow(s.ctx, `
@@ -84,6 +84,14 @@ WHERE o.org_id=$1 AND o.id=$2 AND o.plan_id=$3 AND k.kind='ai'`,
 	s.writeTunnelEdge(edge, group)
 	s.own(workerUID, "worker")
 	return treatment
+}
+
+func (s *fullStack) stopProviderWorker() {
+	s.t.Helper()
+	s.stopRole("worker")
+	s.wait("the provider worker's PostgreSQL connections to close", "", func() bool {
+		return s.sessions("worker") == 0
+	})
 }
 
 func (s *fullStack) writeTunnelEdge(edge, group work.ID) {
