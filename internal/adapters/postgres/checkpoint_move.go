@@ -55,6 +55,9 @@ func (store *Store) CommitCheckpointMove(ctx context.Context, installation work.
 		if err := lockInstallationTrust(ctx, tx, installation); err != nil {
 			return err
 		}
+		if err := lockCheckpointAppend(ctx, tx, installation); err != nil {
+			return err
+		}
 		current, err := loadCheckpointHead(ctx, tx, installation)
 		if err != nil {
 			return err

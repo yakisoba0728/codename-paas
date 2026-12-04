@@ -35,52 +35,71 @@ type CheckpointBatch struct {
 // accepted head lets the caller persist progress across retries.
 func Replicate(ctx context.Context, dst CheckpointReplica, installation work.ID, base, head Head,
 	entries []Checkpoint, key ed25519.PublicKey) (Head, error) {
-	if err := VerifyChain(installation, base, head, entries, key); err != nil {
+	verifier, err := NewCheckpointVerifier(installation, base, key)
+	if err != nil {
 		return base, err
+	}
+	return verifier.Replicate(ctx, dst, head, entries)
+}
+
+func (v *CheckpointVerifier) Replicate(ctx context.Context, dst CheckpointReplica, head Head, entries []Checkpoint) (Head, error) {
+	if err := v.Verify(head, entries); err != nil {
+		return v.Head(), err
 	}
 	for _, entry := range entries {
 		body, err := json.Marshal(entry)
 		if err != nil {
-			return base, ErrCheckpoint
+			return v.Head(), ErrCheckpoint
 		}
 		if err := dst.PutCheckpoint(ctx, entry.Sequence, body); err != nil {
-			return base, err
+			return v.Head(), err
 		}
-		base = entry.Head
+		if err := v.Accept(entry); err != nil {
+			return v.Head(), err
+		}
 	}
-	return base, nil
+	return v.Head(), nil
 }
 
 // ReadSuffix takes a trusted independent head so a missing tail cannot be
 // mistaken for a complete checkpoint log.
 func ReadSuffix(ctx context.Context, src CheckpointReplica, installation work.ID, base, head Head,
 	key ed25519.PublicKey) ([]Checkpoint, error) {
-	if !base.valid() || !head.valid() || head.Sequence == 0 || head.Sequence < base.Sequence ||
-		len(key) != ed25519.PublicKeySize || installation == (work.ID{}) {
+	verifier, err := NewCheckpointVerifier(installation, base, key)
+	if err != nil {
+		return nil, err
+	}
+	return verifier.readSuffix(ctx, src, head)
+}
+
+func (v *CheckpointVerifier) readSuffix(ctx context.Context, src CheckpointReplica, head Head) ([]Checkpoint, error) {
+	if !head.valid() || head.Sequence == 0 || head.Sequence < v.Head().Sequence {
 		return nil, ErrCheckpoint
 	}
 	var entries []Checkpoint
-	for base.Sequence < head.Sequence {
-		entry, err := readEntry(ctx, src, installation, base, key)
+	for v.Head().Sequence < head.Sequence {
+		entry, err := decodeCheckpoint(ctx, src, v.Head().Sequence+1)
 		if err != nil {
 			return nil, err
 		}
+		if err := v.Accept(entry); err != nil {
+			return nil, err
+		}
 		entries = append(entries, entry)
-		base = entry.Head
 	}
-	if base != head {
+	if v.Head() != head {
 		return nil, ErrCheckpoint
 	}
 	return entries, nil
 }
 
-func readEntry(ctx context.Context, src CheckpointReplica, installation work.ID, base Head, key ed25519.PublicKey) (Checkpoint, error) {
-	body, err := src.GetCheckpoint(ctx, base.Sequence+1)
+func decodeCheckpoint(ctx context.Context, src CheckpointReplica, sequence uint64) (Checkpoint, error) {
+	body, err := src.GetCheckpoint(ctx, sequence)
 	if err != nil {
 		return Checkpoint{}, err
 	}
 	var entry Checkpoint
-	if len(body) > 4096 || json.Unmarshal(body, &entry) != nil || !entry.verify(installation, base, key) {
+	if len(body) > 4096 || json.Unmarshal(body, &entry) != nil || entry.Sequence != sequence {
 		return Checkpoint{}, ErrCheckpoint
 	}
 	return entry, nil

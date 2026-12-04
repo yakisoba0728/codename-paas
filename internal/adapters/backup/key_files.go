@@ -10,21 +10,23 @@ import (
 
 	"filippo.io/age"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 const maxKeyFile = 2 << 20
 
 // KeyFiles is the entire backup allowance for installation secret keys.
 type KeyFiles struct {
-	Wrapped    []byte `json:"wrapped"`
-	Recipients []byte `json:"recipients"`
+	Wrapped           []byte `json:"wrapped"`
+	Recipients        []byte `json:"recipients"`
+	CheckpointSigning []byte `json:"checkpoint_signing,omitempty"`
 }
 
 type KeyFileSource func(context.Context) (KeyFiles, error)
 type KeyFileTarget func(context.Context, KeyFiles) error
 
 func (files KeyFiles) valid() bool {
-	return len(files.Wrapped) > 0 && len(files.Wrapped) <= maxKeyFile && json.Valid(files.Wrapped) &&
+	return len(files.CheckpointSigning) <= maxKeyFile && len(files.Wrapped) > 0 && len(files.Wrapped) <= maxKeyFile && json.Valid(files.Wrapped) &&
 		len(files.Recipients) > 0 && len(files.Recipients) <= maxKeyFile && json.Valid(files.Recipients)
 }
 
@@ -49,7 +51,7 @@ func (a *Archive) putKeyFiles(ctx context.Context, m Manifest, raw []byte) error
 }
 
 func (a *Archive) downloadKeyFiles(ctx context.Context, m Manifest) ([]byte, error) {
-	if m.KeyFiles.Size <= 0 || m.KeyFiles.Size > 6*maxKeyFile {
+	if m.KeyFiles.Size <= 0 || m.KeyFiles.Size > 8*maxKeyFile {
 		return nil, ErrIntegrity
 	}
 	raw := make([]byte, 0, m.KeyFiles.Size)
@@ -66,12 +68,19 @@ func (a *Archive) downloadKeyFiles(ctx context.Context, m Manifest) ([]byte, err
 	return raw, nil
 }
 
-func sealKeyFiles(ctx context.Context, source KeyFileSource, recipient age.Recipient) ([]byte, error) {
-	files, err := source(ctx)
+type checkpointSigningSnapshot struct{}
+
+func CheckpointSigningSnapshot(ctx context.Context) *ports.BackupCheckpointKey {
+	ref, _ := ctx.Value(checkpointSigningSnapshot{}).(*ports.BackupCheckpointKey)
+	return ref
+}
+
+func sealKeyFiles(ctx context.Context, source KeyFileSource, recipient age.Recipient, delegated *ports.BackupCheckpointKey) ([]byte, error) {
+	files, err := source(context.WithValue(ctx, checkpointSigningSnapshot{}, delegated))
 	if err != nil {
 		return nil, err
 	}
-	if !files.valid() {
+	if !files.valid() || (delegated != nil) != (len(files.CheckpointSigning) != 0) {
 		return nil, ErrManifest
 	}
 	var out bytes.Buffer
@@ -101,7 +110,7 @@ func (a *Archive) openKeyFiles(ctx context.Context, m Manifest, identity age.Ide
 	if err != nil {
 		return files, ErrIntegrity
 	}
-	body, err := io.ReadAll(io.LimitReader(reader, 6*maxKeyFile))
+	body, err := io.ReadAll(io.LimitReader(reader, 8*maxKeyFile))
 	defer clear(body)
 	if err != nil || json.Unmarshal(body, &files) != nil || !files.valid() {
 		return KeyFiles{}, ErrIntegrity

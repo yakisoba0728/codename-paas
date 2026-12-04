@@ -156,6 +156,9 @@ func (s restoreStart) restore(ctx context.Context, installation work.ID, input r
 				return nil
 			})
 	}, func(ctx context.Context) error {
+		if err := validateRestoredCheckpointKey(ctx, files.admin, installation, input.kit, staged.CheckpointSigning); err != nil {
+			return err
+		}
 		if manifest.KeyFiles != nil {
 			if err := keyFiles.restoreKeys(ctx, input.kit.MasterKeyFile, staged); err != nil {
 				return err
@@ -196,4 +199,31 @@ func (s restoreStart) openArchive(installation work.ID) (*backup.Archive, work.I
 		return nil, work.ID{}, nil, err
 	}
 	return archive, credential.Organization, release, nil
+}
+
+func validateRestoredCheckpointKey(ctx context.Context, dsn string, installation work.ID, kit restoreKit, wrapped []byte) error {
+	root, _ := hex.DecodeString(kit.CheckpointVerifyKey)
+	key, err := postgres.VerifyArchivedCheckpointKey(ctx, dsn, installation, root)
+	if err != nil || (len(key.Public) != 0) != (len(wrapped) != 0) {
+		return errcode.BACKUP001
+	}
+	if len(wrapped) == 0 && len(root) != ed25519.PublicKeySize {
+		return nil
+	}
+	identity := secretvalue.New([]byte(kit.BackupIdentity))
+	defer identity.Destroy()
+	if len(wrapped) != 0 {
+		seed, err := backup.OpenCheckpointKey(wrapped, identity, archiveCheckpointRef(key))
+		clear(seed)
+		if err != nil {
+			return errcode.BACKUP001
+		}
+	}
+	recipient, err := backup.CheckpointRecipient(identity)
+	if err != nil {
+		return err
+	}
+	return withCheckpointKeyFiles(func(_ checkpointKeyFiles) error {
+		return publishSecretKeyFile(verifiedCheckpointRecipient, 0, []byte(recipient), recipientKeyLimit)
+	})
 }

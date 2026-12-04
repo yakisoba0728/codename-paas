@@ -3,6 +3,8 @@
 package bootstrap
 
 import (
+	"crypto/ed25519"
+	"io"
 	"os"
 	"syscall"
 )
@@ -15,4 +17,23 @@ func openSecretKeyFile(root *os.Root, name string) (*os.File, error) {
 // ends when lock is closed.
 func lockKeyDirectory(lock *os.File) error {
 	return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+}
+
+// The signer can traverse the key directory and open its seed by ID.
+func readCheckpointSignerSeed(path string, uid int) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, secretKeyFileError(err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !validSecretKeyFile(info, uid) || info.Mode().Perm() != 0o400 || info.Size() != ed25519.SeedSize {
+		return nil, errSecretKeyPermissions
+	}
+	seed, err := io.ReadAll(io.LimitReader(file, ed25519.SeedSize+1))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		clear(seed)
+		return nil, errSecretKeyConfiguration
+	}
+	return seed, nil
 }

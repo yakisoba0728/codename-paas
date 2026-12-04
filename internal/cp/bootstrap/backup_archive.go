@@ -27,11 +27,12 @@ import (
 )
 
 type archiveCreation struct {
-	archive   *backup.Archive
-	dump      backup.DumpSource
-	recipient string
-	private   ed25519.PrivateKey
-	keys      backup.KeyFileSource
+	archive        *backup.Archive
+	dump           backup.DumpSource
+	recipient      string
+	private        ed25519.PrivateKey
+	keys           backup.KeyFileSource
+	checkpointKeys bool
 }
 
 func (r archiveCreation) execute(ctx context.Context, input ports.BackupArchiveRequest) (ports.BackupArchiveResult, error) {
@@ -47,10 +48,34 @@ func (r archiveCreation) execute(ctx context.Context, input ports.BackupArchiveR
 
 func (r archiveCreation) create(ctx context.Context, input ports.BackupArchiveRequest) (backup.Manifest, error) {
 	sign := func(message []byte) ([]byte, error) { return ed25519.Sign(r.private, message), nil }
-	if r.keys != nil {
-		return r.archive.CreateForOrganizationWithKeyFiles(ctx, r.dump, input.Installation, input.Organization, time.Now(), r.recipient, sign, r.keys)
+	if r.keys == nil {
+		return r.archive.CreateForOrganization(ctx, r.dump, input.Installation, input.Organization, time.Now(), r.recipient, sign)
 	}
-	return r.archive.CreateForOrganization(ctx, r.dump, input.Installation, input.Organization, time.Now(), r.recipient, sign)
+	create := func(keys backup.KeyFileSource) (backup.Manifest, error) {
+		return r.archive.CreateForOrganizationWithKeyFiles(ctx, r.dump, input.Installation, input.Organization, time.Now(), r.recipient, sign, keys)
+	}
+	if !r.checkpointKeys {
+		return create(r.keys)
+	}
+	if _, err := os.Lstat(checkpointKeysPath); errors.Is(err, os.ErrNotExist) {
+		// The snapshot still rejects a delegated key if local wrapping material is missing.
+		return create(r.keys)
+	}
+	var manifest backup.Manifest
+	err := withCheckpointKeyFiles(func(files checkpointKeyFiles) error {
+		var err error
+		manifest, err = create(func(ctx context.Context) (backup.KeyFiles, error) {
+			keyFiles, err := r.keys(ctx)
+			delegated := backup.CheckpointSigningSnapshot(ctx)
+			if err != nil || delegated == nil {
+				return keyFiles, err
+			}
+			keyFiles.CheckpointSigning, err = files.backup(delegated, r.recipient)
+			return keyFiles, err
+		})
+		return err
+	})
+	return manifest, err
 }
 
 // The local one-shot verifier receives the offline identity for one rehearsal.
@@ -242,7 +267,7 @@ func (c archiveCommand) createExecutor(archive *backup.Archive, tool *backup.Pos
 	if err != nil {
 		return nil, nil, err
 	}
-	runner := archiveCreation{archive: archive, dump: tool, recipient: c.recipient, private: key}
+	runner := archiveCreation{archive: archive, dump: tool, recipient: c.recipient, private: key, checkpointKeys: true}
 	if c.keyAPI > 0 {
 		runner.keys = configuredSecretKeyFiles(keyFileDirectory, c.keyAPI, int(c.uid)).backupKeys
 	} else if os.Getenv(wrappedKeysFile) != "" || os.Getenv(recipientsFile) != "" {

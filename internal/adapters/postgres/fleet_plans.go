@@ -63,6 +63,10 @@ type fleetPlanInput struct {
 
 func fleetSubjectKind(action model.Action) string {
 	switch action {
+	case model.PlanProviderAccountRevoke:
+		return "ProviderAccount"
+	case model.PlanUserAccountDelete:
+		return "User"
 	case model.PlanAgentRevoke:
 		return "Agent"
 	case model.PlanClusterConnect, model.PlanClusterRemove:
@@ -97,7 +101,7 @@ func (tx *tenantTx) fleetNamedSubject(ctx context.Context, action model.Action, 
 		return tx.queries.ResolveFleetGroup(ctx, sqlgen.ResolveFleetGroupParams{OrgID: tx.org(), Name: name})
 	case model.PlanServerAdd, model.PlanServerEdit, model.PlanServerRemove:
 		return tx.queries.ResolveFleetServer(ctx, sqlgen.ResolveFleetServerParams{OrgID: tx.org(), Name: name})
-	case model.PlanAgentRevoke, model.PlanClusterRemove:
+	case model.PlanAgentRevoke, model.PlanClusterRemove, model.PlanProviderAccountRevoke, model.PlanUserAccountDelete:
 		return pgtype.UUID{}, errcode.REQ006
 	default:
 		return pgtype.UUID{}, errcode.REQ006
@@ -133,6 +137,8 @@ func (FleetPlans) Evaluate(ctx context.Context, transaction ports.TenantTx, acti
 	review := fleetReview{expected: body.BaseGeneration, name: body.Name, kind: fleetSubjectKind(action), impact: "instant"}
 	var err error
 	switch action {
+	case model.PlanProviderAccountRevoke, model.PlanUserAccountDelete:
+		err = tx.reviewCheckpointRevocation(ctx, action, id, body, &review)
 	case model.PlanAgentRevoke:
 		err = tx.reviewAgentRevoke(ctx, id, body, &review)
 	case model.PlanClusterRemove:
@@ -166,7 +172,7 @@ func (FleetPlans) Evaluate(ctx context.Context, transaction ports.TenantTx, acti
 		}
 	}
 	rule, _ := policy.Lookup(action)
-	return PlanEvaluation{SubjectName: review.name, Resource: resource, Risk: rule.Risk, Irreversible: action == model.PlanServerRemove || action == model.PlanAgentRevoke,
+	return PlanEvaluation{SubjectName: review.name, Resource: resource, Risk: rule.Risk, Irreversible: action == model.PlanServerRemove || action == model.PlanAgentRevoke || model.CheckpointRevocationPlan(action),
 		Changes: changes, DiffDigest: sha256.Sum256(encoded)}, nil
 }
 
@@ -181,7 +187,7 @@ func fleetPlanNeedsName(action model.Action) bool {
 	switch action {
 	case model.PlanServerAdd, model.PlanServerEdit, model.PlanClusterConnect, model.PlanPlacementGroupSet:
 		return true
-	case model.PlanAgentRevoke, model.PlanServerRemove, model.PlanClusterRemove:
+	case model.PlanAgentRevoke, model.PlanServerRemove, model.PlanClusterRemove, model.PlanProviderAccountRevoke, model.PlanUserAccountDelete:
 		return false
 	default:
 		return true

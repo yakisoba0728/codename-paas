@@ -8,12 +8,14 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
+	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/domain/recovery"
@@ -112,10 +114,25 @@ func (input restoreTrustOptions) apply(ctx context.Context, service *postgres.Re
 	if err != nil || len(workKey) != ed25519.PublicKeySize {
 		return recovery.ErrRestore
 	}
-	return service.Fence(ctx, install, postgres.RecoveryFence{PreviousCPStopped: input.previousStopped, NodeCA: ca, WorkKey: workKey, Key: public[:], Sign: key.Sign,
+	fence := postgres.RecoveryFence{PreviousCPStopped: input.previousStopped, NodeCA: ca, WorkKey: workKey, Key: public[:], Sign: key.Sign,
 		Proof: func(keyID string, old, next work.Generation, manifest work.Digest) ([]byte, error) {
 			return agentwire.EncodeTrustTransition(install, old, next, manifest, keyID, key.Sign)
-		}})
+		}}
+	if _, err := os.Lstat(verifiedCheckpointRecipient); errors.Is(err, os.ErrNotExist) {
+		return service.Fence(ctx, install, fence)
+	}
+	return withCheckpointKeyFiles(func(files checkpointKeyFiles) error {
+		recipient, err := readSecretKeyFile(verifiedCheckpointRecipient, 0, recipientKeyLimit)
+		if err != nil {
+			return err
+		}
+		if !backup.CheckpointRecipientValid(string(recipient)) {
+			return recovery.ErrCheckpoint
+		}
+		files.recipient = string(recipient)
+		fence.CheckpointFiles = files
+		return service.Fence(ctx, install, fence)
+	})
 }
 
 func runRestoreEmergency(ctx context.Context, installation work.ID,

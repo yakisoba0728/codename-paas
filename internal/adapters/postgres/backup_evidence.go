@@ -40,6 +40,10 @@ func CaptureBackupEvidence(ctx context.Context, connection string, dump func(con
 		if err != nil {
 			return err
 		}
+		evidence.CheckpointSigning, err = archivedCheckpointKey(ctx, tx)
+		if err != nil {
+			return err
+		}
 		return dump(ctx, snapshot)
 	})
 	return evidence, err

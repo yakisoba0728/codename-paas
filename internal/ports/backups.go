@@ -94,8 +94,15 @@ func (r BackupArchiveRequest) Valid() bool {
 }
 
 type BackupDatabaseEvidence struct {
-	Catalog Digest
-	Rows    Digest
+	Catalog           Digest
+	Rows              Digest
+	CheckpointSigning *BackupCheckpointKey `json:"-"`
+}
+
+type BackupCheckpointKey struct {
+	Installation ID
+	Generation   work.Generation
+	Public       []byte
 }
 
 type BackupArchiveResult struct {

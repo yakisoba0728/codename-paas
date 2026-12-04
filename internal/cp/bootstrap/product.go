@@ -214,7 +214,13 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 		cancel()
 		return errors.Join(err, workIPC.Wait())
 	}
-	return waitProductPair(cancel, workIPC.Wait, agentIPC.Wait)
+	return waitProductPair(cancel, func() error {
+		return waitProductPair(cancel, workIPC.Wait, agentIPC.Wait)
+	}, func() error {
+		return runCheckpointRecorder(ctx, store, c.Installation, func() {
+			slog.WarnContext(ctx, "checkpoint revocation recording incomplete")
+		})
+	})
 }
 
 func waitProductPair(cancel context.CancelFunc, first, second func() error) error {

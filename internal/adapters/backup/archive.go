@@ -122,13 +122,9 @@ func (a *Archive) create(ctx context.Context, source DumpSource, installation wo
 	}
 	m.Size = a.maxSize - bounded.remaining
 	digest.Sum(m.Digest[:0])
-	var keyMember []byte
-	if keys != nil {
-		keyMember, err = sealKeyFiles(ctx, keys, recipient)
-		if err != nil {
-			return Manifest{}, err
-		}
-		m.KeyFiles = &KeyFileManifest{Digest: sha256.Sum256(keyMember), Size: len(keyMember)}
+	keyMember, err := archiveKeyMember(ctx, &m, recipient, keys)
+	if err != nil {
+		return Manifest{}, err
 	}
 	if m.Signature, err = sign(m.signingInput()); err != nil || len(m.Signature) != ed25519.SignatureSize {
 		return Manifest{}, ErrManifest
@@ -161,6 +157,26 @@ func (a *Archive) create(ctx context.Context, source DumpSource, installation wo
 	return m, nil
 }
 
+func archiveKeyMember(ctx context.Context, m *Manifest, recipient age.Recipient, keys KeyFileSource) ([]byte, error) {
+	var delegated *ports.BackupCheckpointKey
+	if m.Database != nil {
+		delegated = m.Database.CheckpointSigning
+		m.Database.CheckpointSigning = nil
+	}
+	if delegated != nil && (keys == nil || delegated.Installation != m.Installation) {
+		return nil, ErrManifest
+	}
+	if keys == nil {
+		return nil, nil
+	}
+	member, err := sealKeyFiles(ctx, keys, recipient, delegated)
+	if err != nil {
+		return nil, err
+	}
+	m.KeyFiles = &KeyFileManifest{Digest: sha256.Sum256(member), Size: len(member)}
+	return member, nil
+}
+
 func sealManifest(m Manifest, recipient age.Recipient) ([]byte, error) {
 	var buf bytes.Buffer
 	writer, err := age.Encrypt(&buf, recipient)
@@ -188,7 +204,7 @@ func GenerateRecoveryKey() (string, secretvalue.Value, error) {
 	return key.Recipient().String(), secretvalue.New(raw), nil
 }
 
-func recoveryIdentity(key secretvalue.Value) (identity age.Identity, err error) {
+func recoveryIdentity(key secretvalue.Value) (identity *age.HybridIdentity, err error) {
 	err = key.Reveal(func(raw []byte) error {
 		key, err := age.ParseHybridIdentity(string(raw))
 		if err == nil {
@@ -256,6 +272,20 @@ func (a *Archive) Restore(ctx context.Context, m Manifest, installation work.ID,
 		return ErrManifest
 	}
 	return a.open(ctx, m, installation, key, recoveryKey, target, nil)
+}
+
+// VerifiedKeyFiles returns the metadata from a signed and hash-verified archive.
+func (a *Archive) VerifiedKeyFiles(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey,
+	recoveryKey secretvalue.Value,
+) (KeyFiles, error) {
+	if !a.validManifest(m, installation, key) || m.KeyFiles == nil {
+		return KeyFiles{}, ErrManifest
+	}
+	identity, err := recoveryIdentity(recoveryKey)
+	if err != nil {
+		return KeyFiles{}, err
+	}
+	return a.openKeyFiles(ctx, m, identity)
 }
 
 // RestoreWithKeyFiles restores the two encrypted metadata files with the dump.

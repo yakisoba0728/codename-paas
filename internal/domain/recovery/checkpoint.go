@@ -156,6 +156,8 @@ func NewCheckpointVerifier(installation work.ID, base Head, key ed25519.PublicKe
 	return CheckpointVerifier{installation: installation, head: base, recovery: key}, nil
 }
 
+func (v CheckpointVerifier) Initialized() bool { return v.installation != (work.ID{}) }
+
 func (v CheckpointVerifier) Head() Head { return v.head }
 
 func (v CheckpointVerifier) OnlineKey() ed25519.PublicKey {
@@ -163,24 +165,33 @@ func (v CheckpointVerifier) OnlineKey() ed25519.PublicKey {
 }
 
 func (v *CheckpointVerifier) Accept(entry Checkpoint) error {
+	_, err := v.AcceptSigner(entry)
+	return err
+}
+
+// AcceptSigner advances the verified head and returns the public key that signed the entry.
+func (v *CheckpointVerifier) AcceptSigner(entry Checkpoint) (ed25519.PublicKey, error) {
+	signer := v.recovery
 	if entry.Kind == CheckpointKeyDelegated {
 		public, ok := entry.DelegatedPublicKey()
 		if !ok || public.Equal(v.recovery) || !entry.verify(v.installation, v.head, v.recovery) {
-			return ErrCheckpoint
+			return nil, ErrCheckpoint
 		}
 		v.delegated = public
 	} else if entry.PublicKey != "" {
-		return ErrCheckpoint
+		return nil, ErrCheckpoint
 	} else if entry.verify(v.installation, v.head, v.recovery) {
 		if entry.Kind == TrustAdvanced {
 			v.delegated = nil
 		}
 	} else if len(v.delegated) == 0 || !entry.IsDenial() || entry.Generation != v.head.Generation ||
 		!entry.verify(v.installation, v.head, v.delegated) {
-		return ErrCheckpoint
+		return nil, ErrCheckpoint
+	} else {
+		signer = v.delegated
 	}
 	v.head = entry.Head
-	return nil
+	return signer, nil
 }
 
 func (c Checkpoint) IsDenial() bool {
@@ -219,6 +230,13 @@ func (v CheckpointVerifier) Verify(expected Head, entries []Checkpoint) error {
 
 // MatchesHead authenticates a remote copy of an independently trusted head.
 func (c Checkpoint) MatchesHead(installation work.ID, expected Head, key ed25519.PublicKey) bool {
+	if c.Kind == CheckpointKeyDelegated {
+		if _, ok := c.DelegatedPublicKey(); !ok {
+			return false
+		}
+	} else if c.PublicKey != "" {
+		return false
+	}
 	return installation != (work.ID{}) && c.Installation == installation &&
 		expected.Sequence != 0 && expected.valid() && c.Head == expected && c.digest() == expected.Digest &&
 		len(key) == ed25519.PublicKeySize && ed25519.Verify(key, c.signingInput(), c.Signature)

@@ -103,6 +103,10 @@ func TestRecoveryStateSurvivesReconnect(t *testing.T) {
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
+		_, err := admin.Exec(cleanup, `DELETE FROM codename.provider_account_revocations WHERE installation_id=$1
+			AND replay_sequence IN (SELECT sequence FROM codename.recovery_checkpoint_entries WHERE installation_id=$1 AND key_id=$2)`,
+			postgresID(installation), keyID)
+		requireOK(t, err)
 		_, err := admin.Exec(cleanup, "DELETE FROM codename.recovery_checkpoint_entries WHERE key_id=$1", keyID)
 		requireOK(t, err)
 		_, err = admin.Exec(cleanup, "DELETE FROM codename.trust_keys WHERE key_id=$1", keyID)

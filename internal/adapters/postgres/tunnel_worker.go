@@ -145,7 +145,7 @@ func (store *Store) BeginTunnelWork(ctx context.Context, lease ports.LeaseFence)
 		}
 		output.AttemptStartedAt = started
 		ready = true
-		return send.bind(ctx, raw)
+		return send.bind(ctx, raw, store.installation, key.OrganizationID, row.AccountID.Bytes)
 	})
 	if err == nil && ready {
 		output.CheckSend = send.committed(store)

@@ -2367,6 +2367,27 @@
     }
   },
   {
+    "operationId": "planProviderAccountRevoke",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/revoke/plan",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "destructive",
+    "features": [
+      "F-BAK-011",
+      "F-IAM-009",
+      "F-RTE-004"
+    ],
+    "cli": {
+      "flow": "plan-apply",
+      "command": "provider-account revoke"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람의 영구 차단 판단과 동작별 MFA"
+    }
+  },
+  {
     "operationId": "planRegistrySet",
     "method": "POST",
     "path": "/api/v1/organizations/{orgId}/registries/plan",
@@ -2754,6 +2775,27 @@
       "toolset": [
         "routes"
       ]
+    }
+  },
+  {
+    "operationId": "planUserAccountDelete",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/users/{userId}/delete/plan",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "destructive",
+    "features": [
+      "F-BAK-011",
+      "F-IAM-008",
+      "F-IAM-009"
+    ],
+    "cli": {
+      "flow": "plan-apply",
+      "command": "user delete"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람의 영구 차단 판단과 동작별 MFA"
     }
   },
   {

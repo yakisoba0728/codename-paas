@@ -1,0 +1,301 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"path/filepath"
+	"strings"
+
+	"filippo.io/age"
+	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
+	"testing"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/execargv"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+type checkpointRecoveryEffects struct{ recovery.Effects }
+
+func TestPostgresCheckpointSignerApprovals(t *testing.T) {
+	ctx, dsn, container := testkit.PostgresContainer(t)
+	db := connect(t, ctx, dsn)
+	dsns := provision(t, ctx, db, dsn)
+	migrateFixture(t, ctx, dsns["migrator"])
+	checkRegistry(t, ctx, db)
+	supply := startSupplyFixture(t, ctx, db, dsns, nil)
+	f := &imageBinding{supplyFixture: supply, project: supply.project, environment: supply.environment}
+	installation := f.installation
+	_, root, err := ed25519.GenerateKey(rand.Reader)
+	require(t, err)
+	t.Cleanup(func() { clear(root) })
+	cli := installCheckpointBinary(t, ctx, container, dsns, installation, root)
+	cli.init(t, ctx)
+	cli.init(t, ctx)
+	worker, err := postgres.OpenWorker(ctx, dsns["worker"], installation, 2, postgres.DefaultLeaseTTL)
+	require(t, err)
+	defer worker.Close()
+	base, err := worker.ReadCheckpointHead(ctx, installation)
+	require(t, err)
+	if base.Sequence != 1 {
+		t.Fatalf("expected one delegation after initialization retry, got %d entries", base.Sequence)
+	}
+
+	account, person := seedCheckpointApprovalSubjects(t, ctx, db, f)
+	_, _, node := seedRevocableNode(t, f, true)
+	restore := cloneCheckpointSnapshot(t, ctx, cli, dsn, dsns["recovery"])
+	cli.run(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "key", "rotate", "--recovery-key", "/tmp/cn-root-seed")
+	rotated, err := worker.ReadCheckpointHead(ctx, installation)
+	require(t, err)
+	providerPath := f.orgPath + "/provider-accounts/" + account.String() + "/revoke/plan"
+	userPath := f.orgPath + "/users/" + person.String() + "/delete/plan"
+	body := server.RevocationSourcePlan{Reason: "retire fixture identity"}
+	for _, path := range []string{providerPath, userPath} {
+		plan := f.planned(t, path, body)
+		if !stepUpRequired(plan) {
+			t.Fatal("destructive plan lacks step-up obligation")
+		}
+		attemptInlinePlan(t, f, plan, 403, "E-AUTH-003")
+		op := f.applied(t, plan, f.applyStepUp(t, plan))
+		if op.Status == nil || op.Status.Phase != "Succeeded" {
+			t.Fatal("approval did not commit synchronously")
+		}
+		var denied server.Problem
+		f.callHeaders(t, false, "POST", path, f.bearer, body, newPlanKey(), 409, &denied)
+		if denied.Code != "E-RES-002" {
+			t.Fatalf("unexpected repeat planning error %s", denied.Code)
+		}
+	}
+	plan := f.planned(t, f.orgPath+"/agents/"+node.String()+"/revoke/plan",
+		server.AgentRevokePlan{Reason: "retire fixture agent", Compromised: true, BaseGeneration: 1})
+	f.applied(t, plan, f.applyStepUp(t, plan))
+
+	// A failed transaction must not publish a partial batch or move its cursor.
+	execute(t, ctx, db, `CREATE POLICY checkpoint_test_block ON codename.recovery_checkpoint_entries AS RESTRICTIVE
+		FOR INSERT TO codename_signer WITH CHECK (event_kind<>'account-deleted')`)
+	if output := cli.record(t, ctx); !strings.Contains(output, "checkpoint revocation recording incomplete") {
+		t.Fatal("failed checkpoint write did not report an incomplete recording cycle")
+	}
+	unchanged, err := worker.ReadCheckpointHead(ctx, installation)
+	require(t, err)
+	if unchanged != rotated {
+		t.Fatal("failed checkpoint write left a partial chain")
+	}
+	execute(t, ctx, db, "DROP POLICY checkpoint_test_block ON codename.recovery_checkpoint_entries")
+	if output := cli.record(t, ctx); strings.Contains(output, "checkpoint revocation recording incomplete") {
+		cli.reportRecordingError(t, ctx, installation, dsns["signer"])
+	}
+	if output := cli.record(t, ctx); strings.Contains(output, "checkpoint revocation recording incomplete") {
+		t.Fatal("checkpoint recorder failed on a restart without pending work")
+	}
+	batch := cli.export(t, ctx)
+	expect := []recovery.EventKind{recovery.CheckpointKeyDelegated, recovery.CheckpointKeyDelegated, recovery.ProviderRevoked, recovery.AccountDisabled,
+		recovery.AccountDeleted, recovery.CertificateRevoked, recovery.CertificateRevoked}
+	if len(batch) != len(expect) {
+		t.Fatalf("unexpected checkpoint chain length %d", len(batch))
+	}
+	for i, want := range expect {
+		if batch[i].Kind != want {
+			t.Fatalf("checkpoint %d was %s, want %s", i+1, batch[i].Kind, want)
+		}
+	}
+	require(t, recovery.VerifyChain(installation, recovery.Head{}, batch[len(expect)-1].Head,
+		batch, root.Public().(ed25519.PublicKey)))
+	restore.reapply(t, ctx, installation, root.Public().(ed25519.PublicKey), base, batch[1:])
+	restore.assertReapplied(t, ctx, f.org, account, person, node)
+}
+
+func seedCheckpointApprovalSubjects(t *testing.T, ctx context.Context, db *pgx.Conn, f *imageBinding) (work.ID, work.ID) {
+	t.Helper()
+	person, secret, version, provider := newFixtureID(t), newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	execCheckpointFixture(t, ctx, db, `INSERT INTO codename.users(id,installation_id,account_name,password_phc,mfa_ciphertext)
+		VALUES ($1,$2,'retiring-user','$argon2id$fixture','')`, person.String(), f.installation.String())
+	execCheckpointFixture(t, ctx, db, `INSERT INTO codename.memberships(org_id,user_id,role) VALUES ($1,$2,'admin')`, f.org.String(), person.String())
+	execCheckpointFixture(t, ctx, db, `INSERT INTO codename.secret_refs(org_id,id,secret_key,delivery_mode) VALUES ($1,$2,'PROVIDER_TOKEN','file')`,
+		f.org.String(), secret.String())
+	execCheckpointFixture(t, ctx, db, `INSERT INTO codename.secret_versions(org_id,secret_id,id,version_no,purpose)
+		VALUES ($1,$2,$3,1,'provider-cloudflare')`, f.org.String(), secret.String(), version.String())
+	execCheckpointFixture(t, ctx, db, `INSERT INTO codename.provider_accounts(org_id,id,name,provider_type,provider_account_id,credential_version_id,active,scope_verified_at)
+		VALUES ($1,$2,'retiring-provider','cloudflare','fixture-account',$3,true,now())`, f.org.String(), provider.String(), version.String())
+	return provider, person
+}
+
+func execCheckpointFixture(t *testing.T, ctx context.Context, db *pgx.Conn, query string, args ...any) {
+	t.Helper()
+	_, err := db.Exec(ctx, query, args...)
+	require(t, err)
+}
+
+func requireCheckpointPG(t *testing.T, err error) {
+	t.Helper()
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		t.Fatalf("%v: SQLSTATE %s %s", err, pg.Code, pg.Message)
+	}
+	require(t, err)
+}
+
+type checkpointBinary struct {
+	node        testcontainers.Container
+	environment []string
+	recipient   string
+}
+
+func installCheckpointBinary(t *testing.T, ctx context.Context, node testcontainers.Container,
+	dsns map[string]string, installation work.ID, root ed25519.PrivateKey,
+) checkpointBinary {
+	t.Helper()
+	identity, err := age.GenerateHybridIdentity()
+	require(t, err)
+	binary := filepath.Join(t.TempDir(), "codename-server")
+	if out, err := execargv.RunProductFixtureGo(ctx, "build", "-o", binary, "../../../cmd/codename-server"); err != nil {
+		t.Fatalf("build release entry point: %v: %s", err, out)
+	}
+	require(t, node.CopyFileToContainer(ctx, binary, "/tmp/codename-server", 0o555))
+	cli := checkpointBinary{node: node, recipient: identity.Recipient().String(), environment: []string{
+		"CODENAME_INSTALLATION_ID=" + installation.String(),
+		"CODENAME_RECOVERY_DATABASE_DSN_FILE=/tmp/cn-recovery-dsn",
+		"CODENAME_DATABASE_DSN_FILE=/tmp/cn-signer-dsn",
+	}}
+	cli.run(t, ctx, "0:0", "groupadd", "--gid", "23001", "codename-signer")
+	cli.run(t, ctx, "0:0", "useradd", "--uid", "23001", "--gid", "23001", "codename-signer")
+	cli.run(t, ctx, "0:0", "mkdir", "-m", "0755", "/etc/codename")
+	for _, role := range []string{"recovery", "signer"} {
+		dsn, err := url.Parse(dsns[role])
+		require(t, err)
+		dsn.Host = "127.0.0.1:5432"
+		path := "/tmp/cn-" + role + "-dsn"
+		require(t, node.CopyToContainer(ctx, []byte(dsn.String()), path, 0o400))
+		if role == "signer" {
+			cli.run(t, ctx, "0:0", "chown", "23001:23001", path)
+		}
+	}
+	seed := root.Seed()
+	defer clear(seed)
+	require(t, node.CopyToContainer(ctx, seed, "/tmp/cn-root-seed", 0o400))
+	return cli
+}
+
+func (c checkpointBinary) init(t *testing.T, ctx context.Context) {
+	t.Helper()
+	c.run(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "key", "init",
+		"--recovery-key", "/tmp/cn-root-seed", "--backup-recipient", c.recipient)
+}
+
+func (c checkpointBinary) record(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	return c.run(t, ctx, "23001:23001", "timeout", "--preserve-status", "3s", "/tmp/codename-server", "--role", "signer")
+}
+
+func (c checkpointBinary) export(t *testing.T, ctx context.Context) []recovery.Checkpoint {
+	t.Helper()
+	output := c.run(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "export")
+	decoder := json.NewDecoder(strings.NewReader(output))
+	var entries []recovery.Checkpoint
+	for decoder.More() {
+		var entry recovery.Checkpoint
+		require(t, decoder.Decode(&entry))
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+func (c checkpointBinary) run(t *testing.T, ctx context.Context, user string, args ...string) string {
+	t.Helper()
+	status, stream, err := c.node.Exec(ctx, args, tcexec.WithUser(user), tcexec.WithEnv(c.environment), tcexec.Multiplexed())
+	require(t, err)
+	output, err := io.ReadAll(io.LimitReader(stream, 64<<10))
+	require(t, err)
+	if status != 0 {
+		t.Fatalf("checkpoint release entry point failed (%d): %s", status, output)
+	}
+	return string(output)
+}
+
+type checkpointSnapshot struct {
+	db       *pgx.Conn
+	recovery string
+}
+
+func cloneCheckpointSnapshot(t *testing.T, ctx context.Context, cli checkpointBinary, adminDSN, recoveryDSN string) checkpointSnapshot {
+	t.Helper()
+	cli.run(t, ctx, "postgres", "pg_dump", "--format=custom", "--file=/tmp/cn-before-denials.dump", "codename_test")
+	cli.run(t, ctx, "postgres", "createdb", "cn_before_denials")
+	cli.run(t, ctx, "postgres", "pg_restore", "--exit-on-error", "--dbname=cn_before_denials", "/tmp/cn-before-denials.dump")
+	admin, err := url.Parse(adminDSN)
+	require(t, err)
+	admin.Path = "/cn_before_denials"
+	recovery, err := url.Parse(recoveryDSN)
+	require(t, err)
+	recovery.Path = admin.Path
+	db := connect(t, ctx, admin.String())
+	return checkpointSnapshot{db, recovery.String()}
+}
+
+func (s checkpointSnapshot) reapply(t *testing.T, ctx context.Context, installation work.ID, root ed25519.PublicKey,
+	base recovery.Head, suffix []recovery.Checkpoint,
+) {
+	t.Helper()
+	role, err := postgres.Open(ctx, s.recovery, postgres.Recovery, 2)
+	require(t, err)
+	defer role.Close()
+	persist, err := postgres.NewRecoveryStore(role, func(pgx.Tx) recovery.Effects { return checkpointRecoveryEffects{} })
+	require(t, err)
+	requireCheckpointPG(t, persist.LockRestored(ctx, recovery.History{
+		Installation: installation, Generation: base.Generation, Checkpoint: base,
+	}, base.Generation))
+	requireCheckpointPG(t, persist.Replay(ctx, installation, suffix[len(suffix)-1].Head, suffix, root))
+}
+
+func (s checkpointSnapshot) assertReapplied(t *testing.T, ctx context.Context, org, account, person, node work.ID) {
+	t.Helper()
+	var effective bool
+	requireCheckpointPG(t, s.db.QueryRow(ctx, `SELECT
+		EXISTS (SELECT FROM codename.provider_account_revocations WHERE org_id=$1 AND account_id=$2 AND replay_sequence IS NOT NULL)
+		AND EXISTS (SELECT FROM codename.provider_accounts WHERE org_id=$1 AND id=$2 AND NOT active)
+		AND EXISTS (SELECT FROM codename.user_account_deletions WHERE user_id=$3 AND replay_sequence IS NOT NULL)
+		AND EXISTS (SELECT FROM codename.users WHERE id=$3 AND disabled_at IS NOT NULL)
+		AND EXISTS (SELECT FROM codename.agents WHERE org_id=$1 AND id=$4 AND revoked_at IS NOT NULL)
+		AND EXISTS (SELECT FROM codename.agent_certificates WHERE org_id=$1 AND agent_id=$4 AND revoked_at IS NOT NULL)
+		AND EXISTS (SELECT FROM codename.recovery_checkpoint_entries WHERE sequence=2 AND event_kind='checkpoint-key-delegated')
+		AND NOT EXISTS (SELECT FROM codename.checkpoint_revocation_sources)`,
+		org, account, person, node).Scan(&effective))
+	if !effective {
+		t.Fatal("replay did not restore the permanent denials without generating new source rows")
+	}
+}
+
+func (c checkpointBinary) reportRecordingError(t *testing.T, ctx context.Context, install work.ID, signerDSN string) {
+	t.Helper()
+	signer, err := postgres.Open(ctx, signerDSN, postgres.Signer, 2)
+	require(t, err)
+	defer signer.Close()
+	_, err = signer.RecordCheckpointRevocations(ctx, install, func(ref postgres.CheckpointKeyRef) (ed25519.PrivateKey, error) {
+		reader, err := c.node.CopyFileFromContainer(ctx, "/etc/codename/checkpoint-keys/"+ref.ID()+".seed")
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = reader.Close() }()
+		seed, err := io.ReadAll(io.LimitReader(reader, ed25519.SeedSize+1))
+		defer clear(seed)
+		if err != nil || len(seed) != ed25519.SeedSize {
+			return nil, recovery.ErrCheckpoint
+		}
+		return ed25519.NewKeyFromSeed(seed), nil
+	})
+	requireCheckpointPG(t, err)
+	t.Fatal("checkpoint recorder did not recover")
+}

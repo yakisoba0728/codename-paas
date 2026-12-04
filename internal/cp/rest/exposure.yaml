@@ -70,6 +70,8 @@ management:
   - planServerEdit
   - planServerRemove
   - planAgentRevoke
+  - planProviderAccountRevoke
+  - planUserAccountDelete
   - planClusterRemove
   - planClusterConnect
   - planPlacementGroupSet

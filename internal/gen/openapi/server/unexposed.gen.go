@@ -856,6 +856,14 @@ func (unexposedResponse) VisitGetProviderAccountResponse(w http.ResponseWriter) 
 	return writeUnexposed(w)
 }
 
+func (UnexposedStrictServer) PlanProviderAccountRevoke(context.Context, PlanProviderAccountRevokeRequestObject) (PlanProviderAccountRevokeResponseObject, error) {
+	return unexposedResponse{}, nil
+}
+
+func (unexposedResponse) VisitPlanProviderAccountRevokeResponse(w http.ResponseWriter) error {
+	return writeUnexposed(w)
+}
+
 func (UnexposedStrictServer) VerifyProviderAccount(context.Context, VerifyProviderAccountRequestObject) (VerifyProviderAccountResponseObject, error) {
 	return unexposedResponse{}, nil
 }
@@ -1077,5 +1085,13 @@ func (UnexposedStrictServer) PlanTunnelRotate(context.Context, PlanTunnelRotateR
 }
 
 func (unexposedResponse) VisitPlanTunnelRotateResponse(w http.ResponseWriter) error {
+	return writeUnexposed(w)
+}
+
+func (UnexposedStrictServer) PlanUserAccountDelete(context.Context, PlanUserAccountDeleteRequestObject) (PlanUserAccountDeleteResponseObject, error) {
+	return unexposedResponse{}, nil
+}
+
+func (unexposedResponse) VisitPlanUserAccountDeleteResponse(w http.ResponseWriter) error {
 	return writeUnexposed(w)
 }

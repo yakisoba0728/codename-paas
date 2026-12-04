@@ -255,7 +255,7 @@ func (store *Store) BeginTailnetWork(ctx context.Context, lease ports.LeaseFence
 		if _, err := markProviderAttempt(ctx, q, key); err != nil {
 			return err
 		}
-		return send.bind(ctx, raw)
+		return send.bind(ctx, raw, store.installation, key.OrganizationID, row.AccountID.Bytes)
 	})
 	if err == nil && retry > 0 {
 		err = TailnetRetry(retry)

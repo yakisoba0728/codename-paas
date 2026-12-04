@@ -4516,6 +4516,146 @@ paths:
           $ref: '#/components/responses/Internal'
         default:
           $ref: '#/components/responses/Problem'
+  /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/revoke/plan:
+    parameters:
+    - $ref: '#/components/parameters/OrgId'
+    - $ref: '#/components/parameters/ProviderAccountId'
+    post:
+      operationId: planProviderAccountRevoke
+      summary: 공급자 계정의 영구 폐기 계획을 만든다.
+      description: >-
+        조직의 인가된 사람이 공급자 계정 폐기를 요청한다. 적용은 해당 계정의 새 승인·임대·발급과 공급자 송신을 차단한다.
+        기존 원격 자원 정리와 공유 자격의 다른 사용처는 별도 승인을 따른다. signer가 승인 원본을 확인해 provider-revoked를 기록한다.
+        요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다.
+        계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다.
+        승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다.
+        보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409),
+        기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다.
+        공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410),
+        다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+      x-stability: alpha
+      x-codename-cli:
+        command: provider-account revoke
+        flow: plan-apply
+      x-codename-mcp:
+        exposure: excluded
+        reason: 사람의 영구 차단 판단과 동작별 MFA
+      x-codename-risk: destructive
+      x-codename-feature-ids:
+      - F-BAK-011
+      - F-IAM-009
+      - F-RTE-004
+      x-codename-policy: human-mfa
+      security:
+      - HumanBearer: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevocationSourcePlan'
+      responses:
+        '201':
+          $ref: '#/components/responses/PlanCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/organizations/{orgId}/users/{userId}/delete/plan:
+    parameters:
+    - $ref: '#/components/parameters/OrgId'
+    - name: userId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UID'
+    post:
+      operationId: planUserAccountDelete
+      summary: 설치 사용자 계정의 영구 삭제 계획을 만든다.
+      description: >-
+        설치 소유 조직의 인가된 사람만 요청한다. 적용은 계정 로그인·기존 세션·그 사람에게 결속된 자격을 차단하고 사용자 키와 감사 참조를 보존한다.
+        마지막 복구 가능 설치 관리자는 E-RES-002(409)로 보호한다. signer가 승인 원본을 확인해 account-deleted를 기록한다.
+        요청은 감사 사유만 받는다. 서버가 현재 기준 세대와 차단 여부를 읽어 계획 digest에 묶는다.
+        계획 생성은 상태를 바꾸지 않는다. 사람 전용 공통 change-plans 적용에서 If-Match와 계획에 결속한 새 일회 MFA 증거를 확인한다.
+        승인 원본·실효 차단·MFA 소비·감사·Operation을 같은 거래에 기록한다. 같은 멱등 키와 인수의 재시도는 기존 결과를 반환한다.
+        보이지 않는 대상은 E-RES-001(404), 이미 차단됐거나 적용할 수 없는 상태는 E-RES-002(409),
+        기준이 바뀌면 E-PLAN-003(409), 같은 키에 다른 인수는 E-PLAN-004(409)다.
+        공통 적용에서 MFA 누락·만료·재사용은 E-AUTH-003(403), 계획 만료는 E-PLAN-002(410),
+        다른 키의 재적용은 E-PLAN-005(409), If-Match 불일치·누락은 각각 E-PLAN-001(412)·E-PLAN-006(428)이다.
+      x-stability: alpha
+      x-codename-cli:
+        command: user delete
+        flow: plan-apply
+      x-codename-mcp:
+        exposure: excluded
+        reason: 사람의 영구 차단 판단과 동작별 MFA
+      x-codename-risk: destructive
+      x-codename-feature-ids:
+      - F-BAK-011
+      - F-IAM-008
+      - F-IAM-009
+      x-codename-policy: human-mfa
+      security:
+      - HumanBearer: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevocationSourcePlan'
+      responses:
+        '201':
+          $ref: '#/components/responses/PlanCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+        default:
+          $ref: '#/components/responses/Problem'
   /api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/verify:
     parameters:
     - $ref: '#/components/parameters/OrgId'
@@ -11992,6 +12132,17 @@ components:
           type: string
           minLength: 1
           maxLength: 512
+    RevocationSourcePlan:
+      type: object
+      additionalProperties: false
+      required:
+      - reason
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: 영구 차단을 승인한 사유. 적용 감사에 남긴다.
     RegistryPlan:
       type: object
       additionalProperties: false

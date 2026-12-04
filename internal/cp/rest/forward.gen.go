@@ -80,6 +80,8 @@ var exposedOperations = map[string]exposure{
 	"PlanServerEdit":             {management, "planServerEdit"},
 	"PlanServerRemove":           {management, "planServerRemove"},
 	"PlanAgentRevoke":            {management, "planAgentRevoke"},
+	"PlanProviderAccountRevoke":  {management, "planProviderAccountRevoke"},
+	"PlanUserAccountDelete":      {management, "planUserAccountDelete"},
 	"PlanClusterRemove":          {management, "planClusterRemove"},
 	"PlanClusterConnect":         {management, "planClusterConnect"},
 	"PlanPlacementGroupSet":      {management, "planPlacementGroupSet"},
@@ -354,6 +356,12 @@ func (s *strictServer) PlanServerRemove(ctx context.Context, request server.Plan
 }
 func (s *strictServer) PlanAgentRevoke(ctx context.Context, request server.PlanAgentRevokeRequestObject) (server.PlanAgentRevokeResponseObject, error) {
 	return s.planAgentRevoke(ctx, request)
+}
+func (s *strictServer) PlanProviderAccountRevoke(ctx context.Context, request server.PlanProviderAccountRevokeRequestObject) (server.PlanProviderAccountRevokeResponseObject, error) {
+	return s.planProviderAccountRevoke(ctx, request)
+}
+func (s *strictServer) PlanUserAccountDelete(ctx context.Context, request server.PlanUserAccountDeleteRequestObject) (server.PlanUserAccountDeleteResponseObject, error) {
+	return s.planUserAccountDelete(ctx, request)
 }
 func (s *strictServer) PlanClusterRemove(ctx context.Context, request server.PlanClusterRemoveRequestObject) (server.PlanClusterRemoveResponseObject, error) {
 	return s.planClusterRemove(ctx, request)
