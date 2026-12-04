@@ -82,6 +82,12 @@ CREATE TABLE users (
     UNIQUE (installation_id, account_name)
 );
 
+CREATE TABLE authentication_summary_runs (
+    installation_id uuid PRIMARY KEY REFERENCES installations (id) ON DELETE CASCADE,
+    run_id uuid NOT NULL,
+    started_at timestamptz NOT NULL
+);
+
 CREATE TABLE bootstrap_tokens (
     installation_id uuid NOT NULL REFERENCES installations (id),
     token_mac sha256_digest NOT NULL,
@@ -164,6 +170,23 @@ CREATE TABLE organizations (
     UNIQUE (installation_id, name),
     UNIQUE (installation_id, id)
 );
+
+-- +goose StatementBegin
+CREATE FUNCTION codename.keep_bootstrap_token_revocation() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at THEN
+        RAISE EXCEPTION 'bootstrap token revocation cannot change' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION codename.keep_bootstrap_token_revocation() FROM PUBLIC;
+
+CREATE TRIGGER bootstrap_token_revocation_write_once
+    BEFORE UPDATE OF revoked_at ON codename.bootstrap_tokens
+    FOR EACH ROW EXECUTE FUNCTION codename.keep_bootstrap_token_revocation();
 
 CREATE TABLE installation_owners (
     installation_id uuid PRIMARY KEY REFERENCES installations (id),
@@ -2492,6 +2515,12 @@ GRANT SELECT ON trust_checkpoints, trust_keys TO codename_worker, codename_signe
 GRANT INSERT ON installation_audit TO codename_api, codename_worker, codename_signer, codename_recovery;
 GRANT SELECT, UPDATE ON bootstrap_tokens TO codename_api;
 GRANT SELECT, INSERT, UPDATE ON bootstrap_tokens TO codename_recovery;
+ALTER TABLE authentication_summary_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE authentication_summary_runs FORCE ROW LEVEL SECURITY;
+CREATE POLICY authentication_summary_installation ON authentication_summary_runs TO codename_api
+    USING (installation_id = codename.local_installation())
+    WITH CHECK (installation_id = codename.local_installation());
+GRANT SELECT, INSERT, DELETE ON authentication_summary_runs TO codename_api;
 GRANT SELECT, INSERT, UPDATE ON users, mfa_challenges, recovery_codes, human_sessions, step_up_challenges TO codename_api;
 GRANT SELECT (id, credential_generation, disabled_at) ON users TO codename_worker;
 GRANT SELECT (id, installation_id, disabled_at), UPDATE (disabled_at) ON users TO codename_recovery;
