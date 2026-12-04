@@ -61,6 +61,7 @@ def definitions(profile, round_number):
                 "id": name, "class": "lab" if labs else "plain",
                 "lab": "host" if "k3s" in labs else "docker" if labs else "",
                 "suite": path,
+                "timeout": suite.get("job_timeout", 20),
                 "files": ([f"{name}-host.lab.json", "k3s-runtime-host-coverage.out", "k3s.lab.json", "round-suites.json"]
                           if path == K3S else ["round-suites.json"]),
             })

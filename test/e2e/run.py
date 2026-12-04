@@ -140,10 +140,10 @@ class Suite:
 
     def api_process(self):
         log = self.evidence / "api-process.log"
-        # The migration gate assembles the deployed API with scoped PostgreSQL logins and checks its audit effects.
+        # The database gate assembles the deployed API with scoped PostgreSQL logins and checks its audit effects.
         nested = os.path.relpath(self.evidence / "api-process-evidence")
         env = dict(self.env, CI_EVIDENCE_ROOT=nested)
-        code = command(["make", "test-migrations"], env, log, timeout=600)
+        code = command(["scripts/ci/check", "test-migrations-database"], env, log, timeout=22 * 60)
         text = log.read_text()
         check(not code and "--- PASS: TestPostgresMigrations/APIProcessWithoutSecretFiles (" in text,
               "실제 API 프로세스의 초기 승인·신원·작업·감사 검증 실패")
