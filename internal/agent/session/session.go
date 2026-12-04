@@ -56,6 +56,7 @@ type Session struct {
 	Reports            <-chan *workcodec.Observation
 	Renewals           <-chan Renewal
 	Ready              func(context.Context) error
+	RequireWorkLease   bool // A renewal candidate must hold a work lease before taking over.
 	ReplayLogs         LogReplay
 	ReconnectConnector func(context.Context, *workcodec.SignedEnvelope) error
 	VerifyCluster      func(context.Context) error
@@ -93,6 +94,9 @@ func (s Session) Run(parent context.Context) error {
 		if err := l.lease(ctx); err != nil {
 			return err
 		}
+	}
+	if s.RequireWorkLease && (!l.writable || !time.Now().Before(l.leaseUntil)) {
+		return ErrAuthority
 	}
 	if s.Ready != nil {
 		if err := s.Ready(ctx); err != nil {

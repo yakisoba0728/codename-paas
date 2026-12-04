@@ -106,7 +106,7 @@ func runEdgeSession(ctx context.Context, args []string, path string, components 
 
 func (c edgeSessionRegistration) serveEdgeBinding(ctx context.Context, gateway string, bound *edgeBinding,
 	current *edgeClient, reports runtimeReportSource, logs sessionLogs) error {
-	return runRenewingSession(ctx, bound.certificate, func(ctx context.Context, cert tls.Certificate,
+	return runRenewingSession(ctx, bound.certificate, func(ctx context.Context, cert tls.Certificate, replacement bool,
 		ready func(context.Context) error, next chan<- tls.Certificate) error {
 		client := bound.client
 		if !cert.Leaf.Equal(bound.certificate.Leaf) {
@@ -119,6 +119,7 @@ func (c edgeSessionRegistration) serveEdgeBinding(ctx context.Context, gateway s
 		}
 		edgeSession := bound.session
 		edgeSession.Client = client
+		edgeSession.RequireWorkLease = replacement
 		edgeSession.Ready = func(ctx context.Context) error {
 			if err := ready(ctx); err != nil {
 				return err

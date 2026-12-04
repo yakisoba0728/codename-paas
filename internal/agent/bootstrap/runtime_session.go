@@ -259,7 +259,7 @@ func (s *configuredSession) connect(ctx context.Context, gateway string) error {
 	pins := s.pins
 	renewal := sessionConfig{Certificate: s.config.CertificateFile,
 		EnrollmentGeneration: s.config.EnrollmentGeneration, TrustGeneration: s.config.TrustGeneration}
-	return runRenewingSession(ctx, pins.identity, func(ctx context.Context, cert tls.Certificate,
+	return runRenewingSession(ctx, pins.identity, func(ctx context.Context, cert tls.Certificate, replacement bool,
 		ready func(context.Context) error, next chan<- tls.Certificate) error {
 		client, err := agentwire.NewClient(gateway, pins.root, pins.fingerprint, cert)
 		if err != nil {
@@ -270,6 +270,7 @@ func (s *configuredSession) connect(ctx context.Context, gateway string) error {
 		defer release()
 		runner := s.runner
 		runner.Client, runner.Ready, runner.Renewals = client, ready, renewal.renewals(ctx, cert, next)
+		runner.RequireWorkLease = replacement
 		if s.reports.executor != nil {
 			runner.Reports = s.reports.start(ctx)
 		}

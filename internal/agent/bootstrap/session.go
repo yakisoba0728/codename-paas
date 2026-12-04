@@ -106,7 +106,8 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 		defer pulls.release()
 		rt = pulls
 	}
-	return runRenewingSession(ctx, cert, func(ctx context.Context, cert tls.Certificate, ready func(context.Context) error, next chan<- tls.Certificate) error {
+	return runRenewingSession(ctx, cert, func(ctx context.Context, cert tls.Certificate, replacement bool,
+		ready func(context.Context) error, next chan<- tls.Certificate) error {
 		client, err := c.client(gateway, cert)
 		if err != nil {
 			return errcode.New(errcode.AGENT001, err)
@@ -119,6 +120,7 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 			stream.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
 		}
 		stream.Ready, stream.Renewals = ready, c.renewals(ctx, cert, next)
+		stream.RequireWorkLease = replacement
 		stream.Reports = (runtimeReportSource{journal: j, executor: rt,
 			target: work.TargetRef{Kind: work.RuntimeDocker, TargetID: c.TargetID, AgentID: c.AgentID}}).start(ctx)
 		if logSource != nil {

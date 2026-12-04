@@ -22,9 +22,9 @@ func TestRenewalKeepsPreviousStreamUntilSuccessorReady(t *testing.T) {
 	result := make(chan error, 1)
 	var attempts atomic.Int32
 	go func() {
-		result <- runRenewingSession(ctx, previous, func(ctx context.Context, cert tls.Certificate,
+		result <- runRenewingSession(ctx, previous, func(ctx context.Context, _ tls.Certificate, replacement bool,
 			ready func(context.Context) error, next chan<- tls.Certificate) error {
-			if cert.Leaf == previous.Leaf {
+			if !replacement {
 				defer close(previousStopped)
 				if err := ready(ctx); err != nil {
 					return err

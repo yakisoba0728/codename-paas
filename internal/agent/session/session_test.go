@@ -192,6 +192,45 @@ func testLease(cp *workcodec.HelloResult, h *workcodec.Heartbeat) *workcodec.Ses
 		KeyId: "work", Signature: make([]byte, 64)}
 }
 
+func TestReplacementSignalsReadyOnlyWithAWorkLease(t *testing.T) {
+	ready := errors.New("ready called")
+	for _, tc := range []struct {
+		name                    string
+		observeOnly, downgraded bool
+		want                    error
+	}{
+		{name: "observe-only checkpoint", observeOnly: true, want: ErrAuthority},
+		{name: "downgraded while requesting lease", downgraded: true, want: ErrAuthority},
+		{name: "authorized lease", want: ready},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, p, j, _, _ := fakeSession()
+			j.counter = 0
+			s.RequireWorkLease = true
+			s.Ready = func(context.Context) error { return ready }
+			cp, result, _ := startTest(t, s, p)
+			if tc.observeOnly {
+				cp.ObservationMode = workcodec.ObserveOnly
+			}
+			p.recv <- cp
+			if _, ok := receiveTest(t, p.out).(*workcodec.JournalProof); !ok {
+				t.Fatal("expected a journal proof")
+			}
+			if !tc.observeOnly {
+				h := receiveTest(t, p.out).(*workcodec.Heartbeat)
+				if tc.downgraded {
+					p.recv <- &workcodec.ProtocolProblem{Code: "observe-only"}
+				} else {
+					p.recv <- testLease(cp, h)
+				}
+			}
+			if err := receiveTest(t, result); !errors.Is(err, tc.want) {
+				t.Fatalf("session returned %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckpointRejectsAuthorityAndReportsRegression(t *testing.T) {
 	for _, test := range []struct {
 		name                 string

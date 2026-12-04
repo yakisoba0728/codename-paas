@@ -69,7 +69,7 @@ func (c sessionConfig) renewals(ctx context.Context, current tls.Certificate, ne
 	return requests
 }
 
-type renewalRun func(context.Context, tls.Certificate, func(context.Context) error, chan<- tls.Certificate) error
+type renewalRun func(ctx context.Context, cert tls.Certificate, replacement bool, ready func(context.Context) error, next chan<- tls.Certificate) error
 
 type renewalConnection struct {
 	cancel                context.CancelFunc
@@ -81,7 +81,7 @@ type renewalConnection struct {
 // runRenewingSession keeps the previous transport open until the replacement
 // completes the session handshake. The replacement starts reporting only after handoff.
 func runRenewingSession(ctx context.Context, cert tls.Certificate, run renewalRun) error {
-	active := startRenewalConnection(ctx, cert, run)
+	active := startRenewalConnection(ctx, cert, false, run)
 	close(active.activate)
 	defer func() { active.stop() }()
 	for {
@@ -118,7 +118,7 @@ func (c *renewalConnection) nextCertificate(ctx context.Context) (tls.Certificat
 
 func replacementConnection(ctx context.Context, cert tls.Certificate, run renewalRun) (*renewalConnection, error) {
 	for {
-		candidate := startRenewalConnection(ctx, cert, run)
+		candidate := startRenewalConnection(ctx, cert, true, run)
 		select {
 		case <-ctx.Done():
 			candidate.stop()
@@ -141,13 +141,13 @@ func replacementConnection(ctx context.Context, cert tls.Certificate, run renewa
 	}
 }
 
-func startRenewalConnection(ctx context.Context, cert tls.Certificate, run renewalRun) *renewalConnection {
+func startRenewalConnection(ctx context.Context, cert tls.Certificate, replacement bool, run renewalRun) *renewalConnection {
 	ctx, cancel := context.WithCancel(ctx)
 	connection := &renewalConnection{cancel: cancel, next: make(chan tls.Certificate, 1),
 		ready: make(chan struct{}), activate: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(connection.done)
-		connection.err = run(ctx, cert, func(ctx context.Context) error {
+		connection.err = run(ctx, cert, replacement, func(ctx context.Context) error {
 			close(connection.ready)
 			select {
 			case <-connection.activate:
