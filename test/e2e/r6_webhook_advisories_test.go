@@ -174,7 +174,8 @@ func (r *r6Installation) checkWebhookAdvisories(t *testing.T, api *bootstrap.API
 				if t.Failed() {
 					return
 				}
-				t.Log("runtime effect: 실제 TLS 웹훅과 Worker 검증 완료, 관리 리스너 수신 0, 승인 Git 배포 1건 유지, 새 발급 및 Docker 효과 0")
+				t.Log(commonDispatch)
+				t.Log("runtime effect D: 실제 TLS 웹훅과 Worker 검증 완료, 관리 리스너 수신 0, 승인 Git 배포 1건 유지, 새 발급 및 Docker 효과 0")
 			})
 		}
 	})

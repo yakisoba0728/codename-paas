@@ -8,7 +8,8 @@
       "test": "TestBuilderAdvisories/E2E-06/GHSA-h67g-mpq5-6ph5/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-vx6x-6559-x35r": [
@@ -27,8 +28,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-vx6x-6559-x35r"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-vx6x-6559-x35r/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -50,7 +56,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-3frc-cfh9-ch2c": [
@@ -69,8 +76,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-3frc-cfh9-ch2c"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-03/GHSA-3frc-cfh9-ch2c/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-03",
@@ -91,7 +102,8 @@
       "test": "TestBuilderAdvisories/E2E-03/GHSA-3frc-cfh9-ch2c/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-66v7-g3fh-47h3": [
@@ -99,8 +111,12 @@
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-66v7-g3fh-47h3"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-66v7-g3fh-47h3/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-7wmr-57mg-h5q6": [
@@ -118,8 +134,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-7wmr-57mg-h5q6"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-7wmr-57mg-h5q6/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -141,7 +162,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-9m66-74x3-5mwr": [
@@ -150,14 +172,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-9m66-74x3-5mwr"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-9m66-74x3-5mwr",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-9m66-74x3-5mwr"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-9m66-74x3-5mwr/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-fcgq-jjfg-hrhj": [
@@ -176,8 +204,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-fcgq-jjfg-hrhj"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-fcgq-jjfg-hrhj/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -199,7 +232,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-r73h-qr3p-hf7f": [
@@ -218,8 +252,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-r73h-qr3p-hf7f"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-r73h-qr3p-hf7f/v0.1_런타임",
+      "runtime_boundary": "common",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     },
     {
       "suite": "CH-03",
@@ -241,7 +280,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-w3gm-rc4p-9rhj": [
@@ -273,8 +313,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-wmqj-wr9q-327p"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-wmqj-wr9q-327p/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -296,7 +341,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-2xjq-p4xx-5x2p": [
@@ -315,8 +361,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-2xjq-p4xx-5x2p"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-2xjq-p4xx-5x2p/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-VOL-01",
@@ -333,8 +383,12 @@
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-2xjq-p4xx-5x2p"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-2xjq-p4xx-5x2p/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     },
     {
       "suite": "E2E-13",
@@ -355,7 +409,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-2xjq-p4xx-5x2p/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-478p-cx3j-hghc": [
@@ -364,14 +419,21 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-478p-cx3j-hghc"
+      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-478p-cx3j-hghc",
+      "runtime_boundary": "shared",
+      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
     },
     {
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-POL-01/GHSA-478p-cx3j-hghc"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerRouteAdvisories/CT-POL-01/GHSA-478p-cx3j-hghc/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared",
+      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
     }
   ],
   "GHSA-56g6-wjr4-5q7p": [
@@ -380,14 +442,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-56g6-wjr4-5q7p"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-56g6-wjr4-5q7p",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-56g6-wjr4-5q7p"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-56g6-wjr4-5q7p/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-56qv-89fq-3h2q": [
@@ -407,7 +475,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-56qv-89fq-3h2q"
+      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-56qv-89fq-3h2q",
+      "runtime_boundary": "common",
+      "partial": "공용 스풀의 단위 카나리 관측만 있으며, 출시 에이전트 출력·파일 확인 필요"
     },
     {
       "suite": "E2E-25",
@@ -439,7 +509,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-56qv-89fq-3h2q/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -449,7 +520,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-56qv-89fq-3h2q/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-5vjv-73wr-rf79": [
@@ -468,8 +540,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-5vjv-73wr-rf79"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-5vjv-73wr-rf79/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -501,7 +577,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-5vjv-73wr-rf79/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -511,7 +588,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-5vjv-73wr-rf79/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-6693-xv3f-69px": [
@@ -530,8 +608,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-6693-xv3f-69px"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-11/GHSA-6693-xv3f-69px/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -563,7 +645,8 @@
       "test": "TestBuilderAdvisories/CH-11/GHSA-6693-xv3f-69px/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -573,7 +656,8 @@
       "test": "TestBuilderAdvisories/CH-17/GHSA-6693-xv3f-69px/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-7r6p-v9gw-pwc8": [
@@ -619,14 +703,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-8r5w-vqjr-8c44"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-8r5w-vqjr-8c44",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-8r5w-vqjr-8c44"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-8r5w-vqjr-8c44/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-cg8g-x23v-5fw8": [
@@ -645,8 +735,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-cg8g-x23v-5fw8"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-03/GHSA-cg8g-x23v-5fw8/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-03",
@@ -667,7 +761,8 @@
       "test": "TestBuilderAdvisories/E2E-03/GHSA-cg8g-x23v-5fw8/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-f6x8-vfwh-8hjr": [
@@ -685,8 +780,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-f6x8-vfwh-8hjr"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-f6x8-vfwh-8hjr/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -718,7 +817,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-f6x8-vfwh-8hjr/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -728,7 +828,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-f6x8-vfwh-8hjr/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-f7mp-9jfp-mjrr": [
@@ -747,8 +848,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-f7mp-9jfp-mjrr"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-f7mp-9jfp-mjrr/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -780,7 +885,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-f7mp-9jfp-mjrr/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -790,7 +896,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-f7mp-9jfp-mjrr/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-grrj-6xrh-j6vp": [
@@ -809,8 +916,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-grrj-6xrh-j6vp"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-11/GHSA-grrj-6xrh-j6vp/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-11",
@@ -831,7 +942,8 @@
       "test": "TestBuilderAdvisories/CH-11/GHSA-grrj-6xrh-j6vp/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-jj6h-388v-9rwm": [
@@ -847,7 +959,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.6 S",
       "package": "github.com/codename-dev/codename/internal/agent/executor",
-      "test": "TestCriticalAdvisoryStaleWork/CT-GEN-01/GHSA-jj6h-388v-9rwm"
+      "test": "TestCriticalAdvisoryStaleWork/CT-GEN-01/GHSA-jj6h-388v-9rwm",
+      "runtime_boundary": "common",
+      "partial": "공용 실행기 단위 시험만 관측했으며, 출시 에이전트의 작업·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-POL-01",
@@ -864,8 +978,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-jj6h-388v-9rwm"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-jj6h-388v-9rwm/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -887,7 +1006,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-jxxj-gmpx-h5rj": [
@@ -895,8 +1015,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · 1.0 출처",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-POL-01/GHSA-jxxj-gmpx-h5rj"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-POL-01/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared",
+      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
     },
     {
       "suite": "E2E-06",
@@ -906,7 +1031,9 @@
       "test": "TestBuilderAdvisories/E2E-06/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "shared",
+      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
     }
   ],
   "GHSA-q9qw-ch66-5hw3": [
@@ -914,22 +1041,36 @@
       "suite": "CT-EDGE-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryCertificateImport/CT-EDGE-01/GHSA-q9qw-ch66-5hw3"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerRouteAdvisories/CT-EDGE-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared",
+      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
     },
     {
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryCertificateImport/CT-POL-01/GHSA-q9qw-ch66-5hw3"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerRouteAdvisories/CT-POL-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared",
+      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryCertificateImport/CT-VOL-01/GHSA-q9qw-ch66-5hw3"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerRouteAdvisories/CT-VOL-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-qcf5-jjjp-7794": [
@@ -938,14 +1079,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-qcf5-jjjp-7794"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-qcf5-jjjp-7794",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-qcf5-jjjp-7794"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-qcf5-jjjp-7794/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-qh6h-669j-77rw": [
@@ -958,7 +1105,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-qxcw-cx35-2hrw": [
@@ -977,8 +1125,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-qxcw-cx35-2hrw"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-03/GHSA-qxcw-cx35-2hrw/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -1010,7 +1162,8 @@
       "test": "TestBuilderAdvisories/E2E-03/GHSA-qxcw-cx35-2hrw/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -1020,7 +1173,8 @@
       "test": "TestBuilderAdvisories/E2E-03/GHSA-qxcw-cx35-2hrw/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-r89g-h7x9-phr2": [
@@ -1039,8 +1193,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-r89g-h7x9-phr2"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-r89g-h7x9-phr2/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -1062,7 +1221,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-w223-vw9m-4f9c": [
@@ -1080,8 +1240,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-w223-vw9m-4f9c"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-w223-vw9m-4f9c/v0.1_런타임",
+      "runtime_boundary": "common",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "E2E-25",
@@ -1113,7 +1277,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-w223-vw9m-4f9c/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -1123,7 +1288,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-w223-vw9m-4f9c/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-w6r4-f26v-8g36": [
@@ -1142,8 +1308,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-w6r4-f26v-8g36"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-11/GHSA-w6r4-f26v-8g36/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -1175,7 +1345,8 @@
       "test": "TestBuilderAdvisories/CH-11/GHSA-w6r4-f26v-8g36/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -1185,7 +1356,8 @@
       "test": "TestBuilderAdvisories/CH-17/GHSA-w6r4-f26v-8g36/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-wx75-vxph-2m2f": [
@@ -1205,7 +1377,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-wx75-vxph-2m2f"
+      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-wx75-vxph-2m2f",
+      "runtime_boundary": "common",
+      "partial": "공용 스풀의 단위 카나리 관측만 있으며, 출시 에이전트 출력·파일 확인 필요"
     },
     {
       "suite": "E2E-25",
@@ -1227,7 +1401,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-x2p2-qq8g-2mqq": [
@@ -1247,7 +1422,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-x2p2-qq8g-2mqq"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-x2p2-qq8g-2mqq",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CH-17",
@@ -1279,7 +1456,8 @@
       "test": "TestBuilderAdvisories/CH-11/GHSA-x2p2-qq8g-2mqq/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -1289,7 +1467,8 @@
       "test": "TestBuilderAdvisories/CH-17/GHSA-x2p2-qq8g-2mqq/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-22pq-hhxw-773w": [
@@ -1307,8 +1486,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-22pq-hhxw-773w"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-22pq-hhxw-773w/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -1330,7 +1514,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-2gq3-9q77-8hgv": [
@@ -1349,8 +1534,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-2gq3-9q77-8hgv"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-2gq3-9q77-8hgv/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-11",
@@ -1382,7 +1571,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-2gq3-9q77-8hgv/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-11",
@@ -1392,7 +1582,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-2gq3-9q77-8hgv/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-2w53-7ppr-3xpp": [
@@ -1410,8 +1601,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-2w53-7ppr-3xpp"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-2w53-7ppr-3xpp/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -1443,7 +1638,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-2w53-7ppr-3xpp/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -1453,7 +1649,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-2w53-7ppr-3xpp/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-5cvm-v3wv-2gw3": [
@@ -1477,7 +1674,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-UNSUP-01",
@@ -1495,7 +1693,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-5mqv-h2xh-fvhg": [
@@ -1504,14 +1703,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-5mqv-h2xh-fvhg"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-5mqv-h2xh-fvhg",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-5mqv-h2xh-fvhg"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-5mqv-h2xh-fvhg/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-5qmc-4xhw-j6vp": [
@@ -1519,8 +1724,13 @@
       "suite": "CT-EDGE-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-5qmc-4xhw-j6vp"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerRouteAdvisories/CT-EDGE-01/GHSA-5qmc-4xhw-j6vp/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared",
+      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
     }
   ],
   "GHSA-86jc-q5q3-78vv": [
@@ -1560,7 +1770,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/agent/executor",
-      "test": "TestCriticalAdvisoryStaleWork/CT-GEN-01/GHSA-87rx-r765-9c93"
+      "test": "TestCriticalAdvisoryStaleWork/CT-GEN-01/GHSA-87rx-r765-9c93",
+      "runtime_boundary": "common",
+      "partial": "공용 실행기 단위 시험만 관측했으며, 출시 에이전트의 작업·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
@@ -1578,7 +1790,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisorySpoolDirectory/CT-VOL-01/GHSA-87rx-r765-9c93"
+      "test": "TestCriticalAdvisorySpoolDirectory/CT-VOL-01/GHSA-87rx-r765-9c93",
+      "partial": "공용 에이전트 스풀의 경로 거부는 단위 관측만 있으며, 출시 에이전트에서 파일·발급·어댑터 호출 0 확인 필요",
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -1600,7 +1814,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-8m32-h7qx-8r79": [
@@ -1618,8 +1833,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-8m32-h7qx-8r79"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-8m32-h7qx-8r79/v0.1_런타임",
+      "runtime_boundary": "common",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     },
     {
       "suite": "CH-03",
@@ -1641,7 +1861,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-8rch-pggc-942j": [
@@ -1674,14 +1895,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-945r-hp2m-928m"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-945r-hp2m-928m",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-945r-hp2m-928m"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-945r-hp2m-928m/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-9889-w3j8-rm22": [
@@ -1701,7 +1928,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-9889-w3j8-rm22"
+      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-9889-w3j8-rm22",
+      "runtime_boundary": "common",
+      "partial": "공용 스풀의 단위 카나리 관측만 있으며, 출시 에이전트 출력·파일 확인 필요"
     },
     {
       "suite": "CT-UNSUP-01",
@@ -1714,8 +1943,13 @@
       "suite": "CT-UNSUP-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryUnsupportedWork/CT-UNSUP-01/GHSA-9889-w3j8-rm22"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-UNSUP-01/GHSA-9889-w3j8-rm22/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -1737,7 +1971,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-98j8-6vjr-c3xw": [
@@ -1746,14 +1981,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-98j8-6vjr-c3xw"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-98j8-6vjr-c3xw",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-98j8-6vjr-c3xw"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-98j8-6vjr-c3xw/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     },
     {
       "suite": "E2E-06",
@@ -1763,7 +2004,8 @@
       "test": "TestBuilderAdvisories/E2E-06/GHSA-98j8-6vjr-c3xw/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-9932-qg8x-pr32": [
@@ -1772,14 +2014,18 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임",
       "package": "github.com/codename-dev/codename/internal/platform/execargv",
-      "test": "TestCriticalAdvisoryFixedExecution/CT-POL-01/GHSA-9932-qg8x-pr32"
+      "test": "TestCriticalAdvisoryFixedExecution/CT-POL-01/GHSA-9932-qg8x-pr32",
+      "runtime_boundary": "common",
+      "partial": "고정 실행 단위 픽스처만 관측했으며, 제품의 실행 경로와 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-9932-qg8x-pr32"
+      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-9932-qg8x-pr32",
+      "runtime_boundary": "common",
+      "partial": "공용 스풀의 단위 카나리 관측만 있으며, 출시 에이전트 출력·파일 확인 필요"
     }
   ],
   "GHSA-9f4v-6m79-92m8": [
@@ -1795,7 +2041,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/bootstrap",
-      "test": "TestCriticalAdvisoryStaleGeneration/CT-GEN-01/GHSA-9f4v-6m79-92m8"
+      "test": "TestCriticalAdvisoryStaleGeneration/CT-GEN-01/GHSA-9f4v-6m79-92m8",
+      "runtime_boundary": "common",
+      "partial": "공용 세대 저널을 단위로 관측했으며, 출시 에이전트의 작업·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-POL-01",
@@ -1817,7 +2065,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-UNSUP-01",
@@ -1835,7 +2084,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-fx4f-j8fj-2q69": [
@@ -1881,14 +2131,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-h542-rh5v-qgj2"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-h542-rh5v-qgj2",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-h542-rh5v-qgj2"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-h542-rh5v-qgj2/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-h8q2-p3w4-m3mr": [
@@ -1897,14 +2153,18 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-h8q2-p3w4-m3mr"
+      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-h8q2-p3w4-m3mr",
+      "runtime_boundary": "shared",
+      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-VOL-01/GHSA-h8q2-p3w4-m3mr"
+      "test": "TestCriticalAdvisoryRoutes/CT-VOL-01/GHSA-h8q2-p3w4-m3mr",
+      "runtime_boundary": "docker",
+      "partial": "Traefik 단위 파일 관측만 있으며 실제 D 서빙·파일 효과 확인 필요"
     }
   ],
   "GHSA-j329-jw7j-rxjm": [
@@ -1922,8 +2182,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-j329-jw7j-rxjm"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-j329-jw7j-rxjm/v0.1_런타임",
+      "runtime_boundary": "common",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "E2E-25",
@@ -1955,7 +2219,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-j329-jw7j-rxjm/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -1965,7 +2230,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-j329-jw7j-rxjm/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-jrg5-2gj5-h827": [
@@ -1974,14 +2240,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-jrg5-2gj5-h827"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-jrg5-2gj5-h827",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-jrg5-2gj5-h827"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-jrg5-2gj5-h827/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-phrr-h3mm-9vp6": [
@@ -1990,14 +2262,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-phrr-h3mm-9vp6"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-phrr-h3mm-9vp6",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-phrr-h3mm-9vp6"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-phrr-h3mm-9vp6/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-pwg8-2x8c-wc2m": [
@@ -2046,8 +2324,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-qh9m-682j-9fqr"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-qh9m-682j-9fqr/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -2079,7 +2361,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-qh9m-682j-9fqr/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -2089,7 +2372,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-qh9m-682j-9fqr/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-v2pj-9x4j-7hcj": [
@@ -2108,8 +2392,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-v2pj-9x4j-7hcj"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-02/GHSA-v2pj-9x4j-7hcj/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -2130,7 +2418,8 @@
       "test": "TestRuntimeAdvisories/E2E-25/GHSA-v2pj-9x4j-7hcj/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-02",
@@ -2151,7 +2440,8 @@
       "test": "TestRuntimeAdvisories/E2E-02/GHSA-v2pj-9x4j-7hcj/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-w9cp-jqfw-4xj9": [
@@ -2171,7 +2461,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-w9cp-jqfw-4xj9"
+      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-w9cp-jqfw-4xj9",
+      "runtime_boundary": "common",
+      "partial": "공용 스풀의 단위 카나리 관측만 있으며, 출시 에이전트 출력·파일 확인 필요"
     },
     {
       "suite": "E2E-02",
@@ -2192,7 +2484,8 @@
       "test": "TestRuntimeAdvisories/E2E-02/GHSA-w9cp-jqfw-4xj9/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-wcp5-g62q-jfr9": [
@@ -2211,8 +2504,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-wcp5-g62q-jfr9"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-wcp5-g62q-jfr9/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-VOL-01",
@@ -2229,8 +2527,12 @@
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-wcp5-g62q-jfr9"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-wcp5-g62q-jfr9/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     },
     {
       "suite": "CH-03",
@@ -2252,7 +2554,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-x2r4-3gv4-jv6x": [
@@ -2261,14 +2564,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-x2r4-3gv4-jv6x"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-x2r4-3gv4-jv6x",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-x2r4-3gv4-jv6x"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-x2r4-3gv4-jv6x/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-x3g8-6v8j-rm56": [
@@ -2277,7 +2586,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.4 템플릿",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-x3g8-6v8j-rm56"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-x3g8-6v8j-rm56",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     }
   ],
   "GHSA-xmmr-fhf3-cwwj": [
@@ -2297,7 +2608,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-xmmr-fhf3-cwwj"
+      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-xmmr-fhf3-cwwj",
+      "runtime_boundary": "shared",
+      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
     },
     {
       "suite": "CT-POL-01",
@@ -2315,7 +2628,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-POL-01/GHSA-xmmr-fhf3-cwwj"
+      "test": "TestCriticalAdvisoryRoutes/CT-POL-01/GHSA-xmmr-fhf3-cwwj",
+      "runtime_boundary": "shared",
+      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
     },
     {
       "suite": "E2E-25",
@@ -2337,7 +2652,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-3w2c-jfr2-9pg9": [
@@ -2356,8 +2672,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-3w2c-jfr2-9pg9"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-02/GHSA-3w2c-jfr2-9pg9/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-25",
@@ -2378,7 +2698,8 @@
       "test": "TestRuntimeAdvisories/E2E-25/GHSA-3w2c-jfr2-9pg9/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-02",
@@ -2399,7 +2720,8 @@
       "test": "TestRuntimeAdvisories/E2E-02/GHSA-3w2c-jfr2-9pg9/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-9w72-9qww-qj6g": [
@@ -2442,8 +2764,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-9wqm-fg79-4748"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-02/GHSA-9wqm-fg79-4748/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-02",
@@ -2464,7 +2790,8 @@
       "test": "TestRuntimeAdvisories/E2E-02/GHSA-9wqm-fg79-4748/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-ccp8-v65g-m526": [
@@ -2473,14 +2800,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-ccp8-v65g-m526"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-ccp8-v65g-m526",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-ccp8-v65g-m526"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-ccp8-v65g-m526/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-wg8x-cgq4-vjxj": [
@@ -2500,7 +2833,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-wg8x-cgq4-vjxj"
+      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-wg8x-cgq4-vjxj",
+      "runtime_boundary": "common",
+      "partial": "공용 스풀의 단위 카나리 관측만 있으며, 출시 에이전트 출력·파일 확인 필요"
     },
     {
       "suite": "E2E-25",
@@ -2521,7 +2856,8 @@
       "test": "TestRuntimeAdvisories/E2E-25/GHSA-wg8x-cgq4-vjxj/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-02",
@@ -2542,7 +2878,8 @@
       "test": "TestRuntimeAdvisories/E2E-02/GHSA-wg8x-cgq4-vjxj/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-234r-xrrg-m8f3": [
@@ -2555,7 +2892,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-24mp-fc9q-c884": [
@@ -2564,14 +2902,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-24mp-fc9q-c884"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-24mp-fc9q-c884",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-24mp-fc9q-c884"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-24mp-fc9q-c884/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-5cg9-38qj-8mc3": [
@@ -2591,7 +2935,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-5cg9-38qj-8mc3"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-5cg9-38qj-8mc3",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CH-17",
@@ -2623,7 +2969,8 @@
       "test": "TestBuilderAdvisories/E2E-06/GHSA-5cg9-38qj-8mc3/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -2633,7 +2980,8 @@
       "test": "TestBuilderAdvisories/E2E-06/GHSA-5cg9-38qj-8mc3/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-cj2c-9jx8-j427": [
@@ -2642,14 +2990,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-cj2c-9jx8-j427"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-cj2c-9jx8-j427",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-cj2c-9jx8-j427"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-cj2c-9jx8-j427/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-h52r-jxv9-9vhf": [
@@ -2675,7 +3029,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-q33h-22xm-4cgh": [
@@ -2694,8 +3049,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-q33h-22xm-4cgh"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-q33h-22xm-4cgh/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CT-VOL-01",
@@ -2712,8 +3071,12 @@
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-q33h-22xm-4cgh"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-VOL-01/GHSA-q33h-22xm-4cgh/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     },
     {
       "suite": "E2E-13",
@@ -2734,7 +3097,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-q33h-22xm-4cgh/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-q7rg-2j7p-83gp": [
@@ -2743,21 +3107,29 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-q7rg-2j7p-83gp"
+      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-q7rg-2j7p-83gp",
+      "runtime_boundary": "shared",
+      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
     },
     {
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-POL-01/GHSA-q7rg-2j7p-83gp"
+      "test": "TestCriticalAdvisoryRoutes/CT-POL-01/GHSA-q7rg-2j7p-83gp",
+      "runtime_boundary": "shared",
+      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-VOL-01/GHSA-q7rg-2j7p-83gp"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerRouteAdvisories/CT-VOL-01/GHSA-q7rg-2j7p-83gp/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-qwxj-qch7-whpc": [
@@ -2777,7 +3149,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-qwxj-qch7-whpc"
+      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-qwxj-qch7-whpc",
+      "runtime_boundary": "common",
+      "partial": "공용 스풀의 단위 카나리 관측만 있으며, 출시 에이전트 출력·파일 확인 필요"
     },
     {
       "suite": "E2E-25",
@@ -2799,7 +3173,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-qx24-jhwj-8w6x": [
@@ -2819,7 +3194,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-qx24-jhwj-8w6x"
+      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-qx24-jhwj-8w6x",
+      "runtime_boundary": "common",
+      "partial": "공용 작업 코덱의 거부는 단위 관측만 있으며, 제품의 같은 정책과 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CH-17",
@@ -2851,7 +3228,8 @@
       "test": "TestBuilderAdvisories/CH-11/GHSA-qx24-jhwj-8w6x/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-17",
@@ -2861,7 +3239,8 @@
       "test": "TestBuilderAdvisories/CH-17/GHSA-qx24-jhwj-8w6x/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-vm5p-43qh-7pmq": [
@@ -2879,8 +3258,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-vm5p-43qh-7pmq"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-vm5p-43qh-7pmq/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-11",
@@ -2912,7 +3295,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-vm5p-43qh-7pmq/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-11",
@@ -2922,7 +3306,8 @@
       "test": "TestRuntimeAdvisories/E2E-13/GHSA-vm5p-43qh-7pmq/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-725v-f5gh-22q9": [
@@ -2990,7 +3375,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-ggrr-wrvr-x83v"
+      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-ggrr-wrvr-x83v",
+      "runtime_boundary": "common",
+      "partial": "공용 스풀의 단위 카나리 관측만 있으며, 출시 에이전트 출력·파일 확인 필요"
     },
     {
       "suite": "E2E-25",
@@ -3012,7 +3399,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-mw6q-2hmg-mhxv": [
@@ -3031,8 +3419,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 웹",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-mw6q-2hmg-mhxv"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-mw6q-2hmg-mhxv/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -3065,7 +3458,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-qqrq-r9h4-x6wp": [
@@ -3074,14 +3468,18 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임",
       "package": "github.com/codename-dev/codename/internal/platform/execargv",
-      "test": "TestCriticalAdvisoryFixedExecution/CT-POL-01/GHSA-qqrq-r9h4-x6wp"
+      "test": "TestCriticalAdvisoryFixedExecution/CT-POL-01/GHSA-qqrq-r9h4-x6wp",
+      "runtime_boundary": "common",
+      "partial": "고정 실행 단위 픽스처만 관측했으며, 제품의 실행 경로와 발급·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "CT-SEC-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-qqrq-r9h4-x6wp"
+      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-qqrq-r9h4-x6wp",
+      "runtime_boundary": "common",
+      "partial": "공용 스풀의 단위 카나리 관측만 있으며, 출시 에이전트 출력·파일 확인 필요"
     }
   ],
   "GHSA-8g8g-9pv7-8jmg": [
@@ -3094,7 +3492,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-j395-3pqh-9r5g": [
@@ -3113,8 +3512,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/runtimeplan/docker",
-      "test": "TestCriticalAdvisoryDockerPlacement/CT-POL-01/GHSA-j395-3pqh-9r5g"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerAdvisoryPlacements/CT-POL-01/GHSA-j395-3pqh-9r5g/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared",
+      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
     },
     {
       "suite": "E2E-25",
@@ -3136,7 +3540,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-gjqq-6r35-w3r8": [
@@ -3160,7 +3565,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "UP-F-02",
@@ -3174,7 +3580,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
       "package": "github.com/codename-dev/codename/internal/platform/update",
-      "test": "TestAgentReleaseVerificationAdvisories/UP-F-02/GHSA-gjqq-6r35-w3r8/v0.1_런타임"
+      "test": "TestAgentReleaseVerificationAdvisories/UP-F-02/GHSA-gjqq-6r35-w3r8/v0.1_런타임",
+      "partial": "TUF·시험 서명 검증과 설치 훅만 관측. 실행 중인 출시 에이전트의 설치 파일·상태 확인 필요",
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-2jv8-39rp-cqqr": [
@@ -3190,7 +3598,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/executor",
-      "test": "TestCriticalAdvisoryStaleWork/CT-GEN-01/GHSA-2jv8-39rp-cqqr"
+      "test": "TestCriticalAdvisoryStaleWork/CT-GEN-01/GHSA-2jv8-39rp-cqqr",
+      "runtime_boundary": "common",
+      "partial": "공용 실행기 단위 시험만 관측했으며, 출시 에이전트의 작업·어댑터 호출 0 확인 필요"
     },
     {
       "suite": "E2E-25",
@@ -3212,7 +3622,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-7h26-hg47-p9hx": [
@@ -3232,7 +3643,9 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/internal/agent/spool",
-      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-7h26-hg47-p9hx"
+      "test": "TestCriticalAdvisoryLogRedaction/CT-SEC-01/GHSA-7h26-hg47-p9hx",
+      "runtime_boundary": "common",
+      "partial": "공용 스풀의 단위 카나리 관측만 있으며, 출시 에이전트 출력·파일 확인 필요"
     },
     {
       "suite": "E2E-25",
@@ -3264,7 +3677,8 @@
       "test": "TestBuilderAdvisories/E2E-25/GHSA-7h26-hg47-p9hx/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-03",
@@ -3274,7 +3688,8 @@
       "test": "TestBuilderAdvisories/E2E-03-webhook/GHSA-7h26-hg47-p9hx/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-9x85-7gxq-fcr3": [
@@ -3293,8 +3708,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-9x85-7gxq-fcr3"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-03-webhook/GHSA-9x85-7gxq-fcr3/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "E2E-03",
@@ -3315,7 +3734,8 @@
       "test": "TestBuilderAdvisories/E2E-03-webhook/GHSA-9x85-7gxq-fcr3/v0.1_런타임",
       "tags": [
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-ggqh-98fj-8mg9": [
@@ -3324,21 +3744,32 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-ggqh-98fj-8mg9"
+      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-ggqh-98fj-8mg9",
+      "runtime_boundary": "docker",
+      "partial": "Traefik 단위 파일 관측만 있으며 실제 D 서빙·파일 효과 확인 필요"
     },
     {
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-POL-01/GHSA-ggqh-98fj-8mg9"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerRouteAdvisories/CT-POL-01/GHSA-ggqh-98fj-8mg9/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared",
+      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-VOL-01/GHSA-ggqh-98fj-8mg9"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerRouteAdvisories/CT-VOL-01/GHSA-ggqh-98fj-8mg9/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-j6qq-xg73-ghqg": [
@@ -3347,14 +3778,20 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-j6qq-xg73-ghqg"
+      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-j6qq-xg73-ghqg",
+      "runtime_boundary": "shared",
+      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
     },
     {
       "suite": "CT-VOL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-VOL-01/GHSA-j6qq-xg73-ghqg"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestDockerRouteAdvisories/CT-VOL-01/GHSA-j6qq-xg73-ghqg/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "docker"
     }
   ],
   "GHSA-72vm-7pc2-x95w": [
@@ -3373,8 +3810,13 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-72vm-7pc2-x95w"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-72vm-7pc2-x95w/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ],
+      "runtime_boundary": "common"
     },
     {
       "suite": "CH-03",
@@ -3396,7 +3838,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "GHSA-fccf-j7qf-2xp9": [
@@ -3409,7 +3852,8 @@
       "tags": [
         "deploy",
         "integration"
-      ]
+      ],
+      "runtime_boundary": "common"
     }
   ],
   "CVE-2026-110631": [

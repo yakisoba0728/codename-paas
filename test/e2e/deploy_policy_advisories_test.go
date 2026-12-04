@@ -8,7 +8,7 @@ import (
 )
 
 func deployedPolicyCases(own *deployTenant) []deployCase {
-	cases := deployedUnsupportedCases(own)
+	cases := deployedShellCases(own)
 	for _, rule := range []struct {
 		id, field string
 		value     any
@@ -39,7 +39,7 @@ func denyDeployedField(t *testing.T, own *deployTenant, field string, value any)
 		map[string]any{"documents": []any{doc}, "baseGenerations": map[string]any{"Application/deploy-app": own.generation}}))
 }
 
-func deployedUnsupportedCases(own *deployTenant) []deployCase {
+func deployedShellCases(own *deployTenant) []deployCase {
 	control := func(t *testing.T) {
 		allowed(t, own.owner.get(t, "read the completed deployment", own.operation), http.StatusOK)
 	}
@@ -55,4 +55,20 @@ func deployedUnsupportedCases(own *deployTenant) []deployCase {
 				own.orgPath()+"/servers/"+own.node.server.String()+"/exec", map[string]any{}, idempotent()))
 		}},
 	}
+}
+
+func deployedUnsupportedCases(own *deployTenant, deployed []deployCase) []deployCase {
+	cases := deployedShellCases(own)
+	for _, tc := range deployed {
+		if tc.id != "GHSA-9889-w3j8-rm22" {
+			continue
+		}
+		cases = append(cases, deployCase{tc.id, tc.control, func(t *testing.T) {
+			catalogLacks(t, "raw credential export", []string{"credentials", "reveal"})
+			hidden(t, own.owner.get(t, "reject a raw credential read",
+				own.orgPath()+"/secret-refs/"+own.secret+"/value"))
+			tc.denied(t)
+		}})
+	}
+	return cases
 }

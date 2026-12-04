@@ -20,6 +20,15 @@ LEDGER = "test/security/rc"
 INVENTORY_SHA = "36ed680320d0fc1916f703340f3af52378b72d8f6c2d9da396bdf8da56f4694f"
 MODULE = "github.com/codename-dev/codename"
 BUILD_TAGS = {"deploy", "e2e", "integration"}
+RUNTIME_BOUNDARIES = {
+    "shared": {"D", "K Gateway"},
+    "common": set(),
+    "docker": {"D"},
+    "k-gateway": {"K Gateway"},
+}
+COMMON_DISPATCH = "runtime dispatch: issuance=0 adapter_calls=0"
+PRIVATE_ARTIFACT = {"package": MODULE + "/test/integration/postgres",
+                    "test": "TestPostgresSupplyREST/PrivateArtifact", "tags": ["integration"]}
 # Public releases of final/06-quality-release.md §1.5; the ledger starts at Alpha v0.1 (06:723).
 RELEASES = ("v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "v0.8", "1.0")
 # The candidate declares its release in this file; the test-change gate protects it.
@@ -183,6 +192,9 @@ def registered(row, candidate, bindings):
         tags = case.get("tags", [])
         require(isinstance(tags, list) and tags == sorted(set(tags)) and set(tags) <= BUILD_TAGS,
                 f"허용하지 않은 빌드 태그 {advisory} {key}")
+        boundary = case.get("runtime_boundary")
+        require(boundary in RUNTIME_BOUNDARIES if runtime_cell(case) else boundary is None,
+                f"실행 경계 분류 오류 {advisory} {key}")
         require("partial" not in case or isinstance(case["partial"], str) and case["partial"].strip(),
                 f"부분 관측 사유 오류 {advisory} {key}")
         indexed[key] = case
@@ -299,12 +311,34 @@ def security_gate(source, staging):
     return {"command": " ".join(SECURITY_GATE), "exit_code": status, "log": log.name, "log_sha256": fingerprint(log)}
 
 
+def gateway_lab(source, staging):
+    command = ["test/integration/kubernetes/run.sh", "isolated", "gateway"]
+    log = staging / "rc-go-test" / "k-gateway.log"
+    with log.open("wb") as output:
+        status = subprocess.run(command, cwd=source, stdout=output, stderr=subprocess.STDOUT, check=False).returncode
+    return {"command": " ".join(command), "exit_code": status, "log": f"{log.parent.name}/{log.name}",
+            "log_sha256": fingerprint(log)}
+
+
 def runtime_cell(case):
-    return case["cell"].split(" ", 1)[1] == "런타임"
+    return case.get("cell", "").endswith(" 런타임")
 
 
-def runtime_observation(observations):
-    return any(re.match(r"^(?:[^:]+:[0-9]+: )?runtime effect: \S", line) for line in observations)
+def runtime_gap(case, tags, observations):
+    if "integration" not in tags:
+        return "런타임 셀의 integration 실행 증거 누락"
+    boundary = case["runtime_boundary"]
+    if "e2e" in tags and boundary != "common":
+        return "CP 태그로 실행한 시험은 공통 경계에만 적용"
+    messages = {re.sub(r"^[^:]+:[0-9]+: ", "", line) for line in observations}
+    runtimes = {runtime for runtime in ("D", "K Gateway")
+                if any(re.fullmatch(rf"runtime effect {runtime}: \S.*", message) for message in messages)}
+    if boundary == "common":
+        if not runtimes or COMMON_DISPATCH not in messages:
+            return "공통 경계의 실제 런타임 관측·발급 0·어댑터 호출 0 증거 누락"
+    elif missing := RUNTIME_BOUNDARIES[boundary] - runtimes:
+        return f"실제 런타임 효과 누락: {', '.join(sorted(missing))}"
+    return None
 
 
 def observe(case, run):
@@ -323,13 +357,13 @@ def observe(case, run):
         status, reason = "failed", "Go 패키지 통과 증거 누락"
     elif status == "passed" and not observations:
         status, reason = "failed", "직접 관측 출력 누락"
-    elif status == "passed" and runtime_cell(case):
+    elif status == "passed":
         tags = run["environment"]["tags"]
-        if "integration" not in tags or "e2e" in tags:
-            status, reason = "partial", "런타임 셀의 integration 실행 증거 누락"
-        elif not runtime_observation(observations):
-            status, reason = "partial", "런타임 셀의 직접 효과 관측 누락"
-    if status == "passed" and "partial" in case:
+        if tags != case.get("tags", []):
+            status, reason = "partial", "등록과 실행의 태그 불일치"
+        elif runtime_cell(case) and (gap := runtime_gap(case, tags, observations)):
+            status, reason = "partial", gap
+    if status in ("passed", "partial") and "partial" in case:
         status, reason = "partial", f"부분 관측: {case['partial']}"
     result.update(status=status, finished_at=finished["Time"], observations=observations)
     return dict(result, reason=reason) if reason else result
@@ -386,13 +420,23 @@ def main(evidence, strict=False, release=None):
         scratch, staging = Path(scratch), Path(staging)
         source = scratch / "source"
         export(sha, source)
-        runs = execute(source, scratch, staging, [case for _, cases, _, _ in plans for case in cases.values()])
+        selected = [case for _, cases, _, _ in plans for case in cases.values()]
+        private_required = os.getenv("CODENAME_TEST_PRIVATE_REGISTRY") == "1"
+        if private_required:
+            selected.append(PRIVATE_ARTIFACT)
+        runs = execute(source, scratch, staging, selected)
+        private = observe(PRIVATE_ARTIFACT, runs[group(PRIVATE_ARTIFACT)]) if private_required else None
+        gateway = gateway_lab(source, staging) if os.getenv("CODENAME_TEST_RC_K3S") == "1" else None
         gate = security_gate(source, staging)
         head, changed = candidate()
         require(head == sha, "검사 중 후보 HEAD가 바뀜")
         dirty = dirty or changed
         missing, incomplete, partial = [], [], 0
         reasons = ["후보 작업 트리에 커밋되지 않은 변경이 있음"] if dirty else []
+        if private and private["status"] != "passed":
+            reasons.append(f"PrivateArtifact {private['reason']}")
+        if gateway and gateway["exit_code"]:
+            reasons.append(f"일회용 K Gateway 시험 실패(종료 코드 {gateway['exit_code']})")
         if gate["exit_code"]:
             reasons.append(f"필수 보안 게이트 실패({gate['command']} 종료 코드 {gate['exit_code']})")
         for row, cases, current, later in plans:
@@ -415,9 +459,13 @@ def main(evidence, strict=False, release=None):
             "security_gate": gate,
             "candidate_digests": {" ".join([package, *tags]): run["candidate_digest"]
                                   for (package, tags, _), run in sorted(runs.items()) if "candidate_digest" in run},
-            "ready": not dirty and not gate["exit_code"] and not incomplete, "reasons": reasons, "missing_tests": missing,
+            "ready": not reasons, "reasons": reasons, "missing_tests": missing,
             "incomplete": incomplete, "advisories": inventory,
         }
+        if private_required:
+            report["private_artifact"] = private
+        if gateway is not None:
+            report["k_gateway_lab"] = gateway
         write_json(staging / "rc-security.json", report)
         write_json(staging / "rc-security-public.json", public(report))
         for name in OUTPUTS:

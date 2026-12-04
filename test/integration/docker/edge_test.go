@@ -36,14 +36,23 @@ const edgeImage = "docker.io/library/traefik:v3.8.0@sha256:00c9734983e74ae35a1fc
 
 var installationID = work.ID{1}
 
-// E2E-05 and CH-07 use the runtime's provisioned workload uplinks.
-func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, digest work.Digest) {
+type fixtureEdge struct {
+	host                *client.Client
+	name, network, root string
+	ip                  netip.Addr
+	request             traefik.Probe
+	replicas            [2]runtime.ResolvedPlacement
+	backends            []runtime.ApprovedEndpoint
+	allowed             []runtime.EdgePeerRange
+}
+
+func openFixtureEdge(t *testing.T, nodes *[3]node, labs []testkit.DinDNode, digest work.Digest) fixtureEdge {
 	t.Helper()
 	ctx := nodes[0].ctx
 	host := must(client.New(client.FromEnv))
 	t.Cleanup(func() { _ = host.Close() })
 	edgeName := labs[0].Name + "-edge"
-	uplink := must(host.NetworkCreate(ctx, edgeName, client.NetworkCreateOptions{Driver: "bridge", Internal: true}))
+	uplink := must(host.NetworkCreate(ctx, edgeName, client.NetworkCreateOptions{Driver: "bridge", Internal: true, Labels: edgeAdvisoryLabels(labs[0].Name)}))
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
@@ -51,10 +60,6 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 		check(t, err)
 	})
 
-	intent := runtime.RouteIntent{
-		Resource: work.ResourceRef{ID: work.ID{0x40}, Generation: 1, Fence: 1},
-		Hostname: "e2e-docker.edge.test",
-	}
 	for _, lab := range labs {
 		must(host.NetworkConnect(ctx, uplink.ID, client.NetworkConnectOptions{Container: lab.Name}))
 		t.Cleanup(func() {
@@ -66,9 +71,23 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 	}
 
 	root, edgeIP := startFixtureEdge(t, ctx, host, edgeName, uplink.ID)
-	replicas, backends, allowed := configureFixtureUplinks(t, ctx, host, &nodes, labs, edgeIP, edgeName, uplink.ID, digest)
-	intent.Backends = backends
+	replicas, backends, allowed := configureFixtureUplinks(t, ctx, host, nodes, labs, edgeIP, edgeName, uplink.ID, digest)
 	request := fixtureRouteProbe(t, host, edgeName, net.JoinHostPort(edgeIP.String(), "8000"))
+	return fixtureEdge{host, edgeName, uplink.ID, root, edgeIP, request, replicas, backends, allowed}
+}
+
+// E2E-05 and CH-07 use the runtime's provisioned workload uplinks.
+func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, digest work.Digest) {
+	t.Helper()
+	edge := openFixtureEdge(t, &nodes, labs, digest)
+	ctx, host, edgeName, root, edgeIP := nodes[0].ctx, edge.host, edge.name, edge.root, edge.ip
+	replicas, backends, allowed, request := edge.replicas, edge.backends, edge.allowed, edge.request
+
+	intent := runtime.RouteIntent{
+		Resource: work.ResourceRef{ID: work.ID{0x40}, Generation: 1, Fence: 1},
+		Hostname: "e2e-docker.edge.test",
+	}
+	intent.Backends = backends
 	target := nodes[0].target
 	publicUnavailable := false
 	public := func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
@@ -84,7 +103,7 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 	if receipt := must(renderer.ApplySigned(ctx, signed)); receipt.PublicReadyAt.IsZero() {
 		t.Fatal("signed route has no matching revision evidence")
 	}
-	assertUnapprovedUplinkPeer(t, ctx, host, uplink.ID, edgeName, edgeIP, backends[0])
+	assertUnapprovedUplinkPeer(t, ctx, host, edge.network, edgeName, edgeIP, backends[0])
 	publicUnavailable = true
 	if receipt := must(renderer.ApplySigned(ctx, signed)); !receipt.PublicReadyAt.IsZero() {
 		t.Fatal("failed public reachability marked ready")
@@ -112,7 +131,7 @@ func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, ed
 	check(t, os.MkdirAll(filepath.Join(root, "dynamic"), 0o755))
 	edge := must(host.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: edgeName, Image: edgeImage,
-		Config: &container.Config{Cmd: []string{
+		Config: &container.Config{Labels: edgeAdvisoryLabels(edgeName), Cmd: []string{
 			"--api.insecure=true", "--entrypoints.traefik.address=127.0.0.1:8080", "--entrypoints.web.address=:8000", "--providers.file.directory=/dynamic", "--providers.file.watch=true",
 		}},
 		HostConfig: &container.HostConfig{

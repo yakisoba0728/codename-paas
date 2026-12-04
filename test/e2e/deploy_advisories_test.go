@@ -41,16 +41,15 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 	h := &runtimeHarness{s: s, plane: plane, tables: tables, own: own.node, spare: spare,
 		victim: &victimTenant{s: s, org: victim.stack.org, server: victim.node.server.String(),
 			target: victim.node.target.String(), node: victim.node}}
+	deployments := deployCases(own, victim, reader)
 	for _, suite := range []struct {
 		name  string
 		cases []deployCase
 	}{
-		{"E2E-25", deployCases(own, victim, reader)},
+		{"E2E-25", deployments},
 		{"CH-03", delayedDeployCases(own, victim, reader)},
 		{"CT-POL-01", deployedPolicyCases(own)},
-		{"CT-UNSUP-01", deployedUnsupportedCases(own)},
-		{"CT-POL-01", deployedPolicyCases(own)},
-		{"CT-UNSUP-01", deployedUnsupportedCases(own)},
+		{"CT-UNSUP-01", deployedUnsupportedCases(own, deployments)},
 	} {
 		t.Run(suite.name, func(t *testing.T) {
 			for _, tc := range suite.cases {
@@ -72,7 +71,8 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 					if t.Failed() {
 						return
 					}
-					t.Log("runtime effect: 거부 뒤 발급·세 엔진·두 배포·피해 조직 비밀 불변, 자격 노출 0")
+					t.Log(commonDispatch)
+					t.Log("runtime effect D: 거부 뒤 발급·세 엔진·두 배포·피해 조직 비밀 불변, 자격 노출 0")
 				})
 			}
 		})
@@ -255,6 +255,7 @@ func delayedDeployCases(own, victim *deployTenant, reader caller) []deployCase {
 			hidden(t, owner.get(t, "stream the victim operation", victim.operation+"/stream"))
 		}},
 		{"GHSA-r73h-qr3p-hf7f", ownOperation, func(t *testing.T) {
+			malformed(t, owner.get(t, "reject a non-UUID release ID", own.appPath()+"/releases/not-a-uuid"))
 			hidden(t, owner.get(t, "stream the victim operation", victim.operation+"/stream"))
 			refused(t, owner.get(t, "reject an unknown stream cursor", own.operation+"/stream?cursor="+rand32()),
 				http.StatusBadRequest, "E-REQ-002")

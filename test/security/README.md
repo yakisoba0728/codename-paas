@@ -19,13 +19,14 @@
 umask 022
 export CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 CODENAME_TEST_BUILDKIT=1
 export CODENAME_TEST_PRIVATE_REGISTRY=1 CODENAME_TEST_R2_PRODUCT=1 CODENAME_TEST_R4_WORKER=1
+export CODENAME_TEST_K3S=1 CODENAME_TEST_RC_K3S=1 CODENAME_INTEGRATION_RUN_ID="rc$(openssl rand -hex 6)"
 export TESTCONTAINERS_RYUK_DISABLED=true GOMAXPROCS=4 GOFLAGS=-p=2
 export CN_TEST_GOOSE="$(scripts/ci/install-tool goose)"
 export CODENAME_IR0_GATE_ID="cn-rc-ledger-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 make test-rc-ledger RC_STRICT=1 RC_EVIDENCE_DIR=/tmp/cn-rc-ledger
 ```
 
-`CN_TEST_GOOSE`는 내보낸 작업 트리에서도 읽을 수 있는 고정 goose의 절대 경로다. `CODENAME_TEST_BUILDKIT`은 등록한 빌더 여정에 필요하다. `CODENAME_TEST_PRIVATE_REGISTRY`는 별도의 PostgreSQL `TestPostgresSupplyREST/PrivateArtifact`와 개인 레지스트리 시험에 사용한다. Go, Docker와 이미지 설정은 격리 랩의 고정 도구·이미지를 따른다. `CODENAME_IR0_GATE_ID`로 이 실행의 Docker 자원을 조회한다.
+`CN_TEST_GOOSE`는 내보낸 작업 트리에서도 읽을 수 있는 고정 goose의 절대 경로다. `CODENAME_TEST_BUILDKIT`은 등록한 빌더 여정에 필요하다. `CODENAME_TEST_PRIVATE_REGISTRY`는 별도의 PostgreSQL `TestPostgresSupplyREST/PrivateArtifact`와 개인 레지스트리 시험에 사용한다. 원장 실행기는 이 플래그가 켜졌을 때 `TestPostgresSupplyREST/PrivateArtifact`의 실행 결과와 로그를 비공개 JSON에 넣는다. `CODENAME_TEST_RC_K3S`를 켜면 후보를 내보낸 디렉터리에서 일회용 Gateway 통합 시험도 실행하고 로그와 종료 코드를 같은 JSON에 기록한다. 이 시험에는 `kubectl`, `helm`, `jq`, `openssl` 및 고정 이미지·Helm 차트 접근이 필요하다. 공식 픽스처가 지원하는 로컬 이미지 아카이브를 쓰려면 `CODENAME_K3S_IMAGE_ARCHIVE_DIR`, `CN_TEST_DIND_IMAGE_DIR`, `CN_TEST_DIND_BUILDER_IMAGE_DIR`에 절대 경로를 지정한다. `CODENAME_IR0_GATE_ID`는 Docker·PostgreSQL 랩 라벨이며 `CODENAME_INTEGRATION_RUN_ID`는 K 랩의 `codename.example/test-run` 라벨에 포함된다.
 
 `make test-rc-ledger`는 `test/security/rc/advisories.tsv`의 Critical 권고 96건을 고정 SHA-256으로 확인한다.
 검사기는 `git rev-parse HEAD`와 `git status --porcelain`으로 후보 커밋과 작업 트리를 직접 확인한다.
@@ -49,7 +50,8 @@ make test-rc-ledger RC_STRICT=1 RC_EVIDENCE_DIR=/tmp/cn-rc-ledger
 - E2E-01은 설치 여정이므로 초대·OIDC 셀에 두지 않는다. 이 셀은 E2E-25가 검증한다(06 §5.2 SEC-REQ-014).
 
 `cases.json`은 권고 ID를 키로 쓴다. 각 항목에는 배정된 `suite`와 `cell`, `required_scope`, 정확한 Go `package`와 `test`가 필요하다.
-`test`는 권고 ID를 하위 시험 이름의 한 요소로 둔다. 등록한 시험은 정상 대조군, 거부 판정, 거부 뒤의 효과를 함께 확인하고 시험 로그에 남긴다. 런타임 셀은 실제 런타임 통합 시험으로 `integration` 태그에서 실행하며 CP 전용 `e2e` 태그를 함께 쓰지 않는다. 같은 하위 시험은 효과 단언을 마친 뒤 `runtime effect:` 뒤에 직접 확인한 상태를 남긴다. 실행 태그 또는 해당 관측이 없으면 부분 관측으로 집계하고 엄격 판정을 실패시킨다.
+`test`는 권고 ID를 하위 시험 이름의 한 요소로 둔다. 등록한 시험은 정상 대조군, 거부 판정, 거부 뒤의 효과를 함께 확인하고 시험 로그에 남긴다.
+런타임 셀의 `runtime_boundary`는 D와 K Gateway에서 확인하는 `shared`, CP·공용 코어에서 거부하는 `common`, D 전용 `docker`, K Gateway 전용 `k-gateway` 중 하나다. 등록 태그와 실행 태그가 일치해야 한다. 런타임에는 `integration` 실행이 필요하고 `e2e,integration` 관측의 적용 범위는 공통 경계다. 등록한 하위 시험은 효과를 단언한 뒤 해당 런타임을 붙여 `runtime effect D:` 또는 `runtime effect K Gateway:`로 관측을 남긴다. 공통 경계에서는 실제 런타임 하나에서 거부 뒤 신규 발급과 그 요청의 어댑터 호출이 0인 것도 단언한다. CP에서 요청을 거부하고 서명 작업이 새로 발급되지 않으면 해당 요청이 노드 어댑터에 전달되지 않았음을 `runtime dispatch: issuance=0 adapter_calls=0`으로 기록한다. 일회용 K Gateway의 일반 통합 시험 로그는 진단에 쓰며, 원장 하위 시험의 제품 발급 증거는 사례별로 필요하다.
 권고가 요구하는 관측 중 일부만 확인하는 시험은 `partial`에 빠진 관측을 적는다. 이 시험은 `partial` 결과로 따로 세며 통과로 집계하지 않는다. 사유가 비었거나 문자열이 아닌 `partial`은 등록 오류로 거부한다.
 `test/security/rc/` 아래 파일과 `RELEASE`는 시험 변경 게이트가 보호한다. 바꾸려면 `Test-Change-Reason` 트레일러가 필요하다. 게이트는 `cases.json`의 `partial` 삭제를 `부분 관측 표시 삭제`로, `cells.tsv`의 셀 배정 감소를 `셀 배정 축소`로 따로 표시한다.
 보호 경로와 그 상위 디렉터리가 기준이나 후보에서 심링크이거나, 변경으로 심링크가 되거나 심링크에서 바뀌면 게이트는 사유와 관계없이 실패한다.

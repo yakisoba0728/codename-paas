@@ -53,7 +53,7 @@ def registry(release="v0.1"):
                 cases.setdefault(row["advisory_id"], []).append({
                     "suite": suite, "cell": cell, "required_scope": row["required_cells"], "package": PACKAGE,
                     "test": f"TestLedger/{suite}/{cell.replace(' ', '_')}/{row['advisory_id']}",
-                    **({"tags": ["integration"]} if cell.endswith(" 런타임") else {}),
+                    **({"tags": ["integration"], "runtime_boundary": "docker"} if cell.endswith(" 런타임") else {}),
                 })
     return cases
 
@@ -81,7 +81,7 @@ func TestLedger(t *testing.T) {{
 				t.Skip("not run")
 			case "silent":
 			default:
-				t.Log("runtime effect: input rejected; effects 0")
+				t.Log("runtime effect D: input rejected; effects 0")
 			}}
 		}})
 	}}
@@ -167,20 +167,32 @@ class LedgerTest(unittest.TestCase):
         self.assertIn("RC 원장 미준비 사유", result.stdout)
         self.assertTrue(any("미바인딩" in reason and "v0.2" in reason for reason in report["reasons"]))
 
-    def test_runtime_pass_requires_integration_and_direct_effect(self):
+    def test_runtime_pass_requires_the_registered_scope_and_effects(self):
         case = {"cell": "v0.1 런타임", "package": PACKAGE, "test": "TestLedger/runtime"}
         event = {"Package": PACKAGE, "Test": case["test"]}
         moment = "2026-12-05T00:00:00Z"
-        run = {"environment": {"tags": []}, "passed": True,
-               "events": [dict(event, Action="run"), dict(event, Action="output", Output="fixture_test.go:12: runtime effect: engine unchanged"),
-                          dict(event, Action="pass", Time=moment)]}
-        self.assertEqual(evidence.observe(case, run)["status"], "partial")
-        run["environment"]["tags"] = ["e2e", "integration"]
-        self.assertEqual(evidence.observe(case, run)["status"], "partial")
-        run["environment"]["tags"] = ["deploy", "integration"]
-        self.assertEqual(evidence.observe(case, run)["status"], "passed")
-        run["events"][1]["Output"] = "fixture_test.go:12: request accepted"
-        self.assertEqual(evidence.observe(case, run)["status"], "partial")
+        d = "fixture_test.go:12: runtime effect D: engine unchanged"
+        k = "fixture_test.go:13: runtime effect K Gateway: route unchanged"
+        dispatch = "fixture_test.go:14: runtime dispatch: issuance=0 adapter_calls=0"
+        for boundary, registered, actual, outputs, want in (
+                ("docker", [], [], [d], "partial"),
+                ("docker", ["integration"], [], [d], "partial"),
+                ("docker", ["e2e", "integration"], ["e2e", "integration"], [d], "partial"),
+                ("docker", ["deploy", "integration"], ["deploy", "integration"], [d], "passed"),
+                ("docker", ["integration"], ["integration"], [k], "partial"),
+                ("shared", ["integration"], ["integration"], [d, dispatch], "partial"),
+                ("shared", ["integration"], ["integration"], [k], "partial"),
+                ("shared", ["integration"], ["integration"], [d, k], "passed"),
+                ("common", ["integration"], ["integration"], [d], "partial"),
+                ("common", ["e2e", "integration"], ["e2e", "integration"], [d, dispatch], "passed"),
+                ("k-gateway", ["integration"], ["integration"], [k], "passed")):
+            with self.subTest(boundary=boundary, registered=registered, actual=actual, outputs=outputs):
+                run = {"environment": {"tags": actual}, "passed": True,
+                       "events": [dict(event, Action="run"),
+                                  *(dict(event, Action="output", Output=output) for output in outputs),
+                                  dict(event, Action="pass", Time=moment)]}
+                binding = dict(case, runtime_boundary=boundary, tags=registered)
+                self.assertEqual(evidence.observe(binding, run)["status"], want)
 
     def test_runtime_ledger_uses_independent_top_level_runs(self):
         package = evidence.MODULE + "/test/e2e"

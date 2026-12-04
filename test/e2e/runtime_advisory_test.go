@@ -44,6 +44,8 @@ type runtimeSuite struct {
 	prepare func(*runtimeHarness, *testing.T)
 }
 
+const commonDispatch = "runtime dispatch: issuance=0 adapter_calls=0"
+
 // commonBoundary marks D-066 (나): the control plane and the agent core enforce the advisory's boundary whatever the
 // runtime adapter, so the Docker runtime is enough. Each refusal also shows that no node's engine changed and that
 // nothing was issued to nodes: no agent, certificate, signing intent, signed envelope or receipt.
@@ -64,7 +66,11 @@ func TestRuntimeAdvisories(t *testing.T) {
 			}
 			h.runCases(t, "v0.1 런타임", suite.cases)
 			if suite.name == "E2E-13" {
-				t.Run("CT-POL-01", func(t *testing.T) { h.runCases(t, v01ControlPlane, backupPolicyContractCases()) })
+				t.Run("CT-POL-01", func(t *testing.T) {
+					cases := backupPolicyContractCases()
+					h.runCases(t, v01ControlPlane, cases)
+					h.runCases(t, "v0.1 런타임", cases)
+				})
 			}
 		})
 	}
@@ -127,7 +133,8 @@ func (h *runtimeHarness) run(t *testing.T, advisory runtimeCase) {
 	if t.Failed() {
 		return
 	}
-	t.Logf("runtime effect: 거부 뒤 노드 엔진 %d개 그대로, 노드 발급 %v 그대로, 피해 조직 행·설치 신원 그대로, 역할 로그·에이전트 출력·저장 행 카나리 0",
+	t.Log(commonDispatch)
+	t.Logf("runtime effect D: 거부 뒤 노드 엔진 %d개 그대로, 노드 발급 %v 그대로, 피해 조직 행·설치 신원 그대로, 역할 로그·에이전트 출력·저장 행 카나리 0",
 		len(after.engines), after.issued)
 	if after.storage != nil {
 		t.Logf("거부 뒤 랩 저장소: %s 객체 %d개 그대로(etag 동일·추가 없음), %s 기존 객체 %d개 etag 동일", backupBucket,

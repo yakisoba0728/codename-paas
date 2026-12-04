@@ -37,7 +37,8 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 				if t.Failed() {
 					return
 				}
-				t.Logf("runtime effect: 발행 상태 %d개 및 워크로드 자원 %d개 불변", len(issued), len(runtime))
+				t.Log(commonDispatch)
+				t.Logf("runtime effect D: 발행 상태 %d개 및 워크로드 자원 %d개 불변", len(issued), len(runtime))
 			})
 		})
 	}

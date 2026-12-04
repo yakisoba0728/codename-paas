@@ -183,6 +183,7 @@ func (f *supplyFixture) checkPrivateArtifact(t *testing.T, registry *authenticat
 	f.assertRegistryCredentialAbsent(t, credential, response.body, logs.Bytes())
 	f.assertRegistryCredentialAbsent(t, wrongCredential, response.body, logs.Bytes())
 	f.checkRevokedPull(t, registry, registryID, badVersion)
+	t.Log("authenticated manifest and configuration verified by Worker; revoked and out-of-scope credentials produced zero registry calls")
 }
 
 func (f *supplyFixture) checkRevokedPull(t *testing.T, registry *authenticatedRegistry, registryID, version work.ID) {
