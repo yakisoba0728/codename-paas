@@ -37,7 +37,7 @@ Presubmit의 Go 잡은 변경된 파일을 현재 Go 패키지에 대응시켜 �
 
 `sec`는 전체 규칙의 진단과 억제를 `gosec-full.json`에 보존한다. CI는 이 파일을 `sec` 잡의 필수 산출물로 업로드한다. 전체 보고에서 스캐너 오류를 검사하며, 차단 기준은 전체 규칙의 고위험 진단과 G107·G204·G304·G402의 모든 심각도다.
 
-PostgreSQL과 API 계약 검사는 이관본을 각각 `db/migrations/blueprint.sha256`와 `api/blueprint.sha256`에 대조한다. 로컬 기본값 `BLUEPRINT_SOURCE=auto`에서는 체크아웃 옆의 `../final/blueprint`가 있거나 `BLUEPRINT_DIR`를 지정한 경우 원천도 대조한다. PostgreSQL은 같은 프로젝트의 `review/qa-scripts/`를 포함한다. 원천이 이관 시점 핀과 다르면 검사 스크립트가 재이관 필요 메시지와 종료 코드 3을 반환한다. 이관본만 핀과 다르면 종료 코드 1을 반환한다.
+PostgreSQL과 API 계약 검사는 이관본을 각각 `db/migrations/blueprint.sha256`와 `api/blueprint.sha256`에 대조한다. `check-contracts-only`에서도 API 핀을 검사한다. PostgreSQL은 기본값 `BLUEPRINT_SOURCE=auto`에서 체크아웃 옆의 `../final/blueprint`가 있거나 `BLUEPRINT_DIR`를 지정한 경우 원천과 같은 프로젝트의 `review/qa-scripts/`도 대조한다. API 원천까지 비교하려면 `test/contract/check.sh /경로/final/blueprint`를 실행한다. 원천이 이관 시점 핀과 다르면 검사 스크립트가 재이관 필요 메시지와 종료 코드 3을 반환한다. 이관본만 핀과 다르면 종료 코드 1을 반환한다.
 
 CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에서도 `BLUEPRINT_SOURCE=pinned make ci-round IR=0`으로 같은 검사를 실행할 수 있다. 원천이 없는 체크아웃은 자동 모드에서도 핀을 검증한다. `make sync-postgres`와 `api/sync.sh`는 원천에서 이관본과 핀을 갱신한다.
 

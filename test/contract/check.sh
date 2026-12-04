@@ -14,6 +14,7 @@ elif [ "$#" -ne 0 ]; then
 fi
 cd "$(dirname "$0")/../.."
 
+./api/blueprint-pins check "$source"
 sh test/contract/compatibility.sh
 
 if [ -n "$source" ]; then
@@ -21,7 +22,6 @@ if [ -n "$source" ]; then
         section { if (have) print previous; previous = $0; have = 1 }
         END { if (previous != "") print previous }' \
         "$source/../02-architecture.md" | cmp - test/contract/testdata/architecture-a9.1.md
-    ./api/sync.sh --check "$source"
     go run ./tools/parity -blueprint "$source/../12-impl-blueprint.md" \
         -architecture "$source/../02-architecture.md" -prd "$source/../01-prd.md"
 else
