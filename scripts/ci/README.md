@@ -83,7 +83,7 @@ IR-3 이상 보호 후보의 참조 호스트는 `CI_PROFILE=protected make test
 
 `make ci-round IR=N`은 IR-0 공통 게이트에 IR-1부터 지정 회차까지의 통합 시험을 추가한다. `round-suites.json`은 청사진 시험 ID, 소유 경로, 필요한 실환경을 연결한다. 등록된 경로에 시험 파일이 없으면 `미구현`으로 보고하고 해당 회차를 실패시킨다. `required`에 지정한 시험과 하위 시험은 통과 이벤트를 남겨야 한다. PostgreSQL 배정에는 IR6-B-01 패리티와 승인 만료·자기 승인 거부 검사가 포함된다. 새 `test/integration` 패키지가 배정 없이 추가되어도 실패한다. 통합 배치는 IR-0을 유지하고 야간 예약 실행은 매일 03:42 KST에 IR-6까지의 선언된 시험을 검사한다. 수동 야간 실행은 회차를 직접 선택하거나 `auto`로 시험 경로가 모두 있는 최고 연속 회차를 진단한다. RC는 필요한 회차를 직접 지정한다. RC에서 지정한 회차의 미구현 셀도 실패한다.
 
-병렬 증거의 `jobs/<잡 ID>/round-suites.json`에서 배정별 상태와 소요 시간을 확인한다. 각 시험의 출력, Go 이벤트, 프로세스·임시 디스크 계측은 같은 디렉터리에 둔다. PostgreSQL과 DinD는 testkit의 실행 라벨로 컨테이너 계측과 잔여 자원도 확인한다. 호스트와 일회용 k3s, Traefik은 각 픽스처의 정리 검사를 사용한다. k3s 프로필 실행에는 Helm, jq, ripgrep, curl, OpenSSL도 필요하다.
+병렬 증거의 `jobs/<잡 ID>/round-suites.json`에서 배정별 상태와 소요 시간을 확인한다. 각 시험의 출력, Go 이벤트, 프로세스·임시 디스크 계측은 같은 디렉터리에 둔다. PostgreSQL과 DinD는 testkit의 실행 라벨로 컨테이너 계측과 잔여 자원도 확인한다. 호스트와 일회용 k3s, Traefik은 각 픽스처의 정리 검사를 사용한다. k3s 프로필 실행에는 Helm, jq, curl, OpenSSL도 필요하다.
 
 큐의 `TestCrashedConsumerChild`는 `TestDispatcherConformance`가 직접 띄우고 종료를 관측하는 자식 프로세스 진입점이다. 독립 실행 목록에서 이 진입점 하나를 제외하며, 상위 시험과 하위 단언의 skip은 모두 실패로 처리한다.
 

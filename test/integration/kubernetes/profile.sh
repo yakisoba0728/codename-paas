@@ -118,7 +118,7 @@ case "$profile" in
     [[ "$bundle" == "${R3B_GATEWAY_VERSION:?expected Gateway API bundle version}" ]]
     ;;
   ingress)
-    if kubectl get crd -o name | rg -F 'gateway.networking.k8s.io'; then exit 1; fi
+    if kubectl get crd -o name | grep -F 'gateway.networking.k8s.io'; then exit 1; fi
     ;;
   *) exit 2 ;;
 esac

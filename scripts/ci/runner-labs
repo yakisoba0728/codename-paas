@@ -188,7 +188,6 @@ if (( ir >= 3 )); then
     tar -xzf "$tmp/helm.tgz" --strip-components=1 -C "$tmp/bin" "linux-$arch/helm"
     helm version --short
     jq --version
-    rg --version
     curl --version
     openssl version
     if [[ -n $k3s_id ]]; then
@@ -198,7 +197,7 @@ if (( ir >= 3 )); then
             "${hash#sha256:}" "$tmp/gateway.yaml"
         resources=$(kubectl create -f "$tmp/gateway.yaml" -o name)
         printf '%s\n' "$resources"
-        mapfile -t crds < <(rg '^customresourcedefinition\.' <<< "$resources")
+        mapfile -t crds < <(grep '^customresourcedefinition\.' <<< "$resources")
         (( ${#crds[@]} > 0 ))
         kubectl wait --for=condition=Established --timeout=90s "${crds[@]}"
     fi

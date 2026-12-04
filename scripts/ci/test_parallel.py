@@ -2,12 +2,50 @@
 import json
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
 
 CI = runpy.run_path("scripts/ci/parallel.py")
+
+
+class RunnerPrerequisitesTest(unittest.TestCase):
+    def test_plain_runner_only_installs_missing_gate_tools(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        workspace = home / "workspace"
+        commands = home / "bin"
+        workspace.mkdir()
+        commands.mkdir()
+        for name in ("realpath", "stat", "dirname", "chmod", "env", "timeout"):
+            (commands / name).symlink_to(shutil.which(name))
+        for name in ("make", "gcc", "git", "flock", "ip", "pgrep", "curl", "openssl", "jq"):
+            (commands / name).symlink_to("/bin/true")
+        scripts = {
+            "id": 'printf "0\\n"',
+            "python3": 'test -f "$CN_TEST_PREREQ_YAML"',
+            "apt-get": 'printf "%s\\n" "$*" >> "$CN_TEST_PREREQ_APT"; : > "$CN_TEST_PREREQ_YAML"',
+        }
+        for name, content in scripts.items():
+            script = commands / name
+            script.write_text("#!/bin/sh\n" + content + "\n")
+            script.chmod(0o755)
+        yaml = home / "yaml"
+        apt = home / "apt"
+        env = {"HOME": str(home), "GITHUB_WORKSPACE": str(workspace), "PATH": str(commands),
+               "CN_TEST_PREREQ_YAML": str(yaml), "CN_TEST_PREREQ_APT": str(apt)}
+        command = ["/bin/bash", "scripts/ci/runner-prereqs", "unit-race-2"]
+        yaml.touch()
+        subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+        self.assertFalse(apt.exists(), "a plain runner must work without ripgrep or APT")
+
+        yaml.unlink()
+        subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+        update, install = apt.read_text().splitlines()
+        self.assertIn("Acquire::https::Timeout=20", update)
+        self.assertTrue(update.endswith("update -qq"))
+        self.assertTrue(install.endswith("install -y -qq --no-install-recommends libc6-dev python3-yaml"))
 
 
 class ParallelTest(unittest.TestCase):

@@ -22,7 +22,7 @@ done
 
 declare -A packages=(
     [make]=make [gcc]=gcc [python3]=python3 [git]=git [flock]=util-linux
-    [ip]=iproute2 [pgrep]=procps [/usr/bin/time]=time [curl]=curl [openssl]=openssl [jq]=jq [rg]=ripgrep
+    [ip]=iproute2 [pgrep]=procps [/usr/bin/time]=time [curl]=curl [openssl]=openssl [jq]=jq
 )
 missing=()
 for command in "${!packages[@]}"; do
@@ -35,9 +35,16 @@ run=()
 if (( runner_uid != 0 )); then
     run=(sudo -n)
 fi
+apt_get() {
+    printf '러너 패키지 준비 %s\n' "$1"
+    "${run[@]}" timeout --kill-after=10s 180s env DEBIAN_FRONTEND=noninteractive apt-get \
+        -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
+        -o DPkg::Lock::Timeout=30 "$@"
+}
 if ((${#missing[@]} != 0)); then
-    "${run[@]}" apt-get update -qq
-    "${run[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libc6-dev "${missing[@]}"
+    printf '러너에 설치할 패키지 %s\n' "${missing[*]}"
+    apt_get update -qq
+    apt_get install -y -qq --no-install-recommends libc6-dev "${missing[@]}"
 fi
 python3 -I -c 'import yaml'
 
@@ -53,8 +60,8 @@ if [[ $profile == postgres-labs || $profile == postgres-backup ]]; then
         "${run[@]}" install -m 0644 "$temp/pgdg.asc" "$key"
         printf 'deb [signed-by=%s] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' \
             "$key" "${VERSION_CODENAME:?}" | "${run[@]}" tee /etc/apt/sources.list.d/codename-pgdg.list >/dev/null
-        "${run[@]}" apt-get update -qq
-        "${run[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends postgresql-client-18
+        apt_get update -qq
+        apt_get install -y -qq --no-install-recommends postgresql-client-18
     fi
     "$bin/pg_dump" --version
     "$bin/pg_restore" --version

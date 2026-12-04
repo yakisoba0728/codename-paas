@@ -198,12 +198,12 @@ if ! kubectl rollout status -n kube-system deployment/coredns --timeout=90s; the
 fi
 for ((attempt=0; attempt<30; attempt++)); do
   if encryption=$(docker exec "$id" k3s secrets-encrypt status 2>&1) &&
-    rg -x 'Encryption Status: Enabled' <<< "$encryption"; then break; fi
+    grep -Fx 'Encryption Status: Enabled' <<< "$encryption"; then break; fi
   sleep 1
 done
 if (( attempt == 30 )); then
   printf '%s\n' "$encryption" >&2
-  docker logs "$id" 2>&1 | rg 'secret-encrypt error ID' | tail -5 >&2 || true
+  docker logs "$id" 2>&1 | grep -F 'secret-encrypt error ID' | tail -5 >&2 || true
   exit 1
 fi
 export R3B_ENCRYPTION_VERIFIED=1
@@ -273,6 +273,6 @@ curl -fsSL "https://github.com/kubernetes-sigs/gateway-api/releases/download/$R3
 printf '%s  %s\n' "${gateway_digest#sha256:}" "$tmp/gateway.yaml" | sha256sum --check
 kubectl create -f "$tmp/gateway.yaml"
 resources=$(kubectl get -f "$tmp/gateway.yaml" -o name)
-mapfile -t crds < <(rg '^customresourcedefinition\.' <<< "$resources")
+mapfile -t crds < <(grep '^customresourcedefinition\.' <<< "$resources")
 kubectl wait --for=condition=Established --timeout=90s "${crds[@]}"
 ./profile.sh gateway
