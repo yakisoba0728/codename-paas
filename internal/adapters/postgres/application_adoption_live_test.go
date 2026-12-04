@@ -77,7 +77,7 @@ func checkAdoptionSerialization(t *testing.T, ctx context.Context, api *Store, a
 	t.Run("OtherIncident", func(t *testing.T) {
 		other, err := (id.Random{}).New()
 		requireOK(t, err)
-		seedHeldAdoption(t, ctx, admin, scope, session, other)
+		seedHeldAdoption(t, ctx, admin, scope, session, app, other)
 		t.Cleanup(func() {
 			runSQL(t, "UPDATE codename.transition_adoptions SET previous_operation_id=$2 WHERE adoption_operation_id=$1", adoption, parent)
 			runSQL(t, "UPDATE codename.operations SET phase='Cancelled',reason=NULL,finished_at=clock_timestamp() WHERE id=$1", other)
@@ -92,8 +92,7 @@ func checkAdoptionSerialization(t *testing.T, ctx context.Context, api *Store, a
 		requireOK(t, err)
 		runSQL(t, `INSERT INTO codename.applications(org_id,project_id,environment_id,id,name,spec_digest,spec)
 SELECT org_id,project_id,environment_id,$2,'adoption-other-app',spec_digest,spec FROM codename.applications WHERE id=$1`, app, otherApp)
-		seedHeldAdoption(t, ctx, admin, scope, session, other)
-		runSQL(t, "UPDATE codename.operations SET subject_id=$2 WHERE id=$1", other, otherApp)
+		seedHeldAdoption(t, ctx, admin, scope, session, otherApp, other)
 		seedAdoptionIntent(t, ctx, admin, evidence, other, 2, evidence.Fence)
 		signAdoptionIntent(t, ctx, admin, scope.Ref().OrganizationID, other, 2)
 		check(t, otherApp, true, other)
@@ -109,8 +108,9 @@ SELECT org_id,project_id,environment_id,$2,'adoption-other-app',spec_digest,spec
 		otherScope, err := model.NewTenantScope(principal, work.ScopeEnvironment, ref)
 		requireOK(t, err)
 		runSQL(t, `INSERT INTO codename.applications(org_id,project_id,environment_id,id,name,spec_digest,spec)
-SELECT org_id,project_id,environment_id,$2,'adoption-same-app-id',spec_digest,spec FROM codename.applications WHERE org_id=$1`, ref.OrganizationID, app)
-		seedHeldAdoption(t, ctx, admin, otherScope, session, parent)
+SELECT org_id,project_id,environment_id,$3,'adoption-same-app-id',spec_digest,spec FROM codename.applications WHERE (org_id,id)=($1,$2)`,
+			ref.OrganizationID, workID("00000000-0000-4000-8000-0000000000b8"), app)
+		seedHeldAdoption(t, ctx, admin, otherScope, session, app, parent)
 		other := evidence
 		other.Scope = ref
 		other.Target = workID("00000000-0000-4000-8000-0000000000b5")
@@ -133,7 +133,7 @@ SELECT org_id,project_id,environment_id,$2,'adoption-same-app-id',spec_digest,sp
 	t.Run("SuccessorBlocksUntilCancelled", func(t *testing.T) {
 		next, err := (id.Random{}).New()
 		requireOK(t, err)
-		seedHeldAdoption(t, ctx, admin, scope, session, next)
+		seedHeldAdoption(t, ctx, admin, scope, session, app, next)
 		runSQL(t, "UPDATE codename.operations SET phase='Queued',reason=NULL WHERE id=$1", next)
 		check(t, app, true, next)
 		runSQL(t, "UPDATE codename.operations SET phase='Cancelled',finished_at=clock_timestamp() WHERE id=$1", next)
@@ -155,7 +155,7 @@ func checkConcurrentAdoptionAdmission(t *testing.T, ctx context.Context, admin *
 		t.Cleanup(func() { requireOK(t, connections[i].Close(context.WithoutCancel(ctx))) })
 		ops[i], err = (id.Random{}).New()
 		requireOK(t, err)
-		seedHeldAdoption(t, ctx, admin, scope, human, ops[i])
+		seedHeldAdoption(t, ctx, admin, scope, human, app, ops[i])
 		err = admin.QueryRow(ctx, `UPDATE codename.operations SET phase='Cancelled',reason=NULL,finished_at=clock_timestamp()
 WHERE (org_id,id)=($1,$2) RETURNING plan_id`, scope.Ref().OrganizationID, ops[i]).Scan(&plans[i])
 		requireOK(t, err)

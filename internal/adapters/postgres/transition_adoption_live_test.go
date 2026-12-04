@@ -48,10 +48,16 @@ func TestTransitionAdoptionConsumesMFAOnce(t *testing.T) {
 	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
 	requireOK(t, err)
 	t.Cleanup(func() { requireOK(t, admin.Close(context.WithoutCancel(ctx))) })
+	app, err := ids.New()
+	requireOK(t, err)
+	_, err = admin.Exec(ctx, `INSERT INTO codename.applications(org_id,project_id,environment_id,id,name,spec_digest,spec)
+SELECT org_id,project_id,environment_id,$3,'transition-adoption',spec_digest,spec FROM codename.applications WHERE (org_id,id)=($1,$2)`,
+		ref.OrganizationID, workID(applicationA), app)
+	requireOK(t, err)
 	parent, err := ids.New()
 	requireOK(t, err)
-	seedHeldAdoption(t, ctx, admin, scope, session, parent)
-	evidence := fixtureTransitionEvidence(ref, parent)
+	seedHeldAdoption(t, ctx, admin, scope, session, app, parent)
+	evidence := fixtureTransitionEvidence(ref, app, parent)
 	body, err := json.Marshal(evidence)
 	requireOK(t, err)
 	diff := sha256.Sum256(body)
@@ -140,23 +146,23 @@ VALUES ($1,$2,$3,1,'transition-test',decode(repeat('ab',64),'hex'))`, org, opera
 	requireOK(t, err)
 }
 
-func fixtureTransitionEvidence(ref model.ScopeRef, parent work.ID) ports.TransitionAdoptionEvidence {
+func fixtureTransitionEvidence(ref model.ScopeRef, app, parent work.ID) ports.TransitionAdoptionEvidence {
 	return ports.TransitionAdoptionEvidence{
 		TransitionAdoptionRequest: ports.TransitionAdoptionRequest{Scope: ref, Operation: parent,
 			Resource: work.ID{22}, Target: workID("00000000-0000-4000-8000-0000000000a5")},
 		PreviousAgent: work.ID{22}, Agent: work.ID{23}, Session: work.ID{24}, Revision: work.ID{25},
-		Application: workID("00000000-0000-4000-8000-0000000000a8"), Placement: work.ID{26},
+		Application: app, Placement: work.ID{26},
 		Generation: 1, Fence: 2, Trust: 1, Enrollment: 2, Sequence: 3, ObservedAt: time.Now().UTC(),
 		PreviousWork: work.Digest{1}, Report: work.Digest{2},
 	}
 }
 
-func seedHeldAdoption(t *testing.T, ctx context.Context, admin *pgx.Conn, scope ports.TenantScope, session ports.HumanSession, parent work.ID) {
+func seedHeldAdoption(t *testing.T, ctx context.Context, admin *pgx.Conn, scope ports.TenantScope, session ports.HumanSession, app, parent work.ID) {
 	t.Helper()
 	ref := scope.Ref()
 	plan, err := (id.Random{}).New()
 	requireOK(t, err)
-	actor, app := work.ID(scope.Subject().ID()), workID("00000000-0000-4000-8000-0000000000a8")
+	actor := work.ID(scope.Subject().ID())
 	_, err = admin.Exec(ctx, `
 INSERT INTO codename.change_plans (org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
  input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,
@@ -203,7 +209,7 @@ func checkAdoptionUse(t *testing.T, ctx context.Context, admin *pgx.Conn, scope 
 	for i := range operations {
 		operations[i], err = (id.Random{}).New()
 		requireOK(t, err)
-		seedHeldAdoption(t, ctx, admin, scope, session, operations[i])
+		seedHeldAdoption(t, ctx, admin, scope, session, evidence.Application, operations[i])
 		seedAdoptionIntent(t, ctx, admin, evidence, operations[i], step, evidence.Fence+uint64(i)+1)
 	}
 	sign := func(i int, barrier func() error, finish error) error {
