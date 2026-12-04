@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 )
 
 func TestRestoreCommandsUseCanonicalTargetReferences(t *testing.T) {
@@ -49,11 +50,15 @@ func TestRestoreEntryRequiresLocalRoot(t *testing.T) {
 		t.Skip("non-root command fixture")
 	}
 	for _, args := range [][]string{{"status"}, {"continue"}, {"exclude", "target", "--reason", "reason"},
-		{"handover", "target", "--reason", "reason"}, {"--from", "archive"}} {
+		{"handover", "target", "--reason", "reason"}} {
 		var output bytes.Buffer
 		if code := runRestoreCommand(t.Context(), args, &output); code != 2 || !strings.Contains(output.String(), "local root") {
 			t.Errorf("non-root restore %q returned %d", args, code)
 		}
+	}
+	var output bytes.Buffer
+	if exit := runRestoreCommand(t.Context(), []string{"--from", "archive"}, &output); exit != 1 || output.String() != errcode.REQ006.Error()+"\n" {
+		t.Errorf("non-root archive restore returned %d, %q", exit, output.String())
 	}
 }
 

@@ -58,7 +58,11 @@ func localRoot() bool { return os.Getuid() == 0 && os.Geteuid() == 0 }
 
 func runRestoreCommand(ctx context.Context, args []string, output io.Writer) int {
 	if !localRoot() {
-		return reportCheckpointError(output, errcode.REQ006)
+		if len(args) > 0 && strings.HasPrefix(args[0], "--") {
+			return reportCheckpointError(output, errcode.REQ006)
+		}
+		_, _ = fmt.Fprintln(output, "restore requires the local root operator")
+		return 2
 	}
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(output, restoreUsage)
