@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	resourceReportInterval = 5 * time.Second
-	resourceReportRefresh  = time.Minute
+	resourceReportInterval = agentwire.ResourceObservationMinInterval
+	resourceReportRefresh  = agentwire.ResourceObservationRefresh
 	resourceReportTracked  = 256
 )
 

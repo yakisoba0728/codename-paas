@@ -21,6 +21,9 @@ import (
 )
 
 const (
+	ResourceObservationMinInterval = 5 * time.Second
+	ResourceObservationRefresh     = time.Minute
+
 	runtimeReportMax       = 4096
 	resourceObservationMax = 8192
 )

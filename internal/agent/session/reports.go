@@ -189,10 +189,10 @@ type servingReport struct {
 	at     time.Time
 }
 
-// Suppress unchanged serving reports until the gateway will store another copy.
-// Advancing a watermark for a rate-limited copy would hide the stored evidence.
+// Match gateway admission before advancing the resource watermark.
+// The report cadence leaves time for queue and transport jitter.
 func (l *live) admitServingReport(frame *workcodec.Observation, now time.Time, workload bool) (string, servingReport, bool) {
-	if workload || len(frame.GetResources()) != 1 || frame.Resources[0] == nil {
+	if workload || agentwire.IsConnectorCandidate(frame) || len(frame.GetResources()) != 1 || frame.Resources[0] == nil {
 		return "", servingReport{}, true
 	}
 	item := frame.Resources[0]
@@ -202,17 +202,17 @@ func (l *live) admitServingReport(frame *workcodec.Observation, now time.Time, w
 			return "", servingReport{}, false
 		}
 	}
-	if item.RouteTransitionEvidence == nil &&
-		!agentwire.IsServingResourceObservation(frame) {
-		return "", servingReport{}, true
-	}
 	digest, err := agentwire.ResourceObservationDigest(frame)
 	if err != nil {
 		return "", servingReport{}, false
 	}
 	resource := item.GetResourceId()
 	previous := l.servingReports[resource]
-	if previous.digest == digest && now.Before(previous.at.Add(time.Minute)) {
+	wait := agentwire.ResourceObservationMinInterval
+	if previous.digest == digest {
+		wait = agentwire.ResourceObservationRefresh
+	}
+	if now.Before(previous.at.Add(wait + time.Second)) {
 		return "", servingReport{}, false
 	}
 	return resource, servingReport{digest: digest, at: now}, true
