@@ -93,7 +93,9 @@ func (r *r6Installation) startEnrolledBuilder(t *testing.T) {
 	t.Helper()
 	node := r.builder
 	artifacts := filepath.Join(r.peers.builderDir, "artifacts")
+	checkouts := filepath.Join(r.peers.builderDir, "checkouts")
 	require(t, os.Mkdir(artifacts, 0o700))
+	require(t, os.Mkdir(checkouts, 0o700))
 	cfg, err := json.Marshal(map[string]any{
 		"role": "builder", "runtime": "docker", "installationId": r.installation, "targetId": node.target,
 		"dockerSocket": r.peers.builderSocket, "enrollmentFile": filepath.Join(node.dir, "session.json"),
@@ -110,6 +112,8 @@ func (r *r6Installation) startEnrolledBuilder(t *testing.T) {
 		"--security-opt", "no-new-privileges", "--tmpfs", "/var/lib/postgresql",
 		"-v", node.dir + ":" + node.dir, "-v", r.peers.builderDir + ":" + r.peers.builderDir,
 		"-v", dockerCLI + ":/usr/local/bin/docker:ro",
+		// Docker resolves the checkout bind mount from the dedicated daemon, so both processes must see it.
+		"-e", "TMPDIR=" + checkouts,
 		"-v", r.binary("codename-agent") + ":/codename-agent:ro", "-e", "CODENAME_AGENT_RUNTIME_CONFIG_JSON=" + string(cfg)}
 	opts = append(opts, r.lab.trust()...)
 	// The shipped unit grants NET_ADMIN to its non-root agent to monitor its own daemon's firewall.
