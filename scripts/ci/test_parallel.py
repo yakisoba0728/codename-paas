@@ -109,6 +109,7 @@ class ParallelTest(unittest.TestCase):
         cp = jobs["product-cp-e2e"]
         self.assertIn("TestCriticalAdvisories", cp["product"]["required"])
         self.assertIn("postgres-cp-coverage.out", cp["files"])
+        self.assertIn("product-runbuild-coverage.out", jobs["product-runbuild"]["files"])
         for name, job in jobs.items():
             self.assertEqual(job["class"], "lab")
             self.assertIn(f"{name}.test.jsonl", job["files"])
@@ -146,7 +147,7 @@ class ParallelTest(unittest.TestCase):
             results = {}
             for job in jobs:
                 name = job["id"]
-                files = {file for file in job["files"] if file.endswith("-coverage.out")}
+                files = {file for file in job["files"] if file.startswith("postgres-") and file.endswith("-coverage.out")}
                 self.assertEqual(files, {f"postgres-{part}-coverage.out" for part in expected[name]})
                 results[name] = root / name
                 results[name].mkdir()
@@ -190,6 +191,18 @@ class ParallelTest(unittest.TestCase):
             backup.unlink()
             with self.assertRaises(FileNotFoundError):
                 CI["verify_postgres_coverage"](reference, results, destination)
+
+    def test_runbuild_keeps_postgres_and_other_adapter_profiles_separate(self):
+        runbuild = runpy.run_path("scripts/ci/runbuild-lab.py")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "runbuild.out"
+        postgres = CI["MODULE"] + "/internal/adapters/postgres/runbuild_source.go:1.1,2.1 2 1\n"
+        buildkit = CI["MODULE"] + "/internal/adapters/buildkit/build.go:2.1,3.1 1 2\n"
+        registry = CI["MODULE"] + "/internal/transport/egress/ociregistry/pull.go:3.1,4.1 1 0\n"
+        source.write_text("mode: atomic\n" + postgres + buildkit + registry)
+        runbuild["save_coverage"](source, root)
+        self.assertEqual((root / "postgres-runbuild-coverage.out").read_text(), "mode: atomic\n" + postgres)
+        self.assertEqual((root / "product-runbuild-coverage.out").read_text(), "mode: atomic\n" + buildkit + registry)
 
 
 if __name__ == "__main__":

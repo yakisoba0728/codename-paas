@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
 import sys
@@ -59,7 +58,19 @@ def load_image(source, container, reference, platform):
     run(*DOCKER, "exec", container, "docker", "image", "inspect", reference, "--format={{.Id}}")
 
 
-def build_and_test(path, package, selection, profile):
+def save_coverage(source, evidence):
+    postgres_prefix = "github.com/codename-dev/codename/internal/adapters/postgres/"
+    with source.open() as profile, (evidence / "postgres-runbuild-coverage.out").open("w") as postgres, \
+            (evidence / "product-runbuild-coverage.out").open("w") as adapters:
+        header = profile.readline()
+        postgres.write(header)
+        adapters.write(header)
+        for line in profile:
+            destination = postgres if line.startswith(postgres_prefix) else adapters
+            destination.write(line)
+
+
+def build_and_test(path, package, selection, evidence):
     lock = pins()
     images = ["@".join(lock["image", name][:2]) for name in ("docker", "buildkit", "registry", "postgres")]
     source_image = "@".join(lock["image", "k3s"][:2])
@@ -73,8 +84,10 @@ def build_and_test(path, package, selection, profile):
         coverage = Path(directory) / "coverage"
         coverage.mkdir()
         binary = fixture / "supply.test"
+        packages = ("./internal/adapters/postgres", "./internal/adapters/buildkit",
+                    "./internal/transport/egress/githubread", "./internal/transport/egress/ociregistry")
         run("go", "test", "-tags=integration", "-p=2", "-c", "-covermode=atomic",
-            "-coverpkg=./internal/adapters/postgres", "-o", binary, f"./{path}",
+            "-coverpkg=" + ",".join(packages), "-o", binary, f"./{path}",
             env=os.environ | {"CGO_ENABLED": "0"})
         container = run(*DOCKER, "create", "--name", name, "--label", f"codename.example/ir0-gate={label}",
                         "--privileged", "--cgroupns=private", "--network=none", "--env=DOCKER_TLS_CERTDIR=",
@@ -100,7 +113,7 @@ def build_and_test(path, package, selection, profile):
                 [*DOCKER, "exec", "--workdir", f"/repo/{path}", "--env=CODENAME_TEST_POSTGRES=1",
                  "--env=CODENAME_TEST_BUILDKIT=1", "--env=TESTCONTAINERS_RYUK_DISABLED=true",
                  container, "/fixture/supply.test", "-test.v=test2json", "-test.timeout=8m",
-                 "-test.coverprofile=/coverage/postgres.out", "-test.run", selection],
+                 "-test.coverprofile=/coverage/runbuild.out", "-test.run", selection],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             ) as tests:
                 try:
@@ -110,7 +123,7 @@ def build_and_test(path, package, selection, profile):
                 finally:
                     if tests.poll() is None:
                         tests.kill()
-            shutil.copyfile(coverage / "postgres.out", profile)
+            save_coverage(coverage / "runbuild.out", Path(evidence))
         finally:
             run(*DOCKER, "rm", "-fv", container)
 

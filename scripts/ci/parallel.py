@@ -271,6 +271,7 @@ def verify_units(reference, results, destination):
             destination / "unit.test.jsonl")
     units = [results[f"unit-race-{index}"] / "unit-coverage.out" for index in range(len(reference["shards"]))]
     live = [verify_postgres_coverage(reference, results, destination)]
+    live.append(results["product-runbuild"] / "product-runbuild-coverage.out")
     live.extend(results[f"k3s-{profile}"] / f"k3s-runtime-{profile}-coverage.out"
                 for profile in ("gateway", "ingress"))
     if "ir3-kubernetes" in results:

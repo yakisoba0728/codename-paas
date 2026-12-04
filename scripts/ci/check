@@ -267,7 +267,7 @@ test_parity() (
 
 coverage() {
     local profile="$evidence/coverage.out"
-    if [[ ! -s "$evidence/postgres-coverage.out" ]]; then
+    if [[ ! -s "$evidence/postgres-coverage.out" || ! -s "$evidence/product-runbuild-coverage.out" ]]; then
         run test-migrations
     fi
     if [[ ! -s "$evidence/k3s-runtime-gateway-coverage.out" || ! -s "$evidence/k3s-runtime-ingress-coverage.out" ]]; then
@@ -286,7 +286,8 @@ coverage() {
     awk 'BEGIN { print "mode: atomic" }
          FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
          END { for (region in statements) print region, statements[region], hits[region] }' \
-        "$profile.complete" "$evidence/k3s-runtime-gateway-coverage.out" "$evidence/k3s-runtime-ingress-coverage.out" > "$profile"
+        "$profile.complete" "$evidence/product-runbuild-coverage.out" \
+        "$evidence/k3s-runtime-gateway-coverage.out" "$evidence/k3s-runtime-ingress-coverage.out" > "$profile"
     rm -- "$profile.complete"
     python3 -I "$quality/check-coverage.py" "$profile"
 }

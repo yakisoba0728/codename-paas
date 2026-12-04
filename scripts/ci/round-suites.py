@@ -378,8 +378,7 @@ def run_product(evidence, name):
             required.extend(suite.get("required_subtests", ()))
             env.update(CODENAME_TEST_K3S_PRODUCT="1", R3B_TEST_RUN=selection, R3B_PREBUILT_TEST_DIR=scratch)
         elif runner == "runbuild":
-            profile = (evidence / "postgres-runbuild-coverage.out").resolve()
-            command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection, str(profile)]
+            command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection, str(evidence.resolve())]
         elif runner == "e2e-runtime":
             return product_e2e(evidence, name, suite, Path(scratch))
         return execute(evidence, name, command, package, suite["labs"], required, extra_env=env, profiles=profiles)
