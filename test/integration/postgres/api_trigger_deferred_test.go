@@ -97,4 +97,20 @@ WHERE (a.org_id,a.action,t.observed_sha)=($1,$2,$3) AND a.safe_fields->>'applica
 	lookup("e", false)
 	operations(f.app, "e", 0)
 	audit("trigger.superseded", "e", blocker)
+
+	lookup("f", true)
+	blocker = operations(f.app, "f", 1)
+	finish(operations(idle, "f", 1))
+	lookup("7", true)
+	finish(blocker)
+	finish(operations(idle, "7", 1))
+	// The REST suite accepted this rollback. Move its admission after the deferred push in the fixture.
+	var rollback work.ID
+	require(t, f.admin.QueryRow(f.ctx, `UPDATE codename.operations SET created_at=clock_timestamp()
+WHERE id=(SELECT id FROM codename.operations WHERE (org_id,subject_id,action)=($1,$2,'planReleaseRollback')
+    AND phase='Succeeded' ORDER BY created_at DESC,id LIMIT 1) AND org_id=$1 RETURNING id::text`,
+		org, f.app).Scan((*stringID)(&rollback)))
+	lookup("7", false)
+	operations(f.app, "7", 0)
+	audit("trigger.superseded", "7", blocker)
 }

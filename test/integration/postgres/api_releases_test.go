@@ -135,7 +135,7 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	f.checkMixedProjection(t, admin, ref, app, revision, work.ID(first.Metadata.Uid), application, humanToken)
 	f.checkReleaseRollback(t, admin, ref, app, revision, application, humanToken)
 	f.checkPersistedHeldResolution(t, admin, ctx, backend, auth, scope, session, clock, app, revision, application, humanToken)
-	f.checkRestartPlanAPI(t, admin, ref, app, application, aiToken)
+	f.checkRestartPlanAPI(t, admin, ref, app, origin, application, aiToken)
 	if os.Getenv("CODENAME_PERF_ROLLBACK") == "1" {
 		f.measureRollbackAcceptance(t, admin, ref, app, revision, application, humanToken)
 	}
@@ -164,7 +164,7 @@ WHERE a.org_id=$1 AND a.application_id=$2`, ref.OrganizationID.String(), app.Str
 	}
 }
 
-func (f *apiFixture) checkRestartPlanAPI(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app work.ID, path, token string) {
+func (f *apiFixture) checkRestartPlanAPI(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app, blocker work.ID, path, token string) {
 	t.Helper()
 	var placement, target, service pgtype.UUID
 	var generation int64
@@ -193,11 +193,23 @@ WHERE org_id=$1 AND placement_id=$2 AND target_id=$3 AND serving_revision_id IS 
 		t.Fatalf("rolling restart plan = %+v", rolling.Status)
 	}
 	applyPath := "/api/v1/change-plans/" + work.ID(rolling.Metadata.Uid).String() + "/apply"
-	f.callHeaders(t, false, "POST", applyPath, token, map[string]string{}, applyTag(rolling), 409, nil)
 	_, err = admin.Exec(f.ctx, `UPDATE codename.operations SET phase='Succeeded', reason=NULL, finished_at=clock_timestamp()
 WHERE org_id=$1 AND subject_id=$2 AND finished_at IS NULL AND action IN ('planAppDeploy','planReleaseRollback','planAppScale')`,
 		ref.OrganizationID.String(), app.String())
 	require(t, err)
+	_, err = admin.Exec(f.ctx, `UPDATE codename.change_plans SET typed_input=jsonb_build_object('placementRefs',jsonb_build_array(p.id))
+FROM codename.operations o JOIN codename.placements p ON (p.org_id,p.application_id)=(o.org_id,o.subject_id)
+WHERE (change_plans.org_id,change_plans.id)=(o.org_id,o.plan_id) AND (o.org_id,o.id)=($1,$2) AND p.name='k3s'`,
+		ref.OrganizationID, blocker)
+	require(t, err)
+	_, err = admin.Exec(f.ctx, `UPDATE codename.operations SET phase='Queued',finished_at=NULL WHERE (org_id,id)=($1,$2)`, ref.OrganizationID, blocker)
+	require(t, err)
+	var conflict server.Problem
+	f.callHeaders(t, false, "POST", applyPath, token, map[string]string{}, applyTag(rolling), 409, &conflict)
+	if conflict.Code != "E-RES-002" || conflict.OperationRef == nil || work.ID(*conflict.OperationRef) != blocker {
+		t.Fatalf("Docker restart did not identify the Kubernetes deployment %s: %+v", blocker, conflict)
+	}
+	finishFixtureRelease(t, f.ctx, admin, ref.OrganizationID, blocker, model.OperationSucceeded)
 	var accepted server.Operation
 	f.callHeaders(t, false, "POST", applyPath, token, map[string]string{}, applyTag(rolling), 202, &accepted)
 	var ordinal int64

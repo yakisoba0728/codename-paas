@@ -18,7 +18,7 @@ func (db *tenantTx) lockApplicationGeneration(ctx context.Context, app work.ID) 
 	return generation, lookupError(err)
 }
 
-func (db *tenantTx) checkApplicationPlanIdle(ctx context.Context, app work.ID, plan model.PlanID) error {
+func (db *tenantTx) checkApplicationPlanIdle(ctx context.Context, app work.ID, plan model.PlanID, exclude ...work.ID) error {
 	if _, err := db.lockApplicationGeneration(ctx, app); err != nil {
 		return err
 	}
@@ -28,7 +28,7 @@ func (db *tenantTx) checkApplicationPlanIdle(ctx context.Context, app work.ID, p
 	if err != nil {
 		return rowError("could not load the accepted operation", err)
 	}
-	return db.checkApplicationIdle(ctx, app, operation.Bytes)
+	return db.checkApplicationIdle(ctx, app, append(exclude, operation.Bytes)...)
 }
 
 // The caller holds the application row lock until acceptance commits.

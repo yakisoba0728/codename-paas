@@ -151,3 +151,10 @@ func (tx *tenantTx) deleteDeferredGitHubBuild(ctx context.Context, app pgtype.UU
 	_, err := tx.raw.Exec(ctx, `DELETE FROM deferred_github_triggers WHERE org_id=$1 AND application_id=$2`, tx.org(), app)
 	return databaseError("could not remove deferred GitHub transition", err)
 }
+
+func (tx *tenantTx) deleteDeferredGitHubBranches(ctx context.Context, source pgtype.UUID, branch string) error {
+	_, err := tx.raw.Exec(ctx, `DELETE FROM deferred_github_triggers
+WHERE org_id=$1 AND source_id=$2 AND source_ref<>CASE WHEN left($3,11)='refs/heads/' THEN $3 ELSE 'refs/heads/' || $3 END`,
+		tx.org(), source, branch)
+	return databaseError("could not remove deferred triggers for the previous branch", err)
+}

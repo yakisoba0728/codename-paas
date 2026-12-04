@@ -59,7 +59,7 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 				t.Fatal("effect ran before held resolution approval")
 			}
 			step := max(f.step+15+int64(3*i), clock.now.Unix()/30+1)
-			child := f.approveHeldExecution(t, ctx, backend, auth, scope, session, clock, original, resolution, token, step, approver)
+			child := f.approveHeldExecution(t, ctx, admin, backend, auth, scope, session, clock, app, original, resolution, token, step, approver)
 			require(t, dispatch(ctx, notice(model.OperationID(child.Metadata.Uid))))
 			f.assertResolvedHeld(t, token, original, child, resolution, issued, appPath, healthy, placement)
 			if resolution == deploy.Skip {
@@ -106,8 +106,8 @@ func heldExecutionDispatch(worker *postgres.Store, system ports.Principal, ref m
 	}), nil)
 }
 
-func (f *apiFixture) approveHeldExecution(t *testing.T, ctx context.Context, backend *postgres.IdentityStore, auth *identity.Service,
-	scope model.TenantScope, session ports.HumanSession, clock *testClock, original model.OperationID,
+func (f *apiFixture) approveHeldExecution(t *testing.T, ctx context.Context, admin *pgx.Conn, backend *postgres.IdentityStore, auth *identity.Service,
+	scope model.TenantScope, session ports.HumanSession, clock *testClock, app work.ID, original model.OperationID,
 	resolution deploy.Resolution, token string, step int64, approver *planApprover) server.Operation {
 	t.Helper()
 	var plan server.ChangePlan
@@ -130,6 +130,18 @@ func (f *apiFixture) approveHeldExecution(t *testing.T, ctx context.Context, bac
 	proof := f.proveHeldResolutionApply(t, ctx, backend, auth, scope, session, clock, planID, approval, clock.now.Unix()/30+1)
 	defer proof.Destroy()
 	headers := heldProofHeaders(t, plan, proof)
+	if resolution == deploy.Rollback {
+		org := scope.Ref().OrganizationID
+		var blocker work.ID
+		require(t, admin.QueryRow(ctx, `UPDATE codename.operations SET phase='Queued',finished_at=NULL
+WHERE (org_id,subject_id,action)=($1,$2,'planAppRestart') AND phase='Succeeded' RETURNING id::text`, org, app).Scan((*stringID)(&blocker)))
+		var conflict server.Problem
+		f.callHeaders(t, false, "POST", applyPath, token, body, headers, 409, &conflict)
+		if conflict.Code != "E-RES-002" || conflict.OperationRef == nil || work.ID(*conflict.OperationRef) != blocker {
+			t.Fatalf("held rollback did not identify other operation %s: %+v", blocker, conflict)
+		}
+		finishFixtureRelease(t, ctx, admin, org, blocker, model.OperationSucceeded)
+	}
 	var child server.Operation
 	f.callHeaders(t, false, "POST", applyPath, token, body, headers, 202, &child)
 	return child
