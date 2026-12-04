@@ -319,13 +319,13 @@ def product_selection(required):
     return "^(" + "|".join(re.escape(test) for test in required) + ")$"
 
 
-def product_test(path, selection, tags="integration", profile=None, packages=("./internal/adapters/postgres",)):
+def product_test(path, selection, tags="integration", profile=None, packages=("./internal/adapters/postgres",), *, timeout="12m"):
     coverage = ["-covermode=atomic", f"-coverpkg={','.join(packages)}", f"-coverprofile={profile}"] if profile else []
     return ["go", "test", f"-tags={tags}", "-race", "-count=1", "-json",
-            "-timeout=12m", "-p=2", "-run", selection, *coverage, f"./{path}"]
+            f"-timeout={timeout}", "-p=2", "-run", selection, *coverage, f"./{path}"]
 
 
-def product_advisories(evidence, name, path, tags, required, labs, env=None, profile=None):
+def product_advisories(evidence, name, path, tags, required, labs, env=None, profile=None, *, timeout="12m"):
     package = go_package(path)
     ledger = json.loads(Path("test/security/rc/cases.json").read_text())
     cells = [cell["test"] for entries in ledger.values() for cell in entries
@@ -333,7 +333,7 @@ def product_advisories(evidence, name, path, tags, required, labs, env=None, pro
              and cell.get("test", "").partition("/")[0] in required]
     if not cells:
         raise RuntimeError(f"RC 원장에 {name} 셀이 없습니다.")
-    command = product_test(path, product_selection(required), tags, profile)
+    command = product_test(path, product_selection(required), tags, profile, timeout=timeout)
     return execute(evidence, name, command, package, labs, required + cells, extra_env=env)
 
 
@@ -355,8 +355,9 @@ def product_e2e(evidence, name, suite, scratch):
         images = scratch / "images"
         subprocess.run(["./scripts/ci/prepare-runner", "dind-images", images, "docker"], check=True, timeout=180)
         env["CN_TEST_DIND_BUILDER_IMAGE_DIR"] = str(images)
+    # The runtime binary includes several complete stacks and the backup rehearsal.
     runtime = product_advisories(evidence, name, suite["path"], "integration", suite["required"], suite["labs"],
-                                 env=env)
+                                 env=env, timeout="18m")
     deploy = True
     if required := suite.get("deploy_required"):
         deploy = product_advisories(evidence, f"{name}-deploy", suite["path"], "deploy,integration",

@@ -74,7 +74,7 @@ class ParallelTest(unittest.TestCase):
         env = {"CN_TEST_GOOSE": str(root / "goose")}
         self.assertEqual(execute.call_args_list, [
             mock.call(root, "product-runtime-e2e", "test/e2e", "integration",
-                      ["TestRuntimeAdvisories"], ["postgres", "dind"], env=env),
+                      ["TestRuntimeAdvisories"], ["postgres", "dind"], env=env, timeout="18m"),
             mock.call(root, "product-runtime-e2e-deploy", "test/e2e", "deploy,integration",
                       ["TestDeployAdvisories"], ["postgres", "dind", "registry"], env=env),
         ])
