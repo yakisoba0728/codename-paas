@@ -22,25 +22,28 @@ import (
 
 const connectorNamespace = "tenant-a"
 
+var formerConnectorID = restartEvidenceID(0x98)
+
 // connectorLab is the signer's record of one connector resource: signed works
 // in fence order, the node reports stored for them, and the certified keys.
 type connectorLab struct {
-	readiness    []postgres.ReadinessReport
-	t            *testing.T
-	installation work.ID
-	step         postgres.KubernetesStepEvidence
-	private      ed25519.PrivateKey
-	rows         []postgres.ConnectorIntent
-	keys         map[connectorSigner][][ed25519.PublicKeySize]byte
-	observations []postgres.SignedObservation
-	observedAt   time.Time
-	session      work.ID
-	floor        uint64
-	watermark    uint64
-	unread       error
-	unsessioned  error
-	unreadable   map[connectorSigner]error
-	placed       map[work.ID]postgres.PlacedRevision
+	readiness     []postgres.ReadinessReport
+	t             *testing.T
+	installation  work.ID
+	step          postgres.KubernetesStepEvidence
+	private       ed25519.PrivateKey
+	formerPrivate ed25519.PrivateKey
+	rows          []postgres.ConnectorIntent
+	keys          map[connectorSigner][][ed25519.PublicKeySize]byte
+	observations  []postgres.SignedObservation
+	observedAt    time.Time
+	session       work.ID
+	floor         uint64
+	watermark     uint64
+	unread        error
+	unsessioned   error
+	unreadable    map[connectorSigner]error
+	placed        map[work.ID]postgres.PlacedRevision
 }
 
 type connectorWork struct {
@@ -114,7 +117,11 @@ func (lab *connectorLab) add(w connectorWork) *postgres.ConnectorIntent {
 		if err != nil {
 			lab.t.Fatal(err)
 		}
-		row.SigningBytes, row.Signature = raw, ed25519.Sign(lab.private, raw)
+		key := lab.private
+		if w.agent == formerConnectorID {
+			key = lab.formerPrivate
+		}
+		row.SigningBytes, row.Signature = raw, ed25519.Sign(key, raw)
 	}
 	lab.rows = append(lab.rows, row)
 	return &lab.rows[len(lab.rows)-1]
@@ -130,10 +137,17 @@ func (lab *connectorLab) shift(operation byte, revision, expected work.ID, phase
 // verifies. The ledger binds every attempt of a step to the one agent of its
 // step row, so a retry of that shift is another attempt of the former identity.
 func (lab *connectorLab) former(revision work.ID, phase string) *postgres.ConnectorIntent {
-	agent := restartEvidenceID(0x98)
-	lab.keys[connectorSigner{agent: agent, trust: 1, enrollment: 2}] = lab.keys[connectorSigner{agent: lab.step.Agent, trust: 1, enrollment: 2}]
+	lab.t.Helper()
+	if lab.formerPrivate == nil {
+		public, private, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			lab.t.Fatal(err)
+		}
+		lab.formerPrivate = private
+		lab.keys[connectorSigner{agent: formerConnectorID, trust: 1, enrollment: 2}] = [][ed25519.PublicKeySize]byte{[32]byte(public)}
+	}
 	return lab.add(connectorWork{operation: restartEvidenceID(0x11), step: 2, stage: runtime.KubernetesShift, revision: revision,
-		phase: phase, agent: agent})
+		phase: phase, agent: formerConnectorID})
 }
 
 func (lab *connectorLab) ConnectorIntents(_ context.Context, step postgres.KubernetesStepEvidence, operation ports.ID, before uint64, limit int32) ([]postgres.ConnectorIntent, error) {
@@ -294,6 +308,10 @@ func TestConnectorExpectedRevisionComesFromNodeReports(t *testing.T) {
 		{name: "a forged report of the former connector is refused", err: trust.ErrDenied, build: func(lab *connectorLab) {
 			lab.former(first, completed).Signature[0] ^= 1
 		}},
+		{name: "the current key cannot vouch for a former connector's receipt", err: trust.ErrDenied, build: func(lab *connectorLab) {
+			row := lab.former(first, completed)
+			row.Signature = ed25519.Sign(lab.private, row.SigningBytes)
+		}},
 		{name: "a report of the former connector stored with another phase is refused", err: trust.ErrDenied, build: func(lab *connectorLab) {
 			lab.former(first, completed).Phase = rejected
 		}},
@@ -363,6 +381,10 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 		{name: "an observation signed by another key", err: errcode.RUN002, build: func(lab *connectorLab) {
 			replaced(lab)
 			lab.observe(stranger, lab.step.Agent, lab.step.Service, second)
+		}},
+		{name: "the former key cannot vouch for a current connector's observation", err: errcode.RUN002, build: func(lab *connectorLab) {
+			replaced(lab)
+			lab.observe(lab.formerPrivate, lab.step.Agent, lab.step.Service, second)
 		}},
 		{name: "an observation altered after signing", err: errcode.RUN002, build: func(lab *connectorLab) {
 			replaced(lab)
