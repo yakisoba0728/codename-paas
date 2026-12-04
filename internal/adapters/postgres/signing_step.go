@@ -54,7 +54,7 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 	if store.role != Signer || installation == (ports.ID{}) || key.OrganizationID == (ports.ID{}) {
 		return ErrTenantScope
 	}
-	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	return store.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		q := sqlgen.New(tx)
 		if err := q.BindWorkerScope(ctx, sqlgen.BindWorkerScopeParams{
 			OrgID: postgresID(key.OrganizationID), InstallationID: postgresID(installation),

@@ -109,6 +109,7 @@ LEFT JOIN LATERAL (
 
 // LockCurrentRouteTransition prevents signing an intent after the API changes
 // its generation or edge target has already fenced it.
+// In READ COMMITTED, the query takes a fresh snapshot after both lock waits.
 func (tx *SigningStepTx) LockCurrentRouteTransition(ctx context.Context, shift DockerRouteShift) error {
 	if err := lockRouteGeneration(ctx, tx.tx, tx.key.OrganizationID, shift.ID); err != nil {
 		return err

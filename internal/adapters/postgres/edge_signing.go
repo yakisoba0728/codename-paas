@@ -114,7 +114,7 @@ func (store *Store) SignEdgeWork(ctx context.Context, installation work.ID, step
 		return ports.SignedEnvelope{}, errcode.AGENT003
 	}
 	var result ports.SignedEnvelope
-	err := store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err := store.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		q := sqlgen.New(tx)
 		if err := q.BindWorkerScope(ctx, sqlgen.BindWorkerScopeParams{
 			OrgID: postgresID(step.Key.OrganizationID), InstallationID: postgresID(installation),

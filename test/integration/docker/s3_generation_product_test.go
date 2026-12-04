@@ -40,7 +40,10 @@ WHERE r.id=$1 AND i.operation_id=$2 AND i.authorized_action='ApplyRoute'`, r4Edg
 WHERE operation_id=$1 AND step_no=$2`, operation, step)
 	shift := postgres.DockerRouteShift{ID: r2ID(r4EdgeRoute), Target: r2ID(target), Generation: generation, Step: step}
 	key := ports.StepKey{OrganizationID: r2ID(r2Org), OperationID: ports.OperationID(r2ID(operation)), Step: step, TrustGeneration: 1}
-	store := must(postgres.Open(f.ctx, f.dsns["signer"], postgres.Signer, 1))
+	// A signer that inherits the login default would pin its snapshot before
+	// the release commits. The production signing transaction overrides it.
+	f.sql(`ALTER ROLE cn_r2i_signer IN DATABASE codename_test SET default_transaction_isolation TO 'repeatable read'`)
+	store := must(postgres.Open(f.ctx, f.dsns["signer"], postgres.Signer, 2))
 	defer store.Close()
 	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
 	defer cancel()
@@ -67,6 +70,23 @@ WHERE operation_id=$1 AND step_no=$2`, operation, step)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+
+	// The second signer starts before apply and waits on the first signer's
+	// step lock. Once inside the callback, it waits for the release commit.
+	releaseCommitted, stale := make(chan struct{}), make(chan error, 1)
+	go func() {
+		stale <- store.InSigningStep(ctx, install, key, func(tx *postgres.SigningStepTx) error {
+			select {
+			case <-releaseCommitted:
+				return tx.LockCurrentRouteTransition(ctx, shift)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	f.waitS3AdvisoryLock("codename.sign-step:"+r2Org+"/"+operation+"/"+strconv.FormatUint(uint64(step), 10),
+		"second signer starts before release apply")
+
 	request := must(http.NewRequestWithContext(ctx, http.MethodPost, api.address+s3ApplyPath(plan), strings.NewReader("{}")))
 	request.Header.Set("Authorization", "Bearer "+api.bearer)
 	request.Header.Set("Content-Type", "application/json")
@@ -87,15 +107,8 @@ WHERE operation_id=$1 AND step_no=$2`, operation, step)
 			}
 		}
 	}()
-	f.waitWithin(3*time.Second, "release apply waits for the signer on the route generation lock", func() bool {
-		var waiting bool
-		f.query(`WITH route_key AS (SELECT hashtextextended('codename/route-generation/' || $1::text,0) AS id)
-SELECT EXISTS (SELECT FROM pg_locks l,route_key k WHERE l.locktype='advisory' AND NOT l.granted
-  AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.objsubid=1
-  AND l.classid::bigint=((k.id>>32)&4294967295) AND l.objid::bigint=(k.id&4294967295))`,
-			&waiting, r2Org+"/"+r4EdgeRoute)
-		return waiting
-	})
+	f.waitS3AdvisoryLock("codename/route-generation/"+r2Org+"/"+r4EdgeRoute,
+		"release apply waits for the signer on the route generation lock")
 	var current uint64
 	f.query("SELECT route_generation FROM routes WHERE id=$1", &current, r4EdgeRoute)
 	if current != generation {
@@ -118,10 +131,20 @@ SELECT EXISTS (SELECT FROM pg_locks l,route_key k WHERE l.locktype='advisory' AN
 	if current != generation+1 {
 		t.Fatalf("release did not advance route generation %d: got %d", generation, current)
 	}
-	err := store.InSigningStep(ctx, install, key, func(tx *postgres.SigningStepTx) error {
-		return tx.LockCurrentRouteTransition(ctx, shift)
-	})
-	if !errors.Is(err, errcode.RUN002) {
-		t.Fatalf("signer accepted the old generation after release apply: %v", err)
+	close(releaseCommitted)
+	if err := <-stale; !errors.Is(err, errcode.RUN002) {
+		t.Fatalf("signer did not reject the old generation after release commit: %v", err)
 	}
+}
+
+func (f *r2Fixture) waitS3AdvisoryLock(key, reason string) {
+	f.t.Helper()
+	f.waitWithin(3*time.Second, reason, func() bool {
+		var waiting bool
+		f.query(`WITH lock_key AS (SELECT hashtextextended($1,0) AS id)
+SELECT EXISTS (SELECT FROM pg_locks l,lock_key k WHERE l.locktype='advisory' AND NOT l.granted
+  AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.objsubid=1
+  AND l.classid::bigint=((k.id>>32)&4294967295) AND l.objid::bigint=(k.id&4294967295))`, &waiting, key)
+		return waiting
+	})
 }

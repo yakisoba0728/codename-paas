@@ -30,7 +30,7 @@ func (store *Store) CheckRouteTransition(ctx context.Context, request ports.Rout
 		return errcode.RUN002
 	}
 	scope := request.Scope
-	return store.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	return store.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := sqlgen.New(tx).BindWorkerScope(ctx, sqlgen.BindWorkerScopeParams{
 			OrgID: postgresID(scope.OrganizationID), InstallationID: postgresID(scope.InstallationID),
 		}); err != nil {
