@@ -3914,6 +3914,17 @@ CREATE POLICY transition_adoption_mfa_evidence ON mfa_consumptions FOR SELECT TO
           AND adopted.org_id=codename.tenant_org()
     ));
 
+-- 0153 · D-054 인증서 갱신의 영수증 재전송 결속
+ALTER TABLE agent_progress_checkpoints
+    ADD COLUMN renewal_replay_session uuid,
+    ADD COLUMN renewal_replay_for uuid,
+    ADD COLUMN renewal_replay_until timestamptz,
+    ADD COLUMN renewal_replay_through bigint,
+    ADD CONSTRAINT agent_renewal_replay_binding CHECK (
+        num_nonnulls(renewal_replay_session, renewal_replay_for, renewal_replay_until, renewal_replay_through) IN (0, 4)
+        AND renewal_replay_through > 0
+    );
+
 -- +goose Down
 -- 빈 DB 왕복과 폐기 가능한 시험 인스턴스에서만 사용한다. 운영 복귀는 보존 가능한 expand/contract를 따른다.
 DROP SCHEMA codename CASCADE;

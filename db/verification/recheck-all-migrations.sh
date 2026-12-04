@@ -42,17 +42,21 @@ done)
 printf '%s\n' "${versions[@]}" > "$scratch/expected"
 printf '전체 이관 비교 %s · 0001–%04d · %d개\n' "$ref" "${versions[-1]}" "${#versions[@]}"
 
-# Until S-3 ships, the 0151 candidate compares with the canonical schema before its 0152 block.
-if [[ ${versions[-1]} == 151 ]]; then
-    awk '
-        /^-- 0152 · S-3 / { section++; omit = 1 }
-        /^-- [+]goose Down$/ { down++; omit = 0 }
-        !omit
-        END { if (section != 1 || down != 1) exit 1 }
-    ' "$blueprint/schema/0001_init.sql" > "$scratch/fresh/0001_init.sql"
-else
-    cp "$blueprint/schema/0001_init.sql" "$scratch/fresh/"
-fi
+# Include each approved schema block only when its migration is in this candidate.
+has_migration() {
+    compgen -G "$scratch/migrated/db/migrations/[0-9]*_$1.sql" >/dev/null
+}
+adoption=0
+renewal=0
+if has_migration transition_adoptions; then adoption=1; fi
+if has_migration agent_renewal_replay; then renewal=1; fi
+awk -v adoption="$adoption" -v renewal="$renewal" '
+    /^-- 0152 · S-3 / { adoption_section++; omit = !adoption }
+    /^-- 0153 · D-054 / { renewal_section++; omit = !renewal }
+    /^-- [+]goose Down$/ { down++; omit = 0 }
+    !omit
+    END { if (adoption_section != 1 || renewal_section != 1 || down != 1) exit 1 }
+' "$blueprint/schema/0001_init.sql" > "$scratch/fresh/0001_init.sql"
 
 image=postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
 docker run --detach --rm --network none --name "$name" --cidfile "$scratch/cid" \
