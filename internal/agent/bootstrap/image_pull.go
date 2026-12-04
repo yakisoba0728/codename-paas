@@ -111,7 +111,7 @@ func (p *imagePullRuntime) deliver(ctx context.Context, envelope runtime.Verifie
 func (p *imagePullRuntime) hold(slot pullCredentialKey, version work.ID, raw []byte) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !validate.RegistryBearer(raw) || len(p.secrets) >= 64 || p.secrets[slot] != nil {
+	if _, err := validate.ParseRegistryCredential(raw); err != nil || len(p.secrets) >= 64 || p.secrets[slot] != nil {
 		return errcode.RUN002
 	}
 	entry := &pullCredential{version: version, value: secretvalue.New(raw), expires: time.Now().Add(imagePullMaterialTTL)}

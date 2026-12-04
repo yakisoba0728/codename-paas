@@ -70,42 +70,38 @@ const privateRepository = "fixture/private"
 const registryTokenService = "codename-test-registry"
 
 type TLSRegistryFixture struct {
-	Host, PullToken, PushToken string
-	tokenServer                string
-	node                       DinDNode
+	Host, NestedHost, PullToken, PushToken string
+	CA                                     []byte
 }
 
-// TLSRegistry starts Distribution and a separate TLS origin to observe requests to its auth realm.
+// TLSRegistry starts a real registry on the private DinD bridge.
 func (node DinDNode) TLSRegistry(t testing.TB, ctx context.Context) TLSRegistryFixture {
 	t.Helper()
-	const address = "127.0.0.1:5050"
-	const realm = "127.0.0.1:5051"
+	const inside = "127.0.0.1:5050"
 	pinned := strings.Replace(authenticatedRegistryImage, ":3@", "@", 1)
 	if err := node.LoadPinnedImage(ctx, pinned); err != nil {
 		t.Fatal(err)
 	}
-	private, cert, der := registryCertificate(t)
-	node.installRegistryCertificate(t, ctx, address, private, cert)
-	tokenServer := node.Name + "-token-realm"
-	node.runRegistry(t, ctx, pinned, tokenServer, realm)
-	node.runRegistry(t, ctx, pinned, node.Name+"-tls-registry", address,
-		"REGISTRY_AUTH=token", "REGISTRY_AUTH_TOKEN_REALM=https://"+realm+"/v2/",
+	state, err := node.node.Inspect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := state.NetworkSettings.Networks[node.Name+"-net"]
+	if network == nil || !network.IPAddress.Is4() {
+		t.Fatal("registry needs an address on the private DinD network")
+	}
+	private, cert, der := registryCertificate(t, net.IP(network.IPAddress.AsSlice()))
+	node.installRegistryCertificate(t, ctx, inside, private, cert)
+	node.runRegistry(t, ctx, pinned, node.Name+"-tls-registry", "5050",
+		"REGISTRY_AUTH=token", "REGISTRY_AUTH_TOKEN_REALM=https://127.0.0.1:5051/token",
 		"REGISTRY_AUTH_TOKEN_SERVICE="+registryTokenService, "REGISTRY_AUTH_TOKEN_ISSUER="+registryTokenService,
 		"REGISTRY_AUTH_TOKEN_ROOTCERTBUNDLE=/run/codename-registry/cert.pem", "REGISTRY_LOG_ACCESSLOG_DISABLED=true")
-	return TLSRegistryFixture{Host: address, PullToken: registryToken(t, private, der, []string{"pull"}),
-		PushToken: registryToken(t, private, der, []string{"pull", "push"}), tokenServer: tokenServer, node: node}
+	return TLSRegistryFixture{Host: net.JoinHostPort(network.IPAddress.String(), "5050"), NestedHost: inside,
+		PullToken: registryToken(t, private, der, []string{"pull"}),
+		PushToken: registryToken(t, private, der, []string{"pull", "push"}), CA: cert}
 }
 
-func (r TLSRegistryFixture) TokenRequests(t testing.TB, ctx context.Context) int {
-	t.Helper()
-	log, err := r.node.Docker(ctx, "logs", r.tokenServer)
-	if err != nil {
-		t.Fatal("could not read authentication origin request log")
-	}
-	return strings.Count(log, " /v2/")
-}
-
-func registryCertificate(t testing.TB) (*ecdsa.PrivateKey, []byte, []byte) {
+func registryCertificate(t testing.TB, address net.IP) (*ecdsa.PrivateKey, []byte, []byte) {
 	t.Helper()
 	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -114,7 +110,7 @@ func registryCertificate(t testing.TB) (*ecdsa.PrivateKey, []byte, []byte) {
 	now := time.Now()
 	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
 		BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), address}}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &private.PublicKey, private)
 	if err != nil {
 		t.Fatal(err)

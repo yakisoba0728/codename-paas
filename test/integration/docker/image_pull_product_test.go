@@ -47,11 +47,13 @@ func TestR4ProductPrivateImagePull(t *testing.T) {
 		Interval: time.Second, Timeout: time.Second, Retries: 3,
 	})
 	engine := nodes[0].engine
-	digest := publishPrivateFixture(t, ctx, engine, repository, registryLab.PushToken, fixture)
+	digest := publishPrivateFixture(t, ctx, engine, registryLab.NestedHost+"/fixture/private", registryLab.PushToken, fixture)
 	f := r2Setup(t, ctx, root, fixture)
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
 	f.seedPullCredential(registryLab.Host, registryLab.PullToken)
+	f.write("registry-ca.pem", registryLab.CA, 0o644)
+	t.Setenv("SSL_CERT_FILE", filepath.Join(f.root, "registry-ca.pem"))
 	f.startPullAgent(strings.TrimPrefix(engine.DaemonHost(), "unix://"))
 	api, intake, key := f.startR4RESTAt("https://"+registryLab.Host, digest)
 	app := api.declareApplicationWithImage("r4-private-registry", repository+":fixture", 0)

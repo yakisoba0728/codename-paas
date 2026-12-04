@@ -3,6 +3,7 @@ package docker
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,13 +18,14 @@ import (
 )
 
 type Executor struct {
-	engine        *client.Client
-	installation  work.ID
-	target        work.TargetRef
-	stateDir      string
-	appliedReader AppliedReader
-	readiness     ReadinessProbe
-	uplink        *UplinkOptions
+	engine          *client.Client
+	installation    work.ID
+	target          work.TargetRef
+	stateDir        string
+	appliedReader   AppliedReader
+	readiness       ReadinessProbe
+	uplink          *UplinkOptions
+	registryArchive RegistryArchive
 }
 
 // AppliedReader supplies the node journal's committed resource state.
@@ -33,10 +35,14 @@ type AppliedReader interface {
 
 type ReadinessProbe func(context.Context, runtime.DockerReplica) (runtime.PublicProbe, error)
 
+// RegistryArchive writes a verified image archive for the exact approved reference.
+type RegistryArchive func(context.Context, io.Writer, string, secretvalue.Value) error
+
 type Options struct {
-	Journal   AppliedReader
-	Readiness ReadinessProbe
-	Uplink    *UplinkOptions
+	Journal         AppliedReader
+	Readiness       ReadinessProbe
+	Uplink          *UplinkOptions
+	RegistryArchive RegistryArchive
 }
 
 var _ runtime.RuntimeExecutor = (*Executor)(nil)
@@ -80,6 +86,7 @@ func New(engine *client.Client, installation work.ID, target work.TargetRef, opt
 	if len(options) != 0 {
 		executor.appliedReader = options[0].Journal
 		executor.readiness = options[0].Readiness
+		executor.registryArchive = options[0].RegistryArchive
 		if options[0].Uplink != nil {
 			config, err := options[0].Uplink.validated()
 			if err != nil {

@@ -22,13 +22,8 @@ func ParseRegistryCredential(value []byte) (RegistryCredential, error) {
 		}
 		return RegistryCredential{Username: user, Password: password}, nil
 	}
-	if !RegistryBearer(value) {
+	if !registryBearer.Match(value) {
 		return RegistryCredential{}, ErrRegistryReference
 	}
 	return RegistryCredential{Token: value}, nil
-}
-
-// RegistryBearer accepts an already issued bearer token, without a Basic credential fallback.
-func RegistryBearer(value []byte) bool {
-	return len(value) <= 8192 && registryBearer.Match(value)
 }

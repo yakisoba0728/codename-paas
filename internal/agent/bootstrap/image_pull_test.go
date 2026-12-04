@@ -23,8 +23,8 @@ func TestImagePullCredentialIsBoundAndConsumedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := cache.hold(slot, version, []byte("fixture:test")); err == nil {
-		t.Fatal("a Basic credential reached the pull vault")
+	if err := cache.hold(slot, version, []byte("fixture:\ninvalid")); err == nil {
+		t.Fatal("a malformed credential reached the pull vault")
 	}
 	hold()
 	if err := cache.hold(slot, version, []byte("fixture-token")); err == nil {
