@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 export GOWORK=off GOTOOLCHAIN=local
 export GOFLAGS="-mod=readonly${CI_GO_PARALLELISM:+ -p=$CI_GO_PARALLELISM}"
 go_parallelism=${CI_GO_PARALLELISM:-8}
-tagged_suites=integration,e2e,cpperformance,k3s_inventory
+tagged_suites=integration,e2e,deploy,cpperformance,k3s_inventory
 export PYTHONUTF8=1
 
 binaries=(codename-server codename-agent codename)

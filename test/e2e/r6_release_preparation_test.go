@@ -44,11 +44,11 @@ func startR6Installation(t *testing.T) *r6Installation {
 	return r
 }
 
-func (r *r6Installation) planApply(t *testing.T, path string, body any) server.Operation {
+func (s *fullStack) planApply(t *testing.T, path string, body any) server.Operation {
 	t.Helper()
-	reply := r.api.call(t, http.MethodPost, path, r.owner.session, body, idempotent())
+	reply := s.api.call(t, http.MethodPost, path, s.owner.session, body, idempotent())
 	var approved server.ChangePlan
-	decode(t, reply, http.StatusCreated, "R6 plan", &approved)
+	decode(t, reply, http.StatusCreated, "plan", &approved)
 	headers := idempotent()
 	headers["If-Match"] = reply.etag
 	if approved.Status != nil && slices.ContainsFunc(approved.Status.Conditions, func(c server.Condition) bool {
@@ -56,7 +56,7 @@ func (r *r6Installation) planApply(t *testing.T, path string, body any) server.O
 	}) {
 		digest, err := requestproof.ApplyDigest(approved.Status.Digest, "")
 		require(t, err)
-		challenge := map[string]any{"operation": "applyChangePlan", "orgRef": r.org,
+		challenge := map[string]any{"operation": "applyChangePlan", "orgRef": s.org,
 			"targetRef": approved.Spec.SubjectRef.Uid, "requestDigest": "sha256:" + digest.String()}
 		if approved.Metadata.Project != nil {
 			challenge["projectRef"] = approved.Metadata.Project
@@ -64,25 +64,25 @@ func (r *r6Installation) planApply(t *testing.T, path string, body any) server.O
 		if approved.Metadata.Environment != nil {
 			challenge["environmentRef"] = approved.Metadata.Environment
 		}
-		headers["Codename-Step-Up"] = r.proveR6Apply(t, challenge)
+		headers["Codename-Step-Up"] = s.provePlanApply(t, challenge)
 	}
 	var operation server.Operation
-	decode(t, r.api.call(t, http.MethodPost, "/api/v1/change-plans/"+work.ID(approved.Metadata.Uid).String()+"/apply",
-		r.owner.session, map[string]any{}, headers), http.StatusAccepted, "R6 apply", &operation)
+	decode(t, s.api.call(t, http.MethodPost, "/api/v1/change-plans/"+work.ID(approved.Metadata.Uid).String()+"/apply",
+		s.owner.session, map[string]any{}, headers), http.StatusAccepted, "apply", &operation)
 	return operation
 }
 
-func (r *r6Installation) proveR6Apply(t *testing.T, challenge map[string]any) string {
+func (s *fullStack) provePlanApply(t *testing.T, challenge map[string]any) string {
 	t.Helper()
-	code := r.owner.totp.code(t)
+	code := s.owner.totp.code(t)
 	var issued server.StepUpChallenge
-	decode(t, r.api.call(t, http.MethodPost, "/api/v1/auth/step-up/challenge", r.owner.session, challenge, nil),
-		http.StatusOK, "R6 apply challenge", &issued)
+	decode(t, s.api.call(t, http.MethodPost, "/api/v1/auth/step-up/challenge", s.owner.session, challenge, nil),
+		http.StatusOK, "apply challenge", &issued)
 	var proof server.StepUpProofIssued
 	body := map[string]string{"challengeId": work.ID(issued.ChallengeId).String(), "totp": code}
-	decode(t, r.api.call(t, http.MethodPost, "/api/v1/auth/step-up/verify", r.owner.session, body, nil),
-		http.StatusOK, "R6 apply proof", &proof)
-	r.canary("R6 apply proof", []byte(proof.Proof))
+	decode(t, s.api.call(t, http.MethodPost, "/api/v1/auth/step-up/verify", s.owner.session, body, nil),
+		http.StatusOK, "apply proof", &proof)
+	s.canary("apply proof", []byte(proof.Proof))
 	return proof.Proof
 }
 
@@ -143,7 +143,7 @@ func (r *r6Installation) enableGitWorker(t *testing.T) {
 	})
 }
 
-func (r *r6Installation) supplyUID(t *testing.T, path, name string) work.ID {
+func (s *fullStack) supplyUID(t *testing.T, path, name string) work.ID {
 	t.Helper()
 	var page struct {
 		Items []struct {
@@ -151,13 +151,13 @@ func (r *r6Installation) supplyUID(t *testing.T, path, name string) work.ID {
 			UID  work.ID
 		}
 	}
-	decode(t, r.api.call(t, http.MethodGet, path, r.owner.session, nil, nil), http.StatusOK, "R6 supply list", &page)
+	decode(t, s.api.call(t, http.MethodGet, path, s.owner.session, nil, nil), http.StatusOK, "supply list", &page)
 	for _, item := range page.Items {
 		if item.Name == name {
 			return item.UID
 		}
 	}
-	t.Fatalf("R6 resource %q is missing from %s", name, path)
+	t.Fatalf("resource %q is missing from %s", name, path)
 	return work.ID{}
 }
 
@@ -181,24 +181,24 @@ func (r *r6Installation) configureDeployment(t *testing.T) {
 	r.pool = r.namedUID(t, r.orgPath+"/build-pools", "r6-pool")
 	node := r.enrollNode(t, "r6-workload", r.daemons()[0])
 	group := groupPlan("r6-group", node.server.String())
-	r.applyDeclaration(t, "PlacementGroup", "r6-group", group["spec"])
+	r.applyDeclaration(t, r.environment, "PlacementGroup", "r6-group", group["spec"])
 	r.group = r.namedUID(t, r.orgPath+"/placement-groups", "r6-group")
 }
 
-func (r *r6Installation) namedUID(t *testing.T, path, name string) work.ID {
+func (s *fullStack) namedUID(t *testing.T, path, name string) work.ID {
 	t.Helper()
-	for _, item := range r.listed(t, path) {
+	for _, item := range s.listed(t, path) {
 		if item.Metadata.Name == name {
 			return parseID(t, item.Metadata.UID)
 		}
 	}
-	t.Fatalf("R6 resource %q is missing from %s", name, path)
+	t.Fatalf("resource %q is missing from %s", name, path)
 	return work.ID{}
 }
 
 func (r *r6Installation) declareGitApp(t *testing.T, name, claim string) work.ID {
 	t.Helper()
-	r.applyDeclaration(t, "Application", name, map[string]any{
+	r.applyDeclaration(t, r.environment, "Application", name, map[string]any{
 		"source": map[string]any{"git": map[string]any{"url": claim, "ref": "main", "sourceRef": r.source}},
 		"build":  map[string]any{"strategy": "dockerfile", "registryRef": r.registry},
 		"services": map[string]any{"web": map[string]any{"type": "web", "availability": "replicated",
@@ -208,12 +208,12 @@ func (r *r6Installation) declareGitApp(t *testing.T, name, claim string) work.ID
 	return r.namedUID(t, r.environment+"/applications", name)
 }
 
-func (r *r6Installation) applyDeclaration(t *testing.T, kind, name string, spec any) {
+func (s *fullStack) applyDeclaration(t *testing.T, environment, kind, name string, spec any) {
 	t.Helper()
 	document := map[string]any{
 		"kind": kind, "apiVersion": "codename.example/v1alpha1", "metadata": map[string]string{"name": name}, "spec": spec,
 	}
-	r.planApply(t, r.environment+"/spec/plan", map[string]any{
+	s.planApply(t, environment+"/spec/plan", map[string]any{
 		"documents": []any{document}, "baseGenerations": map[string]int{kind + "/" + name: 0},
 	})
 }
