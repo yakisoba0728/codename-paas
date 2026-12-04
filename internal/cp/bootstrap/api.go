@@ -509,7 +509,7 @@ func readPrivateAPISecret(path string, limit int64) ([]byte, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errAPIConfiguration
 	}
-	root, err := os.OpenRoot(filepath.Dir(path))
+	root, err := openProtectedInputRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}

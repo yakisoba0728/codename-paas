@@ -20,7 +20,11 @@ func openVerified(root *os.Root, name string, before os.FileInfo) (*os.File, os.
 		return nil, nil, err
 	}
 	info, err := file.Stat()
-	if err != nil || !os.SameFile(before, info) {
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	if !os.SameFile(before, info) {
 		_ = file.Close()
 		return nil, nil, os.ErrInvalid
 	}

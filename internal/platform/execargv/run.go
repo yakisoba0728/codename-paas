@@ -12,17 +12,19 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 var (
-	ErrPolicy = errors.New("invalid executable policy")
-	ErrArgs   = errors.New("arguments rejected by executable policy")
-	ErrInput  = errors.New("process input exceeded limit")
-	ErrOutput = errors.New("process exceeded output limit")
-	ErrRun    = errors.New("process execution failed")
+	ErrPolicy   = errors.New("invalid executable policy")
+	ErrPolicyIO = errors.New("executable policy file I/O failed")
+	ErrArgs     = errors.New("arguments rejected by executable policy")
+	ErrInput    = errors.New("process input exceeded limit")
+	ErrOutput   = errors.New("process exceeded output limit")
+	ErrRun      = errors.New("process execution failed")
 )
 
 // Policy is fixed by the adapter at startup. AllowArgs validates the program's
@@ -55,21 +57,20 @@ func approve(policy Policy, validEnvironment func([]string) bool) (ApprovedExecu
 		policy.AllowArgs == nil || !absolute(policy.Path) || !absolute(policy.Directory) {
 		return ApprovedExecutable{}, ErrPolicy
 	}
-	path, err := filepath.EvalSymlinks(policy.Path)
+	path, program, err := approvedProgram(policy.Path)
 	if err != nil {
-		return ApprovedExecutable{}, ErrPolicy
+		return ApprovedExecutable{}, err
 	}
-	program, err := os.Lstat(path)
-	if err != nil || !TrustedDirectory(filepath.Dir(path)) || !nativeExecutable(path, program) {
+	if !validEnvironment(policy.Env) {
 		return ApprovedExecutable{}, ErrPolicy
 	}
 	directory, err := filepath.EvalSymlinks(policy.Directory)
-	if err != nil || !validEnvironment(policy.Env) || !TrustedDirectory(directory) {
-		return ApprovedExecutable{}, ErrPolicy
+	if err != nil {
+		return ApprovedExecutable{}, policyFileError(err)
 	}
-	workingDir, err := os.Lstat(directory)
-	if err != nil || !workingDir.IsDir() {
-		return ApprovedExecutable{}, ErrPolicy
+	workingDir, err := trustedDirectory(directory)
+	if err != nil {
+		return ApprovedExecutable{}, err
 	}
 	policy.Directory = directory
 	policy.Env = slices.Clone(policy.Env)
@@ -80,58 +81,97 @@ func absolute(path string) bool {
 	return filepath.IsAbs(path) && filepath.Clean(path) == path && validate.Text(path, 4096) == nil
 }
 
+func approvedProgram(path string) (string, os.FileInfo, error) {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", nil, policyFileError(err)
+	}
+	program, err := os.Lstat(path)
+	if err != nil {
+		return "", nil, policyFileError(err)
+	}
+	if _, err := trustedDirectory(filepath.Dir(path)); err != nil {
+		return "", nil, err
+	}
+	if err := checkNativeExecutable(path, program); err != nil {
+		return "", nil, err
+	}
+	return path, program, nil
+}
+
+func policyFileError(err error) error {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrInvalid) ||
+		errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return ErrPolicy
+	}
+	return errors.Join(ErrPolicy, ErrPolicyIO)
+}
+
 // TrustedDirectory reports whether only root or the current user can replace
 // entries on the path. A sticky ancestor such as /tmp protects the next entry.
 func TrustedDirectory(path string) bool {
+	_, err := trustedDirectory(path)
+	return err == nil
+}
+
+func trustedDirectory(path string) (os.FileInfo, error) {
+	var leaf os.FileInfo
 	for directory := path; ; directory = filepath.Dir(directory) {
 		info, err := os.Lstat(directory)
-		if err != nil || !info.IsDir() || !validate.OwnedByRootOrUser(info) {
-			return false
+		if err != nil {
+			return nil, policyFileError(err)
+		}
+		if !info.IsDir() || !validate.OwnedByRootOrUser(info) {
+			return nil, ErrPolicy
 		}
 		if info.Mode().Perm()&0o022 != 0 && (directory == path || info.Mode()&os.ModeSticky == 0) {
-			return false
+			return nil, ErrPolicy
+		}
+		if directory == path {
+			leaf = info
 		}
 		if filepath.Dir(directory) == directory {
-			return true
+			return leaf, nil
 		}
 	}
 }
 
-func nativeExecutable(path string, info os.FileInfo) bool {
-	switch strings.ToLower(strings.TrimSuffix(filepath.Base(path), ".exe")) {
+func checkNativeExecutable(path string, info os.FileInfo) error {
+	base := filepath.Base(path)
+	switch strings.ToLower(strings.TrimSuffix(base, ".exe")) {
 	case "sh", "bash", "ash", "dash", "zsh", "fish", "ksh", "csh", "tcsh", "busybox", "cmd", "powershell", "pwsh", "env":
-		return false
+		return ErrPolicy
+	}
+	if !info.Mode().IsRegular() || !validate.OwnedByRootOrUser(info) || info.Mode().Perm()&0o022 != 0 ||
+		info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+		return ErrPolicy
 	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return false
+		return policyFileError(err)
 	}
 	defer func() { _ = root.Close() }()
-	base := filepath.Base(path)
-	if !info.Mode().IsRegular() || !validate.OwnedByRootOrUser(info) || info.Mode().Perm()&0o022 != 0 ||
-		info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
-		return false
-	}
-	file, err := root.Open(base)
+	file, opened, err := validate.OpenRegular(root, base)
 	if err != nil {
-		return false
+		return policyFileError(err)
 	}
 	defer func() { _ = file.Close() }()
-	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return false
+	if !os.SameFile(info, opened) {
+		return ErrPolicy
 	}
 	var magic [4]byte
-	_, err = io.ReadFull(file, magic[:])
-	if err != nil {
-		return false
+	if _, err := io.ReadFull(file, magic[:]); err != nil {
+		return policyFileError(err)
 	}
 	switch string(magic[:]) {
 	case "\x7fELF", "\xfe\xed\xfa\xcf", "\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe":
-		return true
-	default:
-		return magic[0] == 'M' && magic[1] == 'Z'
+		return nil
 	}
+	if magic[0] == 'M' && magic[1] == 'Z' {
+		return nil
+	}
+	return ErrPolicy
 }
 
 func validEnv(env []string) bool {

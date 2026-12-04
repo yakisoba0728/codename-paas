@@ -31,11 +31,18 @@ func readCheckpointSignerSeed(path string, uid int) ([]byte, error) {
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
-	if err != nil || !validSecretKeyFile(info, uid) || info.Mode().Perm() != 0o400 || info.Size() != ed25519.SeedSize {
+	if err != nil {
+		return nil, secretKeyFileError(err)
+	}
+	if !validSecretKeyFile(info, uid) || info.Mode().Perm() != 0o400 || info.Size() != ed25519.SeedSize {
 		return nil, errSecretKeyPermissions
 	}
 	seed, err := io.ReadAll(io.LimitReader(file, ed25519.SeedSize+1))
-	if err != nil || len(seed) != ed25519.SeedSize {
+	if err != nil {
+		clear(seed)
+		return nil, secretKeyFileError(err)
+	}
+	if len(seed) != ed25519.SeedSize {
 		clear(seed)
 		return nil, errSecretKeyConfiguration
 	}

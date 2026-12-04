@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	secretpolicy "github.com/codename-dev/codename/internal/domain/secrets"
@@ -43,7 +44,7 @@ func readSecretKeyFile(path string, uid int, limit int64) ([]byte, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errSecretKeyConfiguration
 	}
-	root, err := os.OpenRoot(filepath.Dir(path))
+	root, err := openProtectedInputRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, secretKeyFileError(err)
 	}
@@ -83,6 +84,18 @@ func readSecretKeyFile(path string, uid int, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+func openProtectedInputRoot(dir string) (*os.Root, error) {
+	root, err := os.OpenRoot(dir)
+	if err == nil {
+		return root, nil
+	}
+	// OpenRoot can report a non-directory leaf without a syscall error.
+	if info, statErr := os.Stat(dir); statErr == nil && !info.IsDir() {
+		return nil, os.ErrInvalid
+	}
+	return nil, err
+}
+
 func sameSecretKeyFile(before, opened os.FileInfo, limit int64) bool {
 	return os.SameFile(before, opened) && opened.Size() > 0 && opened.Size() <= limit
 }
@@ -91,7 +104,7 @@ func secretKeyFileError(err error) error {
 	switch {
 	case errors.Is(err, os.ErrPermission):
 		return errSecretKeyPermissions
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrInvalid):
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrInvalid), errors.Is(err, syscall.ENOTDIR):
 		return errSecretKeyConfiguration
 	default:
 		return errSecretKeyIO

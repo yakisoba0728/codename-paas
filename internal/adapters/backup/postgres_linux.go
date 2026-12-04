@@ -37,8 +37,14 @@ type Postgres struct {
 // NewPostgres takes local configuration. Passwords live in the provisioned libpq passfile.
 func NewPostgres(dump, restore, dir, dsn, passfile string, timeout time.Duration) (*Postgres, error) {
 	connection, err := postgresConnection(dsn, passfile)
-	if err != nil || timeout <= 0 || !privateDirectory(dir) {
+	if err != nil {
+		return nil, err
+	}
+	if timeout <= 0 {
 		return nil, ErrPostgres
+	}
+	if err := checkPrivateDirectory(dir); err != nil {
+		return nil, errors.Join(ErrPostgres, err)
 	}
 	return &Postgres{dump: dump, restore: restore, dir: dir, connection: connection, timeout: timeout}, nil
 }
@@ -105,8 +111,14 @@ func validatePassfile(passfile string) error {
 	if passfile == "" {
 		return nil
 	}
+	if !filepath.IsAbs(passfile) {
+		return ErrPostgres
+	}
 	info, err := os.Lstat(passfile)
-	if err != nil || !filepath.IsAbs(passfile) || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
+	if err != nil {
+		return errors.Join(ErrPostgres, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
 		!validate.OwnedByRootOrUser(info) {
 		return ErrPostgres
 	}

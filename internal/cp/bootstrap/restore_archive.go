@@ -111,6 +111,12 @@ func (s restoreStart) inputs() (restoreArchiveInputs, error) {
 	if err != nil || len(input.public) != ed25519.PublicKeySize {
 		return input, errcode.REQ006
 	}
+	if input.kit.CheckpointVerifyKey != "" {
+		root, err := hex.DecodeString(input.kit.CheckpointVerifyKey)
+		if err != nil || len(root) != ed25519.PublicKeySize {
+			return input, errcode.REQ006
+		}
+	}
 	dsn, err := readPrivateAPISecret(s.dsn, 4096)
 	if err != nil {
 		return input, localKeyRestoreFailure(err)
@@ -159,7 +165,7 @@ func (s restoreStart) importArchive(ctx context.Context, installation work.ID, i
 	}
 	tool, err := backup.NewPostgres(s.tool, s.tool, s.scratch, input.dsn, s.passfile, 20*time.Minute)
 	if err != nil {
-		return errcode.New(errcode.REQ006, err)
+		return backupLocalInputFailure(err)
 	}
 	var staged backup.KeyFiles
 	defer func() {
@@ -216,7 +222,7 @@ func (s restoreStart) openArchive(installation work.ID) (*backup.Archive, work.I
 	archive, err := backup.NewArchive(objects, s.scratch, 32<<30)
 	if err != nil {
 		release()
-		return nil, work.ID{}, nil, errcode.New(errcode.REQ006, err)
+		return nil, work.ID{}, nil, backupLocalInputFailure(err)
 	}
 	return archive, credential.Organization, release, nil
 }

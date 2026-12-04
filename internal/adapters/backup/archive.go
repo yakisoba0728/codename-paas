@@ -66,8 +66,11 @@ type Archive struct {
 }
 
 func NewArchive(objects Objects, dir string, maxSize int64) (*Archive, error) {
-	if objects == nil || maxSize <= 0 || !privateDirectory(dir) {
+	if objects == nil || maxSize <= 0 {
 		return nil, ErrManifest
+	}
+	if err := checkPrivateDirectory(dir); err != nil {
+		return nil, errors.Join(ErrManifest, err)
 	}
 	return &Archive{objects: objects, dir: dir, maxSize: maxSize}, nil
 }
@@ -419,6 +422,9 @@ func archiveReadFailure(err error) error {
 
 func (a *Archive) readObject(ctx context.Context, key string) ([]byte, error) {
 	body, err := a.objects.Get(ctx, key)
+	if errors.Is(err, ErrIntegrity) {
+		return nil, ErrIntegrity
+	}
 	if err != nil {
 		return nil, errors.Join(ErrObjectRead, err)
 	}

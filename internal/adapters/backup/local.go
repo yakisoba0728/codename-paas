@@ -8,7 +8,19 @@ import (
 )
 
 func privateDirectory(dir string) bool {
+	return checkPrivateDirectory(dir) == nil
+}
+
+func checkPrivateDirectory(dir string) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return os.ErrInvalid
+	}
 	info, err := os.Lstat(dir)
-	return err == nil && filepath.IsAbs(dir) && filepath.Clean(dir) == dir && info.IsDir() &&
-		info.Mode().Perm() == 0o700 && validate.OwnedByRootOrUser(info)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o700 || !validate.OwnedByRootOrUser(info) {
+		return os.ErrInvalid
+	}
+	return nil
 }

@@ -56,9 +56,15 @@ func TestRestoreEntryRequiresLocalRoot(t *testing.T) {
 			t.Errorf("non-root restore %q returned %d", args, code)
 		}
 	}
-	var output bytes.Buffer
-	if exit := runRestoreCommand(t.Context(), []string{"--from", "archive"}, &output); exit != 1 || output.String() != errcode.REQ006.Error()+"\n" {
-		t.Errorf("non-root archive restore returned %d, %q", exit, output.String())
+	for _, args := range [][]string{
+		{"restore", "--from", "archive"},
+		{"backup", "verify"},
+		{"checkpoint", "key", "restore"},
+	} {
+		var output bytes.Buffer
+		if exit := Run(t.Context(), args, &output); exit != 1 || output.String() != errcode.REQ006.Error()+"\n" {
+			t.Errorf("non-root %q returned %d, %q", args, exit, output.String())
+		}
 	}
 }
 

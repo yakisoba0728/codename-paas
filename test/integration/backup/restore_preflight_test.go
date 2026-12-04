@@ -95,16 +95,23 @@ func checkRestoreInitialSettings(t *testing.T, ctx context.Context, cli restoreC
 	t.Helper()
 	cli.database(t, ctx, "/tmp/restore-initial-dsn", dsn)
 	const kit = "/tmp/restore-initial-kit"
+	const malformedKit = "/tmp/restore-malformed-checkpoint-kit"
 	_, identity, err := backup.GenerateRecoveryKey()
 	must(t, err)
 	defer identity.Destroy()
 	must(t, identity.Reveal(func(raw []byte) error {
-		data, err := json.Marshal(map[string]string{
+		fields := map[string]string{
 			"backup_identity": string(raw), "backup_verify_key": strings.Repeat("12", 32),
-		})
+		}
+		data, err := json.Marshal(fields)
 		must(t, err)
 		defer clear(data)
 		cli.file(t, ctx, kit, data)
+		fields["checkpoint_verify_key"] = "ab"
+		malformed, err := json.Marshal(fields)
+		must(t, err)
+		defer clear(malformed)
+		cli.file(t, ctx, malformedKit, malformed)
 		return nil
 	}))
 	for _, tc := range []struct{ name, installationID, kitPath string }{
@@ -123,12 +130,13 @@ func checkRestoreInitialSettings(t *testing.T, ctx context.Context, cli restoreC
 		})
 	}
 	for _, tc := range []struct {
-		name, directory string
-		code            errcode.Code
-		exit            int
+		name, directory, kitPath string
+		code                     errcode.Code
+		exit                     int
 	}{
-		{"missing storage file", "/var", errcode.REQ006, 1},
-		{"read-only credential directory", "/sys", errcode.PLATFORM001, 9},
+		{"missing storage file", "/var", kit, errcode.REQ006, 1},
+		{"read-only credential directory", "/sys", kit, errcode.PLATFORM001, 9},
+		{"malformed checkpoint key before directory write", "/sys", malformedKit, errcode.REQ006, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config, err := json.Marshal(map[string]any{
@@ -143,7 +151,7 @@ func checkRestoreInitialSettings(t *testing.T, ctx context.Context, cli restoreC
 			configPath := "/tmp/restore-login-config-" + strings.ReplaceAll(tc.name, " ", "-")
 			cli.file(t, ctx, configPath, config)
 			output := cli.run(t, ctx, tc.exit,
-				"--from", strings.Repeat("ab", 32), "--recovery-kit", kit, "--dsn-file", "/tmp/restore-initial-dsn",
+				"--from", strings.Repeat("ab", 32), "--recovery-kit", tc.kitPath, "--dsn-file", "/tmp/restore-initial-dsn",
 				"--storage-file", "/tmp/absent-storage", "--postgres-tool", "/usr/lib/postgresql/18/bin/pg_restore",
 				"--scratch", "/tmp/absent-scratch", "--db-logins-file", configPath)
 			if string(output) != tc.code.Error()+"\n" {
@@ -176,6 +184,7 @@ func checkNonregularRestoreInputs(t *testing.T, ctx context.Context, cli restore
 	const fifo = "/tmp/archive-input-fifo"
 	const link = "/tmp/archive-input-link"
 	const kit = "/tmp/restore-initial-kit"
+	const malformedKit = "/tmp/restore-malformed-checkpoint-kit"
 	for _, command := range [][]string{
 		{"mkfifo", "-m", "400", fifo}, {"ln", "-s", "/tmp/restore-initial-dsn", link},
 	} {

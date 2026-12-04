@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
@@ -298,7 +299,8 @@ func localKeyRestoreFailure(err error) error {
 	}
 	if errors.Is(err, errSecretKeyConfiguration) || errors.Is(err, errSecretKeyPermissions) ||
 		errors.Is(err, errAPIConfiguration) || errors.Is(err, recovery.ErrCheckpoint) ||
-		errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+		errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, os.ErrInvalid) || errors.Is(err, syscall.ENOTDIR) {
 		return errcode.New(errcode.REQ006, err)
 	}
 	return errcode.New(errcode.PLATFORM001, err)

@@ -212,9 +212,12 @@ func TestSecurity_CallLimits(t *testing.T) {
 	})
 	destination := approved(t, "https://example.com")
 	for _, route := range []string{"content-length", "chunked", "headers"} {
-		_, err := client.Do(t.Context(), destination, BoundedRequest{Method: http.MethodGet, URL: "https://example.com/" + route})
+		response, err := client.Do(t.Context(), destination, BoundedRequest{Method: http.MethodGet, URL: "https://example.com/" + route})
 		if !errors.Is(err, errcode.PROVIDER002) || (route != "headers" && !errors.Is(err, ErrResponseSize)) {
 			t.Errorf("%s: %v", route, err)
+		}
+		if route != "headers" && (response.Status != http.StatusOK || len(response.Body) != 0) {
+			t.Errorf("%s: oversized response returned status %d and %d body bytes", route, response.Status, len(response.Body))
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"testing/synctest"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 type outboundFunc func(ports.BoundedRequest) (ports.BoundedResponse, error)
@@ -102,4 +104,35 @@ func TestS3PresignDefaultPortEquivalence(t *testing.T) {
 			t.Fatal("explicit default port changed the signed S3 requests")
 		}
 	})
+}
+
+func TestArchiveDistinguishesOversizedObjectFromStorageFailure(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		response ports.BoundedResponse
+		failure  error
+		want     error
+	}{
+		{"bounded success", ports.BoundedResponse{Status: http.StatusOK}, egress.ErrResponseSize, ErrIntegrity},
+		{"oversized success", ports.BoundedResponse{Status: http.StatusOK, Body: make([]byte, ObjectSize+1)}, nil, ErrIntegrity},
+		{"oversized failure", ports.BoundedResponse{Status: http.StatusServiceUnavailable}, egress.ErrResponseSize, ErrObjectRead},
+		{"missing object", ports.BoundedResponse{Status: http.StatusNotFound}, nil, ErrObjectRead},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			secret := secretvalue.New([]byte("fixture-key"))
+			t.Cleanup(secret.Destroy)
+			store, err := NewS3(outboundFunc(func(ports.BoundedRequest) (ports.BoundedResponse, error) {
+				return test.response, test.failure
+			}), S3Config{
+				Endpoint: "https://s3.example.test", Bucket: "backup-bucket",
+				Region: "us-east-1", AccessKeyID: "fixture-id", SecretKey: secret,
+			})
+			must(t, err)
+			archive := Archive{objects: store}
+			_, err = archive.readObject(t.Context(), "object")
+			if !errors.Is(err, test.want) || errors.Is(err, ErrIntegrity) == errors.Is(err, ErrObjectRead) {
+				t.Fatalf("readObject returned %v, want %v", err, test.want)
+			}
+		})
+	}
 }

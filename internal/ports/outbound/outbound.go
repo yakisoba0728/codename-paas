@@ -134,6 +134,7 @@ type BoundedRequest struct {
 }
 
 // BoundedResponse holds a fully read response within the configured limits.
+// A body-size error may report the HTTP status without returning any body.
 type BoundedResponse struct {
 	Status int
 	Header map[string][]string

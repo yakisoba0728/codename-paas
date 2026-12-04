@@ -174,7 +174,10 @@ func (files checkpointKeyFiles) Check(ref postgres.CheckpointKeyRef) error {
 		return err
 	}
 	_, recipient, err := files.readWrapped(ref)
-	if err != nil || (files.recipient != "" && recipient != files.recipient) {
+	if err != nil {
+		return err
+	}
+	if files.recipient != "" && recipient != files.recipient {
 		return recovery.ErrCheckpoint
 	}
 	return nil
@@ -199,14 +202,17 @@ func (files checkpointKeyFiles) readWrapped(ref postgres.CheckpointKeyRef) ([]by
 	path := filepath.Join(files.path, ref.ID())
 	raw, err := readSecretKeyFile(path+".recipient", 0, recipientKeyLimit)
 	if err != nil {
-		return nil, "", recovery.ErrCheckpoint
+		return nil, "", checkpointFileReadFailure(err)
 	}
 	var proof checkpointWrapProof
 	if json.Unmarshal(raw, &proof) != nil || !backup.CheckpointRecipientValid(proof.Recipient) {
 		return nil, "", recovery.ErrCheckpoint
 	}
 	wrapped, err := readSecretKeyFile(path+".age", 0, protectedFileLimit)
-	if err != nil || work.Digest(sha256.Sum256(wrapped)) != proof.Digest {
+	if err != nil {
+		return nil, "", checkpointFileReadFailure(err)
+	}
+	if work.Digest(sha256.Sum256(wrapped)) != proof.Digest {
 		return nil, "", recovery.ErrCheckpoint
 	}
 	return wrapped, proof.Recipient, nil
@@ -215,7 +221,10 @@ func (files checkpointKeyFiles) readWrapped(ref postgres.CheckpointKeyRef) ([]by
 func (files checkpointKeyFiles) read(ref postgres.CheckpointKeyRef) (ed25519.PrivateKey, error) {
 	seed, err := readCheckpointSignerSeed(filepath.Join(files.path, ref.ID()+".seed"), files.signerUID)
 	defer clear(seed)
-	if err != nil || len(seed) != ed25519.SeedSize {
+	if err != nil {
+		return nil, checkpointFileReadFailure(err)
+	}
+	if len(seed) != ed25519.SeedSize {
 		return nil, recovery.ErrCheckpoint
 	}
 	key := ed25519.NewKeyFromSeed(seed)
@@ -224,6 +233,13 @@ func (files checkpointKeyFiles) read(ref postgres.CheckpointKeyRef) (ed25519.Pri
 		return nil, recovery.ErrCheckpoint
 	}
 	return key, nil
+}
+
+func checkpointFileReadFailure(err error) error {
+	if errors.Is(err, errSecretKeyIO) {
+		return errors.Join(recovery.ErrCheckpoint, err)
+	}
+	return recovery.ErrCheckpoint
 }
 
 func runCheckpointKeys(ctx context.Context, args []string, output io.Writer) int {
@@ -404,8 +420,12 @@ func (files checkpointKeyFiles) restore(ctx context.Context, installation work.I
 }
 
 func (files checkpointKeyFiles) restoreMissingSeed(ref postgres.CheckpointKeyRef, seed, wrapped []byte) error {
-	if err := files.Check(ref); err == nil {
+	err := files.Check(ref)
+	if err == nil {
 		return nil
+	}
+	if errors.Is(err, errSecretKeyIO) {
+		return errcode.New(errcode.PLATFORM001, err)
 	}
 	if _, err := os.Lstat(filepath.Join(files.path, ref.ID()+".seed")); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {

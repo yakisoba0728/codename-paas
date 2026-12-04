@@ -20,6 +20,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -162,7 +163,7 @@ func verificationFailure(err error) error {
 		return err
 	}
 	if errors.Is(err, backup.ErrPostgresConfiguration) {
-		return errcode.New(errcode.REQ006, err)
+		return backupLocalInputFailure(err)
 	}
 	if errors.Is(err, backup.ErrManifest) || errors.Is(err, backup.ErrIntegrity) ||
 		errors.Is(err, recovery.ErrCheckpoint) {
@@ -173,6 +174,17 @@ func verificationFailure(err error) error {
 		return errcode.New(errcode.PLATFORM001, err)
 	}
 	return errcode.New(errcode.WORK002, err)
+}
+
+func backupLocalInputFailure(err error) error {
+	if errors.Is(err, execargv.ErrPolicyIO) {
+		return errcode.New(errcode.PLATFORM001, err)
+	}
+	var path *os.PathError
+	if errors.As(err, &path) {
+		return localKeyRestoreFailure(err)
+	}
+	return errcode.New(errcode.REQ006, err)
 }
 
 type archiveCommand struct {
@@ -300,7 +312,7 @@ func (c archiveCommand) storageCredential(writer backupStorageCredential) (backu
 func (c archiveCommand) executor(objects backup.Objects) (ports.BackupArchiveExecutor, func(), error) {
 	archive, err := backup.NewArchive(objects, c.dir, c.maxBytes)
 	if err != nil {
-		return nil, nil, errcode.New(errcode.REQ006, err)
+		return nil, nil, backupLocalInputFailure(err)
 	}
 	raw, err := readPrivateAPISecret(c.dsn, 4096)
 	if err != nil {
@@ -310,7 +322,7 @@ func (c archiveCommand) executor(objects backup.Objects) (ports.BackupArchiveExe
 	clear(raw)
 	tool, err := backup.NewPostgres(c.program, c.program, c.dir, dsn, c.passfile, cpipc.BackupArchiveBudget)
 	if err != nil {
-		return nil, nil, errcode.New(errcode.REQ006, err)
+		return nil, nil, backupLocalInputFailure(err)
 	}
 	if c.mode == "run" {
 		return c.createExecutor(archive, tool.WithSnapshotEvidence(postgres.CaptureBackupEvidence))

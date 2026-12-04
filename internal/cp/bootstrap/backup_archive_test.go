@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -76,6 +79,7 @@ func TestCheckpointKeyDirectoryErrorClassification(t *testing.T) {
 	}{
 		{os.ErrNotExist, errcode.REQ006},
 		{os.ErrPermission, errcode.REQ006},
+		{syscall.ENOTDIR, errcode.REQ006},
 		{errors.New("fixture disk I/O failure"), errcode.PLATFORM001},
 	} {
 		failure := &os.PathError{Op: "lstat", Path: checkpointKeysPath, Err: tc.cause}
@@ -84,6 +88,38 @@ func TestCheckpointKeyDirectoryErrorClassification(t *testing.T) {
 		entry, _ := errcode.Lookup(tc.want)
 		if status := reportCheckpointError(&output, err); status != entry.CLIExit || output.String() != tc.want.Error()+"\n" {
 			t.Errorf("%v returned %d, %q, want %v and exit %d", failure, status, output.String(), tc.want, entry.CLIExit)
+		}
+	}
+}
+
+func TestBackupProtectedPathRejectsNonDirectoryParent(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(parent, []byte("fixture"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "child")
+	_, protectedErr := readSecretKeyFile(path, os.Geteuid(), 4096)
+	_, apiErr := readPrivateAPISecret(path, 4096)
+	for _, err := range []error{protectedErr, apiErr} {
+		if got := errcode.Of(localKeyRestoreFailure(err)); got != errcode.REQ006 {
+			t.Errorf("protected reader returned %v, classified as %v", err, got)
+		}
+	}
+}
+
+func TestBackupClassifiesLocalToolConfigurationIO(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want errcode.Code
+	}{
+		{execargv.ErrPolicy, errcode.REQ006},
+		{errors.Join(execargv.ErrPolicy, execargv.ErrPolicyIO), errcode.PLATFORM001},
+		{&os.PathError{Op: "lstat", Path: "passfile", Err: syscall.EIO}, errcode.PLATFORM001},
+		{&os.PathError{Op: "lstat", Path: "passfile", Err: syscall.ENOTDIR}, errcode.REQ006},
+	} {
+		err := errors.Join(backup.ErrPostgresConfiguration, test.err)
+		if got := errcode.Of(verificationFailure(err)); got != test.want {
+			t.Errorf("verificationFailure(%v) = %v, want %v", err, got, test.want)
 		}
 	}
 }

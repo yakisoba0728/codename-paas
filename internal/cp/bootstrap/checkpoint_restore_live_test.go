@@ -254,23 +254,29 @@ func assertRestorePreflightAdvice(t *testing.T, fixture privilegedRestoreFixture
 		"backup": "rehearsal_backup", "migrator": "rehearsal_migrator", "recovery": "rehearsal_recovery",
 	})
 	plan := postgres.RestoreLoginPlan{AdminDSN: fixture.Admin, Logins: logins, Evidence: &ports.BackupDatabaseEvidence{}}
-	for _, tc := range []struct{ name, apply, undo, advice string }{
+	for _, tc := range []struct {
+		name, apply, undo, advice string
+		code                      errcode.Code
+	}{
 		{"missing SET role", "REVOKE codename_migrator FROM rehearsal_migrator",
 			"GRANT codename_migrator TO rehearsal_migrator WITH INHERIT FALSE, SET TRUE",
-			"복원 로그인에 codename_migrator SET 멤버십이 없습니다. DBA가 멤버십을 부여하세요."},
+			"복원 로그인에 codename_migrator SET 멤버십이 없습니다. DBA가 멤버십을 부여하세요.", errcode.BACKUP001},
 		{"missing CONNECT", "REVOKE CONNECT ON DATABASE checkpoint_privileged_restore FROM rehearsal_migrator",
 			"GRANT CONNECT ON DATABASE checkpoint_privileged_restore TO rehearsal_migrator",
-			"복원 로그인에 대상 DB의 CONNECT 권한이 없습니다. DB 소유자 또는 DBA가 권한을 부여하세요."},
+			"복원 로그인에 대상 DB의 CONNECT 권한이 없습니다. DB 소유자 또는 DBA가 권한을 부여하세요.", errcode.BACKUP001},
 		{"public TEMP", "GRANT TEMP ON DATABASE checkpoint_privileged_restore TO PUBLIC",
 			"REVOKE TEMP ON DATABASE checkpoint_privileged_restore FROM PUBLIC",
-			"PUBLIC에 대상 DB의 TEMP 권한이 남아 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."},
+			"PUBLIC에 대상 DB의 TEMP 권한이 남아 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요.", errcode.BACKUP001},
+		{"authentication denied", "ALTER ROLE rehearsal_migrator NOLOGIN",
+			"ALTER ROLE rehearsal_migrator LOGIN",
+			"대상 DB가 복원 로그인의 인증을 거부했습니다. DBA가 로그인과 인증 설정을 확인하세요.", errcode.REQ006},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkpointFixtureSQL(t, ctx, admin, tc.apply)
 			t.Cleanup(func() { checkpointFixtureSQL(t, ctx, admin, tc.undo) })
 			err := postgres.OnImportedBackupTarget(ctx, dsn, passfile, doNotRun, doNotRun, plan, true)
 			var output bytes.Buffer
-			want := errcode.BACKUP001.Error() + "\n" + tc.advice + "\n"
+			want := tc.code.Error() + "\n" + tc.advice + "\n"
 			if status := reportCheckpointError(&output, err); status != 1 || output.String() != want {
 				t.Fatalf("preflight output = %q, exit = %d, want %q, exit 1", output.String(), status, want)
 			}
