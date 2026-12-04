@@ -6,10 +6,13 @@ import (
 	"crypto/rand"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/moby/moby/client"
 )
 
 func (r *deployTenant) deploySecret(t *testing.T) {
@@ -48,8 +51,11 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 	}{
 		{"E2E-25", deployments},
 		{"CH-03", delayedDeployCases(own, victim, reader)},
-		{"CT-POL-01", deployedPolicyCases(own)},
+		{"CT-POL-01", append(deployedPolicyCases(own), deployedInputCases(own)...)},
 		{"CT-UNSUP-01", deployedUnsupportedCases(own, deployments)},
+		{"CT-SEC-01", deployedRedactionCases(own)},
+		{"CT-GEN-01", deployedGenerationCases(own, victim)},
+		{"CT-VOL-01", deployedSpoolCases(own)},
 	} {
 		t.Run(suite.name, func(t *testing.T) {
 			for _, tc := range suite.cases {
@@ -57,7 +63,11 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 					tc.control(t)
 					h.sessionAlive(t)
 					before := h.observe(t)
+					files := deployedFiles(t, own.node)
 					tc.denied(t)
+					if !slices.Equal(files, deployedFiles(t, own.node)) {
+						t.Fatal("a rejected request changed paths in the workload container writable layer")
+					}
 					if changes := before.changes(h.observe(t)); len(changes) != 0 {
 						t.Fatalf("refused operations changed %v", changes)
 					}
@@ -72,11 +82,33 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 						return
 					}
 					t.Log(commonDispatch)
-					t.Log("runtime effect D: 거부 뒤 발급·세 엔진·두 배포·피해 조직 비밀 불변, 자격 노출 0")
+					t.Log("runtime effect D: 거부 뒤 발급·세 엔진·두 배포·자기 컨테이너의 쓰기 계층 경로·피해 조직 비밀 불변, 자격 노출 0")
 				})
 			}
 		})
 	}
+}
+
+func deployedFiles(t *testing.T, n *stackNode) []string {
+	t.Helper()
+	engine, err := n.daemon.NewClient()
+	require(t, err)
+	defer func() { require(t, engine.Close()) }()
+	containers, err := engine.ContainerList(t.Context(), client.ContainerListOptions{})
+	require(t, err)
+	if len(containers.Items) == 0 {
+		t.Fatal("the control node has no running containers")
+	}
+	var paths []string
+	for _, item := range containers.Items {
+		diff, err := engine.ContainerDiff(t.Context(), item.ID, client.ContainerDiffOptions{})
+		require(t, err)
+		for _, file := range diff.Changes {
+			paths = append(paths, item.ID+" "+strconv.Itoa(int(file.Kind))+" "+file.Path)
+		}
+	}
+	slices.Sort(paths)
+	return paths
 }
 
 func deployCases(own, victim *deployTenant, reader caller) []deployCase {
