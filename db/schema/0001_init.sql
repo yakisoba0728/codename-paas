@@ -3844,7 +3844,8 @@ CREATE TRIGGER capture_deleted_account AFTER INSERT ON user_account_deletions
 -- 0152 · S-3 독립 확인과 채택 원장
 ALTER TABLE agent_progress_checkpoints
     ADD COLUMN observation_lease_until timestamptz,
-    ADD COLUMN edge_route_binding_capable boolean NOT NULL DEFAULT false;
+    ADD COLUMN edge_route_binding_capable boolean NOT NULL DEFAULT false,
+    ADD COLUMN docker_serving_capable boolean NOT NULL DEFAULT false;
 ALTER TABLE resource_observations
     ALTER COLUMN report_counter TYPE seq_no,
     ADD COLUMN report_session_id uuid;
@@ -3852,7 +3853,7 @@ ALTER TABLE resource_observations
 GRANT SELECT (reason) ON operations TO codename_signer;
 GRANT SELECT (diff_digest) ON change_plans TO codename_signer;
 GRANT SELECT ON plan_index TO codename_signer;
-GRANT SELECT (retired_at) ON assignments TO codename_signer;
+GRANT SELECT (active_group_id) ON assignments TO codename_signer;
 
 CREATE TABLE transition_adoption_verifications (
     org_id uuid NOT NULL,
