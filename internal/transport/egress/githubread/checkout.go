@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"unicode"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -105,7 +104,7 @@ func (c *Reader) stageTree(ctx context.Context, endpoint string, token secretval
 		if !selected {
 			continue
 		}
-		if !validTreePath(name) || !ValidCommit(entry.SHA) {
+		if !validate.GitTreePath(name) || !ValidCommit(entry.SHA) {
 			return ErrResponse
 		}
 		if entry.Type == "tree" && entry.Mode == "040000" {
@@ -173,19 +172,6 @@ func (c *Reader) stageBlob(ctx context.Context, endpoint string, token secretval
 	}
 }
 
-func validTreePath(name string) bool {
-	if len(name) > 1024 || path.Clean(name) != name || !filepath.IsLocal(name) ||
-		strings.ContainsRune(name, '\\') || strings.ContainsFunc(name, unicode.IsControl) {
-		return false
-	}
-	for _, segment := range strings.Split(name, "/") {
-		if segment == "." || segment == ".." || strings.EqualFold(segment, ".git") {
-			return false
-		}
-	}
-	return true
-}
-
 // GitHub's Git Data API identifies blobs by the Git object SHA-1.
 func gitBlobID(data []byte) string {
 	hash := sha1.New()
@@ -203,5 +189,5 @@ func checkoutPath(name, prefix string) (string, bool) {
 
 func ValidCheckout(commit, subdir, destination string) bool {
 	return ValidCommit(commit) && filepath.IsAbs(destination) &&
-		(subdir == "" || subdir == "." || validTreePath(subdir))
+		validate.GitBuildContext(subdir)
 }

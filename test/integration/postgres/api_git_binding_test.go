@@ -115,6 +115,9 @@ func (b *imageBinding) checkInvalidGitReferences(t *testing.T, source, registry 
 		doc["spec"].(map[string]any)["source"].(map[string]any)["git"].(map[string]any)["url"] = url
 		refuse(doc, gitURLField)
 	}
+	outside := boundGitApplication(name, "main", b.group, source, registry)
+	outside["spec"].(map[string]any)["source"].(map[string]any)["git"].(map[string]any)["context"] = "../outside"
+	refuse(outside, "/documents/0/spec/source/git/context")
 	image := imageApplication(name, bindingImage, b.group)
 	image["spec"].(map[string]any)["build"] = map[string]any{"strategy": "dockerfile", "registryRef": registry.String()}
 	refuse(image, gitRegistryField)

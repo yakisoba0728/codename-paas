@@ -42,8 +42,8 @@ type specApplication struct {
 	Source struct {
 		Image string
 		Git   *struct {
-			URL, Ref  string
-			SourceRef work.ID
+			URL, Ref, Context string
+			SourceRef         work.ID
 		}
 	}
 	Build struct {
@@ -330,7 +330,8 @@ func (tx *tenantTx) verifySpecSource(ctx context.Context, doc plans.Specificatio
 	}
 	if git := app.Source.Git; git != nil {
 		if doc.Git == nil || git.SourceRef == (work.ID{}) || app.Build.RegistryRef == (work.ID{}) ||
-			doc.Git.SourceID != git.SourceRef || doc.Git.RegistryID != app.Build.RegistryRef || !validate.GitSourceURL(git.URL) {
+			doc.Git.SourceID != git.SourceRef || doc.Git.RegistryID != app.Build.RegistryRef || !validate.GitSourceURL(git.URL) ||
+			!validate.GitBuildContext(git.Context) {
 			return errcode.PLAN003
 		}
 		current, err := tx.readSpecGitBinding(ctx, git.SourceRef, app.Build.RegistryRef)

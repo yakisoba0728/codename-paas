@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	specGitSourceField = "/spec/source/git/sourceRef"
-	specGitRefField    = "/spec/source/git/ref"
-	specGitURLField    = "/spec/source/git/url"
-	specRegistryField  = "/spec/build/registryRef"
+	specGitSourceField  = "/spec/source/git/sourceRef"
+	specGitRefField     = "/spec/source/git/ref"
+	specGitURLField     = "/spec/source/git/url"
+	specGitContextField = "/spec/source/git/context"
+	specRegistryField   = "/spec/build/registryRef"
 )
 
 type declaredGitBinding struct {
@@ -63,6 +64,9 @@ func applicationGitBinding(key, path string, spec server.ApplicationSpec) (decla
 	git := spec.Source.Git
 	if !validate.GitSourceURL(git.Url) {
 		invalid = append(invalid, specGitURLField)
+	}
+	if git.Context != nil && !validate.GitBuildContext(*git.Context) {
+		invalid = append(invalid, specGitContextField)
 	}
 	binding := declaredGitBinding{key: key, path: path, branch: git.Ref}
 	if git.SourceRef == nil || *git.SourceRef == (server.UID{}) {

@@ -3,8 +3,11 @@ package validate
 import (
 	"errors"
 	"net/url"
+	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -89,4 +92,23 @@ func RegistryImage(image string) (ImageReference, error) {
 		return ImageReference{}, ErrRegistryReference
 	}
 	return ImageReference{Origin: "https://" + host, Repository: path, Digest: digest}, nil
+}
+
+// GitTreePath reports whether a checkout path stays within the Git tree.
+func GitTreePath(name string) bool {
+	if len(name) > 1024 || path.Clean(name) != name || !filepath.IsLocal(name) ||
+		strings.ContainsRune(name, '\\') || strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	for _, segment := range strings.Split(name, "/") {
+		if segment == "." || segment == ".." || strings.EqualFold(segment, ".git") {
+			return false
+		}
+	}
+	return true
+}
+
+// GitBuildContext accepts the repository root or a path inside the Git tree.
+func GitBuildContext(value string) bool {
+	return value == "" || value == "." || GitTreePath(value)
 }
