@@ -99,40 +99,64 @@ ORDER BY adopted_at DESC,adoption_operation_id LIMIT 1`,
 	return history, err
 }
 
-// Lock the same resource as adoption and edge intent writers, based on the
-// current route's target. The signer IPC performs a read-only snapshot.
+// API writers take route row locks before this advisory lock. Signers take
+// the advisory lock without locking the row, then read the current generation.
+// The key follows the route even when its edge target changes.
+func lockRouteGeneration(ctx context.Context, tx pgx.Tx, organization, route work.ID) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('codename/route-generation/' || $1::text,0))`,
+		organization.String()+"/"+route.String())
+	return databaseError("could not lock the route generation", err)
+}
+
+func (s EdgeConfiguration) checkRouteSet(ctx context.Context, db *tenantTx, target work.ID, generation int64,
+	profileChange, direct bool,
+) error {
+	var check ports.RouteTransitionChecker
+	if profileChange || direct {
+		check = s.RouteTransition
+	}
+	return checkRouteChange(ctx, db, target, generation, profileChange, check)
+}
+
+// The signer IPC reads committed evidence without taking the API's locks.
 func checkRouteChange(ctx context.Context, db *tenantTx, target work.ID, generation int64, profileChange bool,
 	check ports.RouteTransitionChecker,
 ) error {
-	if check == nil && !profileChange {
-		return nil
-	}
 	scope := db.session.scope.Ref()
 	var edge pgtype.UUID
 	err := db.raw.QueryRow(ctx, `SELECT (SELECT edge_target.id `+dockerGroupEdgeTargets+`)
 FROM routes r JOIN placement_groups g ON (g.org_id,g.id)=(r.org_id,r.selected_group_id)
 WHERE (r.org_id,r.project_id,r.environment_id,r.id,r.route_generation)=($1,$2,$3,$4,$5) FOR UPDATE OF r`,
 		db.org(), postgresID(scope.ProjectID), postgresID(scope.EnvironmentID), postgresID(target), generation).Scan(&edge)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errcode.PLAN003
+	}
 	if err != nil {
-		return rowError("could not lock the route generation", err)
+		return databaseError("could not lock the route row", err)
+	}
+	if err := lockRouteGeneration(ctx, db.raw, scope.OrganizationID, target); err != nil {
+		return err
 	}
 	if edge.Valid {
 		if err := lockTransitionResource(ctx, db.raw, scope.OrganizationID, edge.Bytes, target); err != nil {
 			return err
 		}
 	}
-	if check == nil {
-		var adopted bool
-		err := db.raw.QueryRow(ctx, `SELECT EXISTS (SELECT FROM transition_adoptions WHERE (org_id,resource_id)=($1,$2))`,
-			db.org(), postgresID(target)).Scan(&adopted)
-		if err != nil {
-			return databaseError("could not check the route adoption", err)
-		}
-		if adopted {
-			return errcode.RUN002
-		}
+	if check != nil {
+		return check(ctx, ports.RouteTransitionCheck{Scope: scope, Route: target,
+			Generation: work.Generation(unsignedCounter(generation)), ProfileChange: profileChange})
+	}
+	if !profileChange {
 		return nil
 	}
-	return check(ctx, ports.RouteTransitionCheck{Scope: scope, Route: target,
-		Generation: work.Generation(unsignedCounter(generation)), ProfileChange: profileChange})
+	var adopted bool
+	err = db.raw.QueryRow(ctx, `SELECT EXISTS (SELECT FROM transition_adoptions WHERE (org_id,resource_id)=($1,$2))`,
+		db.org(), postgresID(target)).Scan(&adopted)
+	if err != nil {
+		return databaseError("could not check the route adoption", err)
+	}
+	if adopted {
+		return errcode.RUN002
+	}
+	return nil
 }

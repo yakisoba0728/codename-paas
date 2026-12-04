@@ -20,9 +20,25 @@ import (
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
-func (f *r2Fixture) assertS3ProfileChangeAfterAdoption(successor, adoption string) {
+func (f *r2Fixture) assertS3ProfileChangeAfterAdoption(api r4REST, app, successor, adoption string) {
 	t := f.t
 	t.Helper()
+	plan, generation := f.planS3SpecProfileChange(api, app)
+	staged := api.apply(plan).Metadata.Uid.String()
+	var pending bool
+	f.query(`SELECT EXISTS (
+SELECT FROM spec_route_work w JOIN routes r ON (r.org_id,r.id)=(w.org_id,w.route_id)
+WHERE (w.route_id,w.operation_id,w.route_generation) = ($1,$2,$3)
+  AND (r.pending_operation_id,r.route_generation)=(w.operation_id,w.route_generation)
+  AND r.pending_change='exposure-change' AND r.pending_exposure_mode='tunnel')`,
+		&pending, r4EdgeRoute, staged, generation+1)
+	if !pending {
+		t.Fatal("the declaration did not stage the profile change after the verified successor")
+	}
+	// This fixture has no declaration executor. Release its staged change so
+	// the direct route fixture below can exercise the signer's tunnel work.
+	f.sql(`UPDATE routes SET pending_operation_id=NULL,pending_change=NULL,pending_exposure_mode=NULL,
+    pending_tunnel_id=NULL,pending_account_id=NULL WHERE id=$1 AND pending_operation_id=$2`, r4EdgeRoute, staged)
 	operation := f.seedS3TunnelRoutePlan(successor)
 	install := r2ID(r2Installation)
 	worker := must(postgres.OpenWorker(f.ctx, f.dsns["worker"], install, 1, postgres.DefaultLeaseTTL))
@@ -125,6 +141,8 @@ func (f *r2Fixture) assertS3ProfileChangeHeld(api r4REST, app string, edge r4Edg
 	var tunnel, account string
 	check(f.t, f.admin.QueryRow(f.ctx, `SELECT t.id::text,t.account_id::text FROM tunnels t JOIN routes r
 ON (r.org_id,r.selected_group_id)=(t.org_id,t.group_id) WHERE r.id=$1`, r4EdgeRoute).Scan(&tunnel, &account))
+	plan, _ := f.planS3SpecProfileChange(api, app)
+	f.assertS3ProfileApplyHeld(api, edge, plan)
 	for _, profile := range []string{"tunnel", "edge"} {
 		name := "first-profile-" + profile
 		if unresolved != "" {
@@ -141,6 +159,23 @@ ON (r.org_id,r.selected_group_id)=(t.org_id,t.group_id) WHERE r.id=$1`, r4EdgeRo
 	f.sql("UPDATE routes SET exposure_mode='edge',tunnel_id=NULL,account_id=NULL WHERE id=$1", r4EdgeRoute)
 }
 
+func (f *r2Fixture) planS3SpecProfileChange(api r4REST, app string) (server.ChangePlan, uint64) {
+	f.t.Helper()
+	const name = "s3-adoption"
+	var generation uint64
+	var group, tunnel string
+	check(f.t, f.admin.QueryRow(f.ctx, `SELECT r.route_generation,r.selected_group_id::text,t.id::text
+FROM routes r JOIN tunnels t ON (t.org_id,t.group_id)=(r.org_id,r.selected_group_id) WHERE r.id=$1`, r4EdgeRoute).
+		Scan(&generation, &group, &tunnel))
+	spec := s3DirectRouteRequest(name, app, group, generation)["spec"].(r2Config)
+	spec["exposure"] = r2Config{"mode": "tunnel", "tunnelRef": tunnel}
+	return api.plan(r4RESTEnv+"/spec/plan", r2Config{
+		"documents": []r2Config{{"apiVersion": "codename.example/v1alpha1", "kind": "Route",
+			"metadata": r2Config{"name": name}, "spec": spec}},
+		"baseGenerations": map[string]uint64{"Route/" + name: generation},
+	}), generation
+}
+
 func (f *r2Fixture) assertS3RouteApplyHeld(api r4REST, app string, edge r4Edge, profile, tunnel string) {
 	f.t.Helper()
 	var generation uint64
@@ -151,7 +186,11 @@ func (f *r2Fixture) assertS3RouteApplyHeld(api r4REST, app string, edge r4Edge, 
 	if profile == "tunnel" {
 		request["spec"].(r2Config)["exposure"] = r2Config{"mode": "tunnel", "tunnelRef": tunnel}
 	}
-	plan := api.plan(r4RESTEnv+"/routes/plan", request)
+	f.assertS3ProfileApplyHeld(api, edge, api.plan(r4RESTEnv+"/routes/plan", request))
+}
+
+func (f *r2Fixture) assertS3ProfileApplyHeld(api r4REST, edge r4Edge, plan server.ChangePlan) {
+	f.t.Helper()
 	snapshot := func() string {
 		var result string
 		f.query(`SELECT jsonb_build_object('route',to_jsonb(r),'fences',(

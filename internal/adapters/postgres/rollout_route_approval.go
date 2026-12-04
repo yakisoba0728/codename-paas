@@ -95,6 +95,9 @@ func (db *tenantTx) approveDockerRouteShift(ctx context.Context, app, operation 
 	}
 	extra := int32(firstExtra)
 	for _, shift := range shifts {
+		if err := lockRouteGeneration(ctx, db.raw, db.session.scope.Ref().OrganizationID, shift.route.Bytes); err != nil {
+			return err
+		}
 		logical := logicalSteps[shift.placement]
 		ordinal := ordinals[shift.placement]
 		var step pgtype.Int4

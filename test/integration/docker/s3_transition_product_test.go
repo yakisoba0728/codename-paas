@@ -247,7 +247,9 @@ WHERE i.operation_id=$1 AND i.role='edge' AND i.authorized_action='ApplyRoute' A
 	}
 	if direct {
 		f.assertS3ProfileChangeHeld(production, appID, edge, nextID)
-		f.assertS3ProfileChangeAfterAdoption(nextID, accepted.Metadata.Uid.String())
+		f.assertS3ProfileChangeAfterAdoption(production, appID, nextID, accepted.Metadata.Uid.String())
+	} else {
+		f.assertS3RolloutWaitsForRouteSigner(production, appPath, nextID, oldRevision)
 	}
 }
 
