@@ -3,10 +3,12 @@
 package e2e
 
 import (
+	"crypto/rand"
 	"encoding/hex"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -106,6 +108,103 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 			decode(t, own.plan(t, "the same registry with a TLS origin", path, body), http.StatusCreated,
 				"accept the registry with only its origin corrected", nil)
 			t.Log("실제 배포가 승인 레지스트리 digest에 결속됐으며 비TLS 레지스트리 계획은 거부됨")
+		})
+	})
+	r.checkSupplyAdvisories(t, own, releasePlan, deployed.Metadata.Generation, check)
+
+}
+
+func (r *r6Installation) checkSupplyAdvisories(t *testing.T, owner caller, release string, generation server.Generation,
+	check func(*testing.T, string, func(*testing.T)),
+) {
+	t.Helper()
+	source := r.orgPath + "/sources/" + r.source.String()
+	connect := r.orgPath + "/sources/github/plan"
+	registries := r.orgPath + "/registries/plan"
+	sourceInput := func(extra map[string]any) map[string]any {
+		return with(map[string]any{"name": fresh("rc-source"), "baseGeneration": 0, "appId": r6App,
+			"installationId": strconv.Itoa(r6Install), "repositoryId": strconv.Itoa(r6Repository), "approvedBranch": "main",
+			"privateKeyRef": r.keyVersion, "webhookSecretRef": r.hookVersion}, extra)
+	}
+	deployInput := func(git map[string]any) map[string]any {
+		return map[string]any{"baseGeneration": generation, "git": with(map[string]any{"sourceSha": r6Commit, "buildPoolRef": r.pool}, git)}
+	}
+	t.Run("E2E-03", func(t *testing.T) {
+		check(t, "GHSA-3frc-cfh9-ch2c", func(t *testing.T) {
+			allowed(t, owner.get(t, "the source of the verified Git deployment", source), http.StatusOK)
+			invalid(t, owner.plan(t, "source with a malformed approved branch", connect, sourceInput(map[string]any{"approvedBranch": "not a ref"})))
+		})
+		check(t, "GHSA-cg8g-x23v-5fw8", func(t *testing.T) {
+			allowed(t, owner.get(t, "the source of the verified Git deployment", source), http.StatusOK)
+			invalid(t, owner.plan(t, "deploy with a symbolic version", release, deployInput(map[string]any{"sourceSha": "main"})))
+		})
+		check(t, "GHSA-qxcw-cx35-2hrw", func(t *testing.T) {
+			allowed(t, owner.get(t, "the source of the verified Git deployment", source), http.StatusOK)
+			invalid(t, owner.plan(t, "override the bound Git origin", release,
+				deployInput(map[string]any{"url": "https://git.example.test/rc.git"})))
+		})
+	})
+	project := strings.Split(r.environment, "/")[6]
+	aiToken := r.ownerToken(map[string]any{"kind": "ai", "projectRef": project, "scopes": aiScopes, "toolsets": aiToolsets,
+		"risk": "change", "ipAllowlist": []string{"127.0.0.0/8"}, "ttlSeconds": tokenTTL})
+	ai := caller{"ai", aiToken, r.api}
+	t.Run("E2E-25", func(t *testing.T) {
+		check(t, "GHSA-7h26-hg47-p9hx", func(t *testing.T) {
+			allowed(t, owner.get(t, "owner reads registered source metadata", source), http.StatusOK)
+			hidden(t, ai.get(t, "project AI cannot read source metadata", source))
+			hidden(t, ai.plan(t, "project AI cannot connect a source", connect, sourceInput(nil)))
+		})
+	})
+	t.Run("CH-11", func(t *testing.T) {
+		for _, c := range []struct {
+			id        string
+			input     map[string]any
+			forbidden bool
+		}{
+			{"GHSA-6693-xv3f-69px", map[string]any{"sshHost": "git.example.test"}, false},
+			{"GHSA-grrj-6xrh-j6vp", map[string]any{"repositoryId": "workspace/repo"}, false},
+			{"GHSA-x2p2-qq8g-2mqq", map[string]any{"webhookSecretRef": r.keyVersion}, true},
+			{"GHSA-qx24-jhwj-8w6x", map[string]any{"privateKeyRef": r.hookVersion}, true},
+		} {
+			check(t, c.id, func(t *testing.T) {
+				allowed(t, owner.get(t, "the source of the verified Git deployment", source), http.StatusOK)
+				reply := owner.plan(t, "refuse an unsupported source credential or identity", connect, sourceInput(c.input))
+				if c.forbidden {
+					hidden(t, reply)
+				} else {
+					invalid(t, reply)
+				}
+			})
+		}
+		check(t, "GHSA-w6r4-f26v-8g36", func(t *testing.T) {
+			allowed(t, owner.get(t, "read the verified deployment registry", r.orgPath+"/registries/"+r.registry.String()), http.StatusOK)
+			hidden(t, owner.plan(t, "a webhook key is not a pull credential", registries,
+				registryBody(r.peers.registryOrigin(), r.hookVersion.String())))
+		})
+	})
+	notificationKey := r.storeSecret(t, "R6_NOTIFICATION_KEY", "notification", []byte(rand.Text()))
+	t.Run("CH-17", func(t *testing.T) {
+		for _, c := range []struct{ id, endpoint string }{
+			{"GHSA-6693-xv3f-69px", "https://127.0.0.1/hooks"},
+			{"GHSA-x2p2-qq8g-2mqq", "https://[::1]/hooks"},
+		} {
+			notification := r.orgPath + "/notifications/plan"
+			allowed(t, owner.plan(t, "accept the supported HTTPS notification endpoint", notification,
+				notificationBody("https://hooks.example.test/receive", notificationKey.String())), http.StatusCreated)
+			check(t, c.id, func(t *testing.T) {
+				invalid(t, owner.plan(t, "refuse notification to a loopback endpoint", notification,
+					notificationBody(c.endpoint, notificationKey.String())))
+			})
+		}
+		check(t, "GHSA-qx24-jhwj-8w6x", func(t *testing.T) {
+			allowed(t, owner.get(t, "read the verified deployment registry", r.orgPath+"/registries/"+r.registry.String()), http.StatusOK)
+			hidden(t, owner.plan(t, "refuse registry access with an unrelated webhook credential", registries,
+				registryBody(r.peers.registryOrigin(), r.hookVersion.String())))
+		})
+		check(t, "GHSA-w6r4-f26v-8g36", func(t *testing.T) {
+			allowed(t, owner.get(t, "the registry of the verified Git deployment", r.orgPath+"/registries/"+r.registry.String()), http.StatusOK)
+			invalid(t, owner.plan(t, "refuse an origin outside the registry egress policy", registries,
+				registryBody("https://127.0.0.1", "")))
 		})
 	})
 }

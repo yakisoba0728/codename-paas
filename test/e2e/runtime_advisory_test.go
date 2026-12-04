@@ -62,12 +62,18 @@ func TestRuntimeAdvisories(t *testing.T) {
 			if suite.prepare != nil {
 				suite.prepare(h, t)
 			}
-			for _, advisory := range suite.cases {
-				t.Run(advisory.id, func(t *testing.T) {
-					t.Run("v0.1 런타임", func(t *testing.T) { h.run(t, advisory) })
-				})
+			h.runCases(t, "v0.1 런타임", suite.cases)
+			if suite.name == "E2E-13" {
+				t.Run("CT-POL-01", func(t *testing.T) { h.runCases(t, v01ControlPlane, backupPolicyContractCases()) })
 			}
 		})
+	}
+}
+
+func (h *runtimeHarness) runCases(t *testing.T, cell string, cases []runtimeCase) {
+	t.Helper()
+	for _, advisory := range cases {
+		t.Run(advisory.id+"/"+cell, func(t *testing.T) { h.run(t, advisory) })
 	}
 }
 

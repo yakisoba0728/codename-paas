@@ -122,7 +122,10 @@ func (s *fullStack) deployEnvironment(t *testing.T, node *stackNode) (string, wo
 	project := org + "/projects/" + s.namedUID(t, org+"/projects", "deploy-project").String()
 	s.planApply(t, project+"/environments/plan", map[string]any{"name": "deploy-env", "baseGeneration": 0})
 	env := project + "/environments/" + s.namedUID(t, project+"/environments", "deploy-env").String()
-	s.applyDeclaration(t, env, "PlacementGroup", "deploy-group", groupPlan("deploy-group", node.server.String())["spec"])
+	edge, _ := s.addServer(t, "deploy-edge", "edge")
+	group := groupPlan("deploy-group", node.server.String(), edge.String())["spec"].(map[string]any)
+	group["edgeServerRef"] = edge
+	s.applyDeclaration(t, env, "PlacementGroup", "deploy-group", group)
 	return env, s.namedUID(t, org+"/placement-groups", "deploy-group")
 }
 
@@ -134,6 +137,7 @@ type deployTenant struct {
 	registry                                           work.ID
 	generation                                         server.Generation
 	environment, application, group, placement, secret string
+	operation                                          string
 }
 
 func (r *deployTenant) orgPath() string { return "/api/v1/organizations/" + r.stack.org }
@@ -203,14 +207,14 @@ func (r *deployTenant) deploy(t *testing.T, daemon testkit.DinDNode, layout, dig
 	app := r.appPath()
 	s.planApply(t, app+"/artifacts/plan", map[string]any{"baseGeneration": 1, "digest": digest, "registryRef": registry})
 	release := s.planApply(t, app+"/releases/plan", map[string]any{"baseGeneration": 1, "oci": map[string]string{"digest": digest}})
-	operation := "/api/v1/operations/" + work.ID(release.Metadata.Uid).String()
+	r.operation = "/api/v1/operations/" + work.ID(release.Metadata.Uid).String()
 	deadline := time.NewTimer(3 * time.Minute)
 	defer deadline.Stop()
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
 	var current server.Operation
 	for {
-		decode(t, s.api.call(t, http.MethodGet, operation, s.owner.session, nil, nil), http.StatusOK, "read the deployment operation", &current)
+		decode(t, s.api.call(t, http.MethodGet, r.operation, s.owner.session, nil, nil), http.StatusOK, "read the deployment operation", &current)
 		if current.Status != nil {
 			if current.Status.Phase == server.OperationPhaseSucceeded {
 				break

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/theupdateframework/go-tuf/v2/metadata"
+
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/update"
 )
@@ -52,7 +54,7 @@ func frozenDigest(t *testing.T, version string) string {
 
 // frozenRepository configures the repository as codename-server upgrade does
 // and serves the metadata generation that *generation names.
-func frozenRepository(t *testing.T, dir string, generation *string) update.Repository {
+func frozenRepository(t *testing.T, dir string, generation *string, artifact func(string) string) update.Repository {
 	t.Helper()
 	anchor, err := readIn(frozenRelease, "root.json")
 	if err != nil {
@@ -85,6 +87,9 @@ func frozenRepository(t *testing.T, dir string, generation *string) update.Repos
 		if role, ok := strings.CutPrefix(name, "metadata/"); ok {
 			name = *generation + "/" + role
 		}
+		if artifact != nil {
+			name = artifact(name)
+		}
 		data, err := readIn(frozenRelease, filepath.FromSlash(name))
 		if errors.Is(err, os.ErrNotExist) {
 			return 404, nil, nil
@@ -110,7 +115,7 @@ func TestE2E18FrozenReleaseJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	generation := "1"
-	repo := frozenRepository(t, dir, &generation)
+	repo := frozenRepository(t, dir, &generation, nil)
 	unlock, err := update.Lock(filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
@@ -170,4 +175,57 @@ func TestE2E18FrozenReleaseJourney(t *testing.T) {
 	if !reflect.DeepEqual(verified, want) {
 		t.Fatalf("keyless verifications\n got %q\nwant %q", verified, want)
 	}
+}
+
+func TestReleaseVerificationAdvisories(t *testing.T) {
+	t.Run("UP-F-02/GHSA-gjqq-6r35-w3r8/v0.1_CP", func(t *testing.T) {
+		exe := testExecutable(t)
+		dir := fixture(t, exe)
+		if err := os.Link(exe, filepath.Join(dir, "tools", "cosign")); err != nil {
+			t.Fatal(err)
+		}
+		generation, substituted := "1", ""
+		repo := frozenRepository(t, dir, &generation, func(name string) string {
+			if substituted != "" && strings.Contains(name, "/"+nextVersion) {
+				return strings.Replace(name, "/"+nextVersion, "/"+substituted, 1)
+			}
+			return name
+		})
+		open := func() *update.View {
+			view, err := repo.Open(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return view
+		}
+		host := fixtureHost(dir)
+		installed, err := open().Download(t.Context(), priorVersion, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := update.WriteFile(host.binary, installed, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run := Coordinator{Host: host, Fence: DatabaseFence{Store: fileFence{path: filepath.Join(dir, "fence.json")}, Installation: fixtureInstallation}, Now: time.Now}
+		generation, substituted = "2", priorVersion
+		before := inspect(t, dir)
+		if err := run.Apply(t.Context(), open(), false); !errors.Is(err, &metadata.ErrLengthOrHashMismatch{}) {
+			t.Fatalf("signed metadata accepted an artifact with a different digest: %v", err)
+		}
+		after := inspect(t, dir)
+		if after.binary != before.binary || after.restarts != before.restarts || after.locked || after.open || after.progress ||
+			len(after.temps) != 0 || !reflect.DeepEqual(after.hooks, before.hooks) || !reflect.DeepEqual(after.expands, before.expands) {
+			t.Fatalf("verification failure crossed the transition boundary: before %+v, after %+v", before, after)
+		}
+		t.Logf("candidate %s digest mismatch: installed bytes unchanged, executions and service restarts 0", nextVersion)
+
+		substituted = ""
+		if err := run.Apply(t.Context(), open(), false); err != nil {
+			t.Fatal(err)
+		}
+		if live := inspect(t, dir); live.binary != nextVersion+" frozen\n" || live.restarts != before.restarts+1 || live.open {
+			t.Fatalf("verified artifact did not become active: %+v", live)
+		}
+		t.Logf("verified candidate %s installed and activated once", nextVersion)
+	})
 }

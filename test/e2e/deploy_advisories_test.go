@@ -36,15 +36,21 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 	plane := &controlPlane{admin: s.admin, ctx: s.ctx, t: t, installation: s.installation}
 	// Keep snapshots focused on workload mutations, credentials and authority. Live agent heartbeats are expected.
 	tables := []string{"applications", "artifact_submissions", "assignments", "operations", "placement_groups",
-		"placements", "registry_accounts", "release_target_states", "releases", "revisions", "secret_payloads",
+		"placements", "registry_accounts", "release_target_states", "releases", "revisions", "routes", "secret_payloads",
 		"secret_refs", "secret_versions", "servers", "targets"}
 	h := &runtimeHarness{s: s, plane: plane, tables: tables, own: own.node, spare: spare,
 		victim: &victimTenant{s: s, org: victim.stack.org, server: victim.node.server.String(),
 			target: victim.node.target.String(), node: victim.node}}
-	t.Run("E2E-25", func(t *testing.T) {
-		for _, tc := range deployCases(own, victim, reader) {
-			t.Run(tc.id, func(t *testing.T) {
-				t.Run("v0.1 런타임", func(t *testing.T) {
+	for _, suite := range []struct {
+		name  string
+		cases []deployCase
+	}{
+		{"E2E-25", deployCases(own, victim, reader)},
+		{"CH-03", delayedDeployCases(own, victim, reader)},
+	} {
+		t.Run(suite.name, func(t *testing.T) {
+			for _, tc := range suite.cases {
+				t.Run(tc.id+"/v0.1 런타임", func(t *testing.T) {
 					tc.control(t)
 					h.sessionAlive(t)
 					before := h.observe(t)
@@ -61,9 +67,9 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 					}
 					t.Log("거부 뒤 발급·세 엔진·두 배포·피해 조직 비밀 불변, 자격 노출 0")
 				})
-			})
-		}
-	})
+			}
+		})
+	}
 }
 
 func deployCases(own, victim *deployTenant, reader caller) []deployCase {
@@ -100,6 +106,15 @@ func deployCases(own, victim *deployTenant, reader caller) []deployCase {
 			hidden(t, owner.plan(t, "plan a group with the victim enrolled server", path, groupPlan("r2-foreign-group", victimServer)))
 			hidden(t, owner.plan(t, "edit the victim enrolled server", victim.orgPath()+"/servers/"+victimServer+"/edit/plan",
 				serverPlan("r2-foreign-server")))
+		}},
+		{"GHSA-xmmr-fhf3-cwwj", func(t *testing.T) {
+			allowed(t, owner.plan(t, "route to the own deployed application", own.environment+"/routes/plan",
+				deployRoute(own.application, own.group)), http.StatusCreated)
+		}, func(t *testing.T) {
+			hidden(t, owner.plan(t, "route to the victim application", own.environment+"/routes/plan",
+				deployRoute(victim.application, own.group)))
+			hidden(t, owner.plan(t, "route through the victim group", own.environment+"/routes/plan",
+				deployRoute(own.application, victim.group)))
 		}},
 		{"GHSA-wx75-vxph-2m2f", func(t *testing.T) {
 			allowed(t, owner.get(t, "read the own deployed OCI artifacts", ownArtifact), http.StatusOK)
@@ -153,6 +168,114 @@ func deployCases(own, victim *deployTenant, reader caller) []deployCase {
 			headers["X-Codename-Target"] = own.node.target.String()
 			unauthenticated(t, anonymous.send(t, "restart request with forwarded agent identity",
 				http.MethodPost, ownRestart, ownRestartBody, headers))
+		}},
+	}
+}
+
+func deployRoute(application, group string) map[string]any {
+	name := fresh("rc-route")
+	return map[string]any{"name": name, "baseGeneration": 0, "spec": map[string]any{
+		"host": name + ".rc.example.test", "applicationRef": application, "service": "web", "port": "http",
+		"exposure": map[string]any{"mode": "edge"}, "dns": map[string]any{"mode": "manual"},
+		"routing": map[string]any{"mode": "single", "groupRefs": []string{group}},
+	}}
+}
+
+func delayedDeployCases(own, victim *deployTenant, reader caller) []deployCase {
+	owner := own.owner
+	ownOperation := func(t *testing.T) {
+		allowed(t, owner.get(t, "read the completed deployment", own.operation), http.StatusOK)
+	}
+	ownLogs := func(t *testing.T) {
+		allowed(t, owner.get(t, "read scoped logs of the own deployed application", own.appPath()+"/logs"), http.StatusOK)
+	}
+	denyTerminal := func(t *testing.T, method, suffix string) {
+		paths := catalogLacks(t, "unscoped terminal sessions", []string{"exec", "terminal", "attach", "tty"})
+		t.Logf("checked %d published paths for terminal operations", paths)
+		hidden(t, owner.send(t, "unsupported terminal capability", method, own.appPath()+suffix, nil, nil))
+	}
+	schedule := func(t *testing.T, method, path string) {
+		paths := catalogLacks(t, "scheduled workload jobs", []string{"schedule", "schedules", "cron", "jobs"})
+		t.Logf("checked %d published paths for workload scheduling", paths)
+		hidden(t, owner.send(t, "unsupported workload scheduling", method, path, map[string]any{}, idempotent()))
+	}
+	validate := func(t *testing.T, kind string, spec map[string]any) {
+		t.Helper()
+		doc := map[string]any{"kind": kind, "apiVersion": "codename.example/v1alpha1",
+			"metadata": map[string]any{"name": fresh("rc-decl")}, "spec": spec}
+		invalid(t, owner.send(t, "reject a declaration for an unsupported workload operation", http.MethodPost,
+			own.environment+"/spec/validate", documents(doc), nil))
+	}
+	var reviewedRestart apiReply
+	return []deployCase{
+		{"GHSA-7wmr-57mg-h5q6", func(t *testing.T) {
+			reviewedRestart = owner.plan(t, "review a restart of the own deployed service", own.appPath()+"/restart/plan",
+				with(restartPlan("web"), generation(int(own.generation))))
+		}, func(t *testing.T) {
+			var approved struct {
+				Metadata struct{ UID string }
+			}
+			decode(t, reviewedRestart, http.StatusCreated, "reviewed restart plan", &approved)
+			headers := idempotent()
+			headers["If-Match"] = reviewedRestart.etag
+			hidden(t, reader.send(t, "refuse applying the reviewed restart as a reader", http.MethodPost,
+				"/api/v1/change-plans/"+approved.Metadata.UID+"/apply", map[string]any{}, headers))
+			schedule(t, http.MethodPost, own.environment+"/schedules/plan")
+		}},
+		{"GHSA-r89g-h7x9-phr2", ownOperation, func(t *testing.T) {
+			schedule(t, http.MethodPost, own.orgPath()+"/schedules/"+newUUID(t)+"/run")
+		}},
+		{"GHSA-22pq-hhxw-773w", ownOperation, func(t *testing.T) {
+			spec := own.appSpec()
+			webService(spec)["command"] = []string{"fixture-command"}
+			validate(t, "Application", spec)
+			schedule(t, http.MethodPost, own.orgPath()+"/cron/run")
+		}},
+		{"GHSA-72vm-7pc2-x95w", ownOperation, func(t *testing.T) {
+			validate(t, "CronJob", map[string]any{"schedule": "*/5 * * * *"})
+			schedule(t, http.MethodPost, own.environment+"/schedules/plan")
+		}},
+		{"GHSA-wcp5-g62q-jfr9", func(t *testing.T) {
+			allowed(t, owner.get(t, "export the own deployed environment", own.environment+"/spec/export"), http.StatusOK)
+		}, func(t *testing.T) {
+			paths := catalogLacks(t, "file upload and extraction", []string{"upload", "uploads", "file", "files", "extract"})
+			t.Logf("checked %d published paths for file upload and extraction", paths)
+			hidden(t, owner.send(t, "reject a file upload plan", http.MethodPost, own.appPath()+"/uploads/plan",
+				map[string]any{}, idempotent()))
+		}},
+		{"GHSA-vx6x-6559-x35r", ownOperation, func(t *testing.T) {
+			denyTerminal(t, http.MethodPost, "/exec")
+			hidden(t, owner.get(t, "stream the victim operation", victim.operation+"/stream"))
+		}},
+		{"GHSA-r73h-qr3p-hf7f", ownOperation, func(t *testing.T) {
+			hidden(t, owner.get(t, "stream the victim operation", victim.operation+"/stream"))
+			refused(t, owner.get(t, "reject an unknown stream cursor", own.operation+"/stream?cursor="+rand32()),
+				http.StatusBadRequest, "E-REQ-002")
+		}},
+		{"GHSA-wmqj-wr9q-327p", ownLogs, func(t *testing.T) {
+			hidden(t, owner.get(t, "read victim workload logs", victim.appPath()+"/logs"))
+			hidden(t, owner.get(t, "read logs by direct container name", own.appPath()+"/containers/web-1/logs"))
+			refused(t, owner.get(t, "reject an unknown log cursor", own.appPath()+"/logs?cursor="+rand32()),
+				http.StatusBadRequest, "E-REQ-002")
+		}},
+		{"GHSA-87rx-r765-9c93", ownOperation, func(t *testing.T) {
+			paths := catalogLacks(t, "unscoped runtime statistics", []string{"stats", "metrics", "top"})
+			t.Logf("checked %d published paths for runtime statistics", paths)
+			hidden(t, owner.get(t, "runtime statistics are unavailable", own.appPath()+"/stats"))
+			hidden(t, owner.get(t, "read the victim deployment", victim.operation))
+		}},
+		{"GHSA-8m32-h7qx-8r79", func(t *testing.T) {
+			allowed(t, owner.plan(t, "restart the own deployed service", own.appPath()+"/restart/plan",
+				with(restartPlan("web"), generation(int(own.generation)))), http.StatusCreated)
+		}, func(t *testing.T) {
+			hidden(t, owner.plan(t, "restart a victim deployed service", victim.appPath()+"/restart/plan",
+				with(restartPlan("web"), generation(int(victim.generation)))))
+			hidden(t, owner.plan(t, "restart an unknown service", own.appPath()+"/restart/plan",
+				with(restartPlan("unknown"), generation(int(own.generation)))))
+		}},
+		{"GHSA-mw6q-2hmg-mhxv", ownOperation, func(t *testing.T) {
+			denyTerminal(t, http.MethodPost, "/terminal/tickets")
+			hidden(t, reader.get(t, "read a victim operation as inventory PAT", victim.operation))
 		}},
 	}
 }

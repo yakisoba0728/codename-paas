@@ -273,6 +273,9 @@ func backupRuntimeCases() []runtimeCase {
 			},
 			func(t *testing.T, h *runtimeHarness) {
 				owner := h.as("owner")
+				invalid(t, owner.plan(t, "a runtime secret cannot authorize backup storage", "/api/v1/backup-destinations/plan",
+					with(h.spareDestination("rc/daily"), map[string]any{"credentialRef": h.backup.versions["runtime"]})))
+
 				for _, prefix := range escapingPrefixes {
 					invalid(t, owner.plan(t, "destination prefix "+truncated([]byte(prefix)), "/api/v1/backup-destinations/plan",
 						h.spareDestination(prefix)))
@@ -341,10 +344,71 @@ func backupRuntimeCases() []runtimeCase {
 			ownerReadsPolicy,
 			func(t *testing.T, h *runtimeHarness) {
 				owner, b, victim := h.as("owner"), h.backup, h.backup.victim
+				invalid(t, owner.plan(t, "reject swapping a backup credential for a runtime secret", "/api/v1/backup-destinations/plan",
+					with(h.spareDestination("rc/daily"), map[string]any{"credentialRef": b.versions["runtime"]})))
+
 				hidden(t, owner.plan(t, "policy writing to a victim destination", "/api/v1/backup-policies/plan", h.installationPolicy(victim.destination)))
 				hidden(t, owner.plan(t, "policy writing to an unknown destination", "/api/v1/backup-policies/plan", h.installationPolicy(newUUID(t))))
 				invalid(t, owner.plan(t, "policy backing up the own environment, which v0.1 does not offer", "/api/v1/backup-policies/plan",
 					policyPlan(fresh("rc-policy"), b.environment, b.destination)))
 			}},
 	}
+}
+
+// backupPolicyContractCases use the verified checkpoint and backup destination
+// from the installed product before testing the public API's input boundary.
+func backupPolicyContractCases() []runtimeCase {
+	const boundary = commonBoundary + "설치형 백업은 승인된 목적지와 정형화된 계획만 받는다."
+	control := func(t *testing.T, h *runtimeHarness) {
+		allowed(t, h.as("owner").plan(t, "plan the supported daily backup policy", "/api/v1/backup-policies/plan",
+			h.installationPolicy(h.backup.destination)), http.StatusCreated)
+	}
+	var cases []runtimeCase
+	for _, c := range []struct {
+		id, field string
+		value     any
+	}{
+		{"GHSA-7wmr-57mg-h5q6", "schedule", "*/5 * * * *"},
+		{"GHSA-22pq-hhxw-773w", "command", []string{"fixture-command"}},
+		{"GHSA-8m32-h7qx-8r79", "targetRef", "web"},
+		{"GHSA-vm5p-43qh-7pmq", "dumpArgs", []string{"fixture-argument"}},
+		{"GHSA-j329-jw7j-rxjm", "serviceName", "db"},
+		{"GHSA-w223-vw9m-4f9c", "volumeName", "pgdata"},
+	} {
+		cases = append(cases, runtimeCase{c.id, boundary, control, func(t *testing.T, h *runtimeHarness) {
+			invalid(t, h.as("owner").plan(t, "reject an unsupported policy field or value", "/api/v1/backup-policies/plan",
+				withSpec(h.installationPolicy(h.backup.destination), map[string]any{c.field: c.value})))
+		}})
+	}
+	backupPlan := func(t *testing.T, h *runtimeHarness) (string, map[string]any) {
+		return "/api/v1/backups/" + h.backup.backup + "/verify/plan",
+			generation(h.s.in(t).backupOf(h.backup.backup).Metadata.Generation)
+	}
+	return append(cases,
+		runtimeCase{"GHSA-2w53-7ppr-3xpp", boundary,
+			func(t *testing.T, h *runtimeHarness) {
+				path, body := backupPlan(t, h)
+				allowed(t, h.as("owner").plan(t, "plan verification of the own backup", path, body), http.StatusCreated)
+			}, func(t *testing.T, h *runtimeHarness) {
+				path, body := backupPlan(t, h)
+				invalid(t, h.as("owner").plan(t, "reject a restore target in a verification plan", path,
+					with(body, map[string]any{"restoreTargetRef": h.own.target.String()})))
+			}},
+		runtimeCase{"GHSA-qh9m-682j-9fqr", boundary,
+			func(t *testing.T, h *runtimeHarness) {
+				allowed(t, h.as("owner").plan(t, "plan a backup from the verified policy", "/api/v1/backups/plan",
+					map[string]any{"policyRef": h.backup.policy, "baseGeneration": 1}), http.StatusCreated)
+			}, func(t *testing.T, h *runtimeHarness) {
+				invalid(t, h.as("owner").plan(t, "reject a custom backup command", "/api/v1/backups/plan",
+					map[string]any{"policyRef": h.backup.policy, "baseGeneration": 1, "command": []string{"fixture-command"}}))
+			}},
+		runtimeCase{"GHSA-f6x8-vfwh-8hjr", boundary,
+			func(t *testing.T, h *runtimeHarness) {
+				destinationVerified(t, h.as("owner").send(t, "verify the own configured destination", http.MethodPost,
+					"/api/v1/backup-destinations/"+h.backup.destination+"/verify", map[string]any{}, nil))
+			}, func(t *testing.T, h *runtimeHarness) {
+				invalid(t, h.as("owner").send(t, "reject a custom destination verification command", http.MethodPost,
+					"/api/v1/backup-destinations/"+h.backup.destination+"/verify", map[string]any{"command": "fixture-command"}, nil))
+			}},
+	)
 }

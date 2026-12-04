@@ -16,9 +16,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-vx6x-6559-x35r",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-vx6x-6559-x35r/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -37,6 +40,17 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-vx6x-6559-x35r/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-3frc-cfh9-ch2c": [
@@ -44,9 +58,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-3frc-cfh9-ch2c",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-3frc-cfh9-ch2c/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -65,6 +82,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-03/GHSA-3frc-cfh9-ch2c/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-66v7-g3fh-47h3": [
@@ -81,9 +108,11 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-7wmr-57mg-h5q6",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-7wmr-57mg-h5q6/v0.1_CP",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -100,6 +129,17 @@
       "test": "TestCriticalAdvisories/CH-03/GHSA-7wmr-57mg-h5q6/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-7wmr-57mg-h5q6/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }
@@ -125,9 +165,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-fcgq-jjfg-hrhj",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-fcgq-jjfg-hrhj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -164,9 +207,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-r73h-qr3p-hf7f",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-r73h-qr3p-hf7f/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -183,6 +229,17 @@
       "test": "TestCriticalAdvisories/CH-03/GHSA-r73h-qr3p-hf7f/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-r73h-qr3p-hf7f/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }
@@ -205,9 +262,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-wmqj-wr9q-327p",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-wmqj-wr9q-327p/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -226,6 +286,17 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-wmqj-wr9q-327p/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-2xjq-p4xx-5x2p": [
@@ -233,9 +304,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-2xjq-p4xx-5x2p",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-2xjq-p4xx-5x2p/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -248,9 +322,12 @@
       "suite": "CT-VOL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-VOL-01/GHSA-2xjq-p4xx-5x2p",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-VOL-01/GHSA-2xjq-p4xx-5x2p/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-VOL-01",
@@ -318,9 +395,12 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisorySecretResponses/CT-SEC-01/GHSA-56qv-89fq-3h2q",
-      "partial": "CP 단위 계약 시험은 응답 스키마의 비밀 필드 부재와 쓰기 거부만 관측하고 실제 성공 응답의 카나리 부재는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-SEC-01/GHSA-56qv-89fq-3h2q/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-SEC-01",
@@ -360,6 +440,16 @@
       "tags": [
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-56qv-89fq-3h2q/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-5vjv-73wr-rf79": [
@@ -367,9 +457,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-5vjv-73wr-rf79",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-5vjv-73wr-rf79/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -409,6 +502,16 @@
       "tags": [
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-5vjv-73wr-rf79/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-6693-xv3f-69px": [
@@ -416,9 +519,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-6693-xv3f-69px",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-6693-xv3f-69px/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -446,6 +552,26 @@
       "test": "TestCriticalAdvisories/CH-11/GHSA-6693-xv3f-69px/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-11/GHSA-6693-xv3f-69px/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-17/GHSA-6693-xv3f-69px/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }
@@ -508,9 +634,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-cg8g-x23v-5fw8",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-cg8g-x23v-5fw8/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -529,6 +658,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-03/GHSA-cg8g-x23v-5fw8/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-f6x8-vfwh-8hjr": [
@@ -536,9 +675,11 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-f6x8-vfwh-8hjr",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-f6x8-vfwh-8hjr/v0.1_CP",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -578,6 +719,16 @@
       "tags": [
         "integration"
       ]
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-f6x8-vfwh-8hjr/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-f7mp-9jfp-mjrr": [
@@ -585,9 +736,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-f7mp-9jfp-mjrr",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-f7mp-9jfp-mjrr/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -627,6 +781,16 @@
       "tags": [
         "integration"
       ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-f7mp-9jfp-mjrr/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-grrj-6xrh-j6vp": [
@@ -634,9 +798,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-grrj-6xrh-j6vp",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-grrj-6xrh-j6vp/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -653,6 +820,16 @@
       "test": "TestCriticalAdvisories/CH-11/GHSA-grrj-6xrh-j6vp/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-11/GHSA-grrj-6xrh-j6vp/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }
@@ -676,9 +853,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-jj6h-388v-9rwm",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-jj6h-388v-9rwm/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -782,9 +962,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-qxcw-cx35-2hrw",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-qxcw-cx35-2hrw/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -814,6 +997,26 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-03/GHSA-qxcw-cx35-2hrw/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-03/GHSA-qxcw-cx35-2hrw/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-r89g-h7x9-phr2": [
@@ -821,9 +1024,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-r89g-h7x9-phr2",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-r89g-h7x9-phr2/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -842,6 +1048,17 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-r89g-h7x9-phr2/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-w223-vw9m-4f9c": [
@@ -849,9 +1066,11 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-w223-vw9m-4f9c",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-w223-vw9m-4f9c/v0.1_CP",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -891,6 +1110,16 @@
       "tags": [
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-w223-vw9m-4f9c/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-w6r4-f26v-8g36": [
@@ -898,9 +1127,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-w6r4-f26v-8g36",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-w6r4-f26v-8g36/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -930,6 +1162,26 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-11/GHSA-w6r4-f26v-8g36/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-17/GHSA-w6r4-f26v-8g36/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-wx75-vxph-2m2f": [
@@ -937,9 +1189,12 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisorySecretResponses/CT-SEC-01/GHSA-wx75-vxph-2m2f",
-      "partial": "CP 단위 계약 시험은 응답 스키마의 비밀 필드 부재와 쓰기 거부만 관측하고 실제 성공 응답의 카나리 부재는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-SEC-01/GHSA-wx75-vxph-2m2f/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-SEC-01",
@@ -976,9 +1231,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-x2p2-qq8g-2mqq",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-x2p2-qq8g-2mqq/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1008,6 +1266,26 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-11/GHSA-x2p2-qq8g-2mqq/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-17/GHSA-x2p2-qq8g-2mqq/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-22pq-hhxw-773w": [
@@ -1015,9 +1293,11 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-22pq-hhxw-773w",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-22pq-hhxw-773w/v0.1_CP",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1036,6 +1316,17 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-22pq-hhxw-773w/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-2gq3-9q77-8hgv": [
@@ -1043,9 +1334,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-2gq3-9q77-8hgv",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-2gq3-9q77-8hgv/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1085,6 +1379,16 @@
       "tags": [
         "integration"
       ]
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-2gq3-9q77-8hgv/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-2w53-7ppr-3xpp": [
@@ -1092,9 +1396,11 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-2w53-7ppr-3xpp",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-2w53-7ppr-3xpp/v0.1_CP",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1134,6 +1440,16 @@
       "tags": [
         "integration"
       ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-2w53-7ppr-3xpp/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-5cvm-v3wv-2gw3": [
@@ -1141,9 +1457,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-5cvm-v3wv-2gw3",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-5cvm-v3wv-2gw3/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1235,9 +1554,12 @@
       "suite": "CT-VOL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-VOL-01/GHSA-87rx-r765-9c93",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-VOL-01/GHSA-87rx-r765-9c93/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-VOL-01",
@@ -1256,6 +1578,17 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-87rx-r765-9c93/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-8m32-h7qx-8r79": [
@@ -1263,9 +1596,11 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-8m32-h7qx-8r79",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-8m32-h7qx-8r79/v0.1_CP",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1282,6 +1617,17 @@
       "test": "TestCriticalAdvisories/CH-03/GHSA-8m32-h7qx-8r79/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-8m32-h7qx-8r79/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }
@@ -1331,9 +1677,12 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisorySecretResponses/CT-SEC-01/GHSA-9889-w3j8-rm22",
-      "partial": "CP 단위 계약 시험은 응답 스키마의 비밀 필드 부재와 쓰기 거부만 관측하고 실제 성공 응답의 카나리 부재는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-SEC-01/GHSA-9889-w3j8-rm22/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-SEC-01",
@@ -1440,9 +1789,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-9f4v-6m79-92m8",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-9f4v-6m79-92m8/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1540,9 +1892,11 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-j329-jw7j-rxjm",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-j329-jw7j-rxjm/v0.1_CP",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1575,6 +1929,16 @@
     },
     {
       "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-j329-jw7j-rxjm/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-25",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/test/e2e",
@@ -1652,9 +2016,11 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-qh9m-682j-9fqr",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-qh9m-682j-9fqr/v0.1_CP",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1694,6 +2060,16 @@
       "tags": [
         "integration"
       ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-qh9m-682j-9fqr/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-v2pj-9x4j-7hcj": [
@@ -1701,9 +2077,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-v2pj-9x4j-7hcj",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-v2pj-9x4j-7hcj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1760,9 +2139,12 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisorySecretResponses/CT-SEC-01/GHSA-w9cp-jqfw-4xj9",
-      "partial": "CP 단위 계약 시험은 응답 스키마의 비밀 필드 부재와 쓰기 거부만 관측하고 실제 성공 응답의 카나리 부재는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-SEC-01/GHSA-w9cp-jqfw-4xj9/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-SEC-01",
@@ -1798,9 +2180,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-wcp5-g62q-jfr9",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-wcp5-g62q-jfr9/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1813,9 +2198,12 @@
       "suite": "CT-VOL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-VOL-01/GHSA-wcp5-g62q-jfr9",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-VOL-01/GHSA-wcp5-g62q-jfr9/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-VOL-01",
@@ -1832,6 +2220,17 @@
       "test": "TestCriticalAdvisories/CH-03/GHSA-wcp5-g62q-jfr9/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 볼륨",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-wcp5-g62q-jfr9/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }
@@ -1866,9 +2265,12 @@
       "suite": "CT-EDGE-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-EDGE-01/GHSA-xmmr-fhf3-cwwj",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-EDGE-01/GHSA-xmmr-fhf3-cwwj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-EDGE-01",
@@ -1881,9 +2283,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-xmmr-fhf3-cwwj",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-xmmr-fhf3-cwwj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1902,6 +2307,17 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-xmmr-fhf3-cwwj/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-3w2c-jfr2-9pg9": [
@@ -1909,9 +2325,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-3w2c-jfr2-9pg9",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-3w2c-jfr2-9pg9/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -1992,9 +2411,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-9wqm-fg79-4748",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-9wqm-fg79-4748/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -2046,9 +2468,12 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisorySecretResponses/CT-SEC-01/GHSA-wg8x-cgq4-vjxj",
-      "partial": "CP 단위 계약 시험은 응답 스키마의 비밀 필드 부재와 쓰기 거부만 관측하고 실제 성공 응답의 카나리 부재는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-SEC-01/GHSA-wg8x-cgq4-vjxj/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-SEC-01",
@@ -2130,9 +2555,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-5cg9-38qj-8mc3",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-5cg9-38qj-8mc3/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -2165,6 +2593,16 @@
     },
     {
       "suite": "E2E-06",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-06/GHSA-5cg9-38qj-8mc3/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-17",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/test/e2e",
@@ -2217,9 +2655,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-q33h-22xm-4cgh",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-q33h-22xm-4cgh/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -2232,9 +2673,12 @@
       "suite": "CT-VOL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-VOL-01/GHSA-q33h-22xm-4cgh",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-VOL-01/GHSA-q33h-22xm-4cgh/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-VOL-01",
@@ -2293,9 +2737,12 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisorySecretResponses/CT-SEC-01/GHSA-qwxj-qch7-whpc",
-      "partial": "CP 단위 계약 시험은 응답 스키마의 비밀 필드 부재와 쓰기 거부만 관측하고 실제 성공 응답의 카나리 부재는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-SEC-01/GHSA-qwxj-qch7-whpc/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-SEC-01",
@@ -2332,9 +2779,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-qx24-jhwj-8w6x",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-qx24-jhwj-8w6x/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -2364,6 +2814,26 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "CH-11",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-11/GHSA-qx24-jhwj-8w6x/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-17",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/CH-17/GHSA-qx24-jhwj-8w6x/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-vm5p-43qh-7pmq": [
@@ -2371,9 +2841,11 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-vm5p-43qh-7pmq",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/CT-POL-01/GHSA-vm5p-43qh-7pmq/v0.1_CP",
+      "tags": [
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -2406,6 +2878,16 @@
     },
     {
       "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-vm5p-43qh-7pmq/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-11",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.2 앱",
       "package": "github.com/codename-dev/codename/test/e2e",
@@ -2468,9 +2950,12 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisorySecretResponses/CT-SEC-01/GHSA-ggrr-wrvr-x83v",
-      "partial": "CP 단위 계약 시험은 응답 스키마의 비밀 필드 부재와 쓰기 거부만 관측하고 실제 성공 응답의 카나리 부재는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-SEC-01/GHSA-ggrr-wrvr-x83v/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-SEC-01",
@@ -2507,9 +2992,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.2 웹",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-mw6q-2hmg-mhxv",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-mw6q-2hmg-mhxv/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -2537,6 +3025,17 @@
       "test": "TestCriticalAdvisories/UI-12/GHSA-mw6q-2hmg-mhxv/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 웹",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-mw6q-2hmg-mhxv/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }
@@ -2571,9 +3070,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-j395-3pqh-9r5g",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-j395-3pqh-9r5g/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -2610,9 +3112,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-gjqq-6r35-w3r8",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-gjqq-6r35-w3r8/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -2620,6 +3125,13 @@
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
       "package": "github.com/codename-dev/codename/internal/workcodec",
       "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-gjqq-6r35-w3r8"
+    },
+    {
+      "suite": "UP-F-02",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
+      "package": "github.com/codename-dev/codename/internal/cp/local/upgrade",
+      "test": "TestReleaseVerificationAdvisories/UP-F-02/GHSA-gjqq-6r35-w3r8/v0.1_CP"
     }
   ],
   "GHSA-2jv8-39rp-cqqr": [
@@ -2665,9 +3177,12 @@
       "suite": "CT-SEC-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisorySecretResponses/CT-SEC-01/GHSA-7h26-hg47-p9hx",
-      "partial": "CP 단위 계약 시험은 응답 스키마의 비밀 필드 부재와 쓰기 거부만 관측하고 실제 성공 응답의 카나리 부재는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-SEC-01/GHSA-7h26-hg47-p9hx/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-SEC-01",
@@ -2697,6 +3212,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-25/GHSA-7h26-hg47-p9hx/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-9x85-7gxq-fcr3": [
@@ -2704,9 +3229,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-9x85-7gxq-fcr3",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-9x85-7gxq-fcr3/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -2771,9 +3299,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 CP",
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/cp/rest",
-      "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-72vm-7pc2-x95w",
-      "partial": "CP 단위 계약 시험은 공개 스키마 검증의 거부와 인가 호출 0만 관측하고 성공 응답과 저장소 효과는 관측하지 않음"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestAdvisoryProductContracts/CT-POL-01/GHSA-72vm-7pc2-x95w/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     },
     {
       "suite": "CT-POL-01",
@@ -2790,6 +3321,17 @@
       "test": "TestCriticalAdvisories/CH-03/GHSA-72vm-7pc2-x95w/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "CH-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CH-03/GHSA-72vm-7pc2-x95w/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }
