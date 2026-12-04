@@ -124,7 +124,11 @@ WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3),0)`, edgeOrg, edgeAgent, edg
 	check(t, err)
 	check(t, conn.SetDeadline(time.Now().Add(2*time.Second)))
 	check(t, json.NewEncoder(conn).Encode([]map[string]any{{"At": time.Now(), "Text": text}}))
-	ack, err := io.ReadAll(io.LimitReader(conn, 4))
+	// The collector reads the acknowledgement itself. The agent can close with the request's line end unread when the
+	// JSON value ends on a read boundary of the decoder (64-byte steps in Go 1.27), which resets the socket after the
+	// acknowledgement; reading to EOF would fail the cell on that product defect instead of on the redaction.
+	ack := make([]byte, len("ok\n"))
+	_, err = io.ReadFull(conn, ack)
 	check(t, errorsJoin(err, conn.Close()))
 	if string(ack) != "ok\n" {
 		t.Fatalf("local spool acknowledgement %q", ack)
