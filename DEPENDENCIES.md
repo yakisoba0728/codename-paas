@@ -12,6 +12,7 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 | `github.com/getkin/kin-openapi` | `v0.153.0` | kin-openapi | OpenAPI 계약·예제 검증. 제품 생성 코드와 별도로 스키마를 읽는다. | MIT |
 | `github.com/go-chi/chi/v5` | `v5.5.0` | go-chi | strict API 생성기의 라우터. 수동 `net/http` 경로 등록을 피한다. | MIT |
 | `github.com/godbus/dbus/v5` | `v5.2.2` | godbus | 빌더 호스트의 firewalld 재적재 신호 구독. D-Bus 인증과 프레이밍을 재사용한다. | BSD-2-Clause |
+| `github.com/google/go-containerregistry` | `v0.22.1` | Google | 로컬 출시 후보의 커넥터 OCI 이미지 구성과 루프백 레지스트리 게시. | Apache-2.0 |
 | `github.com/google/jsonschema-go` | `v0.4.3` | Google | MCP 도구 입출력과 OpenAPI 레코드의 JSON Schema 2020-12 검증. 자체 스키마 검증기를 두지 않는다. | MIT |
 | `github.com/jackc/pgx/v5` | `v5.13.0` | jackc | PostgreSQL의 트랜잭션·타입 및 실환경 왕복. `database/sql`보다 직접 드라이버 API를 쓴다. | MIT |
 | `github.com/moby/moby/api` | `v1.57.0` | Moby | Docker Engine 타입. 수작업 JSON 계약을 대체한다. | Apache-2.0 |
@@ -41,7 +42,7 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 
 전이 모듈의 해결 버전과 체크섬은 `go.mod`와 `go.sum`이 기록한다. 실제 제품에서 사용하는 범위와 라이선스는 바이너리별 SBOM으로 판정하고, 통합 시험 전용 라이브러리의 합류는 배포 의존 경계에서 검사한다. Go 도구와 Redocly는 개발 도구 BOM에 속한다.
 
-go-tuf와 sigstore가 끌어오는 전이 모듈 `github.com/google/go-containerregistry`, `github.com/sigstore/protobuf-specs`, `google.golang.org/genproto/googleapis/api`, `github.com/youmark/pkcs8`, `github.com/secure-systems-lab/go-securesystemslib`, `github.com/cenkalti/backoff/v5`는 표에 올리지 않고 SBOM·라이선스 게이트로 대조한다. `tools/versions.lock`의 `module` 행은 `go.mod`의 같은 모듈 버전과 같아야 하며 `scripts/ci/check`가 `tools/quality/dependencies.py`로 대조한다.
+go-tuf와 sigstore가 끌어오는 전이 모듈 `github.com/sigstore/protobuf-specs`, `google.golang.org/genproto/googleapis/api`, `github.com/youmark/pkcs8`, `github.com/secure-systems-lab/go-securesystemslib`, `github.com/cenkalti/backoff/v5`는 표에 올리지 않고 SBOM·라이선스 게이트로 대조한다. `tools/versions.lock`의 `module` 행은 `go.mod`의 같은 모듈 버전과 같아야 하며 `scripts/ci/check`가 `tools/quality/dependencies.py`로 대조한다.
 
 | 도구 | 버전 | 유지보수 | 용도와 선택 근거 | 라이선스 |
 |---|---|---|---|---|
