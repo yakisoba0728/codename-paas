@@ -165,8 +165,15 @@ func runR2Build(t *testing.T, args ...string) {
 func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) *r2Fixture {
 	t.Helper()
 	database, dsn := testkit.NewPostgresFailover(t)
+	f := r2SetupDatabase(t, ctx, root, image, dsn, 13*time.Hour)
+	f.database = database
+	return f
+}
+
+func r2SetupDatabase(t *testing.T, ctx context.Context, root string, image work.Digest, dsn string, certificateAge time.Duration) *r2Fixture {
+	t.Helper()
 	admin := must(pgx.Connect(ctx, dsn))
-	f := &r2Fixture{t: t, ctx: ctx, admin: admin, adminDSN: dsn, database: database, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
+	f := &r2Fixture{t: t, ctx: ctx, admin: admin, adminDSN: dsn, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
 		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t), enrollment: r2Address(t)}
 	t.Cleanup(func() { check(t, f.admin.Close(context.WithoutCancel(ctx))) })
 	f.sql(testkit.PostgresInstallSQL(t, "../../../db", "codename_test"))
@@ -196,7 +203,7 @@ func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) 
 	seed := f.source("../postgres/testdata/seed.sql")
 	after := strings.SplitN(strings.SplitN(seed, "\n\\set d32 ", 2)[1], "\n", 2)[1]
 	f.sql("SET search_path=codename,pg_catalog;\n" + strings.ReplaceAll(after, ":d32", "decode(repeat('ab',32),'hex')"))
-	f.seedCertificates()
+	f.seedCertificates(certificateAge)
 	f.seedWork(image)
 	return f
 }
@@ -221,7 +228,7 @@ func r2Address(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-func (f *r2Fixture) seedCertificates() {
+func (f *r2Fixture) seedCertificates(age time.Duration) {
 	f.t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	rootDER, rootKey, err := pki.CreateRoot(now.Add(-24*time.Hour), 72*time.Hour)
@@ -233,8 +240,9 @@ func (f *r2Fixture) seedCertificates() {
 	check(f.t, err)
 	f.nodeKey = key
 	ca := must(pki.New(rootDER, rootKey))
+	issued := now.Add(-age)
 	cert, _, err := ca.Issue(ports.PeerIdentity{InstallationID: r2ID(r2Installation), OrganizationID: r2ID(r2Org),
-		AgentID: r2ID(r2Agent), TargetID: r2ID(r2Target)}, 2, 1, [32]byte(agentPublic), now.Add(-13*time.Hour), now.Add(11*time.Hour))
+		AgentID: r2ID(r2Agent), TargetID: r2ID(r2Target)}, 2, 1, [32]byte(agentPublic), issued, issued.Add(24*time.Hour))
 	check(f.t, err)
 	leaf := must(x509.ParseCertificates(cert.ChainDER))[0]
 	f.write("node.pem", append(r2PEM("CERTIFICATE", leaf.Raw), r2PEM("CERTIFICATE", rootDER)...), 0o600)

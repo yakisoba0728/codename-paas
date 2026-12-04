@@ -22,6 +22,11 @@ const fixtureRepo = "example.invalid/cn-r3a-fixture"
 
 func loadFixture(t *testing.T, ctx context.Context, nodes [3]node, baseImage string, health ...*container.HealthConfig) work.Digest {
 	t.Helper()
+	return loadFixtureNodes(t, ctx, nodes[:], baseImage, health...)
+}
+
+func loadFixtureNodes(t *testing.T, ctx context.Context, nodes []node, baseImage string, health ...*container.HealthConfig) work.Digest {
+	t.Helper()
 	image := &container.Config{Cmd: []string{"/bin/httpd", "-f", "-p", "8080", "-h", "/data"}}
 	if len(health) == 1 {
 		image.Healthcheck = health[0]

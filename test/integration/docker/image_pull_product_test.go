@@ -48,23 +48,26 @@ func testR4ProductPrivateImagePull(t *testing.T, restartAfterDelivery bool) {
 	t.Helper()
 	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, "privateproduct"), UnixSocket: true})
-	var nodes [3]node
-	for i, lab := range labs {
-		nodes[i] = newNode(t, ctx, lab, byte(i))
-	}
-	registryLab := labs[0].TLSRegistry(t, ctx)
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{
+		Prefix: testkit.DinDRunPrefix(t, "privateproduct"), UnixSocket: true, SingleNode: true,
+	})
+	lab := labs[0]
+	target := newNode(t, ctx, lab, 0)
+	registryLab := lab.TLSRegistry(t, ctx)
 	relay := redirectingRegistry(t, registryLab)
 	host, port, endpoint := relay.address()
 	registry := net.JoinHostPort(host, port)
 	repository := registry + "/fixture/private"
-	fixture := loadFixture(t, ctx, nodes, labs[0].ImageID, &container.HealthConfig{
+	fixture := loadFixtureNodes(t, ctx, []node{target}, lab.ImageID, &container.HealthConfig{
 		Test:     []string{"CMD", "/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"},
 		Interval: time.Second, Timeout: time.Second, Retries: 3,
 	})
-	engine := nodes[0].engine
+	engine := target.engine
 	digest := publishPrivateFixture(t, ctx, engine, registryLab.NestedHost+"/fixture/private", registryLab.PushToken, fixture)
-	f := r2Setup(t, ctx, root, fixture)
+	// The restart under test is explicit. A certificate already due for renewal
+	// can replace the lease's session before the first delivery is acknowledged.
+	_, dsn := testkit.Postgres(t)
+	f := r2SetupDatabase(t, ctx, root, fixture, dsn, time.Minute)
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
 	f.seedPullCredential(registry, registryLab.PullToken)
@@ -217,11 +220,12 @@ func (f *r2Fixture) restartAgentAfterPullDelivery(operation, initialSession stri
 	f.t.Helper()
 	defer func() {
 		if f.t.Failed() {
-			var receipts, progress string
+			var receipts, progress, renewals string
 			f.query(`SELECT coalesce(string_agg(format('%s/%s/%s/%s',step_no,phase,result_code,report_counter),','),'')
 FROM work_receipts WHERE operation_id=$1`, &receipts, operation)
 			f.query(`SELECT format('%s/%s/%s',active_session_id,counter,observed_at) FROM agent_progress_checkpoints WHERE agent_id=$1`, &progress, r2Agent)
-			f.t.Logf("private pull receipts (step/phase/code/counter)=%s checkpoint (session/counter/time)=%s", receipts, progress)
+			f.query(`SELECT coalesce(string_agg(safe_fields->>'event',',' ORDER BY id),'') FROM audit_events WHERE action='agent.certificate.renewal'`, &renewals)
+			f.t.Logf("private pull receipts (step/phase/code/counter)=%s checkpoint (session/counter/time)=%s certificate renewal=%s", receipts, progress, renewals)
 		}
 	}()
 	var delivery uint32
@@ -251,7 +255,11 @@ WHERE operation_id=$1 AND authorized_action='DeliverSecret'`, &delivery, operati
 	stop := startAgent("agent-before-restart.log")
 	original := f.waitForPullSession(initialSession)
 	f.wait("signer acknowledged delivery on the original session", func() bool {
-		return f.acknowledgedPullSession(operation, work.StepNumber(delivery)) == original
+		actual := f.acknowledgedPullSession(operation, work.StepNumber(delivery))
+		if actual != "" && actual != original {
+			f.t.Fatalf("first delivery acknowledged on session %s; wanted %s", actual, original)
+		}
+		return actual == original
 	})
 	f.assertPrivatePullReceipts(operation, "DeliverSecret:Completed")
 	stop()
