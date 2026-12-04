@@ -182,6 +182,8 @@ components:
     in:
     - tools/*
     - tools/*/**
+  release-tools:
+    in: scripts/release
   fixtures:
     in:
     - test/fixtures
@@ -358,6 +360,8 @@ vendors:
     in:
     - github.com/google/jsonschema-go
     - github.com/google/jsonschema-go/**
+  container-registry:
+    in: github.com/google/go-containerregistry/**
   metrics:
     in:
     - github.com/prometheus/client_golang/**
@@ -800,6 +804,9 @@ deps:
     canUse:
     - openapi
     - yaml
+  release-tools:
+    canUse:
+    - container-registry
   fixtures:
     mayDependOn:
     - model
