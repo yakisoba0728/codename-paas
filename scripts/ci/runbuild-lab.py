@@ -48,14 +48,18 @@ def load_image(source, container, reference, platform):
     run(*source, "images", "tag", reference, tag)
     # Export the pinned OCI index directly, since Docker's vfs store reconstructs the archive.
     export = [*source, "images", "export", "--platform", platform, "--skip-manifest-json", "/dev/stdout", tag]
-    with subprocess.Popen(export, stdout=subprocess.PIPE) as archive:
-        try:
-            loaded = subprocess.run([*DOCKER, "exec", "-i", container, "docker", "load"], stdin=archive.stdout)
-        finally:
-            archive.stdout.close()
-        if archive.wait() or loaded.returncode:
-            raise RuntimeError(f"BuildKit 픽스처 이미지 적재 실패: {reference}")
-    run(*DOCKER, "exec", container, "docker", "image", "inspect", reference, "--format={{.Id}}")
+    for attempt in range(3):
+        with tempfile.TemporaryFile() as archive:
+            try:
+                run(*export, stdout=archive)
+                archive.seek(0)
+                run(*DOCKER, "exec", "-i", container, "docker", "load", stdin=archive)
+                run(*DOCKER, "exec", container, "docker", "image", "inspect", reference, "--format={{.Id}}")
+            except subprocess.CalledProcessError as error:
+                if attempt == 2:
+                    raise RuntimeError(f"BuildKit 픽스처 이미지 적재 실패: {reference}") from error
+            else:
+                return
 
 
 def save_coverage(source, evidence):
