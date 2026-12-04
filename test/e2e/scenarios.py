@@ -30,6 +30,8 @@ AGENT = "e2e 하네스에 에이전트 세션 없음(제품 진입점 internal/a
 VM = "참조 VM 하네스"
 MCP_READ_ONLY = ("P-9 MCP 쓰기 계획·승인 적용 또는 D-063 알파 읽기 전용 출시 설정 채택 근거")
 
+AI_EFFECT_CONTROL = "중지 전 같은 AI 경로의 실제 서명·공급자 쓰기 양성 대조와 중지 60초 뒤 0건"
+
 Scenario = namedtuple("Scenario", "name first checks journey rest units remaining toggles")
 
 
@@ -105,9 +107,9 @@ SCENARIOS = {
                        toggles=("CODENAME_E2E_VM", "CODENAME_E2E_CLOUDFLARE", "CODENAME_E2E_TAILSCALE")),
     "E2E-25": scenario("REST·CLI·MCP 패리티", checks=("management", "identity", "api-process", "plans", "mcp-contract", "e2e-25"),
                        journey="e2e-25", rest=("disableAI", "enableAI", "listAudit", "listTokens", "listOperations"),
-                       units=(MCP_READ_ONLY, "중지 60초 뒤 조직 전체 AI 봉투 서명·공급자 쓰기 호출 관측",
+                       units=(MCP_READ_ONLY, AI_EFFECT_CONTROL,
                               "보류 해소 계획의 비신뢰 출력", "같은 새 설치에서 첫 관리자의 시크릿·백업 목적지 step-up"),
-                       remaining="D-063 출시 범위 결정과 P-9 쓰기 여정 판정"),
+                       remaining="중지 전 AI 서명·공급자 쓰기 양성 대조와 D-063 출시 범위 결정"),
     "E2E-26": scenario("named volume 정지 백업·복원", first="v0.2"),
     "E2E-27": scenario("릴리스 명령 실행 ID", first="v0.3"),
     "E2E-28": scenario("로컬 이미지 digest 배포", first="v0.2"),

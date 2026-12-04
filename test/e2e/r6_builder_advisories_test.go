@@ -78,16 +78,27 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 					"placements": []map[string]any{{"name": "default", "service": "web", "groupRef": r.group, "replicas": 1}},
 				},
 			}
-			invalid(t, own.plan(t, "release build with a context outside the checkout", r.environment+"/spec/plan",
-				map[string]any{"documents": []any{raw}, "baseGenerations": map[string]int{"Application/r6-traversal": 0}}))
+			reply := own.plan(t, "release build with a context outside the checkout", r.environment+"/spec/plan",
+				map[string]any{"documents": []any{raw}, "baseGenerations": map[string]int{"Application/r6-traversal": 0}})
+			invalid(t, reply)
+			var problem server.Problem
+			decode(t, reply, http.StatusUnprocessableEntity, "build context problem", &problem)
+			if problem.Errors == nil || len(*problem.Errors) != 1 || (*problem.Errors)[0].Code != "E-REQ-006" ||
+				(*problem.Errors)[0].Path != "/documents/0/spec/source/git/context" {
+				t.Fatal("the rejection did not identify the build context as its only invalid field")
+			}
 			t.Log("저장소 밖 빌드 컨텍스트를 포함한 배포 계획이 거부됨")
 		})
 		check(t, "GHSA-5cg9-38qj-8mc3", func(t *testing.T) {
 			r.builderImageEvidence(t, application, operation)
-			invalid(t, own.plan(t, "non-TLS build registry", r.orgPath+"/registries/plan", map[string]any{
-				"name": "r6-non-tls", "origin": "http://" + r.lab.host("registry"), "repository": r6RegistryRepo,
-				"baseGeneration": 0,
-			}))
+			path := r.orgPath + "/registries/plan"
+			body := map[string]any{"name": "r6-non-tls", "origin": "http://" + r.lab.host("registry"),
+				"repository": r6RegistryRepo, "baseGeneration": 0}
+			invalid(t, own.plan(t, "non-TLS build registry", path, body))
+			// The registry origin rejection has no errors array. Change only the origin to isolate the rejected field.
+			body["origin"] = "https://" + r.lab.host("registry")
+			decode(t, own.plan(t, "the same registry with a TLS origin", path, body), http.StatusCreated,
+				"accept the registry with only its origin corrected", nil)
 			t.Log("실제 배포가 승인 레지스트리 digest에 결속됐으며 비TLS 레지스트리 계획은 거부됨")
 		})
 	})

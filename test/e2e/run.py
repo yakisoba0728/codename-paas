@@ -18,7 +18,7 @@ from chaos import backup_storage as chaos_backup, github_intake as chaos_github,
 from parity import journey as parity_journey
 from performance import docker, nearest_rank, run as edge_load
 from process import Wire, check, lifecycle, output, process
-from scenarios import CHAOS, CURRENT, MCP_READ_ONLY, RELEASES, SCENARIOS
+from scenarios import AI_EFFECT_CONTROL, CHAOS, CURRENT, MCP_READ_ONLY, RELEASES, SCENARIOS
 from surfaces import compare
 from vm import install_samples
 
@@ -354,7 +354,7 @@ def journeys(results):
         if key == "E2E-25":
             observation = results.get(item.journey, {}).get("observations", {})
             if observation.get("runtimeDisable"):
-                units = [MCP_READ_ONLY]
+                units = [MCP_READ_ONLY, AI_EFFECT_CONTROL]
             if observation.get("humanOnly", {}).get("mcpWriteTools") == [] and observation.get("killSwitch"):
                 release_scope = {"release_scope": {
                     "profile": "codename mcp serve --toolsets=read",
@@ -423,6 +423,10 @@ def interrupt(signum, _frame):
 def main(evidence, only=frozenset()):
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
+    if not only or "e2e-25" in only:
+        goose = os.getenv("CN_TEST_GOOSE", "")
+        check(goose and Path(goose).is_file() and os.access(goose, os.X_OK),
+              "E2E-25에는 실행 가능한 CN_TEST_GOOSE가 필요합니다 (scripts/ci/install-tool goose)")
     sha, dirty = checkout()
     with tempfile.TemporaryDirectory(prefix="cn-r6c-", dir="/tmp") as directory:
         suite = Suite(evidence, Path(directory), only)

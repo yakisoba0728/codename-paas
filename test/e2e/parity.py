@@ -1029,7 +1029,7 @@ class Journey:
         check(self.human_call("GET", "/api/v1/change-plans/" + human_plan["metadata"]["uid"]) == human_plan,
               "킬 스위치가 사람의 계획을 바꿈")
         return {"aiCaller": {action: reply.status for action, reply in ai_attempts.items()},
-                "switch": {"disable": disable_id, "enable": enabled.request_id, "policyGeneration": base,
+                "switch": {"disable": disable_id, "enable": enable_cli_id, "policyGeneration": base,
                            "otherBase": other["rest"].body["code"], "unproven": unproven["rest"].body["code"]},
                 "cancelled": sorted(ai_operations),
                 "audit": self.audit_parity(deploy_token, deploy_mcp, {"disableAI": [disable_id, replayed["rest"].request_id, disable_cli_id],
