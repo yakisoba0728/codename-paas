@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -149,7 +150,7 @@ func (files checkpointKeyFiles) install(ref postgres.CheckpointKeyRef, seed, wra
 		ext  string
 		uid  int
 		body []byte
-	}{{".seed", files.signerUID, seed}, {".age", 0, wrapped}, {".recipient", 0, []byte(files.recipient)}} {
+	}{{".seed", files.signerUID, seed}, {".age", 0, wrapped}, {".recipient", 0, wrapProof(files.recipient, wrapped)}} {
 		out, err := dir.OpenFile(ref.ID()+file.ext, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o400)
 		if err != nil {
 			return err
@@ -171,23 +172,43 @@ func (files checkpointKeyFiles) Check(ref postgres.CheckpointKeyRef) error {
 	if err != nil {
 		return err
 	}
-	recipient, err := files.readRecipient(ref)
+	_, recipient, err := files.readWrapped(ref)
 	if err != nil || (files.recipient != "" && recipient != files.recipient) {
 		return recovery.ErrCheckpoint
 	}
-	body, err := readSecretKeyFile(filepath.Join(files.path, ref.ID()+".age"), 0, protectedFileLimit)
-	if len(body) == 0 {
-		return recovery.ErrCheckpoint
-	}
-	return err
+	return nil
+}
+
+type checkpointWrapProof struct {
+	Recipient string
+	Digest    work.Digest
+}
+
+func wrapProof(recipient string, wrapped []byte) []byte {
+	encoded, _ := json.Marshal(checkpointWrapProof{recipient, sha256.Sum256(wrapped)})
+	return encoded
 }
 
 func (files checkpointKeyFiles) readRecipient(ref postgres.CheckpointKeyRef) (string, error) {
-	raw, err := readSecretKeyFile(filepath.Join(files.path, ref.ID()+".recipient"), 0, recipientKeyLimit)
-	if err != nil || !backup.CheckpointRecipientValid(string(raw)) {
-		return "", recovery.ErrCheckpoint
+	_, recipient, err := files.readWrapped(ref)
+	return recipient, err
+}
+
+func (files checkpointKeyFiles) readWrapped(ref postgres.CheckpointKeyRef) ([]byte, string, error) {
+	path := filepath.Join(files.path, ref.ID())
+	raw, err := readSecretKeyFile(path+".recipient", 0, recipientKeyLimit)
+	if err != nil {
+		return nil, "", recovery.ErrCheckpoint
 	}
-	return string(raw), nil
+	var proof checkpointWrapProof
+	if json.Unmarshal(raw, &proof) != nil || !backup.CheckpointRecipientValid(proof.Recipient) {
+		return nil, "", recovery.ErrCheckpoint
+	}
+	wrapped, err := readSecretKeyFile(path+".age", 0, protectedFileLimit)
+	if err != nil || work.Digest(sha256.Sum256(wrapped)) != proof.Digest {
+		return nil, "", recovery.ErrCheckpoint
+	}
+	return wrapped, proof.Recipient, nil
 }
 
 func (files checkpointKeyFiles) read(ref postgres.CheckpointKeyRef) (ed25519.PrivateKey, error) {
@@ -268,14 +289,16 @@ func archiveCheckpointRef(ref postgres.CheckpointKeyRef) ports.BackupCheckpointK
 
 func (files checkpointKeyFiles) backup(ref *ports.BackupCheckpointKey, recipient string) ([]byte, error) {
 	key := postgres.CheckpointKeyRef{Installation: ref.Installation, Generation: ref.Generation, Public: ref.Public}
-	stored, err := files.readRecipient(key)
+	private, err := files.read(key)
+	clear(private)
+	if err != nil {
+		return nil, err
+	}
+	wrapped, stored, err := files.readWrapped(key)
 	if err != nil || stored != recipient {
 		return nil, recovery.ErrCheckpoint
 	}
-	if err := files.Check(key); err != nil {
-		return nil, err
-	}
-	return readSecretKeyFile(filepath.Join(files.path, key.ID()+".age"), 0, protectedFileLimit)
+	return wrapped, nil
 }
 
 func restoreLocalCheckpointKey(ctx context.Context, args []string) error {
@@ -366,7 +389,7 @@ func (files checkpointKeyFiles) restoreMissingSeed(ref postgres.CheckpointKeyRef
 	for _, file := range []struct {
 		ext  string
 		body []byte
-	}{{".age", wrapped}, {".recipient", []byte(files.recipient)}} {
+	}{{".age", wrapped}, {".recipient", wrapProof(files.recipient, wrapped)}} {
 		path := filepath.Join(files.path, ref.ID()+file.ext)
 		if err := publishSecretKeyFile(path, 0, file.body, protectedFileLimit); err != nil {
 			return err

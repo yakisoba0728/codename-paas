@@ -6,12 +6,16 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"filippo.io/age"
 	"github.com/codename-dev/codename/internal/testkit"
@@ -96,7 +100,7 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 	}
 	execute(t, ctx, db, "DROP POLICY checkpoint_test_block ON codename.recovery_checkpoint_entries")
 	if output := cli.record(t, ctx); strings.Contains(output, "checkpoint revocation recording incomplete") {
-		cli.reportRecordingError(t, ctx, installation, dsns["signer"])
+		t.Fatal("checkpoint recorder did not recover")
 	}
 	if output := cli.record(t, ctx); strings.Contains(output, "checkpoint revocation recording incomplete") {
 		t.Fatal("checkpoint recorder failed on a restart without pending work")
@@ -116,6 +120,7 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 		batch, root.Public().(ed25519.PublicKey)))
 	restore.reapply(t, ctx, installation, root.Public().(ed25519.PublicKey), base, batch[1:])
 	restore.assertReapplied(t, ctx, f.org, account, person, node)
+	cli.fenceRestoredCheckpoint(t, ctx, restore, batch)
 }
 
 func seedCheckpointApprovalSubjects(t *testing.T, ctx context.Context, db *pgx.Conn, f *imageBinding) (work.ID, work.ID) {
@@ -278,24 +283,40 @@ func (s checkpointSnapshot) assertReapplied(t *testing.T, ctx context.Context, o
 	}
 }
 
-func (c checkpointBinary) reportRecordingError(t *testing.T, ctx context.Context, install work.ID, signerDSN string) {
+func (c checkpointBinary) fenceRestoredCheckpoint(t *testing.T, ctx context.Context,
+	snapshot checkpointSnapshot, previous []recovery.Checkpoint,
+) {
 	t.Helper()
-	signer, err := postgres.Open(ctx, signerDSN, postgres.Signer, 2)
+	dsn, err := url.Parse(snapshot.recovery)
 	require(t, err)
-	defer signer.Close()
-	_, err = signer.RecordCheckpointRevocations(ctx, install, func(ref postgres.CheckpointKeyRef) (ed25519.PrivateKey, error) {
-		reader, err := c.node.CopyFileFromContainer(ctx, "/etc/codename/checkpoint-keys/"+ref.ID()+".seed")
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = reader.Close() }()
-		seed, err := io.ReadAll(io.LimitReader(reader, ed25519.SeedSize+1))
-		defer clear(seed)
-		if err != nil || len(seed) != ed25519.SeedSize {
-			return nil, recovery.ErrCheckpoint
-		}
-		return ed25519.NewKeyFromSeed(seed), nil
-	})
-	requireCheckpointPG(t, err)
-	t.Fatal("checkpoint recorder did not recover")
+	dsn.Host = "127.0.0.1:5432"
+	require(t, c.node.CopyToContainer(ctx, []byte(dsn.String()), "/tmp/cn-recovery-dsn", 0o400))
+	require(t, c.node.CopyToContainer(ctx, []byte(c.recipient), "/etc/codename/checkpoint-keys/restore-recipient", 0o400))
+
+	caPublic, caPrivate, err := ed25519.GenerateKey(rand.Reader)
+	require(t, err)
+	defer clear(caPrivate)
+	at := time.Now()
+	ca := x509.Certificate{SerialNumber: big.NewInt(1), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign, NotBefore: at.Add(-time.Hour), NotAfter: at.Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, &ca, &ca, caPublic, caPrivate)
+	require(t, err)
+	require(t, c.node.CopyToContainer(ctx, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), "/tmp/cn-node-ca", 0o400))
+	newWorkKey, newWorkPrivate, err := ed25519.GenerateKey(rand.Reader)
+	require(t, err)
+	clear(newWorkPrivate)
+	require(t, c.node.CopyToContainer(ctx, newWorkKey, "/tmp/cn-work-public", 0o400))
+	c.run(t, ctx, "0:0", "/tmp/codename-server", "restore", "continue", "--previous-cp-stopped",
+		"--recovery-key", "/tmp/cn-root-seed", "--node-ca", "/tmp/cn-node-ca", "--work-key", "/tmp/cn-work-public")
+
+	entries := c.export(t, ctx)
+	if len(entries) != len(previous)+2 {
+		t.Fatalf("recovery fence appended %d checkpoint entries, want 2", len(entries)-len(previous))
+	}
+	advanced, delegated := entries[len(previous)], entries[len(previous)+1]
+	if advanced.Kind != recovery.TrustAdvanced || delegated.Kind != recovery.CheckpointKeyDelegated ||
+		delegated.Generation != advanced.Generation || advanced.Generation != previous[len(previous)-1].Generation+1 ||
+		delegated.PublicKey == previous[1].PublicKey {
+		t.Fatal("recovery fence did not activate a fresh key for the new trust generation")
+	}
 }
