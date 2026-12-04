@@ -115,7 +115,12 @@ func archiveCall(parent context.Context, conn *net.UnixConn, workerUID uint32, e
 			// Local setup and I/O failures leave the backup's integrity unverified.
 			return true, errors.Join(err, writeFrame(conn, reply{Status: "backup-unverified"}))
 		}
-		return true, errors.Join(errcode.BACKUP001, writeFrame(conn, reply{Status: "backup-failed"}))
+		// The wire reply carries only the classification. The local operator can
+		// still receive fixed preflight guidance from the original coded error.
+		if !errors.Is(err, errcode.BACKUP001) {
+			err = errcode.BACKUP001
+		}
+		return true, errors.Join(err, writeFrame(conn, reply{Status: "backup-failed"}))
 	}
 	return true, writeFrame(conn, reply{Body: value})
 }
