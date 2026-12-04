@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -411,7 +412,10 @@ func TestIdleRevocationClosesStream(t *testing.T) {
 	hello := identity()
 	v.Apply(hello)
 	hello.JournalInstance, hello.JournalDigest, hello.ClientNonce = uuid(10), make([]byte, 32), make([]byte, 32)
-	must(t, stream.Send(hello))
+	// A rejected connection can report EOF on Send before Receive returns the status.
+	if err := stream.Send(hello); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
 	if _, err := stream.Receive(); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("reconnect with the revoked certificate returned %v", err)
 	}
