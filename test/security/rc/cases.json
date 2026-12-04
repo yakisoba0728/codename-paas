@@ -3132,6 +3132,13 @@
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
       "package": "github.com/codename-dev/codename/internal/cp/local/upgrade",
       "test": "TestReleaseVerificationAdvisories/UP-F-02/GHSA-gjqq-6r35-w3r8/v0.1_CP"
+    },
+    {
+      "suite": "UP-F-02",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
+      "package": "github.com/codename-dev/codename/internal/platform/update",
+      "test": "TestAgentReleaseVerificationAdvisories/UP-F-02/GHSA-gjqq-6r35-w3r8/v0.1_런타임"
     }
   ],
   "GHSA-2jv8-39rp-cqqr": [

@@ -213,8 +213,9 @@ func TestReleaseVerificationAdvisories(t *testing.T) {
 			t.Fatalf("signed metadata accepted an artifact with a different digest: %v", err)
 		}
 		after := inspect(t, dir)
-		if after.binary != before.binary || after.restarts != before.restarts || after.locked || after.open || after.progress ||
-			len(after.temps) != 0 || !reflect.DeepEqual(after.hooks, before.hooks) || !reflect.DeepEqual(after.expands, before.expands) {
+		// A refusal may add an audit event. The host transition state must stay the same.
+		after.trail = before.trail
+		if !reflect.DeepEqual(after, before) {
 			t.Fatalf("verification failure crossed the transition boundary: before %+v, after %+v", before, after)
 		}
 		t.Logf("candidate %s digest mismatch: installed bytes unchanged, executions and service restarts 0", nextVersion)
