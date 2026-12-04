@@ -318,6 +318,48 @@ func (f fixture) create(t *testing.T, request plans.CreateRequest) model.ChangeP
 	return plan
 }
 
+func TestCreateChecksGenerationAndRollsBackFailedStaging(t *testing.T) {
+	f := newFixture(t)
+	req := createRequest(scopeFor(t, 14, model.SubjectHuman), 16, "staging-transaction")
+	stale := work.Generation(2)
+	req.ExpectedGeneration = &stale
+	req.Stage = func(context.Context, ports.TenantTx, model.ChangePlan) error {
+		t.Error("stale generation reached staging")
+		return errAudit
+	}
+	_, err := f.service.Create(t.Context(), req)
+	requireError(t, err, errcode.PLAN003)
+	req.ExpectedGeneration = nil
+	var staged model.PlanID
+	req.Stage = func(_ context.Context, _ ports.TenantTx, plan model.ChangePlan) error {
+		staged = plan.ID
+		return errAudit
+	}
+	_, err = f.service.Create(t.Context(), req)
+	requireError(t, err, errAudit)
+	if staged == (model.PlanID{}) || len(f.repo.state.plans) != 0 || len(f.repo.state.keys) != 0 ||
+		len(f.repo.state.audit) != 0 || len(f.repo.state.outbox) != 0 {
+		t.Fatalf("failed staging left committed state: staged=%s plans=%d keys=%d audit=%d outbox=%d",
+			work.ID(staged), len(f.repo.state.plans), len(f.repo.state.keys), len(f.repo.state.audit), len(f.repo.state.outbox))
+	}
+	req.Stage = nil
+	req.PrepareInput = func(_ context.Context, transaction ports.TenantTx) (any, error) {
+		if transaction.(tx).scope.Ref() != req.Scope.Ref() {
+			t.Fatal("input was prepared under another scope")
+		}
+		return map[string]any{"replicas": 1}, nil
+	}
+	req.BindInput = func(planID work.ID) any { return map[string]string{"planRef": planID.String()} }
+	plan := f.create(t, req)
+	if plan.ID == staged || len(f.repo.state.plans) != 1 || len(f.repo.state.keys) != 1 {
+		t.Fatalf("same idempotency key did not recover after staging failure: plan=%s", work.ID(plan.ID))
+	}
+	var bound map[string]string
+	if err := json.Unmarshal(f.repo.state.metadata[plan.ID].Input, &bound); err != nil || bound["planRef"] != work.ID(plan.ID).String() {
+		t.Fatalf("stored input does not bind the recovered plan: input=%v error=%v", bound, err)
+	}
+}
+
 func TestIR1B01SlotsBoundToTokenActionAndTarget(t *testing.T) {
 	f := newFixture(t)
 	owner := scopeFor(t, 1, model.SubjectAutomation)

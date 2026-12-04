@@ -94,6 +94,51 @@ func TestSSHHostPinRejectsReplacement(t *testing.T) {
 	}
 }
 
+func TestSSHHostParsingBindsUserAndCanonicalAddress(t *testing.T) {
+	for _, check := range []struct {
+		input   string
+		address string
+	}{
+		{"operator@host.example.test", "host.example.test:22"},
+		{"operator@[2001:db8::1]", "[2001:db8::1]:22"},
+		{"operator@[2001:db8::1]:2222", "[2001:db8::1]:2222"},
+		{"operator@host.example.test:0", ""},
+		{"operator@host.example.test:invalid", ""},
+		{"operator@invalid host", ""},
+		{"@host.example.test", ""},
+	} {
+		user, address, err := parseSSHHost(check.input)
+		if check.address == "" {
+			if !errors.Is(err, ErrSSHOptions) || user != "" || address != "" {
+				t.Fatalf("SSH endpoint %q: user=%q address=%q error=%v, want denial", check.input, user, address, err)
+			}
+		} else if err != nil || user != "operator" || address != check.address {
+			t.Fatalf("SSH endpoint %q: user=%q address=%q error=%v", check.input, user, address, err)
+		}
+	}
+}
+
+func TestSSHIdentityRequiresABoundedPrivateRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	large := filepath.Join(dir, "oversized")
+	if err := os.WriteFile(large, make([]byte, 64<<10+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := filepath.Join(dir, "malformed")
+	if err := os.WriteFile(corrupt, []byte("invalid SSH key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(dir, "link")
+	if err := os.Symlink(corrupt, linked); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"", dir + string(os.PathSeparator), filepath.Join(dir, "missing"), linked, large, corrupt} {
+		if signer, err := sshIdentity(path); !errors.Is(err, ErrSSHOptions) || signer != nil {
+			t.Fatalf("SSH identity %q returned a signer or unexpected error: %v", filepath.Base(path), err)
+		}
+	}
+}
+
 type sshFixture struct {
 	address, fingerprint string
 	settings             SSHOptions
