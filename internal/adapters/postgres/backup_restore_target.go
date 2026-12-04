@@ -14,8 +14,16 @@ import (
 
 // OnEmptyBackupTarget locks a deliberately provisioned rehearsal database until
 // the dump is applied and the optional verification callback has completed.
-func OnEmptyBackupTarget(ctx context.Context, dsn, passfile string, restore, verify func(context.Context) error) error {
-	return onEmptyBackupTarget(ctx, dsn, passfile, restore, verify, nil, false)
+func OnEmptyBackupTarget(ctx context.Context, dsn, passfile, readerDSN string, restore, verify func(context.Context) error) error {
+	var reader string
+	if readerDSN != "" {
+		config, err := pgx.ParseConfig(readerDSN)
+		if err != nil || config.User == "" || !SameRestoreDatabase(dsn, readerDSN) {
+			return errcode.BACKUP001
+		}
+		reader = config.User
+	}
+	return onEmptyBackupTarget(ctx, dsn, passfile, reader, restore, verify, nil, false)
 }
 
 type RestoreLoginPlan struct {
@@ -31,10 +39,10 @@ func OnImportedBackupTarget(ctx context.Context, dsn, passfile string,
 	if lock == nil || !SameRestoreDatabase(dsn, loginPlan.AdminDSN) {
 		return errcode.BACKUP001
 	}
-	return onEmptyBackupTarget(ctx, dsn, passfile, restore, lock, &loginPlan, !dbaPrepared)
+	return onEmptyBackupTarget(ctx, dsn, passfile, "", restore, lock, &loginPlan, !dbaPrepared)
 }
 
-func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
+func onEmptyBackupTarget(ctx context.Context, dsn, passfile, reader string,
 	restore, complete func(context.Context) error, loginPlan *RestoreLoginPlan, prepare bool,
 ) error {
 	connection, err := backupTargetConnection(dsn, passfile)
@@ -51,12 +59,21 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 		_ = conn.Close(cleanup)
 	}()
 	if err := preflightBackupTarget(ctx, conn, prepare); err != nil {
-		return err
+		return backupTargetFailure(err)
 	}
-	if loginPlan != nil {
-		if err := checkRestoreLoginIsolation(ctx, loginPlan.AdminDSN, loginPlan.Logins, conn.Config().User, conn.PgConn().PID()); err != nil {
-			return err
+	var checkLogins func(context.Context) error
+	if loginPlan == nil {
+		checkLogins, err = rehearsalLoginCheck(ctx, conn, reader)
+		if err != nil {
+			return backupTargetFailure(err)
 		}
+	} else {
+		checkLogins = func(ctx context.Context) error {
+			return checkRestoreLoginIsolation(ctx, loginPlan.AdminDSN, loginPlan.Logins, conn.Config().User, conn.PgConn().PID())
+		}
+	}
+	if err := checkLogins(ctx); err != nil {
+		return backupTargetFailure(err)
 	}
 	if loginPlan != nil && loginPlan.Evidence == nil {
 		return restoreEvidenceMismatch("backup manifest has no database evidence")
@@ -72,13 +89,13 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 		return errcode.BACKUP001
 	}
 	if err := checkPreparedRestore(ctx, conn); err != nil {
-		if errors.Is(err, ErrRestoreACL) || errors.Is(err, ErrRestoreRole) || errors.Is(err, errLoginMembership) {
-			return errcode.New(errcode.BACKUP001, err)
-		}
-		return errcode.New(errcode.WORK002, err)
+		return backupTargetFailure(err)
+	}
+	if err := checkLogins(ctx); err != nil {
+		return backupTargetFailure(err)
 	}
 	if loginPlan != nil {
-		if err := checkImportedBackupTarget(ctx, conn, *loginPlan); err != nil {
+		if err := checkRestoredDatabaseEvidence(ctx, loginPlan.AdminDSN, *loginPlan.Evidence); err != nil {
 			return err
 		}
 	}
@@ -129,11 +146,49 @@ func preflightBackupTarget(ctx context.Context, conn *pgx.Conn, prepare bool) er
 	return nil
 }
 
-func checkImportedBackupTarget(ctx context.Context, conn *pgx.Conn, plan RestoreLoginPlan) error {
-	if err := checkRestoreLoginIsolation(ctx, plan.AdminDSN, plan.Logins, conn.Config().User, conn.PgConn().PID()); err != nil {
+func backupTargetFailure(err error) error {
+	switch {
+	case errors.Is(err, errcode.BACKUP001):
 		return err
+	case errors.Is(err, ErrRestoreACL), errors.Is(err, ErrRestoreRole), errors.Is(err, ErrRestorePreparation),
+		errors.Is(err, ErrExternalPrimary), errors.Is(err, errLoginMembership), errors.Is(err, errLoginIsolation):
+		return errcode.New(errcode.BACKUP001, err)
+	default:
+		return errcode.New(errcode.WORK002, err)
 	}
-	return checkRestoredDatabaseEvidence(ctx, plan.AdminDSN, *plan.Evidence)
+}
+
+func rehearsalLoginCheck(ctx context.Context, conn *pgx.Conn, reader string) (func(context.Context) error, error) {
+	expected, err := databaseMemberships(ctx, conn, false)
+	if err != nil {
+		return nil, err
+	}
+	writer := conn.Config().User
+	if err := checkRestoreWriter(ctx, conn, writer, expected[migratorRole]); err != nil {
+		return nil, err
+	}
+	if reader != "" && reader != expected["codename_backup"] {
+		return nil, errLoginMembership
+	}
+	// The other cluster-wide memberships may exist, but must remain unchanged
+	// and have no access to the isolated database.
+	return func(ctx context.Context) error {
+		if err := checkBackupTargetLoginInventory(ctx, conn, expected, writer, reader); err != nil {
+			return err
+		}
+		if reader == "" {
+			return nil
+		}
+		var canConnect bool
+		err := conn.QueryRow(ctx, `SELECT has_database_privilege($1::name,current_database(),'CONNECT')`, reader).Scan(&canConnect)
+		if err != nil {
+			return databaseError("could not verify rehearsal backup reader CONNECT", err)
+		}
+		if !canConnect {
+			return errLoginIsolation
+		}
+		return nil
+	}, nil
 }
 
 // SameRestoreDatabase requires the archive writer and recovery role to address the same isolated database.

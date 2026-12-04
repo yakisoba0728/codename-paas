@@ -53,23 +53,23 @@ func TestBackupRehearsalRequiresAnEmptyExclusiveTarget(t *testing.T) {
 		t.Error("restore ran with invalid target authority")
 		return nil
 	}
-	expectBackupDenied(t, OnEmptyBackupTarget(ctx, "%", passfile, reject, nil))
-	expectBackupDenied(t, OnEmptyBackupTarget(ctx, targetWithPassword, passfile, reject, nil))
-	expectBackupDenied(t, OnEmptyBackupTarget(ctx, target, passfile, nil, nil))
+	expectBackupDenied(t, OnEmptyBackupTarget(ctx, "%", passfile, "", reject, nil))
+	expectBackupDenied(t, OnEmptyBackupTarget(ctx, targetWithPassword, passfile, "", reject, nil))
+	expectBackupDenied(t, OnEmptyBackupTarget(ctx, target, passfile, "", nil, nil))
 	unknownTarget := *dsn
 	unknownTarget.Path += "_absent"
-	expectBackupDenied(t, OnEmptyBackupTarget(ctx, unknownTarget.String(), passfile, reject, nil))
+	expectBackupDenied(t, OnEmptyBackupTarget(ctx, unknownTarget.String(), passfile, "", reject, nil))
 
 	callbackFailure := errors.New("restoration failed")
-	err = OnEmptyBackupTarget(ctx, target, passfile, func(ctx context.Context) error {
-		expectBackupDenied(t, OnEmptyBackupTarget(ctx, target, passfile, reject, nil))
+	err = OnEmptyBackupTarget(ctx, target, passfile, "", func(ctx context.Context) error {
+		expectBackupDenied(t, OnEmptyBackupTarget(ctx, target, passfile, "", reject, nil))
 		return callbackFailure
 	}, nil)
 	if !errors.Is(err, callbackFailure) {
 		t.Fatalf("restoration error = %v, want %v", err, callbackFailure)
 	}
-	expectBackupDenied(t, OnEmptyBackupTarget(ctx, target, passfile, func(context.Context) error { return nil }, nil))
-	requireOK(t, OnEmptyBackupTarget(ctx, target, passfile, func(ctx context.Context) error {
+	expectBackupDenied(t, OnEmptyBackupTarget(ctx, target, passfile, "", func(context.Context) error { return nil }, nil))
+	requireOK(t, OnEmptyBackupTarget(ctx, target, passfile, "", func(ctx context.Context) error {
 		conn, err := pgx.Connect(ctx, targetWithPassword)
 		if err != nil {
 			return err
@@ -78,7 +78,7 @@ func TestBackupRehearsalRequiresAnEmptyExclusiveTarget(t *testing.T) {
 		_, err = conn.Exec(ctx, "CREATE SCHEMA codename; CREATE SCHEMA codename_queue; CREATE SCHEMA codename_migrations")
 		return err
 	}, nil))
-	expectBackupDenied(t, OnEmptyBackupTarget(ctx, target, passfile, reject, nil))
+	expectBackupDenied(t, OnEmptyBackupTarget(ctx, target, passfile, "", reject, nil))
 }
 
 func expectBackupDenied(t *testing.T, err error) {

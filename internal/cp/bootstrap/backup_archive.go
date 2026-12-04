@@ -99,7 +99,7 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 	if err != nil {
 		return ports.BackupArchiveResult{}, verificationFailure(err)
 	}
-	if manifest.Database == nil || manifest.Organization == nil || *manifest.Organization != input.Organization || manifest.EncryptedDigest != input.Manifest {
+	if !validBackupScope(manifest, input.Organization) || manifest.EncryptedDigest != input.Manifest {
 		return ports.BackupArchiveResult{}, errcode.BACKUP001
 	}
 	var staged backup.KeyFiles
@@ -129,6 +129,10 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 		return ports.BackupArchiveResult{}, verificationFailure(err)
 	}
 	return ports.BackupArchiveResult{Artifact: manifest.Digest, Manifest: manifest.EncryptedDigest}, nil
+}
+
+func validBackupScope(manifest backup.Manifest, organization work.ID) bool {
+	return manifest.Database != nil && manifest.Organization != nil && *manifest.Organization == organization
 }
 
 func applyBackupArchive(ctx context.Context, archive *backup.Archive, manifest backup.Manifest, installation work.ID,
@@ -351,7 +355,7 @@ func (c archiveCommand) verifyExecutor(archive *backup.Archive, tool *backup.Pos
 	runner := archiveVerification{
 		archive: archive, public: key, restore: tool, recovery: recovery,
 		rehearse: func(ctx context.Context, restore, verify func(context.Context) error) error {
-			return postgres.OnEmptyBackupTarget(ctx, dsn, c.passfile, restore, verify)
+			return postgres.OnEmptyBackupTarget(ctx, dsn, c.passfile, reader, restore, verify)
 		},
 		checkpoint: func(ctx context.Context, installation work.ID, expected ports.BackupDatabaseEvidence) (postgres.CheckpointKeyRef, error) {
 			return postgres.VerifyRehearsedBackup(ctx, dsn, reader, c.passfile, installation, checkpoint, expected)

@@ -130,7 +130,8 @@ const archiveCatalog = `
 		UNION ALL
 		SELECT json_build_array('default ACL', nspname, pg_get_userbyid(defaclrole), defaclobjtype,
 			ARRAY(SELECT a::text FROM unnest(defaclacl) a ORDER BY a::text COLLATE "C"))::text
-			FROM pg_default_acl JOIN schemas ON schemas.oid=defaclnamespace
+			FROM pg_default_acl LEFT JOIN schemas ON schemas.oid=defaclnamespace
+			WHERE defaclnamespace=0 OR schemas.oid IS NOT NULL
 		UNION ALL
 		-- pg_restore can nest an equivalent predicate differently. The pretty form prints both trees alike.
 		SELECT json_build_array('policy', nspname, relname, polname, polcmd, polpermissive, ARRAY(
@@ -152,6 +153,9 @@ func archivedCatalogDigest(ctx context.Context, tx pgx.Tx) (work.Digest, error) 
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path=pg_catalog,pg_temp"); err != nil {
 		return work.Digest{}, databaseError("could not set the backup evidence search path", err)
 	}
+	if err := checkBackupDefaultPrivileges(ctx, tx); err != nil {
+		return work.Digest{}, err
+	}
 	catalog, err := tx.Query(ctx, archiveCatalog)
 	if err != nil {
 		return work.Digest{}, databaseError("could not read archived ACL and row security state", err)
@@ -162,6 +166,24 @@ func archivedCatalogDigest(ctx context.Context, tx pgx.Tx) (work.Digest, error) 
 	}
 	encoded, _ := json.Marshal(entries)
 	return sha256.Sum256(encoded), nil
+}
+
+func checkBackupDefaultPrivileges(ctx context.Context, tx pgx.Tx) error {
+	var unauthorized bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
+		CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+		WHERE a.grantee='codename_backup'::regrole AND NOT (
+			d.defaclrole='codename_migrator'::regrole
+			AND coalesce(n.nspname IN ('codename','codename_queue','codename_migrations'),false)
+			AND d.defaclobjtype IN ('r','S') AND a.privilege_type='SELECT' AND NOT a.is_grantable))`).Scan(&unauthorized)
+	if err != nil {
+		return databaseError("could not verify archived default privileges", err)
+	}
+	if unauthorized {
+		return restoreEvidenceMismatch("schema or object ACLs: unexpected backup default privileges")
+	}
+	return nil
 }
 
 type archiveRelation struct {

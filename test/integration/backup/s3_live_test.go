@@ -261,10 +261,10 @@ func TestBackupCreateVerifyLiveMinIO(t *testing.T) {
 	login := targetDSN.User.Username()
 	passwordless.User = url.User(login)
 	passfile := filepath.Join(dir, login+".passfile")
-	must(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, func(ctx context.Context) error {
+	must(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, "", func(ctx context.Context) error {
 		return archive.Restore(ctx, loaded, installation, public, recoveryKey, target)
 	}, nil))
-	requireError(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, func(context.Context) error {
+	requireError(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, "", func(context.Context) error {
 		t.Fatal("a rehearse request reused a populated database")
 		return nil
 	}, nil), errcode.BACKUP001)

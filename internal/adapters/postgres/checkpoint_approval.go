@@ -49,26 +49,12 @@ func (tx *tenantTx) reviewCheckpointRevocation(ctx context.Context, action model
 			return requiredLookupError(err)
 		}
 	} else {
-		err := tx.raw.QueryRow(ctx, `SELECT u.credential_generation,
-			EXISTS (SELECT FROM user_account_deletions d WHERE (d.installation_id,d.user_id)=(u.installation_id,u.id))
-			FROM users u JOIN memberships m ON m.user_id=u.id
-			JOIN installation_owners own ON (own.installation_id,own.org_id)=(u.installation_id,m.org_id)
-			WHERE u.installation_id=$1 AND m.org_id=$2 AND u.id=$3`, installation, tx.org(), subject).
-			Scan(&review.current, &blocked)
+		var err error
+		review.current, blocked, err = tx.reviewCheckpointUser(ctx, installation, subject)
 		if err != nil {
-			return requiredLookupError(err)
+			return err
 		}
 		review.name = work.ID(subject.Bytes).String()
-		var another bool
-		err = tx.raw.QueryRow(ctx, `SELECT EXISTS (SELECT FROM memberships m JOIN users u ON u.id=m.user_id
-			WHERE m.org_id=$1 AND m.role='admin' AND m.revoked_at IS NULL AND u.installation_id=$2
-			AND u.disabled_at IS NULL AND u.id<>$3 AND NOT EXISTS (
-				SELECT FROM user_account_deletions d WHERE (d.installation_id,d.user_id)=(u.installation_id,u.id)))`,
-			tx.org(), installation, subject).Scan(&another)
-		if err != nil {
-			return databaseError("could not check remaining installation administrators", err)
-		}
-		blocked = blocked || !another
 	}
 	if blocked {
 		if tx.applyingPlan {
@@ -83,6 +69,29 @@ func (tx *tenantTx) reviewCheckpointRevocation(ctx context.Context, action model
 		return tx.applyCheckpointRevocation(ctx, plan, subject, body.Reason)
 	}
 	return nil
+}
+
+func (tx *tenantTx) reviewCheckpointUser(ctx context.Context, installation, subject pgtype.UUID) (int64, bool, error) {
+	if _, err := tx.raw.Exec(ctx, `SELECT set_config('app.user_delete_review','on',true)`); err != nil {
+		return 0, false, databaseError("could not bind user deletion review", err)
+	}
+	var generation int64
+	var deleted, another bool
+	err := tx.raw.QueryRow(ctx, `SELECT u.credential_generation,
+		EXISTS (SELECT FROM user_account_deletions d WHERE (d.installation_id,d.user_id)=(u.installation_id,u.id)),
+		EXISTS (SELECT FROM memberships m JOIN users other ON other.id=m.user_id
+			WHERE m.org_id=$2 AND m.role='admin' AND m.revoked_at IS NULL AND other.installation_id=$1
+				AND other.disabled_at IS NULL AND other.id<>$3 AND NOT EXISTS (
+					SELECT FROM user_account_deletions d WHERE (d.installation_id,d.user_id)=(other.installation_id,other.id)))
+		FROM users u JOIN memberships m ON m.user_id=u.id
+		JOIN installation_owners own ON (own.installation_id,own.org_id)=(u.installation_id,m.org_id)
+		WHERE u.installation_id=$1 AND m.org_id=$2 AND u.id=$3`, installation, tx.org(), subject).
+		Scan(&generation, &deleted, &another)
+	_, resetErr := tx.raw.Exec(ctx, `SELECT set_config('app.user_delete_review','',true)`)
+	if err != nil {
+		return 0, false, requiredLookupError(err)
+	}
+	return generation, deleted || !another, databaseError("could not clear user deletion review", resetErr)
 }
 
 func (tx *tenantTx) applyCheckpointRevocation(ctx context.Context, plan model.ChangePlan, subject pgtype.UUID, reason string) error {

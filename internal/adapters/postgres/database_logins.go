@@ -53,7 +53,7 @@ func checkRestoreLoginIsolation(ctx context.Context, dsn string, logins []LoginR
 			return err
 		}
 		previous := loginInventory(logins, false)
-		if err := checkDatabaseMemberships(ctx, conn, previous, false); err != nil {
+		if err := checkBackupTargetLoginInventory(ctx, conn, previous, writer); err != nil {
 			return err
 		}
 		if err := checkRestoreWriter(ctx, conn, writer, previous[migratorRole]); err != nil {
@@ -67,7 +67,7 @@ func checkRestoreLoginIsolation(ctx context.Context, dsn string, logins []LoginR
 				return err
 			}
 		}
-		return checkLoginConnectACL(ctx, conn, map[string]string{migratorRole: writer})
+		return nil
 	})
 }
 

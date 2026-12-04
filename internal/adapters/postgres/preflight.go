@@ -58,7 +58,12 @@ func CheckExternalRestore(ctx context.Context, dsn string) error {
 }
 
 func CheckPreparedExternalRestore(ctx context.Context, dsn string) error {
-	return checkExternalDatabase(ctx, dsn, checkPreparedRestore)
+	return checkExternalDatabase(ctx, dsn, func(ctx context.Context, conn *pgx.Conn) error {
+		if err := checkPreparedRestore(ctx, conn); err != nil {
+			return err
+		}
+		return checkDatabaseMemberships(ctx, conn, nil, false)
+	})
 }
 
 func checkRestorePreparation(ctx context.Context, conn *pgx.Conn) error {
@@ -90,7 +95,7 @@ func checkPreparedRestore(ctx context.Context, conn *pgx.Conn) error {
 	if err := checkRestoreMembership(ctx, conn); err != nil {
 		return err
 	}
-	var migratorCreate, publicTemporary, publicConnect, schemaCreate bool
+	var migratorCreate, publicTemporary, publicConnect, schemaCreate, runtimeDDL bool
 	err := conn.QueryRow(ctx, `SELECT has_database_privilege('codename_migrator', d.oid, 'CREATE'),
 		EXISTS (SELECT FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba)))
 			WHERE grantee=0 AND privilege_type='TEMPORARY'),
@@ -98,8 +103,15 @@ func checkPreparedRestore(ctx context.Context, conn *pgx.Conn) error {
 			WHERE grantee=0 AND privilege_type='CONNECT'),
 		has_schema_privilege('codename_migrator', 'public', 'CREATE')
 		OR EXISTS (SELECT FROM pg_namespace n, aclexplode(n.nspacl) a
-			WHERE n.nspname='public' AND a.grantee=0 AND a.privilege_type='CREATE')
-		FROM pg_database d WHERE d.datname=current_database()`).Scan(&migratorCreate, &publicTemporary, &publicConnect, &schemaCreate)
+			WHERE n.nspname='public' AND a.grantee=0 AND a.privilege_type='CREATE'),
+		EXISTS (
+			SELECT FROM pg_roles base
+			LEFT JOIN pg_auth_members m ON m.roleid=base.oid
+			WHERE base.rolname=ANY($1) AND base.rolname<>'codename_migrator'
+				AND (has_database_privilege(base.oid, d.oid, 'CREATE,TEMPORARY')
+					OR has_database_privilege(m.member, d.oid, 'CREATE,TEMPORARY')))
+		FROM pg_database d WHERE d.datname=current_database()`, runtimeRoles[:]).Scan(
+		&migratorCreate, &publicTemporary, &publicConnect, &schemaCreate, &runtimeDDL)
 	if err != nil {
 		return databaseError("could not verify effective restore database permissions", err)
 	}
@@ -112,15 +124,14 @@ func checkPreparedRestore(ctx context.Context, conn *pgx.Conn) error {
 		return fmt.Errorf("%w: PUBLIC still has CONNECT", ErrRestoreACL)
 	case schemaCreate:
 		return fmt.Errorf("%w: CREATE is available on schema public", ErrRestoreACL)
+	case runtimeDDL:
+		return fmt.Errorf("%w: a runtime role or login has CREATE or TEMP on the target database", ErrRestoreACL)
 	}
 	if _, err := conn.Exec(ctx, "SET ROLE codename_migrator"); err != nil {
 		return ErrRestoreRole
 	}
 	_, err = conn.Exec(ctx, "RESET ROLE")
-	if err != nil {
-		return databaseError("could not reset restore role", err)
-	}
-	return checkDatabaseMemberships(ctx, conn, nil, false)
+	return databaseError("could not reset restore role", err)
 }
 
 func checkExternalDatabase(ctx context.Context, dsn string, check func(context.Context, *pgx.Conn) error) error {

@@ -82,7 +82,9 @@ func TestPostgresBackupRestore(t *testing.T) {
 		t.Fatal("archive import or lock ran while a previous backup login could connect")
 		return nil
 	}
-	checkLoginError(t, postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, unexpected, unexpected, plan, false), "close existing sessions")
+	blocked := postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, unexpected, unexpected, plan, false)
+	requireError(t, blocked, errcode.BACKUP001)
+	checkLoginError(t, errors.Unwrap(blocked), "close existing sessions")
 	_, err = recovered.Exec(ctx, "REVOKE CONNECT ON DATABASE restored FROM backup_login")
 	must(t, err)
 	restore := func(ctx context.Context) error {
@@ -202,6 +204,12 @@ func assertRestoreEvidence(t *testing.T, ctx context.Context, admin *pgx.Conn, d
 		{"RLS", "tenant table ownership", "ALTER TABLE codename.projects NO FORCE ROW LEVEL SECURITY", ""},
 		{"catalog digest", "schema or object ACLs", "", ""},
 		{"database privileges", "PUBLIC can create temporary objects", "GRANT TEMP ON DATABASE restored TO PUBLIC", "REVOKE TEMP ON DATABASE restored FROM PUBLIC"},
+		{"direct backup TEMP", "runtime role or login has CREATE or TEMP", "GRANT TEMP ON DATABASE restored TO codename_backup", "REVOKE TEMP ON DATABASE restored FROM codename_backup"},
+		{"direct backup CREATE", "runtime role or login has CREATE or TEMP", "GRANT CREATE ON DATABASE restored TO backup_login", "REVOKE CREATE ON DATABASE restored FROM backup_login"},
+		{"explicit CONNECT", "close existing sessions", "GRANT CONNECT ON DATABASE restored TO codename_api", "REVOKE CONNECT ON DATABASE restored FROM codename_api"},
+		{"database-wide default ACL", "unexpected backup default privileges",
+			"ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator GRANT INSERT ON TABLES TO codename_backup",
+			"ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator REVOKE INSERT ON TABLES FROM codename_backup"},
 		{"organizations", "organization row counts", `UPDATE codename.projects
 			SET org_id='00000000-0000-4000-8000-00000000000b', id='00000000-0000-4000-8000-000000000012', name='relocated-fixture'
 			WHERE org_id='00000000-0000-4000-8000-00000000000a'`, ""},
@@ -237,9 +245,6 @@ func assertRestoreEvidence(t *testing.T, ctx context.Context, admin *pgx.Conn, d
 			}
 			err := postgres.OnImportedBackupTarget(ctx, dsn, passfile, altered, noLock, review, false)
 			requireError(t, err, errcode.BACKUP001)
-			if mismatch.undo != "" {
-				requireError(t, err, postgres.ErrRestoreACL)
-			}
 			checkLoginError(t, errors.Unwrap(err), mismatch.detail)
 		})
 	}

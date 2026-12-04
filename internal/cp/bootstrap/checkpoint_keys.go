@@ -22,6 +22,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -333,16 +334,22 @@ func restoreLocalCheckpointKey(ctx context.Context, args []string) error {
 		return recovery.ErrCheckpoint
 	}
 	return withCheckpointKeyFiles(func(files checkpointKeyFiles) error {
-		return files.restore(ctx, installation, artifact, kit, verify, root)
+		return files.restore(ctx, installation, artifact, kit, verify, root, restoreStart.openArchive)
 	})
 }
 
 func (files checkpointKeyFiles) restore(ctx context.Context, installation work.ID, artifact work.Digest,
 	kit restoreKit, verify, root ed25519.PublicKey,
+	openArchive func(restoreStart, work.ID) (*backup.Archive, work.ID, func(), error),
 ) error {
-	archive, organization, release, err := (restoreStart{
-		storage: os.Getenv("CODENAME_BACKUP_CREDENTIAL_FILE"), scratch: files.path,
-	}).openArchive(installation)
+	scratch, err := os.MkdirTemp("", "codename-checkpoint-restore-")
+	if err != nil {
+		return errcode.New(errcode.WORK002, err)
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	archive, organization, release, err := openArchive(restoreStart{
+		storage: os.Getenv("CODENAME_BACKUP_CREDENTIAL_FILE"), scratch: scratch,
+	}, installation)
 	if err != nil {
 		return err
 	}

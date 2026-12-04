@@ -28,7 +28,7 @@ import (
 )
 
 func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
-	ctx, sourceDSN := testkit.Postgres(t)
+	ctx, sourceDSN, node := testkit.PostgresWithRootProcess(t)
 	source, err := url.Parse(sourceDSN)
 	requireKeyTest(t, err)
 	installCheckpointBackupFixture(t, ctx, source)
@@ -74,6 +74,8 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 	legacy := createWithoutKeyFiles(dump)
 	withEvidence := dump.WithSnapshotEvidence(postgres.CaptureBackupEvidence)
 	beforeDelegation := createWithoutKeyFiles(withEvidence)
+	unscoped, err := archive.Create(ctx, withEvidence, installation, now, recipient, sign)
+	requireKeyTest(t, err)
 	_, online, err := ed25519.GenerateKey(rand.Reader)
 	requireKeyTest(t, err)
 	t.Cleanup(func() { clear(online) })
@@ -128,6 +130,7 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		want     error
 	}{
 		{"legacy", legacy, nil, errcode.BACKUP001},
+		{"missing-organization", unscoped, nil, errcode.BACKUP001},
 		{"before-delegation", beforeDelegation, nil, nil},
 		{"valid", valid, root, nil},
 		{"wrong-root", valid, public, errcode.BACKUP001},
@@ -137,6 +140,11 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		{"wrong-rows", wrongRows, root, errcode.BACKUP001},
 		{"revoked-read-acl", valid, root, errcode.BACKUP001},
 		{"target-database-acl", valid, root, errcode.BACKUP001},
+		{"database-default-acl", valid, root, errcode.BACKUP001},
+		{"backup-role-temp", valid, root, errcode.BACKUP001},
+		{"backup-login-create", valid, root, errcode.BACKUP001},
+		{"unexpected-connect", valid, root, errcode.BACKUP001},
+		{"unexpected-membership", valid, root, errcode.BACKUP001},
 		{"archive-object-digest", valid, root, errcode.BACKUP001},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,13 +165,24 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			requireKeyTest(t, os.WriteFile(passfile, append(writerLine, readerLine...), 0600))
 			copiedKeys := false
 			var restore backup.RestoreTarget = checkpointBackupTool(t, dsn, passfile)
-			if tc.name == "target-database-acl" {
+			changes := map[string]string{
+				"target-database-acl":   "GRANT TEMP ON DATABASE " + database + " TO PUBLIC",
+				"database-default-acl":  "ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator GRANT INSERT ON TABLES TO codename_backup",
+				"backup-role-temp":      "GRANT TEMP ON DATABASE " + database + " TO codename_backup",
+				"backup-login-create":   "GRANT CREATE ON DATABASE " + database + " TO rehearsal_backup",
+				"unexpected-connect":    "CREATE ROLE stray_fixture; GRANT CONNECT ON DATABASE " + database + " TO stray_fixture",
+				"unexpected-membership": "CREATE ROLE stray_fixture LOGIN NOINHERIT; GRANT codename_api TO stray_fixture WITH INHERIT FALSE, SET TRUE",
+			}
+			if change := changes[tc.name]; change != "" {
+				if strings.HasPrefix(change, "CREATE ROLE") {
+					t.Cleanup(func() { checkpointFixtureSQL(t, ctx, &target, "DROP OWNED BY stray_fixture; DROP ROLE stray_fixture;") })
+				}
 				tool := restore
 				restore = checkpointRestoreFunc(func(ctx context.Context, dump io.Reader) error {
 					if err := tool.Restore(ctx, dump); err != nil {
 						return err
 					}
-					checkpointFixtureSQL(t, ctx, &target, "GRANT TEMP ON DATABASE "+database+" TO PUBLIC;")
+					checkpointFixtureSQL(t, ctx, &target, change)
 					return nil
 				})
 			}
@@ -175,7 +194,7 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			executor := archiveVerification{archive: archive, public: public, recovery: identity,
 				restore: restore,
 				rehearse: func(ctx context.Context, restore, verify func(context.Context) error) error {
-					return postgres.OnEmptyBackupTarget(ctx, dsn, passfile, restore, verify)
+					return postgres.OnEmptyBackupTarget(ctx, dsn, passfile, readerDSN, restore, verify)
 				},
 				checkpoint: func(ctx context.Context, installation work.ID, expected ports.BackupDatabaseEvidence) (postgres.CheckpointKeyRef, error) {
 					if tc.name == "revoked-read-acl" {
@@ -197,11 +216,11 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			if copiedKeys != (tc.want == nil && tc.manifest.KeyFiles != nil) {
 				t.Fatal("rehearsal copied storage keys without valid checkpoint evidence or omitted verified keys")
 			}
-			if tc.name == "archive-object-digest" {
+			if tc.name == "archive-object-digest" || tc.name == "missing-organization" {
 				checkpointFixtureSQL(t, ctx, &target, "REVOKE CONNECT ON DATABASE "+database+" FROM rehearsal_backup;")
-				assertRestoreDigestError(t, ctx, archive, tc.manifest, public, executor.recovery, installation, org, &target, dsn, passfile)
+				assertRestoreArchiveError(t, ctx, archive, tc.manifest, public, executor.recovery, installation, org, &target, dsn, passfile)
 			}
-			if tc.name == "legacy" || tc.name == "archive-object-digest" {
+			if tc.name == "legacy" || tc.name == "archive-object-digest" || tc.name == "missing-organization" {
 				empty := checkpointFixtureSQL(t, ctx, &target, "SELECT to_regnamespace('codename') IS NULL;")
 				if empty != "t" {
 					t.Fatal("a rejected archive populated the target database")
@@ -215,19 +234,22 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			}
 		})
 	}
+	t.Run("privileged-restore", func(t *testing.T) {
+		badKeys, master := mismatchedRestoreKeys(t)
+		defer clear(master)
+		badKeys.CheckpointSigning = wrapped
+		badArchive, err := archive.CreateForOrganizationWithKeyFiles(ctx, withEvidence, installation, org, now, recipient, sign,
+			func(context.Context) (backup.KeyFiles, error) { return badKeys, nil })
+		requireKeyTest(t, err)
+		runPrivilegedRestoreFixture(t, ctx, node, source, migrator, objects, identity, public, root, ref, org, badArchive.Digest, master)
+	})
 }
 
-func assertRestoreDigestError(t *testing.T, ctx context.Context, archive *backup.Archive, manifest backup.Manifest,
+func assertRestoreArchiveError(t *testing.T, ctx context.Context, archive *backup.Archive, manifest backup.Manifest,
 	public ed25519.PublicKey, identity secretvalue.Value, installation, org work.ID, target *url.URL, dsn, passfile string,
 ) {
 	t.Helper()
-	logins := []postgres.LoginReplacement{}
-	previous := map[string]string{"backup": "rehearsal_backup", "migrator": "rehearsal_migrator"}
-	for _, role := range []string{"api", "worker", "signer", "gateway", "recovery", "backup", "migrator"} {
-		logins = append(logins, postgres.LoginReplacement{
-			Base: "codename_" + role, Previous: previous[role], Login: "new_" + role, Password: rand.Text(),
-		})
-	}
+	logins := checkpointRestoreLogins(map[string]string{"backup": "rehearsal_backup", "migrator": "rehearsal_migrator"})
 	dir := t.TempDir()
 	requireKeyTest(t, os.Chmod(dir, 0700))
 	start := restoreStart{tool: "/usr/lib/postgresql/18/bin/pg_restore", scratch: dir, passfile: passfile,
@@ -246,7 +268,7 @@ func assertRestoreDigestError(t *testing.T, ctx context.Context, archive *backup
 			err, status, output.String(), errcode.BACKUP001)
 	}
 	if startedRotation {
-		t.Fatal("restore started rotating logins for a corrupted archive")
+		t.Fatal("restore started rotating logins for a rejected archive")
 	}
 }
 
