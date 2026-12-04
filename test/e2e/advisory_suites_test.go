@@ -619,6 +619,13 @@ func delayedWorkCases() []advisoryCase {
 		}},
 		{"GHSA-pwg8-2x8c-wc2m", ownOperation, func(t *testing.T, h *advisoryHarness) { h.operationStreams(t) }},
 		{"GHSA-qh9m-682j-9fqr", func(t *testing.T, h *advisoryHarness) {
+			p := h.plane
+			finished, err := p.admin.Exec(p.ctx, `UPDATE codename.operations SET phase='Succeeded', finished_at=clock_timestamp()
+WHERE (org_id,id)=($1,$2) AND phase='Queued'`, h.own.Org, h.own.Outside.Operation)
+			require(t, err)
+			if finished.RowsAffected() != 1 {
+				t.Fatal("expected one queued fixture deployment before rollback")
+			}
 			owner := h.as("owner")
 			h.memo["key"] = idempotent()["Idempotency-Key"]
 			reply := owner.send(t, "plan an own rollback", http.MethodPost, appPath(h.own, h.own.Outside)+"/releases/rollback/plan",
