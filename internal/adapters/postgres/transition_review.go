@@ -313,7 +313,7 @@ JOIN installations inst ON inst.id=org.installation_id
 JOIN agent_progress_checkpoints cp ON (cp.org_id,cp.agent_id,cp.trust_generation,cp.enrollment_generation)
     =(agent.org_id,agent.id,agent.trust_generation,agent.enrollment_generation)
 WHERE (r.org_id,r.project_id,r.environment_id,r.id,r.selected_group_id,inst.id)=($1,$2,$3,$4,$5,$10)
-  AND host.private_address=$9::inet AND host.decommissioned_at IS NULL AND slot.retired_at IS NULL
+  AND host.private_address=$9::inet AND host.decommissioned_at IS NULL AND slot.active_group_id=p.group_id
   AND target.runtime='docker' AND agent.approved_roles=ARRAY['workload']::agent_role[]
   AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL AND agent.trust_generation=inst.trust_generation
   AND cp.docker_serving_capable AND NOT (inst.issuance_locked OR inst.restore_locked OR inst.upgrade_failed_locked)`,

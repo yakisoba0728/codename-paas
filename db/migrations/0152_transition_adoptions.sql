@@ -12,7 +12,7 @@ ALTER TABLE resource_observations
 GRANT SELECT (reason) ON operations TO codename_signer;
 GRANT SELECT (diff_digest) ON change_plans TO codename_signer;
 GRANT SELECT ON plan_index TO codename_signer;
-GRANT SELECT (retired_at) ON assignments TO codename_signer;
+GRANT SELECT (active_group_id) ON assignments TO codename_signer;
 
 CREATE TABLE transition_adoption_verifications (
     org_id uuid NOT NULL,
@@ -83,7 +83,7 @@ DROP TABLE transition_adoption_verifications;
 REVOKE SELECT ON plan_index FROM codename_signer;
 REVOKE SELECT (diff_digest) ON change_plans FROM codename_signer;
 REVOKE SELECT (reason) ON operations FROM codename_signer;
-REVOKE SELECT (retired_at) ON assignments FROM codename_signer;
+REVOKE SELECT (active_group_id) ON assignments FROM codename_signer;
 DELETE FROM resource_observations WHERE report_counter=0;
 ALTER TABLE resource_observations
     DROP COLUMN report_session_id,
