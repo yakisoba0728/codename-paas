@@ -273,6 +273,14 @@ func (tx *tenantTx) planSource(ctx context.Context, id pgtype.UUID, input ports.
 		})); err != nil {
 			return err
 		}
+		if row.ID.Valid {
+			_, err := tx.raw.Exec(ctx, `DELETE FROM deferred_github_triggers
+WHERE org_id=$1 AND source_id=$2 AND source_ref<>CASE WHEN left($3,11)='refs/heads/' THEN $3 ELSE 'refs/heads/' || $3 END`,
+				tx.org(), id, input.ApprovedBranch)
+			if err != nil {
+				return databaseError("could not remove deferred triggers for the previous branch", err)
+			}
+		}
 		// The source UID is its hook ID (D-051). An edit leaves the index row in place.
 		if err := tx.queries.BindObjectIndex(ctx, id); err != nil {
 			return databaseError("could not bind source hook index", err)

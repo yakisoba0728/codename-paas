@@ -2,8 +2,10 @@ package errcode
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 // Code identifies a failure across wire and local interfaces.
@@ -27,10 +29,11 @@ func Lookup(code Code) (Entry, bool) {
 
 // Error hides the internal cause from formatting while preserving errors.Is and errors.As.
 type Error struct {
-	code   Code
-	cause  error
-	detail string
-	fields []FieldIssue
+	code              Code
+	cause             error
+	detail            string
+	fields            []FieldIssue
+	blockingOperation work.ID
 }
 
 // FieldIssue locates one rejected request field by JSON pointer.
@@ -62,6 +65,22 @@ func New(code Code, cause error) *Error {
 
 // RegistryCollectionInProgress is a resource conflict with a safe recovery hint.
 var RegistryCollectionInProgress = &Error{code: RES002, detail: "수집이 끝난 뒤 다시 게시하고 이미지를 제출하세요."}
+
+func ApplicationOperationInProgress(operation work.ID, action, phase string) *Error {
+	detail := fmt.Sprintf("앱 작업 %s가 %s 단계입니다. 완료를 기다리거나 codename operation cancel로 취소하세요.", action, phase)
+	if phase == "Held" {
+		detail = fmt.Sprintf("앱 작업 %s가 %s 단계입니다. codename operation resolve-held로 보류를 해제하세요.", action, phase)
+	}
+	return &Error{code: RES002, detail: detail + " 여러 배치는 한 배포 계획에 넣으세요.", blockingOperation: operation}
+}
+
+func BlockingOperation(err error) work.ID {
+	var coded *Error
+	if errors.As(err, &coded) && coded != nil && coded.Code() == RES002 {
+		return coded.blockingOperation
+	}
+	return work.ID{}
+}
 
 func (err *Error) Error() string    { return string(err.Code()) }
 func (err *Error) GoString() string { return err.Error() }

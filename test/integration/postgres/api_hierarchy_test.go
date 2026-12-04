@@ -173,6 +173,7 @@ func (h *hierarchyFixture) test(t *testing.T) {
 	t.Run("Environments", h.environments)
 	t.Run("Applications", h.applications)
 	t.Run("OperationsAndEvents", h.operations)
+	t.Run("ApplicationUpdates", h.applicationUpdates)
 	t.Run("RunningCancellation", h.runningCancellation)
 	t.Run("TokensAndAudit", h.tokensAndAudit)
 	t.Run("OrganizationAI", h.organizationAI)
@@ -348,6 +349,15 @@ to_jsonb((SELECT group_id FROM codename.placements WHERE org_id=$1 AND id=$2))) 
 	h.plan(t, scalePath, h.token, invalid, 422)
 	h.plan(t, h.environment+"/applications/"+newFixtureID(t).String()+"/scale/plan", h.token, scale, 404)
 	planned := h.plan(t, scalePath, h.token, scale, 201)
+	h.apply(t, planned, h.token, "", nil, 409)
+	deletion := h.plan(t, h.application+"/delete/plan", h.token, server.BaseGeneration{BaseGeneration: 1}, 201)
+	h.apply(t, deletion, h.token, h.applyProof(t, deletion, h.ref, h.app), nil, 409)
+}
+
+func (h *hierarchyFixture) applicationUpdates(t *testing.T) {
+	scale := server.ScalePlan{BaseGeneration: 1, PlacementRef: server.UID(h.placement), Replicas: 2}
+	scalePath := h.application + "/scale/plan"
+	planned := h.plan(t, scalePath, h.token, scale, 201)
 	h.apply(t, planned, h.token, "", nil, 202)
 	var app server.Application
 	h.call(t, false, "GET", h.application, h.token, nil, 200, &app)
@@ -362,6 +372,15 @@ to_jsonb((SELECT group_id FROM codename.placements WHERE org_id=$1 AND id=$2))) 
 	}
 
 	h.checkLogs(t)
+	deletePath := h.application + "/delete/plan"
+	base := server.BaseGeneration{BaseGeneration: 2}
+	h.plan(t, deletePath, h.readOnly, base, 404)
+	h.plan(t, deletePath, h.token, server.BaseGeneration{BaseGeneration: -1}, 422)
+	h.plan(t, h.environment+"/applications/"+newFixtureID(t).String()+"/delete/plan", h.token, base, 404)
+	deletion := h.plan(t, deletePath, h.token, base, 201)
+	h.apply(t, deletion, h.token, "", nil, 403)
+	h.apply(t, deletion, h.token, h.applyProof(t, deletion, h.ref, h.app), nil, 202)
+	h.call(t, false, "GET", h.application, h.token, nil, 404, nil)
 }
 
 func (h *hierarchyFixture) checkLogs(t *testing.T) {
@@ -497,15 +516,6 @@ func (h *hierarchyFixture) operations(t *testing.T) {
 	}
 	h.checkExpiredOperationCursor(t, operation, response.body)
 
-	deletePath := h.application + "/delete/plan"
-	base.BaseGeneration = 2
-	h.plan(t, deletePath, h.readOnly, base, 404)
-	h.plan(t, deletePath, h.token, server.BaseGeneration{BaseGeneration: -1}, 422)
-	h.plan(t, h.environment+"/applications/"+newFixtureID(t).String()+"/delete/plan", h.token, base, 404)
-	deletion := h.plan(t, deletePath, h.token, base, 201)
-	h.apply(t, deletion, h.token, "", nil, 403)
-	h.apply(t, deletion, h.token, h.applyProof(t, deletion, h.ref, app), nil, 202)
-	h.call(t, false, "GET", h.application, h.token, nil, 404, nil)
 }
 
 func (h *hierarchyFixture) checkExpiredOperationCursor(t *testing.T, operation work.ID, stream []byte) {

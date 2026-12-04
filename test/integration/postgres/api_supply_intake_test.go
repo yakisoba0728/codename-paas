@@ -73,7 +73,9 @@ FROM codename.applications WHERE org_id=$1 AND name='scoped-ci'`, ref.Organizati
 	require(t, err)
 	t.Run("SignedOCI", fixture.checkOCI)
 	t.Run("GitPoolAndReceipt", func(t *testing.T) { fixture.checkGit(t, store, f.workerDSN) })
+	t.Run("DefersBusyGitHubAppAndRetriesLatestHead", func(t *testing.T) { fixture.checkDeferredGitHubHead(t, store) })
 	t.Run("DeploymentConflictDuringSourceIntake", fixture.checkDeploymentConflictDuringSourceIntake)
+	t.Run("OnlyOneConcurrentSourceApproval", fixture.checkConcurrentSourceApprovals)
 }
 
 func (f deploymentSupplyFixture) checkDeploymentConflictDuringSourceIntake(t *testing.T) {
@@ -98,6 +100,42 @@ func (f deploymentSupplyFixture) checkDeploymentConflictDuringSourceIntake(t *te
 	if !hasRelease {
 		t.Fatal("the first deployment did not create its release")
 	}
+	finishFixtureRelease(t, f.ctx, f.admin, first.Organization, work.ID(first.Operation), model.OperationSucceeded)
+}
+
+func (f deploymentSupplyFixture) checkConcurrentSourceApprovals(t *testing.T) {
+	type outcome struct {
+		result plans.ApplyResult
+		err    error
+	}
+	started := make(chan struct{})
+	results := make(chan outcome, 2)
+	generation := f.generation(t)
+	for _, image := range []work.Digest{{93}, {94}} {
+		request := model.RequestID(newFixtureID(t))
+		plan, err := f.service.Create(f.ctx, plans.CreateRequest{Scope: f.scope, RequestID: request, Action: deploy.Action,
+			Target: f.app, IdempotencyKey: rand.Text(), Input: deploy.Request{BaseGeneration: generation,
+				OCI: &deploy.OCIInput{Digest: "sha256:" + image.String(), RegistryRef: &f.registry}}})
+		require(t, err)
+		apply := plans.ApplyRequest{Scope: f.scope, RequestID: request, PlanID: plan.ID, IfMatch: plans.ETag(plan.Digest), IdempotencyKey: rand.Text()}
+		go func() {
+			<-started
+			result, err := f.service.Apply(f.ctx, apply)
+			results <- outcome{result, err}
+		}()
+	}
+	close(started)
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	require(t, first.err)
+	expectCode(t, second.err, errcode.RES002)
+	winner := work.ID(first.result.Operation.ID)
+	if got := errcode.BlockingOperation(second.err); got != winner {
+		t.Fatalf("conflict named %s, want accepted operation %s", got, winner)
+	}
+	finishFixtureRelease(t, f.ctx, f.admin, f.scope.Ref().OrganizationID, winner, model.OperationCancelled)
 }
 
 func (f deploymentSupplyFixture) requireDeploymentConflict(t *testing.T, first ports.SupplyWorkRef, input deploy.Request) {

@@ -36,6 +36,10 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	scope, err := model.NewTenantScope(human.Subject(), work.ScopeEnvironment, ref)
 	require(t, err)
 	revision := seedReleaseProcess(t, ctx, admin, ref, app, session)
+	var origin work.ID
+	require(t, admin.QueryRow(ctx, `SELECT origin_operation_id::text FROM codename.revisions WHERE org_id=$1 AND id=$2`,
+		ref.OrganizationID, revision).Scan((*stringID)(&origin)))
+	finishFixtureRelease(t, ctx, admin, ref.OrganizationID, origin, model.OperationSucceeded)
 	clock.now = time.Unix((f.step+12)*30, 0)
 	ai := f.issueScopedToken(t, ctx, backend, auth, scope, session, identity.TokenSpec{
 		Kind: identity.TokenAI, Scope: ref, Permissions: []string{"releases:write"}, Toolsets: []string{"deploy"},
@@ -218,6 +222,7 @@ FROM codename.placements p WHERE p.org_id=$1 AND p.id=$2`, ref.OrganizationID.St
 	}
 	f.callHeaders(t, false, "POST", "/api/v1/change-plans/"+work.ID(plan.Metadata.Uid).String()+"/apply", token, map[string]string{},
 		map[string]string{"If-Match": `"` + plan.Status.Digest + `"`, "Idempotency-Key": rand.Text()}, 403, nil)
+	finishFixtureRelease(t, f.ctx, admin, ref.OrganizationID, work.ID(accepted.Metadata.Uid), model.OperationSucceeded)
 	t.Log("REST restart: rolling plan safe, singleton plan requires approval, unapproved apply rejected")
 }
 

@@ -145,7 +145,11 @@ func operationResponse(view OperationView, requestID model.RequestID) (server.Op
 	}
 	switch view.FailureClass {
 	case model.FailureResourceUnavailable:
-		problem, err := errcode.ToProblem(errcode.RUN002, work.ID(requestID).String())
+		code := errcode.RUN002
+		if view.FailureCode == errcode.RES002 {
+			code = errcode.RES002
+		}
+		problem, err := errcode.ToProblem(code, work.ID(requestID).String())
 		if err != nil {
 			return server.Operation{}, err
 		}

@@ -74,11 +74,11 @@ func TestD035IndependentApprovalsProduct(t *testing.T) {
 		})
 	}
 	concurrent := planK()
-	var conflict struct{ Code string }
+	var conflict server.Problem
 	api.call(http.MethodPost, "/api/v1/change-plans/"+concurrent.Metadata.Uid.String()+"/apply", r2Config{},
 		strconv.Quote(concurrent.Status.Digest), http.StatusConflict, &conflict)
-	if conflict.Code != "E-RES-002" {
-		t.Fatalf("parallel approval returned %q, want E-RES-002", conflict.Code)
+	if conflict.Code != "E-RES-002" || conflict.OperationRef == nil || *conflict.OperationRef != first.Metadata.Uid {
+		t.Fatalf("parallel approval did not identify operation %s: %+v", first.Metadata.Uid, conflict)
 	}
 	f.waitR4Rollout(first.Metadata.Uid.String())
 	second := api.apply(planK())
@@ -141,7 +141,10 @@ func d035MixedFixture(t *testing.T) (*r2Fixture, *k3sLab, *client.Client, work.D
 	engine := must(nodes[0].NewClient())
 	t.Cleanup(func() { check(t, engine.Close()) })
 	archive := saveFixture(t, ctx, engine, nodes[0].ImageID, &container.Config{
-		Cmd: []string{"/bin/httpd", "-f", "-p", "8080", "-h", "/data"},
+		Cmd: []string{"/bin/sh", "-c", `/bin/httpd -f -p 8080 -h /data &
+pid=$!
+trap 'kill "$pid"; wait "$pid"; exit 0' TERM INT
+wait "$pid"`},
 		Healthcheck: &container.HealthConfig{
 			Test:     []string{"CMD", "/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"},
 			Interval: time.Second, Timeout: time.Second, Retries: 3,
@@ -149,7 +152,7 @@ func d035MixedFixture(t *testing.T) (*r2Fixture, *k3sLab, *client.Client, work.D
 	})
 	image := loadFixtureArchive(t, ctx, []node{{engine: engine}}, archive)
 	d035ImportK3sImage(t, ctx, archive, image)
-	f := r2Setup(t, ctx, buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent"), image)
+	f := r2Setup(t, t.Context(), buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent"), image)
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
 	f.startConnectorEnrollmentRoles()

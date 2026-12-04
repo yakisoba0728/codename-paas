@@ -76,6 +76,15 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 		return false, nil
 	}), headUnavailable)
 	requirePlanSQL(t, worker.ProcessGitHubBatches(ctx, verify))
+	finish := func() {
+		requirePlanSQL(t, worker.inWorkerTx(ctx, ref.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+			_, err := tx.Exec(ctx, `UPDATE operations SET phase='Succeeded', finished_at=clock_timestamp()
+WHERE org_id=$1 AND subject_id=$2 AND authority='github-trigger' AND phase='Queued'`,
+				postgresID(ref.OrganizationID), postgresID(app))
+			return err
+		}))
+	}
+	finish()
 	head.Fence = openFixtureLookup(t, ctx, api, ref, system, head).Number
 	checkBlockedHead(t, ctx, api, recovery, ref, system, head, ids, accept)
 	head.Delivery = work.ID{53}
@@ -100,7 +109,7 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	})
 	requirePlanSQL(t, err)
 	requirePlanSQL(t, worker.RetainGitHubDeliveries(ctx))
-	checkGitHubTransitions(t, ctx, api, ref, system, head, ids, accept)
+	checkGitHubTransitions(t, ctx, api, ref, system, head, ids, accept, finish)
 	checkWebhookAccepted(t, ctx, worker, ref.OrganizationID, work.ID(system.ID()), 3)
 }
 
@@ -235,7 +244,7 @@ func openFixtureLookup(t *testing.T, ctx context.Context, api *Store, ref model.
 }
 
 func checkGitHubTransitions(t *testing.T, ctx context.Context, api *Store, ref model.ScopeRef, actor ports.Principal,
-	initial ports.GitHubHeadObservation, ids ports.IDSource, accept AdmitGitHubWork) {
+	initial ports.GitHubHeadObservation, ids ports.IDSource, accept AdmitGitHubWork, finish func()) {
 	t.Helper()
 	admit := func(head ports.GitHubHeadObservation) ports.GitHubLookupResult {
 		t.Helper()
@@ -272,6 +281,7 @@ func checkGitHubTransitions(t *testing.T, ctx context.Context, api *Store, ref m
 		t.Fatalf("304 created a transition or an extra recheck: %+v", result)
 	}
 	checkExpiredGitHubLookup(t, ctx, api, ref, actor, head, admit)
+	finish()
 
 	back := initial
 	fence := openFixtureLookup(t, ctx, api, ref, actor, initial)

@@ -18,24 +18,6 @@ WHERE placement.org_id = $1 AND placement.project_id = $2
   AND placement.environment_id = $3 AND placement.application_id = $4
   AND placement.id = $5 AND placement.generation = $6::bigint
   AND placement.desired_replicas > 0 AND placement.issued_restart_ordinal = $7::bigint
-  AND NOT EXISTS (
-      SELECT FROM operations op
-      JOIN change_plans plan ON (plan.org_id, plan.id) = (op.org_id, op.plan_id)
-      WHERE (op.org_id, op.project_id, op.environment_id, op.subject_id) =
-          (placement.org_id, placement.project_id, placement.environment_id, placement.application_id)
-        AND op.plan_id IS DISTINCT FROM $8::uuid
-        AND op.phase NOT IN ('Succeeded', 'Failed', 'Cancelled', 'PartiallyApplied')
-        AND (
-            EXISTS (SELECT FROM release_placements rp
-                    WHERE (rp.org_id, rp.release_id, rp.placement_id) = (op.org_id, op.release_id, placement.id))
-            OR (op.release_id IS NULL AND op.action = 'planAppDeploy' AND
-                (NOT (plan.typed_input ? 'placementRefs') OR plan.typed_input->'placementRefs' ? placement.id::text))
-            OR (op.action = 'planAppRestart' AND EXISTS (
-                SELECT FROM jsonb_array_elements(plan.sanitized_diff->0->'Changes') AS target
-                WHERE target->>'Placement' = placement.id::text
-            ))
-        )
-  )
 RETURNING placement.issued_restart_ordinal::bigint
 `
 
@@ -47,7 +29,6 @@ type IssueRestartOrdinalParams struct {
 	PlacementID     pgtype.UUID
 	Generation      int64
 	PreviousOrdinal int64
-	ExcludePlan     pgtype.UUID
 }
 
 func (q *Queries) IssueRestartOrdinal(ctx context.Context, arg IssueRestartOrdinalParams) (int64, error) {
@@ -59,7 +40,6 @@ func (q *Queries) IssueRestartOrdinal(ctx context.Context, arg IssueRestartOrdin
 		arg.PlacementID,
 		arg.Generation,
 		arg.PreviousOrdinal,
-		arg.ExcludePlan,
 	)
 	var placement_issued_restart_ordinal int64
 	err := row.Scan(&placement_issued_restart_ordinal)

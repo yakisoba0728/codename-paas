@@ -163,7 +163,10 @@ func (tx *tenantTx) planSecretBind(ctx context.Context, appID pgtype.UUID, input
 	if err := supplyFingerprint(review, []any{service.ID, secret.Generation, version.ID}); err != nil {
 		return nil, err
 	}
-	return func(model.PlanID) error {
+	return func(plan model.PlanID) error {
+		if err := tx.checkApplicationPlanIdle(ctx, appID.Bytes, plan); err != nil {
+			return err
+		}
 		return tx.writeSupplyBinding(ctx, appID, app.Generation, input, service.ID, secretID, version.ID)
 	}, nil
 }

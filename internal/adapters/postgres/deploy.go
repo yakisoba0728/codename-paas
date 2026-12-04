@@ -399,60 +399,10 @@ func (s DeploymentStore) AcceptDeployment(ctx context.Context, tx ports.TenantTx
 		!sameDeploymentIntent(stored.Intent, db.deploymentIntent) {
 		return errcode.PLAN003
 	}
-	if plan.Action == deploy.Action {
-		if err := db.checkSourceDeploymentInProgress(ctx, resource.Resource.ID, plan.ID); err != nil {
-			return err
-		}
-	}
-	if err := db.checkReleaseInProgress(ctx, resource.Resource.ID); err != nil {
-		return err
-	}
 	if stored.Intent.Source != nil {
-		return nil
+		return db.checkApplicationPlanIdle(ctx, resource.Resource.ID, plan.ID)
 	}
 	return db.insertRelease(ctx, plan, resource.Resource.ID, stored.Intent)
-}
-
-// Source intake approves an operation before there is a release to lock out
-// a concurrent deployment. The current apply has already inserted its operation.
-func (db *tenantTx) checkSourceDeploymentInProgress(ctx context.Context, application work.ID, incoming model.PlanID) error {
-	var busy bool
-	err := db.raw.QueryRow(ctx, `
-SELECT EXISTS (
-    SELECT FROM operations o
-    JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
-    WHERE (o.org_id,o.subject_id)=($1,$2)
-      AND o.action='planAppDeploy' AND o.plan_id<>$3 AND o.release_id IS NULL
-      AND o.phase IN ('Queued','Resolve','Build','Publish','RetryWait','Cancelling')
-      AND jsonb_typeof(p.sanitized_diff #> '{0,Intent,Source}')='object'
-)`, db.org(), postgresID(application), postgresID(work.ID(incoming))).Scan(&busy)
-	if err != nil {
-		return databaseError("could not check active source deployments", err)
-	}
-	if busy {
-		return errcode.RES002
-	}
-	return nil
-}
-
-// Deployment review holds the application row lock through approval. A
-// second active rollout would advance the application generation and fence the first.
-func (db *tenantTx) checkReleaseInProgress(ctx context.Context, application work.ID) error {
-	var busy bool
-	err := db.raw.QueryRow(ctx, `
-SELECT EXISTS (
-    SELECT FROM releases r
-    JOIN operations o ON (o.org_id,o.id)=(r.org_id,r.id)
-    WHERE (r.org_id,r.application_id)=($1,$2)
-      AND o.phase IN ('Queued','Resolve','Build','Publish','Prepare','Verify','Shift','Drain','RetryWait','Cancelling')
-)`, db.org(), postgresID(application)).Scan(&busy)
-	if err != nil {
-		return databaseError("could not check active application releases", err)
-	}
-	if busy {
-		return errcode.RES002
-	}
-	return nil
 }
 
 func sameDeploymentIntent(a, b deploymentIntent) bool {
@@ -481,6 +431,16 @@ func (db *tenantTx) insertReleaseForSubject(ctx context.Context, plan model.Chan
 	if op.SubjectID.Bytes != subject || op.ProjectID.Bytes != scope.ProjectID || op.EnvironmentID.Bytes != scope.EnvironmentID ||
 		plan.BaseGeneration >= math.MaxInt64 {
 		return errcode.PLAN003
+	}
+	if _, err := db.lockApplicationGeneration(ctx, app); err != nil {
+		return err
+	}
+	exclude := []work.ID{op.ID.Bytes}
+	if subject != app {
+		exclude = append(exclude, subject)
+	}
+	if err := db.checkApplicationIdle(ctx, app, exclude...); err != nil {
+		return err
 	}
 	base := int64(plan.BaseGeneration)
 	application := postgresID(app)

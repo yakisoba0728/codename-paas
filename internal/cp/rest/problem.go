@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/observability"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -72,6 +73,15 @@ func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
 	var expired *observability.ExpiredCursor
 	if errors.As(err, &expired) && problem.Status == http.StatusGone {
 		problem.FirstAvailableCursor = expired.FirstAvailable
+	}
+	if blocker := errcode.BlockingOperation(err); blocker != (work.ID{}) && problem.Code == errcode.RES002 {
+		uid := server.UID(blocker)
+		_ = json.NewEncoder(w).Encode(struct {
+			errcode.Problem
+			OperationRef server.UID      `json:"operationRef"`
+			Remedies     []server.Remedy `json:"remedies"`
+		}{problem, uid, []server.Remedy{{Action: "getOperation", ResourceRef: &uid}}})
+		return
 	}
 	_ = json.NewEncoder(w).Encode(problem)
 }
