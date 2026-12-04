@@ -107,3 +107,8 @@ ci-performance-nightly: ## 격리 기간에도 DinD 야간 실행과 증거 보�
 
 test-rc-ledger:
 	@umask 022 && python3 -I test/security/rc/evidence.py "$(if $(RC_EVIDENCE_DIR),$(RC_EVIDENCE_DIR),dist/ci/rc-ledger)" $(if $(RC_STRICT),--strict) $(if $(RC_RELEASE),--release $(RC_RELEASE))
+
+.PHONY: release-local-candidate
+export CANDIDATE_SHA
+release-local-candidate: ## 고정 SHA에서 로컬 서명 후보를 빌드한 뒤 루프백 OCI 저장소에 게시
+	@./scripts/release/local-candidate.sh "$${CANDIDATE_SHA:?CANDIDATE_SHA에 40자리 커밋 SHA를 지정하세요.}"
