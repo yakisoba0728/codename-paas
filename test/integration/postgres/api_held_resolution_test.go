@@ -16,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -26,6 +27,13 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 	auth *identity.Service, scope model.TenantScope, session ports.HumanSession, clock *testClock,
 	app, healthy work.ID, appPath, token string, approver *planApprover) {
 	t.Helper()
+	// The REST process uses wall time while these MFA proofs advance the fixture clock.
+	for _, bearer := range []string{token, approver.token} {
+		credential := secretvalue.New([]byte(bearer))
+		_, err := auth.AuthenticateSession(ctx, credential)
+		credential.Destroy()
+		require(t, err)
+	}
 	ref := scope.Ref()
 	var placement string
 	require(t, admin.QueryRow(ctx, "SELECT id::text FROM codename.placements WHERE org_id=$1 AND application_id=$2 AND name='default'",
@@ -44,6 +52,7 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 		{"skip", deploy.Skip, model.ReasonRiskEscalated},
 		{"rollback", deploy.Rollback, model.ReasonRiskEscalated},
 		{"skip after policy change", deploy.Skip, model.ReasonPolicyChanged},
+		{"skip after principal revocation", deploy.Skip, model.ReasonPrincipalRevoked},
 	} {
 		resolution := tc.resolution
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,6 +79,11 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 				_, err := admin.Exec(ctx, "UPDATE codename.operations SET phase='Held',reason=$3 WHERE (org_id,id)=($1,$2)",
 					ref.OrganizationID, work.ID(original), string(tc.reason))
 				require(t, err)
+				if tc.reason == model.ReasonPrincipalRevoked {
+					_, err := admin.Exec(ctx, "UPDATE codename.operations SET authority_ref=$3 WHERE (org_id,id)=($1,$2)",
+						ref.OrganizationID, work.ID(original), newFixtureID(t))
+					require(t, err)
+				}
 			}
 			if issued != 0 {
 				t.Fatal("effect ran before held resolution approval")

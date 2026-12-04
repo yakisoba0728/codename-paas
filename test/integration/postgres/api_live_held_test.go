@@ -155,7 +155,9 @@ func (f *apiFixture) checkHeldPlanReview(t *testing.T, token string, planID work
 	require(t, json.Unmarshal(created, &body))
 	const wantDiff = `[{"path":"/step-risk","change":"replace",
 		"before":{"text":"change","source":"deployment-review","untrusted":true,"truncated":false},
-		"after":{"text":"destructive","source":"deployment-review","untrusted":true,"truncated":false}}]`
+		"after":{"text":"destructive","source":"deployment-review","untrusted":true,"truncated":false}},
+		{"path":"/held-evidence","change":"add",
+		"after":{"text":"미결 서명 의도 없음. 다시 평가한 위험 등급의 인가와 적용 MFA가 필요합니다.","source":"deployment-review","untrusted":true,"truncated":false}}]`
 	if got := decodeJSON(t, body.Status.Diff); !reflect.DeepEqual(got, decodeJSON(t, []byte(wantDiff))) {
 		t.Fatalf("held plan risk diff = %v, want %s", got, wantDiff)
 	}

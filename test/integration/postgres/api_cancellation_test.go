@@ -67,7 +67,6 @@ func (h *hierarchyFixture) runningCancellation(t *testing.T) {
 	if !strings.Contains(problem.Detail, "codename operation resolve-held") {
 		t.Fatalf("held cancellation detail = %q", problem.Detail)
 	}
-
 }
 
 func (h *hierarchyFixture) assertOperationPhase(t *testing.T, path string, phase server.OperationPhase) server.Operation {

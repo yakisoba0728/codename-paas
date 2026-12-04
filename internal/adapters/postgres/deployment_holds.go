@@ -87,7 +87,9 @@ func (DeploymentHolds) ResolveHeld(ctx context.Context, tx ports.TenantTx, resou
 		}
 		hold.Rollback = &rollback
 	}
-	payload, err := json.Marshal(hold)
+	fingerprint := hold
+	fingerprint.Review = ""
+	payload, err := json.Marshal(fingerprint)
 	if err != nil {
 		return deploy.HeldSnapshot{}, err
 	}
@@ -134,7 +136,9 @@ func (db *tenantTx) reviewHeldBoundary(ctx context.Context, row sqlgen.LoadScope
 		}
 	}
 	if reason == model.ReasonRiskEscalated {
-		return db.riskHold(ctx, row)
+		hold, err := db.riskHold(ctx, row)
+		hold.Review = heldResolutionRequirements(resolution, reason)
+		return hold, err
 	}
 	first := int32(1)
 	if row.ReleaseID.Valid || row.Action == string(deploy.RestartAction) {
@@ -146,11 +150,31 @@ func (db *tenantTx) reviewHeldBoundary(ctx context.Context, row sqlgen.LoadScope
 	if err != nil {
 		return deploymentHold{}, databaseError("could not identify held step", err)
 	}
-	hold := deploymentHold{Parent: op, Step: work.StepNumber(unsignedStepNumber(step)), Reason: reason,
-		Review: "미결 서명 의도 없음"}
+	hold := deploymentHold{Parent: op, Step: work.StepNumber(unsignedStepNumber(step)), Reason: reason}
 	payload, err := json.Marshal(hold)
-	hold.Evidence = sha256.Sum256(payload)
+	hold.Evidence, hold.Review = sha256.Sum256(payload), heldResolutionRequirements(resolution, reason)
 	return hold, err
+}
+
+func heldResolutionRequirements(resolution deploy.Resolution, reason model.OperationReason) string {
+	const evidence = "미결 서명 의도 없음. "
+	switch resolution {
+	case deploy.Skip:
+		return evidence + "보류 단계와 남은 단계를 종결합니다. 별도 승인과 적용 MFA가 필요합니다."
+	case deploy.Rollback:
+		return evidence + "마지막 정상 리비전과 사용 가능한 시크릿을 확인했습니다. 별도 승인과 적용 MFA가 필요합니다."
+	case deploy.Retry:
+		switch reason {
+		case model.ReasonAIDisabled:
+			return evidence + "AI 쓰기 중지가 해제됐고 원 주체가 유효합니다. 적용 MFA가 필요합니다."
+		case model.ReasonPrincipalRevoked:
+			return evidence + "원 주체가 다시 유효합니다. 적용 MFA가 필요합니다."
+		case model.ReasonRiskEscalated:
+			return evidence + "다시 평가한 위험 등급의 인가와 적용 MFA가 필요합니다."
+		case model.ReasonResultUnknown, model.ReasonPolicyChanged, model.ReasonCPHistoryRegressed:
+		}
+	}
+	return evidence
 }
 
 func retryableHeldReason(row sqlgen.LoadScopedHeldDeploymentRow, reason model.OperationReason) error {
@@ -439,7 +463,8 @@ func (db *tenantTx) loadReviewedHold(ctx context.Context, row sqlgen.LoadScopedH
 	}
 	latest, err := db.reviewHeldBoundary(ctx, parent, model.OperationReason(parent.Reason.String), input.Resolution)
 	reviewedEvidence := hold
-	reviewedEvidence.Rollback = nil
+	reviewedEvidence.Rollback, reviewedEvidence.Review = nil, ""
+	latest.Review = ""
 	if err != nil || latest != reviewedEvidence {
 		return deploymentHold{}, errcode.New(errcode.PLAN003, err)
 	}

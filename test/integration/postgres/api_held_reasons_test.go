@@ -70,7 +70,17 @@ func (h *hierarchyFixture) resumeAppHold(t *testing.T, parent, child work.ID) {
 
 func (h *hierarchyFixture) heldPlan(t *testing.T, parent work.ID, resolution string) server.ChangePlan {
 	t.Helper()
-	return h.plan(t, "/api/v1/operations/"+parent.String()+"/resolve-held/plan", h.token, heldReasonRequest(resolution), 201)
+	plan := h.plan(t, "/api/v1/operations/"+parent.String()+"/resolve-held/plan", h.token, heldReasonRequest(resolution), 201)
+	if plan.Status == nil {
+		t.Fatal("held plan has no status")
+	}
+	for _, difference := range plan.Status.Diff {
+		if difference.Path == "/held-evidence" && difference.After != nil && strings.Contains(difference.After.Text, "미결 서명 의도 없음") {
+			return plan
+		}
+	}
+	t.Fatal("held plan did not expose its evidence and prerequisites")
+	return server.ChangePlan{}
 }
 
 func (h *hierarchyFixture) heldRefusal(t *testing.T, parent work.ID, resolution string, status int, code, detail string) {
