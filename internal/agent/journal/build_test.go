@@ -11,13 +11,30 @@ import (
 )
 
 func TestBuilderJournalRecoversInterruptedBuildAndRequiresNewStep(t *testing.T) {
+	t.Run("current", func(t *testing.T) { testInterruptedBuild(t, false) })
+	t.Run("version 3", func(t *testing.T) { testInterruptedBuild(t, true) })
+}
+
+func testInterruptedBuild(t *testing.T, legacy bool) {
+	t.Helper()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "journal.sqlite")
 	j, err := Open(ctx, path, agentID)
 	check(t, err)
 	build := envelope()
-	build.Role, build.Action = workcodec.BuilderRole, workcodec.RunBuildWork
+	build.Role, build.Action, build.Step = workcodec.BuilderRole, workcodec.RunBuildWork, work.BuildStepStart
 	build.Signature = []byte{1}
+	delivery := workcodec.Clone(build)
+	delivery.Action = workcodec.BuildDeliveryWork
+	deliveryStep, _ := work.BuildDeliveryStep(work.BuildStepStart, 1, 0)
+	delivery.Step = uint32(deliveryStep)
+	result, _, err := j.Accept(ctx, delivery, "key")
+	check(t, err)
+	result.ReceiptPhase = workcodec.Completed
+	check(t, j.Finish(ctx, delivery, result, "key"))
+	build.ResourceFence++
+	build.WorkDigest = append([]byte(nil), build.WorkDigest...)
+	build.WorkDigest[0] ^= 1
 	_, fresh, err := j.Accept(ctx, build, "key")
 	check(t, err)
 	if !fresh {
@@ -25,8 +42,12 @@ func TestBuilderJournalRecoversInterruptedBuildAndRequiresNewStep(t *testing.T) 
 	}
 	pending, fresh, err := j.Accept(ctx, build, "key")
 	check(t, err)
-	if fresh || pending.ReceiptPhase != workcodec.Accepted || pending.ReportProof.JournalCounter != 1 {
+	if fresh || pending.ReceiptPhase != workcodec.Accepted || pending.ReportProof.JournalCounter != 3 {
 		t.Fatalf("복구 전에 빌드 수락과 순번을 보존하지 않음: %v", pending)
+	}
+	if legacy {
+		_, err = j.db.ExecContext(ctx, "ALTER TABLE effect DROP COLUMN run_build; PRAGMA user_version=3")
+		check(t, err)
 	}
 	check(t, j.Close())
 
@@ -39,7 +60,7 @@ func TestBuilderJournalRecoversInterruptedBuildAndRequiresNewStep(t *testing.T) 
 	check(t, err)
 	if fresh || receipt.ReceiptPhase != workcodec.Completed || receipt.Code != string(errcode.RUN002) ||
 		receipt.Attempt != 1 || receipt.ObservedGeneration != 1 || !slices.Equal(receipt.ResourceIds, []string{resourceID}) ||
-		receipt.ReportProof.JournalCounter != 2 {
+		receipt.ReportProof.JournalCounter != 4 {
 		t.Fatalf("중단 시도의 완료 영수증 불일치: %v", receipt)
 	}
 	build.Attempt, build.Sequence, build.LeaseFence = 2, 2, 2
@@ -48,7 +69,7 @@ func TestBuilderJournalRecoversInterruptedBuildAndRequiresNewStep(t *testing.T) 
 	if fresh || receipt.ReceiptPhase != workcodec.Completed || receipt.Attempt != 1 {
 		t.Fatal("이미 완료한 단계에서 빌드를 재실행함")
 	}
-	build.Step, build.Attempt, build.Sequence, build.ResourceFence = 2, 1, 3, 2
+	build.Step, build.Attempt, build.Sequence, build.ResourceFence = uint32(work.NextBuildStep(work.BuildStepStart)), 1, 3, 3
 	receipt, fresh, err = j.Accept(ctx, build, "key")
 	check(t, err)
 	if !fresh || receipt.ReceiptPhase != workcodec.Accepted {

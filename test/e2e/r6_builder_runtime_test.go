@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -63,6 +64,13 @@ func TestR6RegistryProxy(t *testing.T) {
 		t.Fatal("registry write credential verifier is missing")
 	}
 	proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "127.0.0.1:5001"})
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.StatusCode == http.StatusCreated && response.Request.Method == http.MethodPut &&
+			strings.HasPrefix(response.Request.URL.Path, "/v2/"+r6RegistryRepo+"/manifests/") {
+			fmt.Println("fixture registry manifest committed")
+		}
+		return nil
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet && req.Method != http.MethodHead {
 			name, password, present := req.BasicAuth()

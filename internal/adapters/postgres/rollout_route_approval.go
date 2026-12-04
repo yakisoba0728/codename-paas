@@ -1,10 +1,8 @@
 package postgres
 
 import (
-	"bytes"
 	"context"
 	"math"
-	"slices"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -76,14 +74,14 @@ func (db *tenantTx) approveDockerRouteShift(ctx context.Context, app, operation 
 	if placementCount > math.MaxInt32/maxStagesPerPlacement {
 		return errcode.RUN002
 	}
-	placements = slices.Clone(placements)
-	slices.SortFunc(placements, func(a, b pgtype.UUID) int { return bytes.Compare(a.Bytes[:], b.Bytes[:]) })
-	logicalSteps, ordinals := make(map[pgtype.UUID]int32), make(map[pgtype.UUID]int32)
-	logicalStep := int32(StageShift)
-	for _, placement := range placements {
-		logicalSteps[placement] = logicalStep
-		logicalStep += int32(rolloutStages)
+	if len(shifts) == 0 {
+		return nil
 	}
+	logicalSteps, err := db.dockerShiftSteps(ctx, app, placements)
+	if err != nil {
+		return err
+	}
+	ordinals := make(map[pgtype.UUID]int32)
 	// Normal release commands keep their historical step numbers. Additional
 	// route work is allocated beyond the normal steps and points back to Shift.
 	firstExtra := int64(work.FirstRolloutRouteStep)
@@ -121,4 +119,26 @@ SELECT org_id,$2,$4,id,route_generation,$5,$6,$7,$8,$9 FROM advanced`, db.org(),
 		}
 	}
 	return nil
+}
+
+func (db *tenantTx) dockerShiftSteps(ctx context.Context, app pgtype.UUID, placements []pgtype.UUID) (map[pgtype.UUID]int32, error) {
+	rows, err := db.raw.Query(ctx, `
+SELECT id, (first_step + $4)::integer
+FROM (`+rolloutPlacementRanges+`
+    WHERE p.org_id=$1 AND p.application_id=$2 AND p.id=ANY($3::uuid[])
+) selected WHERE width=4`, db.org(), app, placements, int32(StageShift))
+	if err != nil {
+		return nil, databaseError("could not number approved Docker route shifts", err)
+	}
+	defer rows.Close()
+	steps := make(map[pgtype.UUID]int32)
+	for rows.Next() {
+		var placement pgtype.UUID
+		var step int32
+		if err := rows.Scan(&placement, &step); err != nil {
+			return nil, databaseError("could not decode approved Docker route step", err)
+		}
+		steps[placement] = step
+	}
+	return steps, databaseError("could not number approved Docker route shifts", rows.Err())
 }

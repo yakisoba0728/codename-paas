@@ -128,7 +128,7 @@ func ensuresRevision(done priorWork, step postgres.ManagedStepEvidence, ordinal 
 }
 
 func matchesDockerPreparedStep(evidence postgres.ManagedStepEvidence, step work.StepNumber) bool {
-	prepareSteps := postgres.DockerPreparedSteps(evidence.Lease.Key.Step, evidence.PullVersion)
+	prepareSteps := postgres.DockerPreparedSteps(evidence.LogicalStep-work.StepNumber(evidence.Stage), evidence.PullVersion)
 	return slices.ContainsFunc(prepareSteps, func(approved int32) bool { return int64(approved) == int64(step) })
 }
 

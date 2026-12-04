@@ -48,11 +48,6 @@ const (
 	rolloutStages
 )
 
-// RolloutStep returns the step that runs a stage for the target that owns the given step.
-func RolloutStep(step work.StepNumber, stage RolloutStage) work.StepNumber {
-	return step - step%work.StepNumber(rolloutStages) + work.StepNumber(stage)
-}
-
 func (step DockerStep) action() (string, error) {
 	if step.PullDelivery {
 		return "DeliverSecret", nil

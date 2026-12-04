@@ -399,10 +399,33 @@ func (s DeploymentStore) AcceptDeployment(ctx context.Context, tx ports.TenantTx
 		!sameDeploymentIntent(stored.Intent, db.deploymentIntent) {
 		return errcode.PLAN003
 	}
+	if err := db.checkReleaseInProgress(ctx, resource.Resource.ID); err != nil {
+		return err
+	}
 	if stored.Intent.Source != nil {
 		return nil
 	}
 	return db.insertRelease(ctx, plan, resource.Resource.ID, stored.Intent)
+}
+
+// Deployment review holds the application row lock through approval. A
+// second active rollout would advance the application generation and fence the first.
+func (db *tenantTx) checkReleaseInProgress(ctx context.Context, application work.ID) error {
+	var busy bool
+	err := db.raw.QueryRow(ctx, `
+SELECT EXISTS (
+    SELECT FROM releases r
+    JOIN operations o ON (o.org_id,o.id)=(r.org_id,r.id)
+    WHERE (r.org_id,r.application_id)=($1,$2)
+      AND o.phase IN ('Queued','Resolve','Build','Publish','Prepare','Verify','Shift','Drain','RetryWait','Cancelling')
+)`, db.org(), postgresID(application)).Scan(&busy)
+	if err != nil {
+		return databaseError("could not check active application releases", err)
+	}
+	if busy {
+		return errcode.RES002
+	}
+	return nil
 }
 
 func sameDeploymentIntent(a, b deploymentIntent) bool {
