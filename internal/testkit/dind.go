@@ -60,7 +60,9 @@ func (node DinDNode) NewClient() (*client.Client, error) {
 // LoadPinnedImage transfers the OCI archive without granting the nested daemon egress.
 func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) error {
 	limit := int64(maxArchive)
+	var prepared string
 	if reference == dindImage {
+		prepared = os.Getenv("CN_TEST_DIND_BUILDER_IMAGE_DIR")
 		// The builder firewall helper uses the full DinD image.
 		reference = strings.Replace(reference, ":29.10.1-dind@", "@", 1)
 		limit = 512 << 20
@@ -68,17 +70,41 @@ func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) erro
 	if !pinnedOCI.MatchString(reference) {
 		return errors.New("DinD fixture image must be pinned by digest")
 	}
-	if _, err := node.host.client.ImageInspect(ctx, reference); err != nil {
-		if err := node.host.provider.PullImage(ctx, reference); err != nil {
-			return err
-		}
-	}
 	nested, err := node.NewClient()
 	if err != nil {
 		return err
 	}
 	defer nested.Close()
+	if prepared != "" {
+		return loadPreparedBuilderImage(ctx, nested, prepared, reference, limit)
+	}
+	if _, err := node.host.client.ImageInspect(ctx, reference); err != nil {
+		if err := node.host.provider.PullImage(ctx, reference); err != nil {
+			return err
+		}
+	}
 	return loadPinnedImage(ctx, node.host.client, nested, reference, limit)
+}
+
+func loadPreparedBuilderImage(ctx context.Context, nested *client.Client, directory, reference string, maxSize int64) error {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	archive, err := root.Open("docker.tar")
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	info, err := archive.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSize {
+		return errors.New("prepared Docker fixture exceeds its archive bounds")
+	}
+	return loadImageArchive(ctx, nested, io.LimitReader(archive, maxSize), reference)
 }
 
 // LoadLocalPinnedImage stages a preloaded digest in an isolated Docker daemon without pulling images.
@@ -118,7 +144,11 @@ func loadPinnedImage(ctx context.Context, source, nested *client.Client, referen
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	loaded, err := nested.ImageLoad(ctx, io.LimitReader(file, maxSize))
+	return loadImageArchive(ctx, nested, io.LimitReader(file, maxSize), reference)
+}
+
+func loadImageArchive(ctx context.Context, nested *client.Client, archive io.Reader, reference string) error {
+	loaded, err := nested.ImageLoad(ctx, archive)
 	if err != nil {
 		return err
 	}
