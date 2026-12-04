@@ -439,7 +439,8 @@ func newConnectorLedger(t *testing.T) *connectorLedger {
 		"GATEWAY_NS", "ledger-gateway", "REPO", "docker.io/traefik/whoami", "IMG_HEX", image).Replace(read(t, "../docker/k3s_product_seed.sql")))
 	execute(t, ctx, admin, `
 INSERT INTO codename.human_sessions (id,user_id,session_mac,credential_generation,trust_generation,authenticated_at,recent_mfa_at,last_seen_at,expires_at)
-VALUES ('00000000-0000-4000-8000-0000000000df','00000000-0000-4000-8000-0000000000a1',sha256('session'::bytea),1,1,now(),now(),now(),now()+interval '1 hour');
+VALUES ('00000000-0000-4000-8000-0000000000df','00000000-0000-4000-8000-0000000000a1',sha256('session'::bytea),1,1,
+        now()-interval '2 seconds',now()-interval '2 seconds',now()-interval '2 seconds',now()+interval '1 hour');
 UPDATE codename.installations SET issuance_locked = false, bootstrapped_at = now();
 INSERT INTO codename.registry_accounts (org_id,id,name,origin,repository)
 VALUES ('`+observationOrg+`','`+strangerRegistry+`','stranger-registry','https://docker.io','traefik/stranger');`)
