@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/pki"
 	agentboot "github.com/codename-dev/codename/internal/agent/bootstrap"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -94,7 +96,8 @@ func TestK3sProductRollout(t *testing.T) {
 	lab.seedRelease(first)
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
 	lab.startConnector()
-	f.restApprover(1).waitClusterVerified(r2ID("00000000-0000-4000-8000-0000000001c0"))
+	approver := f.restApprover(3)
+	approver.waitClusterVerified(r2ID("00000000-0000-4000-8000-0000000001c0"))
 
 	f.publishOperationStep(first.operation, first.outbox, 0)
 	lab.waitSucceeded(first)
@@ -154,6 +157,69 @@ ON CONFLICT (org_id,placement_id) DO UPDATE SET active_revision_id=excluded.acti
 	api, _, _ := lab.startR4REST(work.Digest(must(hex.DecodeString(k3sImage))))
 	lab.assertK3sRestart(api, second)
 	lab.assertK3sRollback(api, first, second)
+	f.sql("UPDATE environments SET protected=true WHERE id='00000000-0000-4000-8000-0000000000a3'")
+	lab.assertApprovedAIRelease(approver, first.revision)
+}
+
+func (lab *k3sLab) assertApprovedAIRelease(a *r2RESTApprover, revision string) {
+	lab.t.Helper()
+	org := "/api/v1/organizations/" + r2Org
+	path := r4RESTEnv + "/applications/" + k3sApp
+	body := r2Config{"kind": "ai", "scopes": []string{"operations:read", "releases:read", "releases:write"},
+		"toolsets": []string{"deploy", "read"}, "risk": "change", "ipAllowlist": []string{"127.0.0.0/8"}, "ttlSeconds": 3600}
+	var app server.Application
+	a.call(a.sessions[0], http.MethodGet, path, nil, http.StatusOK, &app)
+	session, proof := a.stepUpAction("createToken", r2Org, "", must(requestproof.Digest(must(json.Marshal(body)))))
+	var issued server.TokenIssued
+	a.sendAndDecode(session, http.MethodPost, org+"/tokens", body, http.StatusCreated, &issued, map[string]string{"Codename-Step-Up": proof})
+	var plan server.ChangePlan
+	a.sendAndDecode(issued.Token, http.MethodPost, path+"/releases/plan",
+		r2Config{"baseGeneration": app.Metadata.Generation, "revisionRef": revision}, http.StatusCreated, &plan, nil)
+	if plan.Status == nil || plan.Status.Phase != "AwaitingApproval" {
+		lab.t.Fatal("AI connector release did not require human approval")
+	}
+	var approvals server.ApprovalPage
+	a.call(a.sessions[0], http.MethodGet, org+"/approvals", nil, http.StatusOK, &approvals)
+	idx := slices.IndexFunc(approvals.Items, func(item server.Approval) bool { return item.Spec.PlanRef == plan.Metadata.Uid })
+	if idx < 0 {
+		lab.t.Fatal("missing AI connector release approval")
+	}
+	approval := approvals.Items[idx].Metadata.Uid.String()
+	digest := must(hex.DecodeString(strings.TrimPrefix(plan.Status.Digest, "sha256:")))
+	session, proof = a.stepUpScopedAction("approveApproval", r2Org, approval, work.Digest(digest),
+		app.Metadata.Project.String(), app.Metadata.Environment.String())
+	var approved server.Approval
+	headers := map[string]string{"If-Match": strconv.Quote(plan.Status.Digest), "Codename-Step-Up": proof}
+	a.sendAndDecode(session, http.MethodPost, org+"/approvals/"+approval+"/approve", r2Config{}, http.StatusOK, &approved, headers)
+	var operation server.Operation
+	a.sendAndDecode(issued.Token, http.MethodPost, "/api/v1/change-plans/"+plan.Metadata.Uid.String()+"/apply",
+		r2Config{"approvalRef": approval}, http.StatusAccepted, &operation, map[string]string{"If-Match": strconv.Quote(plan.Status.Digest)})
+	op := operation.Metadata.Uid.String()
+	lab.waitSucceeded(k3sRelease{operation: op, revision: revision})
+	var signed bool
+	lab.query(`SELECT EXISTS (SELECT FROM signed_envelopes e
+JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
+JOIN operations o ON (o.org_id,o.id)=(e.org_id,e.operation_id)
+JOIN api_tokens t ON (t.org_id,t.id)=(o.org_id,o.actor_id)
+WHERE o.id=$1 AND o.plan_id=$2 AND t.kind='ai' AND i.authorized_action='EnsureRevision')`,
+		&signed, op, plan.Metadata.Uid.String())
+	if !signed {
+		lab.t.Fatal("the approved AI connector deployment did not receive EnsureRevision")
+	}
+}
+
+func (a *r2RESTApprover) sendAndDecode(bearer, method, path string, input any, want int, output any, headers map[string]string) {
+	a.f.t.Helper()
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	headers["Idempotency-Key"] = rand.Text()
+	status, payload := a.send(bearer, method, path, input, headers)
+	defer clear(payload)
+	if status != want {
+		a.f.t.Fatalf("%s %s returned HTTP %d, expected %d", method, path, status, want)
+	}
+	check(a.f.t, json.Unmarshal(payload, output))
 }
 
 func (lab *k3sLab) assertK3sReadiness(operation string, seconds int) {

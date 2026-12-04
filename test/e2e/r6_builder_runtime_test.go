@@ -13,12 +13,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -242,6 +244,9 @@ FROM codename.work_receipts WHERE org_id=$1 AND operation_id=$2`, r.org, operati
 		}
 	}
 	r.checkBuilderAdvisories(t, app, parseID(t, operation))
+	t.Run("ApprovedAIWork", func(t *testing.T) {
+		r.checkApprovedAIBuild(t, app)
+	})
 	t.Log("출시 빌더가 RunBuild를 완료했고 출시 워크로드 에이전트의 Git 리비전이 배포됐다")
 	builderLog := r.logs("r6-builder-agent")
 	leaks := append(r.leakedCanaries(t), r.leaksIn("builder log", builderLog)...)
@@ -254,4 +259,42 @@ FROM codename.work_receipts WHERE org_id=$1 AND operation_id=$2`, r.org, operati
 	if len(leaks) != 0 {
 		t.Fatalf("credential appears on %v", leaks)
 	}
+}
+
+func (r *r6Installation) checkApprovedAIBuild(t *testing.T, app work.ID) {
+	t.Helper()
+	s := r.in(t)
+	path := r.environment + "/applications/" + app.String()
+	var application server.Application
+	decode(t, s.api.call(t, http.MethodGet, path, s.owner.session, nil, nil), http.StatusOK, "read builder application", &application)
+	project, environment := application.Metadata.Project.String(), application.Metadata.Environment.String()
+	token := s.ownerToken(map[string]any{"kind": "ai", "projectRef": project, "scopes": aiScopes, "toolsets": aiToolsets,
+		"risk": "change", "ipAllowlist": []string{"127.0.0.0/8"}, "ttlSeconds": tokenTTL})
+	reply := s.api.call(t, http.MethodPost, path+"/releases/plan", token, map[string]any{
+		"baseGeneration": application.Metadata.Generation, "git": map[string]any{"sourceSha": r6Commit, "buildPoolRef": r.pool},
+	}, idempotent())
+	var plan server.ChangePlan
+	decode(t, reply, http.StatusCreated, "plan Git release as AI", &plan)
+	if plan.Status == nil || plan.Status.Phase != "AwaitingApproval" {
+		t.Fatal("the AI Git build in a protected environment did not need approval")
+	}
+	s.approveRuntimeAIPlan(r.orgPath, project, environment, plan, reply.etag)
+	op := s.applyRuntimeAIPlan(reply, plan, token)
+	s.wait("a RunBuild envelope signed for the approved AI release", "signer", func() bool {
+		var signed bool
+		var phase, reason string
+		require(t, s.admin.QueryRow(s.ctx, `
+SELECT o.phase::text,coalesce(o.reason,''),EXISTS (
+SELECT FROM codename.signed_envelopes signed
+JOIN codename.step_signing_intents intent USING (org_id,operation_id,step_no,sequence_no)
+WHERE (signed.org_id,signed.operation_id)=(o.org_id,o.id) AND intent.authorized_action='RunBuild')
+FROM codename.operations o JOIN codename.api_tokens token ON (token.org_id,token.id)=(o.org_id,o.actor_id)
+WHERE o.org_id=$1 AND o.id=$2 AND o.plan_id=$3 AND token.kind='ai'`,
+			s.org, op.Metadata.Uid, plan.Metadata.Uid).Scan(&phase, &reason, &signed))
+		if !signed && slices.Contains(finishedPhases, phase) {
+			t.Fatalf("the AI release stopped before its RunBuild signature: %s (%s)", phase, reason)
+		}
+		return signed
+	})
+	t.Log("사람이 MFA로 승인한 AI Git 배포의 RunBuild 봉투 서명을 확인")
 }

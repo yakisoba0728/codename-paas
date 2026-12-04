@@ -1,6 +1,6 @@
 -- name: LoadScopedHeldDeployment :one
 SELECT op.id, op.plan_id, op.subject_id, op.project_id, op.environment_id,
-    op.policy_generation::bigint AS accepted_policy, env.policy_generation::bigint AS current_policy,
+    op.policy_generation::bigint AS accepted_policy, greatest(org.policy_generation,env.policy_generation)::bigint AS current_policy,
     op.phase, op.reason, op.action, op.release_id, org.ai_write_disabled, plan.actor_kind, plan.sanitized_diff, plan.typed_input,
     (op.authority = 'managed' AND (
         u.id IS NULL OR u.disabled_at IS NOT NULL OR m.user_id IS NULL OR m.revoked_at IS NOT NULL OR
@@ -73,3 +73,9 @@ JOIN change_plans plan ON (plan.org_id, plan.id) = (op.org_id, op.plan_id)
 LEFT JOIN api_tokens token ON plan.actor_kind <> 'human' AND (token.org_id, token.id) = (op.org_id, op.authority_ref)
     AND token.id = op.actor_id
 WHERE op.org_id = $1 AND op.id = $2 AND op.project_id = $3 AND op.environment_id = $4;
+
+
+-- name: HoldRevokedRollout :exec
+UPDATE operations SET phase='Held',reason=sqlc.arg(reason),retry_at=NULL
+WHERE org_id=sqlc.arg(org_id) AND id=sqlc.arg(id) AND finished_at IS NULL AND cancel_requested_at IS NULL
+    AND phase IN ('Queued','Resolve','Build','Publish','Prepare','Verify','Shift','Drain','RetryWait');

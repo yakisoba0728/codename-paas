@@ -51,15 +51,6 @@ WHERE org_id=$1 AND operation_id=$2 AND key_id=$3`, s.org, release, stackSigning
 	}
 	token := s.ownerToken(map[string]any{"kind": "ai", "projectRef": project, "scopes": aiScopes, "toolsets": aiToolsets,
 		"risk": "change", "ipAllowlist": []string{"127.0.0.0/8"}, "ttlSeconds": tokenTTL})
-	planPath := tenant.appPath() + "/releases/plan"
-	body := map[string]any{"baseGeneration": tenant.generation, "revisionRef": revision}
-	plan := s.api.call(t, http.MethodPost, planPath, token, body, idempotent())
-	var approved server.ChangePlan
-	decode(t, plan, http.StatusCreated, "plan the AI deployment", &approved)
-	if approved.Status == nil || approved.Status.Phase != "AwaitingApproval" {
-		t.Fatalf("the protected environment did not require human approval: %+v", approved.Status)
-	}
-	s.approveRuntimeAIPlan(tenant.orgPath(), project, environment, approved, plan.etag)
 
 	var organization server.Organization
 	decode(t, s.api.call(t, http.MethodGet, tenant.orgPath(), s.owner.session, nil, nil), http.StatusOK, "read the organization", &organization)
@@ -68,21 +59,43 @@ WHERE org_id=$1 AND operation_id=$2 AND key_id=$3`, s.org, release, stackSigning
 
 	// Keep the existing authenticated gateway session, but withhold the agent's receipts for the AI deployment.
 	node := tenant.node
-	engine := node.engineState(t)
 	process := node.session.process
-	require(t, process.Signal(testkit.PauseSignal))
-	paused := true
+	paused := false
 	t.Cleanup(func() {
 		if paused && node.session.running() {
 			require(t, process.Signal(testkit.ResumeSignal))
 		}
 	})
-	headers := idempotent()
-	headers["If-Match"] = plan.etag
-	var operation server.Operation
-	decode(t, s.api.call(t, http.MethodPost, "/api/v1/change-plans/"+approved.Metadata.Uid.String()+"/apply",
-		token, server.ApplyInput{}, headers), http.StatusAccepted, "apply the approved AI deployment", &operation)
+	plan, reviewed := s.runtimeAIPlan(tenant, project, environment, revision, token)
+	require(t, process.Signal(testkit.PauseSignal))
+	paused = true
+	controlStarted := time.Now()
+	controlOperation := s.applyRuntimeAIPlan(plan, reviewed, token)
+	s.wait("an AI signature on the paused-agent control deployment", "signer", func() bool {
+		var control int
+		require(t, s.admin.QueryRow(s.ctx, `
+SELECT count(*) FROM codename.signed_envelopes e
+JOIN codename.operations o ON (o.org_id,o.id)=(e.org_id,e.operation_id)
+JOIN codename.api_tokens token ON (token.org_id,token.id)=(o.org_id,o.actor_id)
+WHERE o.org_id=$1 AND o.id=$2 AND o.plan_id=$3 AND token.kind='ai'`,
+			s.org, controlOperation.Metadata.Uid, reviewed.Metadata.Uid).Scan(&control))
+		return control > 0
+	})
+	if time.Since(controlStarted) > time.Minute {
+		t.Fatal("the AI positive control did not sign within the 60-second comparison window")
+	}
+	t.Log("중지하지 않은 AI 배포의 봉투 서명을 에이전트 일시정지 상태에서 관측")
+	require(t, process.Signal(testkit.ResumeSignal))
+	paused = false
+	s.succeeded("the AI control deployment", controlOperation.Metadata.Uid.String())
+
+	engine := node.engineState(t)
+	plan, reviewed = s.runtimeAIPlan(tenant, project, environment, revision, token)
+	require(t, process.Signal(testkit.PauseSignal))
+	paused = true
+	operation := s.applyRuntimeAIPlan(plan, reviewed, token)
 	op := operation.Metadata.Uid.String()
+
 	var intents, signedAtStart int
 	s.wait("a leased AI deployment step and its signing intent", "worker", func() bool {
 		require(t, s.admin.QueryRow(s.ctx, `
@@ -94,7 +107,7 @@ LEFT JOIN codename.signed_envelopes e ON (e.org_id,e.operation_id,e.step_no,e.se
 WHERE i.org_id=$1 AND i.operation_id=$2 AND i.agent_id=$3 AND i.attempt=s.attempt AND i.lease_fence=s.lease_fence
   AND s.lease_expires_at > clock_timestamp() AND s.completed_at IS NULL
   AND tok.kind='ai' AND o.plan_id=$4 AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL`,
-			s.org, op, node.agent.String(), approved.Metadata.Uid.String()).Scan(&intents, &signedAtStart))
+			s.org, op, node.agent.String(), reviewed.Metadata.Uid.String()).Scan(&intents, &signedAtStart))
 		return intents > 0
 	})
 	t.Logf("중지 전 AI 작업 %s에서 실제 워커의 유효 리스와 서명 의도 %d건 확인. AI 서명 봉투 %d건, 사람 배포 대조군 서명 봉투 %d건",
@@ -203,26 +216,18 @@ FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, s.org, op).Scan(&newI
 		time.Since(acceptedAt).Round(time.Second))
 }
 
-func (s *fullStack) approveRuntimeAIPlan(orgPath, project, environment string, plan server.ChangePlan, etag string) {
+func (s *fullStack) runtimeAIPlan(tenant *deployTenant, project, environment, revision, token string) (apiReply, server.ChangePlan) {
 	s.t.Helper()
-	var page server.ApprovalPage
-	decode(s.t, s.api.call(s.t, http.MethodGet, orgPath+"/approvals", s.owner.session, nil, nil),
-		http.StatusOK, "list approvals", &page)
-	for _, item := range page.Items {
-		if item.Spec.PlanRef != plan.Metadata.Uid {
-			continue
-		}
-		approval := item.Metadata.Uid.String()
-		proof := s.prove(map[string]string{"operation": "approveApproval", "orgRef": s.org, "projectRef": project,
-			"environmentRef": environment, "targetRef": approval, "requestDigest": plan.Status.Digest})
-		headers := idempotentWith(proof)
-		headers["If-Match"] = etag
-		decode(s.t, s.api.call(s.t, http.MethodPost, orgPath+"/approvals/"+approval+"/approve", s.owner.session,
-			server.ApprovalDecision{}, headers), http.StatusOK, "approve the AI deployment", &item)
-		if item.Status == nil || item.Status.Phase != "Approved" {
-			s.t.Fatalf("the human did not approve the AI deployment: %+v", item.Status)
-		}
-		return
+	var application server.Application
+	decode(s.t, s.api.call(s.t, http.MethodGet, tenant.appPath(), s.owner.session, nil, nil), http.StatusOK,
+		"read the application generation", &application)
+	body := map[string]any{"baseGeneration": application.Metadata.Generation, "revisionRef": revision}
+	plan := s.api.call(s.t, http.MethodPost, tenant.appPath()+"/releases/plan", token, body, idempotent())
+	var reviewed server.ChangePlan
+	decode(s.t, plan, http.StatusCreated, "plan the AI deployment", &reviewed)
+	if reviewed.Status == nil || reviewed.Status.Phase != "AwaitingApproval" {
+		s.t.Fatalf("the protected environment did not require human approval: %+v", reviewed.Status)
 	}
-	s.t.Fatalf("approval for plan %s is missing", plan.Metadata.Uid)
+	s.approveRuntimeAIPlan(tenant.orgPath(), project, environment, reviewed, plan.etag)
+	return plan, reviewed
 }

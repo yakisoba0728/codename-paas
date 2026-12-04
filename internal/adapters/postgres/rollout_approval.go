@@ -46,11 +46,19 @@ func (s *Store) ApprovedRollout(ctx context.Context, scope model.TenantScope, ap
 		return releases.Plan{}, ErrTenantScope
 	}
 	var plan releases.Plan
-	err := s.InTenantTx(ctx, scope, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
+	var held bool
+	err := s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		result, err := tx.(*tenantTx).approvedRollout(ctx, ref, app, op)
 		plan = result
+		if errors.Is(err, errcode.WORK002) {
+			held = true
+			return nil
+		}
 		return err
 	})
+	if err == nil && held {
+		err = errcode.WORK002
+	}
 	return plan, err
 }
 
@@ -63,12 +71,22 @@ func (db *tenantTx) approvedRollout(ctx context.Context, ref model.ScopeRef, app
 	if err != nil {
 		return releases.Plan{}, lookupError(err)
 	}
-	if row.Action == string(deploy.RestartAction) && model.OperationPhase(row.Phase).AllowsNewEffect() {
+	if !row.AppliedReview || row.SubjectID.Bytes != app || !model.OperationPhase(row.Phase).AllowsNewEffect() {
+		return releases.Plan{}, errcode.PLAN003
+	}
+	if reason := rolloutHoldReason(row); reason != "" {
+		err := db.queries.HoldRevokedRollout(ctx, sqlgen.HoldRevokedRolloutParams{
+			OrgID: params.OrgID, ID: params.ID, Reason: pgtype.Text{String: string(reason), Valid: true},
+		})
+		if err != nil {
+			return releases.Plan{}, databaseError("could not hold unauthorized rollout", err)
+		}
+		return releases.Plan{}, errcode.WORK002
+	}
+	if row.Action == string(deploy.RestartAction) {
 		return db.approvedRestartRollout(ctx, ref, app, work.ID(op))
 	}
-	if !row.AppliedReview || row.SubjectID.Bytes != app || !row.ReleaseID.Valid ||
-		row.PrincipalRevoked || (row.ActorKind == "ai" && row.AiWriteDisabled) ||
-		row.AcceptedPolicy != row.CurrentPolicy || !model.OperationPhase(row.Phase).AllowsNewEffect() {
+	if !row.ReleaseID.Valid {
 		return releases.Plan{}, errcode.PLAN003
 	}
 	accepted, err := db.queries.ReadReleases(ctx, sqlgen.ReadReleasesParams{
@@ -93,6 +111,19 @@ func (db *tenantTx) approvedRollout(ctx context.Context, ref model.ScopeRef, app
 	}
 	return releases.Plan{OperationID: work.ID(op), Generation: work.Generation(unsignedCounter(release.Generation)), Fence: work.ResourceFence(unsignedCounter(release.Generation)),
 		Rollback: row.Action == string(RollbackAction), Deployments: deployments}, nil
+}
+
+func rolloutHoldReason(row sqlgen.LoadScopedHeldDeploymentRow) model.OperationReason {
+	switch {
+	case row.PrincipalRevoked:
+		return model.ReasonPrincipalRevoked
+	case row.ActorKind == "ai" && row.AiWriteDisabled:
+		return model.ReasonAIDisabled
+	case row.AcceptedPolicy != row.CurrentPolicy:
+		return model.ReasonPolicyChanged
+	default:
+		return ""
+	}
 }
 
 func (db *tenantTx) approvedRolloutPlacements(ctx context.Context, org, app, release pgtype.UUID,

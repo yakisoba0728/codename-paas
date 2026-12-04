@@ -256,3 +256,37 @@ func TestR6ReleasePreparation(t *testing.T) {
 		t.Fatalf("credential appears on %v", leaks)
 	}
 }
+
+func (s *fullStack) applyRuntimeAIPlan(reply apiReply, plan server.ChangePlan, token string) server.Operation {
+	s.t.Helper()
+	headers := idempotent()
+	headers["If-Match"] = reply.etag
+	var operation server.Operation
+	decode(s.t, s.api.call(s.t, http.MethodPost, "/api/v1/change-plans/"+plan.Metadata.Uid.String()+"/apply",
+		token, server.ApplyInput{}, headers), http.StatusAccepted, "apply the approved AI deployment", &operation)
+	return operation
+}
+
+func (s *fullStack) approveRuntimeAIPlan(orgPath, project, environment string, plan server.ChangePlan, etag string) {
+	s.t.Helper()
+	var page server.ApprovalPage
+	decode(s.t, s.api.call(s.t, http.MethodGet, orgPath+"/approvals", s.owner.session, nil, nil),
+		http.StatusOK, "list approvals", &page)
+	for _, item := range page.Items {
+		if item.Spec.PlanRef != plan.Metadata.Uid {
+			continue
+		}
+		approval := item.Metadata.Uid.String()
+		proof := s.prove(map[string]string{"operation": "approveApproval", "orgRef": s.org, "projectRef": project,
+			"environmentRef": environment, "targetRef": approval, "requestDigest": plan.Status.Digest})
+		headers := idempotentWith(proof)
+		headers["If-Match"] = etag
+		decode(s.t, s.api.call(s.t, http.MethodPost, orgPath+"/approvals/"+approval+"/approve", s.owner.session,
+			server.ApprovalDecision{}, headers), http.StatusOK, "approve the AI deployment", &item)
+		if item.Status == nil || item.Status.Phase != "Approved" {
+			s.t.Fatalf("the human did not approve the AI deployment: %+v", item.Status)
+		}
+		return
+	}
+	s.t.Fatalf("approval for plan %s is missing", plan.Metadata.Uid)
+}

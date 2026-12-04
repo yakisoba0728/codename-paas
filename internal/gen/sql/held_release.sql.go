@@ -90,9 +90,26 @@ func (q *Queries) HeldStepEffects(ctx context.Context, arg HeldStepEffectsParams
 	return i, err
 }
 
+const holdRevokedRollout = `-- name: HoldRevokedRollout :exec
+UPDATE operations SET phase='Held',reason=$1,retry_at=NULL
+WHERE org_id=$2 AND id=$3 AND finished_at IS NULL AND cancel_requested_at IS NULL
+    AND phase IN ('Queued','Resolve','Build','Publish','Prepare','Verify','Shift','Drain','RetryWait')
+`
+
+type HoldRevokedRolloutParams struct {
+	Reason pgtype.Text
+	OrgID  pgtype.UUID
+	ID     pgtype.UUID
+}
+
+func (q *Queries) HoldRevokedRollout(ctx context.Context, arg HoldRevokedRolloutParams) error {
+	_, err := q.db.Exec(ctx, holdRevokedRollout, arg.Reason, arg.OrgID, arg.ID)
+	return err
+}
+
 const loadScopedHeldDeployment = `-- name: LoadScopedHeldDeployment :one
 SELECT op.id, op.plan_id, op.subject_id, op.project_id, op.environment_id,
-    op.policy_generation::bigint AS accepted_policy, env.policy_generation::bigint AS current_policy,
+    op.policy_generation::bigint AS accepted_policy, greatest(org.policy_generation,env.policy_generation)::bigint AS current_policy,
     op.phase, op.reason, op.action, op.release_id, org.ai_write_disabled, plan.actor_kind, plan.sanitized_diff, plan.typed_input,
     (op.authority = 'managed' AND (
         u.id IS NULL OR u.disabled_at IS NOT NULL OR m.user_id IS NULL OR m.revoked_at IS NOT NULL OR

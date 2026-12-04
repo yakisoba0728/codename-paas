@@ -240,6 +240,9 @@ func nodeWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepE
 func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) {
 	row, policy := e.evidence, work.Generation(e.evidence.Policy)
 	origin, kind := signer.Managed, model.SubjectHuman
+	if row.ActorKind == "ai" {
+		kind = model.SubjectAutomation
+	}
 	var system signer.SystemEvidence
 	if row.Observation != (work.ID{}) {
 		origin, kind = signer.Trigger, model.SubjectSystem
@@ -266,7 +269,7 @@ func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) 
 					PolicyGeneration: policy, PlanDigest: row.PlanDigest},
 			}},
 		Principal: signer.CurrentPrincipal{Writer: trust.API, Subject: subject, Scope: e.scope, CredentialID: row.Credential,
-			PolicyGeneration: policy, Allowed: true, ExpiresAt: row.CredentialExpires},
+			PolicyGeneration: policy, Allowed: true},
 		Effect: signer.DesiredEffect{Writer: trust.API, GroupID: row.Group, Scope: e.scope, ScopeKind: work.ScopeEnvironment,
 			Resource: e.resource, Role: e.role, CanonicalInput: ports.NewWirePayload(e.approvedBytes)},
 		Bindings: []signer.TargetBinding{{Writer: trust.API, IdentityWriter: trust.Signer, GroupID: row.Group, Scope: e.scope, Node: e.node}},

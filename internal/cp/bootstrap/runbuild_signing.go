@@ -271,6 +271,9 @@ func (e *buildSigningView) Attempts(ctx context.Context) (signer.Attempts, error
 func (e *buildSigningView) Authority(ctx context.Context) (signer.WorkAuthority, error) {
 	a, job := e.approval, e.approval.Job
 	origin, kind := signer.Managed, model.SubjectHuman
+	if a.ActorKind == "ai" {
+		kind = model.SubjectAutomation
+	}
 	if a.Observation != (work.ID{}) {
 		origin, kind = signer.Trigger, model.SubjectSystem
 	}
@@ -294,7 +297,7 @@ func (e *buildSigningView) Authority(ctx context.Context) (signer.WorkAuthority,
 				Authorization: model.OperationAuthorization{Subject: subject, Action: action, Scope: job.Scope, PolicyGeneration: policy, PlanDigest: a.PlanDigest},
 			}},
 		Principal: signer.CurrentPrincipal{Writer: trust.API, Subject: subject, Scope: job.Scope, CredentialID: a.Credential,
-			PolicyGeneration: policy, Allowed: true, ExpiresAt: a.CredentialExpires},
+			PolicyGeneration: policy, Allowed: true},
 		Effect: signer.DesiredEffect{Writer: trust.API, GroupID: group, Scope: job.Scope, ScopeKind: work.ScopeEnvironment, Resource: e.resource,
 			Role: work.RoleBuilder, CanonicalInput: ports.NewWirePayload(e.approvedBytes)},
 		Bindings: []signer.TargetBinding{{Writer: trust.API, IdentityWriter: trust.Signer, GroupID: group, Scope: job.Scope, Node: e.node}},

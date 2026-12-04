@@ -51,7 +51,8 @@ VALUES ($1,$2,$3,'protected',true),($1,$2,$4,'open',false),($1,$5,$6,'outside',t
 	apps := map[string]seededApp{}
 	layouts := []appLayout{
 		{"deploy-rest", ids["project"], ids["protected"], false}, {"deploy-cli", ids["project"], ids["protected"], false},
-		{"deploy-mcp", ids["project"], ids["protected"], false}, {"rollback-rest", ids["project"], ids["open"], true},
+		{"deploy-mcp", ids["project"], ids["protected"], false}, {"deploy-write", ids["project"], ids["protected"], false},
+		{"rollback-rest", ids["project"], ids["open"], true},
 		{"rollback-cli", ids["project"], ids["open"], true}, {"rollback-mcp", ids["project"], ids["open"], true},
 		{"rollback-spare", ids["project"], ids["open"], true}, {"outside", ids["outsideProject"], ids["outsideEnvironment"], false},
 	}

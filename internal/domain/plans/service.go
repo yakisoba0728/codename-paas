@@ -215,6 +215,12 @@ func (s *Service) authorize(ctx context.Context, rows Rows, principal ports.Prin
 		return Boundary{}, policy.None, handlerOK, errcode.RES001
 	}
 	requirement, err := policy.Evaluate(boundary.Access, principal, action, boundary.Resource, boundary.Policy, boundary.Irreversible)
+	if err == nil && principal.Kind() != model.SubjectHuman && TailnetBinding(action, input) != (work.ID{}) {
+		if boundary.Access.Credential == policy.AI {
+			return Boundary{}, policy.None, handlerOK, errcode.AI002
+		}
+		return Boundary{}, policy.None, handlerOK, errcode.AUTH002
+	}
 	evidence, hasEvidencePolicy := rows.(EvidencePolicy)
 	if err == nil && (boundary.RequireFreshMFA || hasEvidencePolicy && evidence.RequireApplyMFA(action)) {
 		if boundary.Access.Credential != policy.Human {

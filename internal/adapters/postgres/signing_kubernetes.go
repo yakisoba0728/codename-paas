@@ -39,10 +39,10 @@ WHERE (step.org_id, step.operation_id, step.step_no) = ($1,$2,$3)`, postgresID(t
 }
 
 const kubernetesStepEvidence = `
-SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, application.id, placement.id,
+SELECT o.project_id, o.environment_id, p.id, o.actor_id, coalesce(h.id, token.id), placement.group_id, application.id, placement.id,
        service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
        image.repository, backend.number, o.policy_generation::bigint,
-       application.generation::bigint, h.expires_at,
+       application.generation::bigint, p.actor_kind::text,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
        intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text, o.action,
@@ -59,13 +59,10 @@ FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id) = (o.org_id, o.id)
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)` + approvedRolloutReleaseJoin + `
-JOIN memberships AS m ON (m.org_id, m.user_id) = (o.org_id, a.principal_user_id)
 JOIN organizations AS org ON org.id = o.org_id
 JOIN installations AS i ON i.id = $4
 JOIN environments AS env ON (env.org_id, env.id) = (o.org_id, o.environment_id)
-JOIN human_sessions AS h ON (h.id, h.user_id) = (a.principal_session_id, a.principal_user_id)
-JOIN users AS u ON u.id = h.user_id
-JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
+` + signingPrincipalJoins + `JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
   = (o.org_id, o.project_id, o.environment_id, o.subject_id)
 JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, intent.step_no, intent.attempt)
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
@@ -94,13 +91,10 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND o.phase IN ('Queued', 'Prepare', 'Verify', 'Shift', 'Drain')
   AND o.cancel_requested_at IS NULL AND step.lease_expires_at > statement_timestamp() AND step.completed_at IS NULL
   AND o.authority = 'managed' AND o.scope_kind = 'environment'
-  AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_kind = 'human'
-  AND p.actor_id = a.principal_user_id AND o.actor_id = a.principal_user_id
+  AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id
   AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
   AND a.policy_generation = o.policy_generation AND o.policy_generation = greatest(org.policy_generation, env.policy_generation)
-  AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL AND h.revoked_at IS NULL
-  AND h.credential_generation = u.credential_generation AND h.trust_generation = o.trust_generation
-  AND h.expires_at > statement_timestamp()
+  AND ` + managedSigningPrincipal + `
   AND placement.desired_replicas = 1 AND placement.server_pin IS NULL
   AND member.runtime = 'kubernetes' AND target.runtime = 'kubernetes' AND service.availability = 'replicated'
   AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
@@ -131,7 +125,7 @@ func (tx *SigningStepTx) kubernetesEvidence(ctx context.Context) (KubernetesStep
 	var attempt, minReady, drain int32
 	var signedKey pgtype.Text
 	var expires time.Time
-	if err := tx.bindApprover(ctx); err != nil {
+	if err := tx.bindSigningIssuer(ctx); err != nil {
 		return e, err
 	}
 	// The signer reads this chain under the agent's receipt lock each time the
@@ -159,7 +153,7 @@ func (tx *SigningStepTx) kubernetesEvidence(ctx context.Context) (KubernetesStep
 		return e, pgx.ErrNoRows
 	}
 	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &app, &placement, &service, &revision,
-		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires,
+		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &e.ActorKind,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
 		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &e.Namespace, &e.Retire,
 		&issued, &previous, &minReady, &drain, &require, &e.UnsignedPredecessors)
@@ -195,7 +189,7 @@ func (tx *SigningStepTx) PlacedRevision(ctx context.Context, step KubernetesStep
 	return placed, rowError("could not read the restored connector revision", err)
 }
 
-func (tx *SigningStepTx) bindApprover(ctx context.Context) error {
+func (tx *SigningStepTx) bindSigningIssuer(ctx context.Context) error {
 	_, err := tx.tx.Exec(ctx, `
 SELECT set_config('app.subject_id', principal_user_id::text, true)
 FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND authority = 'managed'`,

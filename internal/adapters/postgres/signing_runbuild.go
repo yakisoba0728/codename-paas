@@ -18,7 +18,7 @@ import (
 type SigningBuildApproval struct {
 	Job                                ports.SupplyJob
 	Principal, Credential, Observation work.ID
-	CredentialExpires                  time.Time
+	ActorKind                          string
 	Plan                               work.ID
 	PlanDigest                         work.Digest
 	Phase                              model.OperationPhase
@@ -37,51 +37,42 @@ type BuildProposal struct {
 }
 
 const signingRunBuildApproval = `
-SELECT op.project_id, op.environment_id, app.id, p.id, p.plan_digest::bytea, p.runbuild_source, op.phase::text,
-       op.actor_id, h.id, h.expires_at, observed.id, observed.source_id, observed.source_ref, observed.observed_sha,
+SELECT o.project_id, o.environment_id, app.id, p.id, p.plan_digest::bytea, p.runbuild_source, o.phase::text,
+       o.actor_id, coalesce(h.id, token.id), p.actor_kind::text, observed.id, observed.source_id, observed.source_ref, observed.observed_sha,
        p.typed_input->'git'->>'sourceSha'
-FROM operations op
-JOIN operation_authorizations a ON (a.org_id,a.operation_id)=(op.org_id,op.id)
-JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(op.org_id,op.plan_id,op.plan_digest)
-JOIN organizations org ON org.id=op.org_id AND org.installation_id=$4
+FROM operations o
+JOIN operation_authorizations a ON (a.org_id,a.operation_id)=(o.org_id,o.id)
+JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+JOIN organizations org ON org.id=o.org_id AND org.installation_id=$4
 JOIN installations i ON i.id=org.installation_id
-JOIN environments env ON (env.org_id,env.project_id,env.id)=(op.org_id,op.project_id,op.environment_id)
+JOIN environments env ON (env.org_id,env.project_id,env.id)=(o.org_id,o.project_id,o.environment_id)
 JOIN applications app ON (app.org_id,app.project_id,app.environment_id,app.id)
-                         =(op.org_id,op.project_id,op.environment_id,op.subject_id)
-LEFT JOIN trigger_observations observed ON (observed.org_id,observed.id)=(op.org_id,op.trigger_ref)
-     AND (observed.source_id,observed.id)=(app.source_id,op.authority_ref)
-LEFT JOIN memberships m ON (m.org_id,m.user_id)=(op.org_id,a.principal_user_id)
-LEFT JOIN human_sessions h ON (h.id,h.user_id)=(a.principal_session_id,a.principal_user_id)
-LEFT JOIN users u ON u.id=h.user_id
-WHERE op.org_id=$1 AND op.id=$2
-  AND op.trust_generation=$3 AND i.trust_generation=$3
+                         =(o.org_id,o.project_id,o.environment_id,o.subject_id)
+LEFT JOIN trigger_observations observed ON (observed.org_id,observed.id)=(o.org_id,o.trigger_ref)
+     AND (observed.source_id,observed.id)=(app.source_id,o.authority_ref)
+` + signingPrincipalJoins + `WHERE o.org_id=$1 AND o.id=$2
+  AND o.trust_generation=$3 AND i.trust_generation=$3
   AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked)
-  AND op.policy_generation=greatest(org.policy_generation,env.policy_generation)
-  AND op.phase IN ('Queued','Resolve','Build','Publish') AND op.cancel_requested_at IS NULL AND op.release_id IS NULL
-  AND op.action='planAppDeploy' AND op.scope_kind='environment'
+  AND a.policy_generation=o.policy_generation AND o.policy_generation=greatest(org.policy_generation,env.policy_generation)
+  AND o.phase IN ('Queued','Resolve','Build','Publish') AND o.cancel_requested_at IS NULL AND o.release_id IS NULL
+  AND o.action='planAppDeploy' AND o.scope_kind='environment'
   AND (p.project_id,p.environment_id,p.subject_id,p.action,p.actor_id,p.trust_generation,p.base_policy_generation)
-      =(op.project_id,op.environment_id,op.subject_id,op.action,op.actor_id,op.trust_generation,op.policy_generation)
-  AND p.phase='Applied' AND p.runbuild_source IS NOT NULL AND a.authorized_by=op.actor_id AND app.archived_at IS NULL AND app.generation=p.base_generation
-  AND ( (op.authority='github-trigger' AND p.actor_kind='trigger' AND observed.id IS NOT NULL)
-     OR (op.authority='managed' AND p.actor_kind='human' AND op.actor_id=u.id
-          AND m.role='admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL
-          AND h.revoked_at IS NULL AND h.trust_generation=i.trust_generation
-          AND h.credential_generation=u.credential_generation AND h.expires_at>statement_timestamp()) )`
+      =(o.project_id,o.environment_id,o.subject_id,o.action,o.actor_id,o.trust_generation,o.policy_generation)
+  AND p.phase='Applied' AND p.runbuild_source IS NOT NULL AND app.archived_at IS NULL AND app.generation=p.base_generation
+  AND ((o.authority='github-trigger' AND p.actor_kind='trigger' AND observed.id IS NOT NULL AND a.authorized_by=o.actor_id)
+       OR ` + managedSigningPrincipal + `)`
 
 func (tx *SigningStepTx) BuildApproval(ctx context.Context) (SigningBuildApproval, error) {
 	var approved SigningBuildApproval
 	org, operation := postgresID(tx.key.OrganizationID), postgresID(work.ID(tx.key.OperationID))
-	_, err := tx.tx.Exec(ctx, `SELECT set_config('app.subject_id',principal_user_id::text,true)
-FROM operation_authorizations WHERE org_id=$1 AND operation_id=$2 AND authority='managed'`, org, operation)
-	if err != nil {
+	if err := tx.bindSigningIssuer(ctx); err != nil {
 		return approved, databaseError("could not bind build approval subject", err)
 	}
 	var project, environment, app, plan, actor, session, observation, source pgtype.UUID
 	var digest, snapshot []byte
-	var expires pgtype.Timestamptz
 	var ref, commit, typedCommit pgtype.Text
-	err = tx.tx.QueryRow(ctx, signingRunBuildApproval, org, operation, signedStepGeneration(uint64(tx.key.TrustGeneration)), postgresID(tx.installation)).
-		Scan(&project, &environment, &app, &plan, &digest, &snapshot, &approved.Phase, &actor, &session, &expires, &observation, &source, &ref, &commit, &typedCommit)
+	err := tx.tx.QueryRow(ctx, signingRunBuildApproval, org, operation, signedStepGeneration(uint64(tx.key.TrustGeneration)), postgresID(tx.installation)).
+		Scan(&project, &environment, &app, &plan, &digest, &snapshot, &approved.Phase, &actor, &session, &approved.ActorKind, &observation, &source, &ref, &commit, &typedCommit)
 	if err != nil {
 		return approved, rowError("could not read API build approval", err)
 	}
@@ -90,7 +81,7 @@ FROM operation_authorizations WHERE org_id=$1 AND operation_id=$2 AND authority=
 		return approved, ErrTenantScope
 	}
 	approved.Principal, approved.Credential, approved.Observation = actor.Bytes, session.Bytes, observation.Bytes
-	approved.CredentialExpires, approved.Plan, approved.PlanDigest = expires.Time, plan.Bytes, work.Digest(digest)
+	approved.Plan, approved.PlanDigest = plan.Bytes, work.Digest(digest)
 	git := approvedSource.Git
 	if observation.Valid {
 		if git.Revision != (ports.SourceRevision{Source: ports.SourceConnectionRef(source.Bytes), Ref: ports.ApprovedGitRef(ref.String), Commit: commit.String}) {

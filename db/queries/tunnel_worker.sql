@@ -13,7 +13,7 @@ SELECT o.action,o.plan_digest::bytea,o.finished_at,o.phase AS operation_phase,
         SELECT FROM api_tokens t JOIN organizations org ON org.id=t.org_id
         WHERE (t.org_id,t.id)=(o.org_id,auth.principal_token_id)
           AND t.kind='ai' AND t.project_id IS NULL AND t.environment_id IS NULL AND t.application_id IS NULL
-          AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND t.trust_generation=o.trust_generation
+          AND t.revoked_at IS NULL AND t.trust_generation=o.trust_generation
           AND 'providers:write'=ANY(t.scope_names) AND 'routes'=ANY(t.toolsets) AND NOT org.ai_write_disabled
     )))::boolean AS principal_valid,
     EXISTS (SELECT FROM routes r WHERE r.org_id=t.org_id AND (r.tunnel_id=t.id OR r.pending_tunnel_id=t.id))::boolean AS has_routes

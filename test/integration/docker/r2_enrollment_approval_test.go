@@ -247,6 +247,10 @@ func (a *r2RESTApprover) stepUp(org string, enrollment work.ID, intent work.Dige
 }
 
 func (a *r2RESTApprover) stepUpAction(action, org, target string, intent work.Digest) (string, string) {
+	return a.stepUpScopedAction(action, org, target, intent, "", "")
+}
+
+func (a *r2RESTApprover) stepUpScopedAction(action, org, target string, intent work.Digest, project, environment string) (string, string) {
 	a.f.t.Helper()
 	if len(a.sessions) == 0 {
 		a.f.t.Fatal("no session left for another step-up")
@@ -260,6 +264,12 @@ func (a *r2RESTApprover) stepUpAction(action, org, target string, intent work.Di
 	request := map[string]string{"operation": action, "orgRef": org, "requestDigest": "sha256:" + intent.String()}
 	if target != "" {
 		request["targetRef"] = target
+	}
+	if project != "" {
+		request["projectRef"] = project
+	}
+	if environment != "" {
+		request["environmentRef"] = environment
 	}
 	a.call(session, http.MethodPost, "/api/v1/auth/step-up/challenge", request, http.StatusOK, &challenge)
 	var proof struct {

@@ -182,7 +182,7 @@ SELECT w.account_id,w.account_generation::bigint,w.credential_version_id,w.outco
           AND m.revoked_at IS NULL AND m.role='admin'
     ) AND (p.actor_kind='human' OR (
         t.id IS NOT NULL AND t.kind='ai' AND t.project_id IS NULL AND t.environment_id IS NULL AND t.application_id IS NULL
-          AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND t.trust_generation=o.trust_generation
+          AND t.revoked_at IS NULL AND t.trust_generation=o.trust_generation
           AND 'providers:write'=ANY(t.scope_names) AND 'routes'=ANY(t.toolsets) AND NOT z.ai_write_disabled
     )))::boolean AS principal_valid
 FROM provider_account_work w

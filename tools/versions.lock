@@ -58,3 +58,4 @@ tool-release|golangci-lint|v2.15.0|linux-amd64|https://github.com/golangci/golan
 tool-release|golangci-lint|v2.15.0|linux-arm64|https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz|b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998|golangci-lint-2.15.0-linux-arm64/golangci-lint
 tool-release|staticcheck|v0.8.2|linux-amd64|https://github.com/dominikh/go-tools/releases/download/2026.2.2/staticcheck_linux_amd64.tar.gz|14c081e0f0d05b5a4d4c53fd3d357d4a5af9d20501465fefc9024ee828d3aa5c|staticcheck/staticcheck
 tool-release|staticcheck|v0.8.2|linux-arm64|https://github.com/dominikh/go-tools/releases/download/2026.2.2/staticcheck_linux_arm64.tar.gz|ccbdaaf81c37eb246a6063f811ee3b89e02ff042cb068cd1ca73a7377e2f7045|staticcheck/staticcheck
+fixture-image|codename-revision-fixture-v2|example.invalid/codename-revision-fixture|sha256:4519164aa9240d1c7f34cebbb348772133b31f7f74e41803bb51730eea3b7245

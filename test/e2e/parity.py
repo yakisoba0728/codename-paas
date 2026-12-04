@@ -214,8 +214,8 @@ class CLI:
 
 
 class MCPSession:
-    def __init__(self, binary, env, scanner):
-        self.child = subprocess.Popen([binary, "mcp", "serve", "--toolsets=read"], env=env, stdin=subprocess.PIPE,
+    def __init__(self, binary, env, scanner, toolsets):
+        self.child = subprocess.Popen([binary, "mcp", "serve", f"--toolsets={toolsets}"], env=env, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.stderr = Drain(self.child.stderr)
         self.wire = Wire(self.child.stdout)
@@ -368,8 +368,8 @@ class Journey:
         app = self.apps[name]
         return {"orgId": self.org, "projectId": app["project"], "environmentId": app["environment"], "appId": app["id"], **extra}
 
-    def mcp(self, token):
-        return MCPSession(self.bin_dir / "codename", dict(self.cli_env, CODENAME_TOKEN=token), self.scanner)
+    def mcp(self, token, toolsets="read"):
+        return MCPSession(self.bin_dir / "codename", dict(self.cli_env, CODENAME_TOKEN=token), self.scanner, toolsets)
 
     def audit_rows(self):
         """Return the audit rows added since the previous call as (table, row).
@@ -637,7 +637,7 @@ class Journey:
         return refusal
 
     def deploy_plans(self, token, actor, mcp):
-        """REST and the CLI plan the deploys of their apps. The alpha's MCP has no app_deploy (D-063 4), so the third
+        """REST and the CLI plan the deploys of their apps. The read-only MCP profile has no app_deploy, so the third
         plan, the one the human denies, is planned through REST after the MCP attempt left no trace."""
         body = lambda name: {"baseGeneration": 1, "revisionRef": self.apps[name]["revision"]}
         keys = {name: key() for name in ("rest", "cli", "mcp", "denied")}
@@ -720,7 +720,7 @@ class Journey:
               f"AI 자격의 사람 승인이 사람 세션 요구로 거부되지 않음 (HTTP {refused.status})")
         tools = mcp.tools()
         names = {tool["name"] for tool in tools}
-        # D-063 4 ("쓰기 도구 비활성 확인"): the alpha lists read tools only, so P-9 stays "미통과(읽기 전용)".
+        # This session explicitly selects the read-only toolset.
         writes = sorted(tool["name"] for tool in tools if not (tool.get("annotations") or {}).get("readOnlyHint"))
         check("plan_show" in names and not writes and not names & {"app_deploy", "plan_apply", "release_rollback"},
               f"알파 MCP 도구 목록에 쓰기 도구 {writes or sorted(names & {'app_deploy', 'plan_apply', 'release_rollback'})}")
@@ -805,11 +805,30 @@ class Journey:
         check(release["spec"]["revisionRef"] == self.apps["deploy-rest"]["revision"], "릴리스 리비전 불일치")
         return {"operations": [op, first["cli"]["metadata"]["uid"]], "deniedPlan": denied}
 
+    def mcp_approved_deploy(self, mcp, actor):
+        app = "deploy-write"
+        body = {"baseGeneration": 1, "revisionRef": self.apps[app]["revision"]}
+        plan = self.audited("mcp-write-plan", {"mcp": lambda: mcp.tool(
+            "app_deploy", self.mcp_scope(app, **{"Idempotency-Key": key(), "body": body}))},
+            [allowed("planAppDeploy")], actor=actor)["mcp"]
+        uid, digest = plan["metadata"]["uid"], plan["status"]["digest"]
+        check(plan["status"]["phase"] == "AwaitingApproval", "MCP 보호 환경 배포가 사람 승인 없이 열림")
+        approvals = self.human_call("GET", f"/api/v1/organizations/{self.org}/approvals")["items"]
+        matching = [row["metadata"]["uid"] for row in approvals if row["spec"]["planRef"] == uid]
+        check(len(matching) == 1, "MCP 배포 계획의 승인 참조가 하나가 아님")
+        self.decide(plan, matching[0], False)
+        before = self.operations(actor)
+        args = {"planId": uid, "If-Match": '"' + digest + '"', "Idempotency-Key": key()}
+        operation = self.audited("mcp-write-apply", {"mcp": lambda: mcp.tool("plan_apply", args)},
+                                 [REVIEWED, allowed("applyChangePlan")], actor=actor)["mcp"]
+        op = operation["metadata"]["uid"]
+        check(operation["spec"]["planRef"] == uid and self.operations(actor) == before + 1, "MCP 승인 적용의 작업 결속 불일치")
+        return op
+
     # 단계 F: 비보호 환경 되돌리기와 AI 동시 작업 상한
 
-    def rollbacks(self, token, actor, mcp):
-        """Three rollbacks fill the AI token's active operations. The alpha's MCP has neither release_rollback nor
-        plan_apply (D-063 4), so the third rollback is planned and applied through REST after each MCP attempt."""
+    def rollbacks(self, token, actor, mcp, write_mcp):
+        """REST, CLI and write-enabled MCP fill the AI token's three active operation slots."""
         body = lambda name: {"baseGeneration": 1, "placementRef": self.apps[name]["placement"]}
         keys = {name: key() for name in ("rest", "cli", "mcp", "third")}
         plans = self.audited("rollback-plan", {
@@ -820,9 +839,8 @@ class Journey:
                                                 "--idempotency-key", keys["cli"]], stdin=json.dumps(body("rollback-cli"))),
             "mcp": lambda: self.write_refused(mcp, "release_rollback", self.mcp_scope("rollback-mcp", **{
                 "Idempotency-Key": keys["mcp"], "body": body("rollback-mcp")})),
-            "third": lambda: self.expect(self.rest.call("POST", self.app_path("rollback-mcp") + "/releases/rollback/plan", token,
-                                                        body("rollback-mcp"), {"Idempotency-Key": keys["third"]}),
-                                         201, "REST 되돌리기 계획(세 번째)").body,
+            "third": lambda: write_mcp.tool("release_rollback", self.mcp_scope("rollback-mcp", **{
+                "Idempotency-Key": keys["third"], "body": body("rollback-mcp")})),
         }, {"rest": [allowed("planReleaseRollback")], "cli": [allowed("planReleaseRollback")], "mcp": [],
             "third": [allowed("planReleaseRollback")]}, actor=actor)
         del plans["mcp"]
@@ -839,12 +857,12 @@ class Journey:
             "cli": lambda: self.cli.run(token, ["plan", "apply", uid("cli"), "--if-match", match("cli"), "--yes", "--no-wait"]),
             "mcp": lambda: self.write_refused(mcp, "plan_apply", {"planId": uid("third"), "If-Match": match("third"),
                                                                   "Idempotency-Key": key()}),
-            "third": lambda: self.rest.call("POST", f"/api/v1/change-plans/{uid('third')}/apply", token, {},
-                                            {"If-Match": match("third"), "Idempotency-Key": key()}),
+            "third": lambda: write_mcp.tool("plan_apply", {"planId": uid("third"), "If-Match": match("third"),
+                                                              "Idempotency-Key": key()}),
         }, {"rest": [allowed("applyChangePlan")], "cli": [REVIEWED, allowed("applyChangePlan")], "mcp": [],
-            "third": [allowed("applyChangePlan")]}, actor=actor)
+            "third": [REVIEWED, allowed("applyChangePlan")]}, actor=actor)
         operations = [self.expect(applied["rest"], 202, "REST 되돌리기 적용").body, applied["cli"],
-                      self.expect(applied["third"], 202, "REST 되돌리기 적용(세 번째)").body]
+                      applied["third"]]
         check(self.operations(actor) == before + 3, "되돌리기 적용 작업 수 불일치")
         for name, operation in zip(("rollback-rest", "rollback-cli", "rollback-mcp"), operations):
             release = self.expect(self.rest.call("GET", self.app_path(name) + "/releases/" + operation["metadata"]["uid"], token),
@@ -1154,9 +1172,20 @@ class Journey:
         report["refused"] = self.refused_applies(deploy_token, deploy_id, deploy_mcp, plans["rest"])
         approvals, report["humanOnly"] = self.approvals(plans, deploy_token, deploy_mcp)
         report["approved"] = self.approved_applies(deploy_token, deploy_id, deploy_mcp, plans, approvals)
+        deploy_write = self.mcp(deploy_token, "read,deploy")
+        try:
+            mcp_operation = self.mcp_approved_deploy(deploy_write, deploy_id)
+        finally:
+            deploy_write.close()
+        report["approved"]["operations"].append(mcp_operation)
         rollback_token, rollback_id = self.issue_ai_token(cli=True)
         rollback_mcp = self.mcp(rollback_token)
-        spare, report["rollback"] = self.rollbacks(rollback_token, rollback_id, rollback_mcp)
+        rollback_write = self.mcp(rollback_token, "read,deploy")
+        try:
+            spare, report["rollback"] = self.rollbacks(rollback_token, rollback_id, rollback_mcp, rollback_write)
+        finally:
+            rollback_write.close()
+        report["mcpWriteJourney"] = {"approvedDeployment": mcp_operation, "rollback": report["rollback"]["operations"][2]}
         report["killSwitch"] = self.kill_switch(deploy_token, deploy_id, deploy_mcp, rollback_token, rollback_id, rollback_mcp,
                                                 spare, report["approved"]["operations"] + report["rollback"]["operations"])
         report["revoked"] = self.revocation(rollback_token, rollback_id, rollback_mcp, deploy_token, deploy_id)

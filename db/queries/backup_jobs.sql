@@ -34,10 +34,10 @@ SELECT CASE
         WHERE (a.org_id,a.operation_id) = (o.org_id,o.id) AND a.plan_digest = o.plan_digest
           AND m.revoked_at IS NULL AND u.disabled_at IS NULL
           AND (
-            (p.actor_kind = 'human' AND u.id = p.actor_id AND s.revoked_at IS NULL AND s.expires_at > now()
+            (p.actor_kind = 'human' AND u.id = p.actor_id AND s.revoked_at IS NULL
              AND s.credential_generation = u.credential_generation AND s.trust_generation = o.trust_generation)
             OR (p.actor_kind IN ('ai','pat') AND t.kind = p.actor_kind AND t.id = p.actor_id AND t.revoked_at IS NULL
-             AND t.expires_at > now() AND t.credential_generation = u.credential_generation AND t.trust_generation = o.trust_generation
+             AND t.credential_generation = u.credential_generation AND t.trust_generation = o.trust_generation
              AND t.project_id IS NULL AND t.environment_id IS NULL AND t.application_id IS NULL
              AND 'backups:write' = ANY(t.scope_names)
              AND (t.kind <> 'ai' OR ('backups' = ANY(t.toolsets) AND t.max_risk >= p.risk_level)))

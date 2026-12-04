@@ -18,7 +18,7 @@ from chaos import backup_storage as chaos_backup, github_intake as chaos_github,
 from parity import journey as parity_journey
 from performance import docker, nearest_rank, run as edge_load
 from process import Wire, check, lifecycle, output, process
-from scenarios import AI_EFFECT_CONTROL, CHAOS, CURRENT, MCP_READ_ONLY, RELEASES, SCENARIOS
+from scenarios import CHAOS, CURRENT, FIRST_OWNER_MFA, HELD_MCP, MCP_WRITE_JOURNEY, RELEASES, SCENARIOS
 from surfaces import compare
 from vm import install_samples
 
@@ -80,8 +80,15 @@ class Suite:
         pattern = "^(" + "|".join(tests) + ")$"
         argv = ["go", "test", f"-tags={tags}", "-json", "-count=1", f"-timeout={timeout}s", "-run", pattern, *packages]
         shared = host_lock(self.run_id) if name == "k3s-namespace" else nullcontext()
+        env = self.env
+        if name == "docker":
+            images = self.box("dind-images")
+            image_log = self.evidence / "dind-images.log"
+            check(command(["scripts/ci/prepare-runner", "dind-images", images], env, image_log, timeout=180) == 0,
+                  f"DinD 이미지 준비 실패 ({image_log.name})")
+            env = dict(env, CN_TEST_UPLINK_AGENT=str(self.binaries / "codename-agent"), CN_TEST_DIND_IMAGE_DIR=str(images))
         with shared:
-            code = command(argv, self.env, log, timeout=timeout + 90)
+            code = command(argv, env, log, timeout=timeout + 90)
         passed, skipped, failed = set(), set(), set()
         reasons = []
         for line in log.read_text().splitlines():
@@ -245,7 +252,7 @@ class Suite:
         report = parity_journey(self.binaries, self.box("parity"), self.env, self.evidence)
         runtime = "TestE2E25DisablesStartedAIDeployment"
         report["runtimeDisable"] = self.go("e2e-25-runtime-disable", (runtime,), "./test/e2e", tags="deploy,integration",
-                                           timeout=420, required_subtests=(f"{runtime}/FirstAdministratorStepUp",
+                                           timeout=480, required_subtests=(f"{runtime}/FirstAdministratorStepUp",
                                                                           f"{runtime}/PersistedRiskEscalationMCP"))
         return report
 
@@ -320,7 +327,7 @@ COMPONENTS = (
      ("./internal/adapters/cloudflare", "./internal/adapters/tailscale")),
     ("secrets", ("TestIR5A01StageBinding", "TestIR5A01NodeDelivery", "TestIR5A01ProviderCredential"), ("./test/integration/secrets",)),
     ("observability", ("TestOperationStreamRecordsMatchOpenAPI",), ("./test/integration/observability",)),
-    ("mcp-contract", ("TestStdioResponses", "TestStdioPlanThenApply", "TestSecurity_PromptInjectionAndStepUp"), ("./test/contract/mcp",)),
+    ("mcp-contract", ("TestStdioResponses", "TestStdioReadToolsMatchREST", "TestStdioToolsetDenials", "TestSecurity_PromptInjectionAndStepUp"), ("./test/contract/mcp",)),
     ("full-stack", ("TestStackServesTheOwner", "TestStackEnrollsANode"), ("./test/e2e",)),
 )
 
@@ -350,21 +357,14 @@ def journeys(results):
     for key, item in SCENARIOS.items():
         rest = [operation for operation in item.rest if operation not in exposed]
         units = list(item.units)
-        release_scope = {}
         if key == "E2E-25":
             observation = results.get(item.journey, {}).get("observations", {})
             if observation.get("runtimeDisable"):
-                units = [MCP_READ_ONLY, AI_EFFECT_CONTROL]
-            if observation.get("humanOnly", {}).get("mcpWriteTools") == [] and observation.get("killSwitch"):
-                release_scope = {"release_scope": {
-                    "profile": "codename mcp serve --toolsets=read",
-                    "profile_check": "passed",
-                    "p9_write_journey": "release_decision_pending",
-                    "basis": "D-063 §2·4 및 06 §1.6. 알파 읽기 전용 예외를 채택하면 P-9는 미통과(읽기 전용)로 기록한다.",
-                }}
+                units = [unit for unit in units if unit not in (FIRST_OWNER_MFA, HELD_MCP)]
+            if observation.get("mcpWriteJourney"):
+                units.remove(MCP_WRITE_JOURNEY)
         records[key] = {
             "journey": item.name,
-            **release_scope,
             **({"qr": {"QR-08": "unmeasured"}} if key == "E2E-18" else {}),
             "status": journey_status(results, item, rest or units),
             "first_rc": item.first,

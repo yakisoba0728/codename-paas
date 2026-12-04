@@ -24,7 +24,7 @@ type ManagedStepEvidence struct {
 	Port                                                                                             int32
 	Repository                                                                                       string
 	Policy, Generation, ApplicationGeneration, RestartOrdinal, PreviousOrdinal                       uint64
-	CredentialExpires                                                                                time.Time
+	ActorKind                                                                                        string
 	Slot                                                                                             uint32
 	Lease                                                                                            ports.LeaseFence
 	Target, Agent                                                                                    ports.ID
@@ -82,11 +82,32 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 	})
 }
 
+const signingPrincipalJoins = `
+LEFT JOIN memberships AS m ON (m.org_id,m.user_id) = (o.org_id,a.principal_user_id)
+LEFT JOIN human_sessions AS h ON (h.id,h.user_id) = (a.principal_session_id,a.principal_user_id)
+LEFT JOIN api_tokens AS token ON (token.org_id,token.id,token.issued_by) = (a.org_id,a.principal_token_id,a.principal_user_id)
+LEFT JOIN users AS u ON u.id = a.principal_user_id
+`
+
+// Credential expiration is checked at acceptance. Revocation and the current
+// issuer, trust and organization policy still apply before each signature.
+const managedSigningPrincipal = `
+    (o.authority = 'managed' AND a.authority = 'managed' AND a.authorized_by = u.id
+     AND a.plan_digest = p.plan_digest AND p.actor_id = o.actor_id
+     AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL
+     AND ((p.actor_kind = 'human' AND o.actor_id = u.id AND h.id = o.authority_ref
+           AND h.revoked_at IS NULL AND h.credential_generation = u.credential_generation
+           AND h.trust_generation = o.trust_generation)
+       OR (p.actor_kind = 'ai' AND token.kind = 'ai' AND token.id = o.actor_id AND token.id = o.authority_ref
+           AND token.revoked_at IS NULL AND token.credential_generation = u.credential_generation
+           AND token.trust_generation = o.trust_generation AND NOT org.ai_write_disabled)))
+`
+
 var managedStepEvidence = `
-SELECT o.project_id, o.environment_id, p.id, o.actor_id, h.id, observed.id, build.id, placement.group_id, application.id, placement.id,
+SELECT o.project_id, o.environment_id, p.id, o.actor_id, coalesce(h.id, token.id), observed.id, build.id, placement.group_id, application.id, placement.id,
        service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
        image.repository, backend.number, o.policy_generation::bigint,
-       intent.resource_generation::bigint, application.generation::bigint, h.expires_at, 1::integer,
+       intent.resource_generation::bigint, application.generation::bigint, p.actor_kind::text, 1::integer,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
        intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text, o.action,
@@ -118,13 +139,10 @@ LEFT JOIN LATERAL (
     WHERE (chosen.org_id, chosen.release_id) = (o.org_id, o.release_id)
     ORDER BY chosen.placement_id OFFSET stage.target_index LIMIT 1
 ) AS released ON true
-LEFT JOIN memberships AS m ON (m.org_id, m.user_id) = (o.org_id, a.principal_user_id)
 JOIN organizations AS org ON org.id = o.org_id
 JOIN installations AS i ON i.id = $4
 JOIN environments AS env ON (env.org_id, env.id) = (o.org_id, o.environment_id)
-LEFT JOIN human_sessions AS h ON (h.id, h.user_id) = (a.principal_session_id, a.principal_user_id)
-LEFT JOIN users AS u ON u.id = h.user_id
-JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
+` + signingPrincipalJoins + `JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
   = (o.org_id, o.project_id, o.environment_id, o.subject_id)
 JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
   AND (revision.id = restart.revision_id
@@ -182,11 +200,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
   AND a.policy_generation = o.policy_generation AND o.policy_generation = greatest(org.policy_generation, env.policy_generation)
   AND (
-    (o.authority = 'managed' AND p.actor_kind = 'human' AND o.actor_id = u.id
-     AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL AND h.revoked_at IS NULL
-     AND h.credential_generation = u.credential_generation AND h.trust_generation = o.trust_generation
-     AND h.expires_at > statement_timestamp())
-    OR (o.authority = 'github-trigger' AND p.actor_kind = 'trigger' AND a.authorized_by = o.actor_id AND observed.id IS NOT NULL
+` + managedSigningPrincipal + `    OR (o.authority = 'github-trigger' AND p.actor_kind = 'trigger' AND a.authorized_by = o.actor_id AND observed.id IS NOT NULL
         AND (` + approvedGitArtifact + `))
   )
   AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
@@ -253,12 +267,7 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 	var signedKey pgtype.Text
 	var pullVersion, pullSecret pgtype.UUID
 	var expires time.Time
-	var credentialExpires pgtype.Timestamptz
-	_, err := tx.tx.Exec(ctx, `
-SELECT set_config('app.subject_id', principal_user_id::text, true)
-FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND authority = 'managed'`,
-		postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)))
-	if err != nil {
+	if err := tx.bindSigningIssuer(ctx); err != nil {
 		return e, err
 	}
 	rows, err := tx.tx.Query(ctx, managedStepEvidence, postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)),
@@ -274,7 +283,7 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 		return e, pgx.ErrNoRows
 	}
 	err = rows.Scan(&project, &env, &plan, &principal, &credential, &observation, &verifiedBuild, &group, &app, &placement, &service, &revision,
-		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &applicationGeneration, &credentialExpires, &slot,
+		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &applicationGeneration, &e.ActorKind, &slot,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
 		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal,
 		&stage, &minReady, &drain, &routes,
@@ -287,7 +296,7 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 		return e, pgx.ErrNoRows
 	}
 	e.Project, e.Environment, e.Plan, e.Principal, e.Credential = project.Bytes, env.Bytes, plan.Bytes, principal.Bytes, credential.Bytes
-	e.Observation, e.VerifiedBuild, e.CredentialExpires = observation.Bytes, verifiedBuild.Bytes, credentialExpires.Time
+	e.Observation, e.VerifiedBuild = observation.Bytes, verifiedBuild.Bytes
 	e.Group, e.Resource, e.Placement, e.Service, e.Revision = group.Bytes, resource.Bytes, placement.Bytes, service.Bytes, revision.Bytes
 	e.Application, e.Target, e.Agent = app.Bytes, target.Bytes, agent.Bytes
 	e.PlanDigest, e.ImageDigest, e.Nonce = work.Digest(planDigest), work.Digest(imageDigest), [32]byte(nonce)

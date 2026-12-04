@@ -315,7 +315,7 @@ func (p CurrentPrincipal) allows(a WorkApproval, now time.Time) bool {
 	if p.Subject.Kind() == model.SubjectSystem {
 		return p.CredentialID == (work.ID{})
 	}
-	return p.CredentialID != (work.ID{}) && now.Before(p.ExpiresAt)
+	return p.CredentialID != (work.ID{}) && (p.ExpiresAt.IsZero() || now.Before(p.ExpiresAt))
 }
 
 func (a WorkAuthority) recomputeTarget(p Proposal, now time.Time) (trust.Identity, error) {
