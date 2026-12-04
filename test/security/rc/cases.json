@@ -3235,7 +3235,7 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestBuilderAdvisories/E2E-03/GHSA-7h26-hg47-p9hx/v0.1_런타임",
+      "test": "TestBuilderAdvisories/E2E-03-webhook/GHSA-7h26-hg47-p9hx/v0.1_런타임",
       "tags": [
         "integration"
       ]
@@ -3276,7 +3276,7 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
       "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestBuilderAdvisories/E2E-03/GHSA-9x85-7gxq-fcr3/v0.1_런타임",
+      "test": "TestBuilderAdvisories/E2E-03-webhook/GHSA-9x85-7gxq-fcr3/v0.1_런타임",
       "tags": [
         "integration"
       ]
