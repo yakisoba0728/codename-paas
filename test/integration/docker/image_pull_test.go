@@ -30,9 +30,9 @@ func TestDockerPrivateImagePull(t *testing.T) {
 		nodes[i] = newNode(t, ctx, lab, byte(i))
 	}
 	selected := nodes[0]
-	host, password := labs[0].TLSRegistry(t, ctx)
-	repository := host + "/fixture/private"
-	digest := publishPrivateFixture(t, ctx, selected.engine, repository, password, loadFixture(t, ctx, nodes, labs[0].ImageID))
+	registryLab := labs[0].TLSRegistry(t, ctx)
+	repository := registryLab.Host + "/fixture/private"
+	digest := publishPrivateFixture(t, ctx, selected.engine, repository, registryLab.PushToken, loadFixture(t, ctx, nodes, labs[0].ImageID))
 	ref := repository + "@sha256:" + digest.String()
 	env := privateDockerWork(t, selected.target, repository, digest)
 	executor := selected.executor.(interface {
@@ -60,14 +60,22 @@ func TestDockerPrivateImagePull(t *testing.T) {
 		t.Fatal("the real registry allowed anonymous pulls")
 	}
 	assertEmpty()
-	wrong := secretvalue.New([]byte("fixture:incorrect"))
-	defer wrong.Destroy()
-	if receipt, err := executor.ApplyWithRegistryCredential(ctx, env, wrong); err == nil || receipt.Code != string(errcode.RUN002) {
-		t.Fatal("the node accepted a pull with a credential the real registry denied")
+	// The anonymous pull exercises the configured challenge and proves its TLS realm is reachable.
+	before := registryLab.TokenRequests(t, ctx)
+	if before == 0 {
+		t.Fatal("the registry's separate authentication origin was not exercised")
 	}
-	assertEmpty()
+	for _, token := range []string{"fixture:basic", "invalid-bearer"} {
+		unapproved := secretvalue.New([]byte(token))
+		receipt, err := executor.ApplyWithRegistryCredential(ctx, env, unapproved)
+		unapproved.Destroy()
+		if err == nil || receipt.Code != string(errcode.RUN002) {
+			t.Fatal("the node accepted an unsupported or invalid credential")
+		}
+		assertEmpty()
+	}
 
-	valid := secretvalue.New([]byte(password))
+	valid := secretvalue.New([]byte(registryLab.PullToken))
 	defer valid.Destroy()
 	observed, err := executor.ApplyWithRegistryCredential(ctx, env, valid)
 	check(t, err)
@@ -77,6 +85,9 @@ func TestDockerPrivateImagePull(t *testing.T) {
 	image := must(selected.engine.ImageInspect(ctx, ref))
 	if image.ID == "" {
 		t.Fatal("the real engine has no image for the exact approved digest")
+	}
+	if after := registryLab.TokenRequests(t, ctx); after != before {
+		t.Fatal("credential use made a request to the unapproved authentication origin")
 	}
 }
 
@@ -97,8 +108,8 @@ func publishPrivateFixture(t *testing.T, ctx context.Context, engine *client.Cli
 	t.Helper()
 	tag := repository + ":fixture"
 	must(engine.ImageTag(ctx, client.ImageTagOptions{Source: fixtureRepo + "@sha256:" + source.String(), Target: tag}))
-	user, password, _ := strings.Cut(credentials, ":")
-	auth := must(json.Marshal(registry.AuthConfig{Username: user, Password: password}))
+	host, _, _ := strings.Cut(repository, "/")
+	auth := must(json.Marshal(registry.AuthConfig{ServerAddress: "https://" + host, RegistryToken: credentials}))
 	defer clear(auth)
 	deadline := time.Now().Add(20 * time.Second)
 	for {

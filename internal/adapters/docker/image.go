@@ -17,13 +17,44 @@ import (
 )
 
 func (e *Executor) resolveImage(ctx context.Context, ref string) (string, error) {
-	return e.resolveImageWithCredential(ctx, ref, false, secretvalue.Value{})
+	return e.resolveImageWithOptions(ctx, ref, client.ImagePullOptions{})
 }
 
 func (e *Executor) resolveImageWithCredential(ctx context.Context, ref string, authenticated bool, credential secretvalue.Value) (string, error) {
+	if !authenticated {
+		return e.resolveImage(ctx, ref)
+	}
+	host, _, separated := strings.Cut(ref, "/")
+	if !separated || host == "" {
+		return "", errcode.RUN002
+	}
+	var imageID string
+	err := credential.Reveal(func(raw []byte) error {
+		// RegistryToken uses Moby's direct bearer path and disables token exchange.
+		if !validate.RegistryBearer(raw) {
+			return errcode.RUN002
+		}
+		auth, err := json.Marshal(registry.AuthConfig{ServerAddress: "https://" + host, RegistryToken: string(raw)})
+		if err != nil {
+			return errcode.RUN002
+		}
+		defer clear(auth)
+		imageID, err = e.resolveImageWithOptions(ctx, ref, client.ImagePullOptions{RegistryAuth: base64.URLEncoding.EncodeToString(auth)})
+		return err
+	})
+	if errors.Is(err, secretvalue.ErrUnavailable) {
+		return "", errcode.RUN002
+	}
+	return imageID, err
+}
+
+func (e *Executor) resolveImageWithOptions(ctx context.Context, ref string, options client.ImagePullOptions) (string, error) {
 	image, err := e.engine.ImageInspect(ctx, ref)
 	if err != nil && ctx.Err() == nil {
-		if err := e.pullWithCredential(ctx, ref, authenticated, credential); err != nil {
+		if err := e.pullImage(ctx, ref, options); err != nil {
+			if options.RegistryAuth != "" {
+				return "", errcode.RUN002
+			}
 			return "", err
 		}
 		image, err = e.engine.ImageInspect(ctx, ref)
@@ -58,33 +89,6 @@ func (e *Executor) pullImage(ctx context.Context, ref string, options client.Ima
 		}
 	}
 	return unknown(ctx)
-}
-
-func (e *Executor) pullWithCredential(ctx context.Context, ref string, authenticated bool, credential secretvalue.Value) error {
-	if !authenticated {
-		return e.pullImage(ctx, ref, client.ImagePullOptions{})
-	}
-	host, _, separated := strings.Cut(ref, "/")
-	if !separated || host == "" {
-		return errcode.RUN002
-	}
-	err := credential.Reveal(func(raw []byte) error {
-		value, err := validate.ParseRegistryCredential(raw)
-		if err != nil {
-			return err
-		}
-		auth, err := json.Marshal(registry.AuthConfig{ServerAddress: "https://" + host,
-			Username: string(value.Username), Password: string(value.Password), RegistryToken: string(value.Token)})
-		if err != nil {
-			return err
-		}
-		defer clear(auth)
-		return e.pullImage(ctx, ref, client.ImagePullOptions{RegistryAuth: base64.URLEncoding.EncodeToString(auth)})
-	})
-	if err != nil {
-		return errcode.RUN002
-	}
-	return nil
 }
 
 func matchesImageDigest(digests []string, ref string) bool {

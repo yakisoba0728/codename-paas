@@ -40,20 +40,20 @@ func TestR4ProductPrivateImagePull(t *testing.T) {
 	for i, lab := range labs {
 		nodes[i] = newNode(t, ctx, lab, byte(i))
 	}
-	host, password := labs[0].TLSRegistry(t, ctx)
-	repository := host + "/fixture/private"
+	registryLab := labs[0].TLSRegistry(t, ctx)
+	repository := registryLab.Host + "/fixture/private"
 	fixture := loadFixture(t, ctx, nodes, labs[0].ImageID, &container.HealthConfig{
 		Test:     []string{"CMD", "/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"},
 		Interval: time.Second, Timeout: time.Second, Retries: 3,
 	})
 	engine := nodes[0].engine
-	digest := publishPrivateFixture(t, ctx, engine, repository, password, fixture)
+	digest := publishPrivateFixture(t, ctx, engine, repository, registryLab.PushToken, fixture)
 	f := r2Setup(t, ctx, root, fixture)
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
-	f.seedPullCredential(host, password)
+	f.seedPullCredential(registryLab.Host, registryLab.PullToken)
 	f.startPullAgent(strings.TrimPrefix(engine.DaemonHost(), "unix://"))
-	api, intake, key := f.startR4RESTAt("https://"+host, digest)
+	api, intake, key := f.startR4RESTAt("https://"+registryLab.Host, digest)
 	app := api.declareApplicationWithImage("r4-private-registry", repository+":fixture", 0)
 	op, revision := api.deploy(app, intake, key, digest)
 	operation := work.ID(op.Metadata.Uid).String()
@@ -65,8 +65,8 @@ func TestR4ProductPrivateImagePull(t *testing.T) {
 		items[0].Labels["codename.example/revision"] != revision.String() || !strings.Contains(items[0].Image, digest.String()) {
 		t.Fatal("the approved private digest did not start the target revision")
 	}
-	if log := f.source(filepath.Join(f.root, "agent.log")); strings.Contains(log, password) ||
-		strings.Contains(log, base64.StdEncoding.EncodeToString([]byte(password))) {
+	if log := f.source(filepath.Join(f.root, "agent.log")); strings.Contains(log, registryLab.PullToken) ||
+		strings.Contains(log, base64.StdEncoding.EncodeToString([]byte(registryLab.PullToken))) {
 		t.Fatal("the agent logged a registry credential")
 	}
 	path := r4RESTEnv + "/applications/" + work.ID(app.Metadata.Uid).String()

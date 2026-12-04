@@ -19,12 +19,15 @@ func TestImagePullCredentialIsBoundAndConsumedOnce(t *testing.T) {
 	version := work.ID{10}
 	hold := func() {
 		t.Helper()
-		if err := cache.hold(slot, version, []byte("fixture:test")); err != nil {
+		if err := cache.hold(slot, version, []byte("fixture-token")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	hold()
 	if err := cache.hold(slot, version, []byte("fixture:test")); err == nil {
+		t.Fatal("a Basic credential reached the pull vault")
+	}
+	hold()
+	if err := cache.hold(slot, version, []byte("fixture-token")); err == nil {
 		t.Fatal("a replay refreshed a one-use credential")
 	}
 	for _, change := range []func(*pullCredentialKey){

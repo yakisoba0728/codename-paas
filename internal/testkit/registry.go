@@ -5,9 +5,13 @@ package testkit
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"net"
@@ -62,27 +66,64 @@ func AuthenticatedRegistry(t testing.TB) (baseURL, password string) {
 	return "http://" + net.JoinHostPort("127.0.0.1", bindings[0].HostPort), registryFixturePassword
 }
 
-// TLSRegistry starts a real registry reachable only from this disposable nested daemon.
-func (node DinDNode) TLSRegistry(t testing.TB, ctx context.Context) (host, credential string) {
+const privateRepository = "fixture/private"
+const registryTokenService = "codename-test-registry"
+
+type TLSRegistryFixture struct {
+	Host, PullToken, PushToken string
+	tokenServer                string
+	node                       DinDNode
+}
+
+// TLSRegistry starts Distribution and a separate TLS origin to observe requests to its auth realm.
+func (node DinDNode) TLSRegistry(t testing.TB, ctx context.Context) TLSRegistryFixture {
 	t.Helper()
 	const address = "127.0.0.1:5050"
+	const realm = "127.0.0.1:5051"
 	pinned := strings.Replace(authenticatedRegistryImage, ":3@", "@", 1)
 	if err := node.LoadPinnedImage(ctx, pinned); err != nil {
 		t.Fatal(err)
 	}
-	public, private, err := ed25519.GenerateKey(rand.Reader)
+	private, cert, der := registryCertificate(t)
+	node.installRegistryCertificate(t, ctx, address, private, cert)
+	tokenServer := node.Name + "-token-realm"
+	node.runRegistry(t, ctx, pinned, tokenServer, realm)
+	node.runRegistry(t, ctx, pinned, node.Name+"-tls-registry", address,
+		"REGISTRY_AUTH=token", "REGISTRY_AUTH_TOKEN_REALM=https://"+realm+"/v2/",
+		"REGISTRY_AUTH_TOKEN_SERVICE="+registryTokenService, "REGISTRY_AUTH_TOKEN_ISSUER="+registryTokenService,
+		"REGISTRY_AUTH_TOKEN_ROOTCERTBUNDLE=/run/codename-registry/cert.pem", "REGISTRY_LOG_ACCESSLOG_DISABLED=true")
+	return TLSRegistryFixture{Host: address, PullToken: registryToken(t, private, der, []string{"pull"}),
+		PushToken: registryToken(t, private, der, []string{"pull", "push"}), tokenServer: tokenServer, node: node}
+}
+
+func (r TLSRegistryFixture) TokenRequests(t testing.TB, ctx context.Context) int {
+	t.Helper()
+	log, err := r.node.Docker(ctx, "logs", r.tokenServer)
+	if err != nil {
+		t.Fatal("could not read authentication origin request log")
+	}
+	return strings.Count(log, " /v2/")
+}
+
+func registryCertificate(t testing.TB) (*ecdsa.PrivateKey, []byte, []byte) {
+	t.Helper()
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer clear(private)
 	now := time.Now()
 	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
 		BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, public, private)
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &private.PublicKey, private)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return private, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), der
+}
+
+func (node DinDNode) installRegistryCertificate(t testing.TB, ctx context.Context, address string, private *ecdsa.PrivateKey, cert []byte) {
+	t.Helper()
 	keyDER, err := x509.MarshalPKCS8PrivateKey(private)
 	if err != nil {
 		t.Fatal(err)
@@ -90,8 +131,7 @@ func (node DinDNode) TLSRegistry(t testing.TB, ctx context.Context) (host, crede
 	defer clear(keyDER)
 	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	defer clear(key)
-	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	const trust = "/etc/docker/certs.d/" + address
+	trust := "/etc/docker/certs.d/" + address
 	if _, err := node.exec(ctx, "mkdir", "-p", "/run/codename-registry", trust); err != nil {
 		t.Fatal(err)
 	}
@@ -101,20 +141,51 @@ func (node DinDNode) TLSRegistry(t testing.TB, ctx context.Context) (host, crede
 	}{
 		{"/run/codename-registry/key.pem", key},
 		{"/run/codename-registry/cert.pem", cert},
-		{"/run/codename-registry/htpasswd", []byte(registryFixtureHTPasswd)},
 		{trust + "/ca.crt", cert},
 	} {
 		if err := node.node.CopyToContainer(ctx, f.data, f.path, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := node.Docker(ctx, "run", "--detach", "--name", node.Name+"-tls-registry",
-		"--publish", address+":5000", "--volume", "/run/codename-registry:/run/codename-registry:ro",
+}
+
+func (node DinDNode) runRegistry(t testing.TB, ctx context.Context, pinned, name, address string, environment ...string) {
+	t.Helper()
+	args := []string{"run", "--detach", "--name", name, "--publish", address + ":5000",
+		"--volume", "/run/codename-registry:/run/codename-registry:ro",
 		"--env", "REGISTRY_HTTP_TLS_CERTIFICATE=/run/codename-registry/cert.pem",
-		"--env", "REGISTRY_HTTP_TLS_KEY=/run/codename-registry/key.pem",
-		"--env", "REGISTRY_AUTH=htpasswd", "--env", "REGISTRY_AUTH_HTPASSWD_PATH=/run/codename-registry/htpasswd",
-		"--env", "REGISTRY_AUTH_HTPASSWD_REALM=fixture", "--env", "REGISTRY_LOG_ACCESSLOG_DISABLED=true", pinned); err != nil {
+		"--env", "REGISTRY_HTTP_TLS_KEY=/run/codename-registry/key.pem"}
+	for _, variable := range environment {
+		args = append(args, "--env", variable)
+	}
+	if _, err := node.Docker(ctx, append(args, pinned)...); err != nil {
 		t.Fatal(err)
 	}
-	return address, "fixture:" + registryFixturePassword
+}
+
+func registryToken(t testing.TB, private *ecdsa.PrivateKey, cert []byte, actions []string) string {
+	t.Helper()
+	now := time.Now()
+	header, err := json.Marshal(map[string]any{"alg": "ES256", "x5c": []string{base64.StdEncoding.EncodeToString(cert)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := json.Marshal(map[string]any{
+		"iss": registryTokenService, "sub": "fixture", "aud": registryTokenService,
+		"iat": now.Unix(), "nbf": now.Add(-time.Minute).Unix(), "exp": now.Add(10 * time.Minute).Unix(),
+		"access": []map[string]any{{"type": "repository", "name": privateRepository, "actions": actions}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	digest := sha256.Sum256([]byte(message))
+	r, s, err := ecdsa.Sign(rand.Reader, private, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signature [64]byte
+	r.FillBytes(signature[:32])
+	s.FillBytes(signature[32:])
+	return message + "." + base64.RawURLEncoding.EncodeToString(signature[:])
 }
