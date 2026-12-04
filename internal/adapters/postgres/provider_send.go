@@ -73,13 +73,18 @@ func (a *providerSendApproval) committed(store *Store) ports.ProviderSendCheck {
 }
 
 func checkProviderNotRevoked(ctx context.Context, tx pgx.Tx, installation, org, account work.ID) error {
-	var revoked bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM provider_account_revocations
-		WHERE (installation_id,org_id,account_id)=($1,$2,$3))`, postgresID(installation), postgresID(org), postgresID(account)).Scan(&revoked)
+	revoked, err := providerAccountRevoked(ctx, tx, installation, org, account)
 	if err != nil || revoked {
 		return errors.Join(errcode.SECRET001, err)
 	}
 	return nil
+}
+
+func providerAccountRevoked(ctx context.Context, tx pgx.Tx, installation, org, account work.ID) (bool, error) {
+	var revoked bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM provider_account_revocations
+		WHERE (installation_id,org_id,account_id)=($1,$2,$3))`, postgresID(installation), postgresID(org), postgresID(account)).Scan(&revoked)
+	return revoked, err
 }
 
 func (store *Store) CheckProviderNotRevoked(ctx context.Context, installation, org, account work.ID) error {

@@ -204,20 +204,16 @@ func (s restoreStart) openArchive(installation work.ID) (*backup.Archive, work.I
 func validateRestoredCheckpointKey(ctx context.Context, dsn string, installation work.ID, kit restoreKit, wrapped []byte) error {
 	root, _ := hex.DecodeString(kit.CheckpointVerifyKey)
 	key, err := postgres.VerifyArchivedCheckpointKey(ctx, dsn, installation, root)
-	if err != nil || (len(key.Public) != 0) != (len(wrapped) != 0) {
+	if err != nil {
+		return errcode.BACKUP001
+	}
+	identity := secretvalue.New([]byte(kit.BackupIdentity))
+	defer identity.Destroy()
+	if err := verifyArchivedCheckpointWrap(key, identity, wrapped); err != nil {
 		return errcode.BACKUP001
 	}
 	if len(wrapped) == 0 && len(root) != ed25519.PublicKeySize {
 		return nil
-	}
-	identity := secretvalue.New([]byte(kit.BackupIdentity))
-	defer identity.Destroy()
-	if len(wrapped) != 0 {
-		seed, err := backup.OpenCheckpointKey(wrapped, identity, archiveCheckpointRef(key))
-		clear(seed)
-		if err != nil {
-			return errcode.BACKUP001
-		}
 	}
 	recipient, err := backup.CheckpointRecipient(identity)
 	if err != nil {
@@ -226,4 +222,19 @@ func validateRestoredCheckpointKey(ctx context.Context, dsn string, installation
 	return withCheckpointKeyFiles(func(_ checkpointKeyFiles) error {
 		return publishSecretKeyFile(verifiedCheckpointRecipient, 0, []byte(recipient), recipientKeyLimit)
 	})
+}
+
+func verifyArchivedCheckpointWrap(key postgres.CheckpointKeyRef, identity secretvalue.Value, wrapped []byte) error {
+	if (len(key.Public) != 0) != (len(wrapped) != 0) {
+		return backup.ErrIntegrity
+	}
+	if len(wrapped) == 0 {
+		return nil
+	}
+	seed, err := backup.OpenCheckpointKey(wrapped, identity, archiveCheckpointRef(key))
+	clear(seed)
+	if err != nil {
+		return backup.ErrIntegrity
+	}
+	return nil
 }

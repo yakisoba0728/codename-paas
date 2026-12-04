@@ -26,6 +26,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/jackc/pgx/v5"
@@ -59,6 +60,15 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 	}
 
 	account, person := seedCheckpointApprovalSubjects(t, ctx, db, f)
+	var credential work.ID
+	require(t, db.QueryRow(ctx, `SELECT credential_version_id FROM codename.provider_accounts WHERE (org_id,id)=($1,$2)`,
+		f.org, account).Scan(&credential))
+	connectPath := f.orgPath + "/provider-accounts/connect/plan"
+	connect := server.ProviderAccountPlan{Name: "retiring-provider", BaseGeneration: 1, Spec: server.ProviderAccountSpec{
+		Type: "cloudflare", AccountId: fakeCFAccount, CredentialRef: server.UID(credential),
+	}}
+	priorConnect := f.planned(t, connectPath, connect)
+	f.call(t, false, "POST", "/api/v1/auth/login", "", map[string]string{"account": "retiring-user", "password": f.password}, 200, nil)
 	_, _, node := seedRevocableNode(t, f, true)
 	restore := cloneCheckpointSnapshot(t, ctx, cli, dsn, dsns["recovery"])
 	cli.run(t, ctx, "0:0", "/tmp/codename-server", "checkpoint", "key", "rotate", "--recovery-key", "/tmp/cn-root-seed")
@@ -82,6 +92,28 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 		if denied.Code != "E-RES-002" {
 			t.Fatalf("unexpected repeat planning error %s", denied.Code)
 		}
+	}
+	t.Run("ProviderReconnect", func(t *testing.T) {
+		var denied server.Problem
+		f.callHeaders(t, false, "POST", connectPath, f.bearer, connect, newPlanKey(), 409, &denied)
+		if denied.Code != "E-RES-002" {
+			t.Fatalf("reconnect planning returned %s", denied.Code)
+		}
+	})
+	t.Run("OutstandingProviderReconnect", func(t *testing.T) {
+		attemptInlinePlan(t, f, priorConnect, 409, "E-PLAN-003")
+	})
+	var unchangedProvider bool
+	require(t, db.QueryRow(ctx, `SELECT generation=1 AND credential_version_id=$3 AND NOT active
+		AND NOT EXISTS (SELECT FROM codename.operations WHERE org_id=$1 AND plan_id=$4)
+		FROM codename.provider_accounts WHERE (org_id,id)=($1,$2)`, f.org, account, credential, priorConnect.Metadata.Uid).Scan(&unchangedProvider))
+	if !unchangedProvider {
+		t.Fatal("a denied reconnect changed the account or created an operation")
+	}
+	f.call(t, false, "POST", "/api/v1/auth/login", "", map[string]string{"account": "retiring-user", "password": f.password}, 401, nil)
+	assertCheckpointUserCannotReactivate(t, ctx, db, installation, person)
+	if err := worker.CheckProviderNotRevoked(ctx, installation, f.org, account); !errors.Is(err, errcode.SECRET001) {
+		t.Fatalf("worker provider credential check returned %v", err)
 	}
 	plan := f.planned(t, f.orgPath+"/agents/"+node.String()+"/revoke/plan",
 		server.AgentRevokePlan{Reason: "retire fixture agent", Compromised: true, BaseGeneration: 1})
@@ -120,21 +152,49 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 		batch, root.Public().(ed25519.PublicKey)))
 	restore.reapply(t, ctx, installation, root.Public().(ed25519.PublicKey), base, batch[1:])
 	restore.assertReapplied(t, ctx, f.org, account, person, node)
+	assertCheckpointUserCannotReactivate(t, ctx, restore.db, installation, person)
 	cli.fenceRestoredCheckpoint(t, ctx, restore, batch)
+}
+
+func assertCheckpointUserCannotReactivate(t *testing.T, ctx context.Context, db *pgx.Conn, installation, user work.ID) {
+	t.Helper()
+	for _, role := range []string{"codename_api", "codename_recovery"} {
+		tx, err := db.Begin(ctx)
+		require(t, err)
+		_, err = tx.Exec(ctx, "SET LOCAL ROLE "+pgx.Identifier{role}.Sanitize())
+		require(t, err)
+		_, err = tx.Exec(ctx, `SELECT set_config('app.installation_id',$1,true),set_config('app.subject_id',$2,true)`,
+			installation.String(), user.String())
+		require(t, err)
+		result, err := tx.Exec(ctx, `UPDATE codename.users SET disabled_at=NULL WHERE (installation_id,id)=($1,$2)`, installation, user)
+		if err == nil {
+			require(t, tx.Commit(ctx))
+			if result.RowsAffected() != 0 {
+				t.Fatalf("%s reactivated a deleted account", role)
+			}
+		} else {
+			require(t, tx.Rollback(ctx))
+			var denied *pgconn.PgError
+			if !errors.As(err, &denied) || denied.Code != "42501" {
+				t.Fatalf("%s reactivation returned %v, want an RLS denial", role, err)
+			}
+		}
+	}
 }
 
 func seedCheckpointApprovalSubjects(t *testing.T, ctx context.Context, db *pgx.Conn, f *imageBinding) (work.ID, work.ID) {
 	t.Helper()
 	person, secret, version, provider := newFixtureID(t), newFixtureID(t), newFixtureID(t), newFixtureID(t)
 	execCheckpointFixture(t, ctx, db, `INSERT INTO codename.users(id,installation_id,account_name,password_phc,mfa_ciphertext)
-		VALUES ($1,$2,'retiring-user','$argon2id$fixture','')`, person.String(), f.installation.String())
+		SELECT $1, installation_id, 'retiring-user', password_phc, ''
+		FROM codename.users WHERE installation_id=$2 AND account_name=$3`, person.String(), f.installation.String(), apiAccount)
 	execCheckpointFixture(t, ctx, db, `INSERT INTO codename.memberships(org_id,user_id,role) VALUES ($1,$2,'admin')`, f.org.String(), person.String())
 	execCheckpointFixture(t, ctx, db, `INSERT INTO codename.secret_refs(org_id,id,secret_key,delivery_mode) VALUES ($1,$2,'PROVIDER_TOKEN','file')`,
 		f.org.String(), secret.String())
 	execCheckpointFixture(t, ctx, db, `INSERT INTO codename.secret_versions(org_id,secret_id,id,version_no,purpose)
 		VALUES ($1,$2,$3,1,'provider-cloudflare')`, f.org.String(), secret.String(), version.String())
 	execCheckpointFixture(t, ctx, db, `INSERT INTO codename.provider_accounts(org_id,id,name,provider_type,provider_account_id,credential_version_id,active,scope_verified_at)
-		VALUES ($1,$2,'retiring-provider','cloudflare','fixture-account',$3,true,now())`, f.org.String(), provider.String(), version.String())
+		VALUES ($1,$2,'retiring-provider','cloudflare',$3,$4,true,now())`, f.org.String(), provider.String(), fakeCFAccount, version.String())
 	return provider, person
 }
 

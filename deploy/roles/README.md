@@ -212,7 +212,11 @@ River의 `backup` 큐에서 대기합니다. 로컬 root는 다음 명령을 한
 - 검증은 `codename-server backup verify`를 사용합니다. `--postgres-tool`은 `pg_restore`,
   `--dsn-file`은 기반 역할만 준비한 비어 있는 격리 DB를 받습니다. `--recovery-key-file`,
   `--verification-key-file`, `--read-credential-file`로 각각 오프라인 age 복구 키,
-  16진수 공개 검증 키, 독립적인 S3 읽기 자격을 제공합니다. 검증이 끝난 리허설 DB는
+  16진수 백업 공개 검증 키, 독립적인 S3 읽기 자격을 제공합니다. 위임된 체크포인트 키가
+  있는 백업에는 `--checkpoint-verification-key-file`로 복구 키트의 `checkpoint_verify_key`를
+  16진수로 기록한 별도 파일을 지정합니다. 복원 로그인으로 체크포인트를 읽을 수 없는 경우
+  `--checkpoint-dsn-file`에 같은 격리 DB의 전용 NOINHERIT 복구 로그인 DSN을 지정합니다.
+  체크포인트는 해당 설치 범위의 읽기 전용 거래에서 확인합니다. 검증이 끝난 리허설 DB는
   로컬 운영자가 정리합니다.
 - 설치 키 목록을 포함할 때에는 `backup run`에 `--key-api-uid`를 지정합니다. 덤프가 끝난 뒤
   감싼 키 목록과 공개 수신 키 파일을 같은 암호화 백업에 추가합니다. 이 백업을 검증할 때에는

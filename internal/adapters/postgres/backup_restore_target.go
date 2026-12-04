@@ -37,22 +37,11 @@ func OnImportedBackupTarget(ctx context.Context, dsn, passfile string,
 func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 	restore, lock func(context.Context) error, loginPlan *RestoreLoginPlan, prepare bool,
 ) error {
-	target, err := url.Parse(dsn)
-	if err != nil || target.User == nil || restore == nil {
+	connection, err := backupTargetConnection(dsn, passfile)
+	if err != nil || restore == nil {
 		return errcode.BACKUP001
 	}
-	if _, embedded := target.User.Password(); embedded {
-		return errcode.BACKUP001
-	}
-	query := target.Query()
-	if query.Get("sslmode") == "" {
-		query.Set("sslmode", "verify-full")
-	}
-	if passfile != "" {
-		query.Set("passfile", passfile)
-	}
-	target.RawQuery = query.Encode()
-	conn, err := pgx.Connect(ctx, target.String())
+	conn, err := pgx.Connect(ctx, connection)
 	if err != nil {
 		return errcode.BACKUP001
 	}
@@ -89,6 +78,25 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 		return err
 	}
 	return lock(ctx)
+}
+
+func backupTargetConnection(dsn, passfile string) (string, error) {
+	target, err := url.Parse(dsn)
+	if err != nil || target.User == nil {
+		return "", errcode.BACKUP001
+	}
+	if _, embedded := target.User.Password(); embedded {
+		return "", errcode.BACKUP001
+	}
+	query := target.Query()
+	if query.Get("sslmode") == "" {
+		query.Set("sslmode", "verify-full")
+	}
+	if passfile != "" {
+		query.Set("passfile", passfile)
+	}
+	target.RawQuery = query.Encode()
+	return target.String(), nil
 }
 
 func preflightBackupTarget(ctx context.Context, conn *pgx.Conn, prepare bool) error {

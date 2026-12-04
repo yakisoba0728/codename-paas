@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
@@ -41,32 +43,70 @@ func archivedCheckpointKey(ctx context.Context, tx pgx.Tx) (*ports.BackupCheckpo
 func VerifyArchivedCheckpointKey(ctx context.Context, dsn string, installation work.ID,
 	root ed25519.PublicKey,
 ) (CheckpointKeyRef, error) {
+	return verifyArchivedCheckpointKey(ctx, dsn, installation, root, false)
+}
+
+func VerifyRehearsedCheckpointKey(ctx context.Context, dsn, reader, passfile string, installation work.ID,
+	root ed25519.PublicKey,
+) (CheckpointKeyRef, error) {
+	connection := dsn
+	if reader != "" {
+		if !SameRestoreDatabase(dsn, reader) {
+			return CheckpointKeyRef{}, errcode.BACKUP001
+		}
+		connection = reader
+	}
+	connection, err := backupTargetConnection(connection, passfile)
+	if err != nil {
+		return CheckpointKeyRef{}, err
+	}
+	return verifyArchivedCheckpointKey(ctx, connection, installation, root, reader != "")
+}
+
+func verifyArchivedCheckpointKey(ctx context.Context, dsn string, installation work.ID,
+	root ed25519.PublicKey, recoveryLogin bool,
+) (CheckpointKeyRef, error) {
 	var ref CheckpointKeyRef
 	err := onExternalDatabase(ctx, dsn, 20*time.Second, func(ctx context.Context, conn *pgx.Conn) error {
 		return pgx.BeginTxFunc(ctx, conn, databaseEvidenceSnapshot, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `SET LOCAL search_path=codename,pg_catalog`); err != nil {
 				return err
 			}
-			key, err := archivedCheckpointKey(ctx, tx)
-			if err != nil || key == nil {
-				return err
+			if recoveryLogin {
+				if _, err := tx.Exec(ctx, `SET LOCAL ROLE codename_recovery`); err != nil {
+					return err
+				}
+				if err := sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)); err != nil {
+					return err
+				}
 			}
-			if key.Installation != installation {
-				return recovery.ErrCheckpoint
-			}
-			head, err := loadCheckpointHead(ctx, tx, installation)
-			if err != nil {
-				return err
-			}
-			verifier, err := verifyStoredCheckpoints(ctx, tx, installation, head, root)
-			if err != nil || head.Generation != key.Generation || !ed25519.PublicKey(key.Public).Equal(verifier.OnlineKey()) {
-				return errors.Join(recovery.ErrCheckpoint, err)
-			}
-			ref = CheckpointKeyRef{installation, key.Generation, key.Public}
-			return nil
+			var err error
+			ref, err = readVerifiedArchiveCheckpoint(ctx, tx, installation, root)
+			return err
 		})
 	})
 	return ref, err
+}
+
+func readVerifiedArchiveCheckpoint(ctx context.Context, tx pgx.Tx, installation work.ID,
+	root ed25519.PublicKey,
+) (CheckpointKeyRef, error) {
+	key, err := archivedCheckpointKey(ctx, tx)
+	if err != nil || key == nil {
+		return CheckpointKeyRef{}, err
+	}
+	if key.Installation != installation {
+		return CheckpointKeyRef{}, recovery.ErrCheckpoint
+	}
+	head, err := loadCheckpointHead(ctx, tx, installation)
+	if err != nil {
+		return CheckpointKeyRef{}, err
+	}
+	verifier, err := verifyStoredCheckpoints(ctx, tx, installation, head, root)
+	if err != nil || head.Generation != key.Generation || !ed25519.PublicKey(key.Public).Equal(verifier.OnlineKey()) {
+		return CheckpointKeyRef{}, errors.Join(recovery.ErrCheckpoint, err)
+	}
+	return CheckpointKeyRef{installation, key.Generation, key.Public}, nil
 }
 
 func (store *Store) ActiveCheckpointKey(ctx context.Context, installation work.ID, root ed25519.PublicKey) (CheckpointKeyRef, error) {

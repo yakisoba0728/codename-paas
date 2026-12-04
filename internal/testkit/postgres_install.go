@@ -3,8 +3,13 @@
 package testkit
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/execargv"
 )
 
 // PostgresInstallSQL prepares roles, database grants and schemas for a fresh fixture.
@@ -48,4 +53,21 @@ func PostgresMigrationStatements(up string) []string {
 	}
 	flush()
 	return batches
+}
+
+// RunPostgresFixtureCommand executes a native PostgreSQL fixture tool with fixed arguments.
+func RunPostgresFixtureCommand(t testing.TB, ctx context.Context, path, input string, args ...string) string {
+	t.Helper()
+	program, err := execargv.Approve(execargv.Policy{Path: path, Directory: t.TempDir(),
+		Timeout: 45 * time.Second, MaxOutput: 128 << 10,
+		AllowArgs: func(actual []string) bool { return slices.Equal(actual, args) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := program.Run(ctx, []byte(input), args...)
+	if err != nil {
+		t.Fatalf("cannot run PostgreSQL fixture: %v\n%s", err, out.Stderr)
+	}
+	return strings.TrimSpace(string(out.Stdout))
 }

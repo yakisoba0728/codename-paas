@@ -81,16 +81,17 @@ func (r archiveCreation) create(ctx context.Context, input ports.BackupArchiveRe
 // The local one-shot verifier receives the offline identity for one rehearsal.
 
 type archiveVerification struct {
-	archive       *backup.Archive
-	restore       backup.RestoreTarget
-	beforeRestore func(context.Context, func(context.Context) error) error
-	public        ed25519.PublicKey
-	recovery      secretvalue.Value
-	keys          backup.KeyFileTarget
+	archive    *backup.Archive
+	restore    backup.RestoreTarget
+	rehearse   func(context.Context, func(context.Context) error) error
+	checkpoint func(context.Context, work.ID) (postgres.CheckpointKeyRef, error)
+	public     ed25519.PublicKey
+	recovery   secretvalue.Value
+	keys       backup.KeyFileTarget
 }
 
 func (r archiveVerification) execute(ctx context.Context, input ports.BackupArchiveRequest) (ports.BackupArchiveResult, error) {
-	if input.Artifact == (work.Digest{}) || r.restore == nil || r.beforeRestore == nil || len(r.public) != ed25519.PublicKeySize {
+	if input.Artifact == (work.Digest{}) || r.restore == nil || r.rehearse == nil || r.checkpoint == nil || len(r.public) != ed25519.PublicKeySize {
 		return ports.BackupArchiveResult{}, cpipc.ErrDenied
 	}
 	manifest, err := r.archive.LoadManifest(ctx, input.Artifact, input.Installation, r.public, r.recovery)
@@ -100,11 +101,39 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 	if manifest.Organization == nil || *manifest.Organization != input.Organization || manifest.EncryptedDigest != input.Manifest {
 		return ports.BackupArchiveResult{}, errcode.BACKUP001
 	}
-	err = r.beforeRestore(ctx, func(ctx context.Context) error {
-		if manifest.KeyFiles != nil {
-			return r.archive.RestoreWithKeyFiles(ctx, manifest, input.Installation, r.public, r.recovery, r.restore, r.keys)
+	var staged backup.KeyFiles
+	defer func() {
+		clear(staged.Wrapped)
+		clear(staged.Recipients)
+	}()
+	err = r.rehearse(ctx, func(ctx context.Context) error {
+		var err error
+		if manifest.KeyFiles == nil {
+			err = r.archive.Restore(ctx, manifest, input.Installation, r.public, r.recovery, r.restore)
+		} else {
+			err = r.archive.RestoreWithKeyFiles(ctx, manifest, input.Installation, r.public, r.recovery, r.restore,
+				func(_ context.Context, keys backup.KeyFiles) error {
+					staged = keys
+					return nil
+				})
 		}
-		return r.archive.Restore(ctx, manifest, input.Installation, r.public, r.recovery, r.restore)
+		if err != nil {
+			return err
+		}
+		key, err := r.checkpoint(ctx, input.Installation)
+		if err != nil {
+			return backup.ErrIntegrity
+		}
+		if err := verifyArchivedCheckpointWrap(key, r.recovery, staged.CheckpointSigning); err != nil {
+			return err
+		}
+		if manifest.KeyFiles == nil {
+			return nil
+		}
+		if r.keys == nil {
+			return backup.ErrManifest
+		}
+		return r.keys(ctx, staged)
 	})
 	if err != nil {
 		return ports.BackupArchiveResult{}, verificationFailure(err)
@@ -124,7 +153,7 @@ type archiveCommand struct {
 	uid                                                                           uint32
 	maxBytes                                                                      int64
 	keyAPI                                                                        int
-	keyTarget, masterKit                                                          string
+	keyTarget, masterKit, checkpointKey, checkpointDSN                            string
 }
 
 func parseArchiveCommand(args []string) (archiveCommand, error) {
@@ -154,6 +183,8 @@ func parseArchiveArguments(args []string, useSocket bool) (archiveCommand, error
 		flags.StringVar(&c.reader, "read-credential-file", "", "independent scoped read-only S3 credentials")
 		flags.StringVar(&c.key, "recovery-key-file", "", "offline age recovery identity for this rehearsal")
 		flags.StringVar(&c.recipient, "verification-key-file", "", "Ed25519 public key in hexadecimal")
+		flags.StringVar(&c.checkpointKey, "checkpoint-verification-key-file", "", "offline recovery checkpoint public key in hexadecimal")
+		flags.StringVar(&c.checkpointDSN, "checkpoint-dsn-file", "", "passwordless recovery login DSN file for the same isolated database")
 	} else {
 		flags.StringVar(&c.key, "signing-key-file", "", "Ed25519 signing key in hexadecimal")
 		flags.StringVar(&c.recipient, "recipient", "", "backup age recipient for backup run")
@@ -282,6 +313,25 @@ func (c archiveCommand) verifyExecutor(archive *backup.Archive, tool *backup.Pos
 	if err != nil {
 		return nil, nil, err
 	}
+	var checkpoint ed25519.PublicKey
+	if c.checkpointKey != "" {
+		checkpoint, err = backupKeyBytes(c.checkpointKey, ed25519.PublicKeySize)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	var reader string
+	if c.checkpointDSN != "" {
+		raw, err := readAPISecret(c.checkpointDSN, 4096)
+		if err != nil {
+			return nil, nil, err
+		}
+		reader = strings.TrimSpace(string(raw))
+		clear(raw)
+		if !postgres.SameRestoreDatabase(dsn, reader) {
+			return nil, nil, errcode.BACKUP001
+		}
+	}
 	identity, err := readAPISecret(c.key, 8192)
 	if err != nil {
 		return nil, nil, err
@@ -289,11 +339,13 @@ func (c archiveCommand) verifyExecutor(archive *backup.Archive, tool *backup.Pos
 	recovery := secretvalue.New([]byte(strings.TrimSpace(string(identity))))
 	clear(identity)
 	runner := archiveVerification{
-		archive: archive, public: key, restore: tool,
-		beforeRestore: func(ctx context.Context, run func(context.Context) error) error {
+		archive: archive, public: key, restore: tool, recovery: recovery,
+		rehearse: func(ctx context.Context, run func(context.Context) error) error {
 			return postgres.OnEmptyBackupTarget(ctx, dsn, c.passfile, run)
 		},
-		recovery: recovery,
+		checkpoint: func(ctx context.Context, installation work.ID) (postgres.CheckpointKeyRef, error) {
+			return postgres.VerifyRehearsedCheckpointKey(ctx, dsn, reader, c.passfile, installation, checkpoint)
+		},
 	}
 	if c.keyTarget != "" && c.masterKit != "" && c.keyAPI > 0 {
 		files := secretKeyFilesIn(c.keyTarget, c.keyAPI, int(c.uid))
