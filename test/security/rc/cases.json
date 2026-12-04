@@ -421,22 +421,23 @@
       "suite": "CT-EDGE-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-478p-cx3j-hghc",
-      "runtime_boundary": "shared",
-      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-478p-cx3j-hghc/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared"
     },
     {
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestDockerRouteAdvisories/CT-POL-01/GHSA-478p-cx3j-hghc/v0.1_런타임",
+      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-478p-cx3j-hghc/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared",
-      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
+      "runtime_boundary": "shared"
     }
   ],
   "GHSA-56g6-wjr4-5q7p": [
@@ -1031,24 +1032,22 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · 1.0 출처",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestDockerAdvisoryPlacements/CT-POL-01/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
+      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared",
-      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
+      "runtime_boundary": "shared"
     },
     {
       "suite": "E2E-06",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · 1.0 출처",
-      "package": "github.com/codename-dev/codename/test/e2e",
-      "test": "TestBuilderAdvisories/E2E-06/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestGatewayRuntimeAdvisories/E2E-06/GHSA-jxxj-gmpx-h5rj/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared",
-      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
+      "runtime_boundary": "shared"
     }
   ],
   "GHSA-q9qw-ch66-5hw3": [
@@ -1057,24 +1056,22 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestDockerRouteAdvisories/CT-EDGE-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
+      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared",
-      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
+      "runtime_boundary": "shared"
     },
     {
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestDockerRouteAdvisories/CT-POL-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
+      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-q9qw-ch66-5hw3/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared",
-      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
+      "runtime_boundary": "shared"
     },
     {
       "suite": "CT-VOL-01",
@@ -1752,12 +1749,11 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestDockerRouteAdvisories/CT-EDGE-01/GHSA-5qmc-4xhw-j6vp/v0.1_런타임",
+      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-5qmc-4xhw-j6vp/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared",
-      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
+      "runtime_boundary": "shared"
     }
   ],
   "GHSA-86jc-q5q3-78vv": [
@@ -2206,10 +2202,12 @@
       "suite": "CT-EDGE-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-h8q2-p3w4-m3mr",
-      "runtime_boundary": "shared",
-      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-h8q2-p3w4-m3mr/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared"
     },
     {
       "suite": "CT-VOL-01",
@@ -2678,10 +2676,12 @@
       "suite": "CT-EDGE-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-xmmr-fhf3-cwwj",
-      "runtime_boundary": "shared",
-      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-xmmr-fhf3-cwwj/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared"
     },
     {
       "suite": "CT-POL-01",
@@ -2698,10 +2698,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-POL-01/GHSA-xmmr-fhf3-cwwj",
-      "runtime_boundary": "shared",
-      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-xmmr-fhf3-cwwj/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared"
     },
     {
       "suite": "E2E-25",
@@ -3192,19 +3194,23 @@
       "suite": "CT-EDGE-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-q7rg-2j7p-83gp",
-      "runtime_boundary": "shared",
-      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-q7rg-2j7p-83gp/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared"
     },
     {
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-POL-01/GHSA-q7rg-2j7p-83gp",
-      "runtime_boundary": "shared",
-      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-q7rg-2j7p-83gp/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared"
     },
     {
       "suite": "CT-VOL-01",
@@ -3614,12 +3620,11 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestDockerAdvisoryPlacements/CT-POL-01/GHSA-j395-3pqh-9r5g/v0.1_런타임",
+      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-j395-3pqh-9r5g/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared",
-      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
+      "runtime_boundary": "shared"
     },
     {
       "suite": "E2E-25",
@@ -3862,12 +3867,11 @@
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
       "package": "github.com/codename-dev/codename/test/integration/docker",
-      "test": "TestDockerRouteAdvisories/CT-POL-01/GHSA-ggqh-98fj-8mg9/v0.1_런타임",
+      "test": "TestGatewayRuntimeAdvisories/CT-POL-01/GHSA-ggqh-98fj-8mg9/v0.1_런타임",
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared",
-      "partial": "K Gateway에서 같은 방어의 제품 발급과 거부 뒤 효과 0 미관측"
+      "runtime_boundary": "shared"
     },
     {
       "suite": "CT-VOL-01",
@@ -3886,10 +3890,12 @@
       "suite": "CT-EDGE-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S",
-      "package": "github.com/codename-dev/codename/internal/adapters/traefik",
-      "test": "TestCriticalAdvisoryRoutes/CT-EDGE-01/GHSA-j6qq-xg73-ghqg",
-      "runtime_boundary": "shared",
-      "partial": "D 실제 라우트 효과 및 K Gateway 제품 발급·효과 0 미관측"
+      "package": "github.com/codename-dev/codename/test/integration/docker",
+      "test": "TestGatewayRuntimeAdvisories/CT-EDGE-01/GHSA-j6qq-xg73-ghqg/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "shared"
     },
     {
       "suite": "CT-VOL-01",

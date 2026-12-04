@@ -27,6 +27,11 @@ RUNTIME_BOUNDARIES = {
     "k-gateway": {"K Gateway"},
 }
 COMMON_DISPATCH = "runtime dispatch: issuance=0 adapter_calls=0"
+# D·K Gateway cells drive the product onto a disposable k3s Gateway profile and run inside it (06:789).
+K_GATEWAY_PACKAGE = MODULE + "/test/integration/docker"
+K_GATEWAY_LAB = ("test/integration/kubernetes/run.sh", "isolated", "gateway")
+K_GATEWAY_SHARD = "k-gateway"
+K_GATEWAY_BUDGET = "2400s"
 PRIVATE_ARTIFACT = {"package": MODULE + "/test/integration/postgres",
                     "test": "TestPostgresSupplyREST/PrivateArtifact", "tags": ["integration"]}
 # Public releases of final/06-quality-release.md §1.5; the ledger starts at Alpha v0.1 (06:723).
@@ -203,6 +208,8 @@ def registered(row, candidate, bindings):
 
 def group(case):
     package, tags = case["package"], tuple(case.get("tags", []))
+    if package == K_GATEWAY_PACKAGE and case.get("runtime_boundary") in ("shared", "k-gateway"):
+        return package, tags, K_GATEWAY_SHARD
     # The enrolled builder and backup journeys exceed the package budget when run together.
     shard = case["test"].split("/", 1)[0] if package == MODULE + "/test/e2e" and tags == ("integration",) else ""
     return package, tags, shard
@@ -291,15 +298,53 @@ def execute(source, scratch, staging, cases):
         if binary is None:
             runs[package, tags, shard] = dict(run, failure="후보 커밋의 시험 바이너리 빌드 실패")
             continue
-        with log.open("wb") as output:
-            go(["tool", "test2json", "-t", "-p", package, str(binary), "-test.v=test2json", "-test.paniconexit0",
-                "-test.timeout=10m0s", f"-test.run=^({'|'.join(sorted(names))})$"],
-               source / package.removeprefix(MODULE + "/"), stdout=output)
+        if shard == K_GATEWAY_SHARD and os.getenv("CODENAME_TEST_RC_K3S") == "1":
+            status = gateway_cells(source, scratch, binary, package, names, log)
+            if status:
+                run["failure"] = f"일회용 K Gateway 프로필 실패(종료 코드 {status})"
+        else:
+            with log.open("wb") as output:
+                go(["tool", "test2json", "-t", "-p", package, str(binary), "-test.v=test2json", "-test.paniconexit0",
+                    "-test.timeout=10m0s", f"-test.run=^({'|'.join(sorted(names))})$"],
+                   source / package.removeprefix(MODULE + "/"), stdout=output)
         events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         runs[package, tags, shard] = dict(run, candidate_digest=f"sha256:{fingerprint(binary)}", events=events,
                                    log=f"{logs.name}/{log.name}", log_sha256=fingerprint(log),
                                    passed=any(item["Action"] == "pass" and "Test" not in item for item in events))
     return runs
+
+
+def gateway_cells(source, scratch, binary, package, names, log):
+    """Run the candidate's D·K Gateway cells inside the disposable k3s Gateway profile, which owns the cluster.
+
+    The profile runs the prebuilt binary under test2json; the profile budget bounds it. Its own output stays next to
+    the event log; only the package's test2json events become the run's record."""
+    prebuilt = scratch / K_GATEWAY_SHARD
+    prebuilt.mkdir(exist_ok=True)
+    shutil.copyfile(binary, prebuilt / (package.rsplit("/", 1)[1] + ".test"))
+    (prebuilt / (package.rsplit("/", 1)[1] + ".test")).chmod(0o755)
+    # The profile's namespace smoke test runs from the same directory before the cells.
+    smoke = go(["test", "-c", "-trimpath", "-mod=readonly", "-tags=integration", "-o", str(prebuilt / "testkit.test"),
+                MODULE + "/internal/testkit"], source, capture_output=True, text=True)
+    if smoke.returncode:
+        sys.stderr.write(smoke.stderr)
+        return smoke.returncode
+    environment = dict(os.environ, GOWORK="off", GOTOOLCHAIN="local", CODENAME_TEST_K3S_PRODUCT="1",
+                       R3B_PREBUILT_TEST_DIR=str(prebuilt), R3B_TEST_RUN=f"^({'|'.join(sorted(names))})$",
+                       R3B_PROFILE_BUDGET=K_GATEWAY_BUDGET)
+    profile = log.with_suffix(".log")
+    with profile.open("wb") as output:
+        status = subprocess.run(K_GATEWAY_LAB, cwd=source, env=environment, stdout=output, stderr=subprocess.STDOUT,
+                                check=False).returncode
+    with log.open("w", encoding="utf-8") as output:
+        for line in profile.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                event = json.loads(line) if line.startswith("{") else None
+            except ValueError:
+                event = None
+            if isinstance(event, dict) and event.get("Package") == package:
+                output.write(json.dumps(event, ensure_ascii=False) + "\n")
+    return status
 
 
 def security_gate(source, staging):

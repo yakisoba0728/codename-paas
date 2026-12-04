@@ -202,6 +202,32 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(evidence.group(builder)[:2], evidence.group(backup)[:2])
         self.assertEqual(evidence.group(dict(builder, tags=["e2e", "integration"]))[-1], "")
 
+    def test_gateway_cells_run_in_the_disposable_profile(self):
+        docker = {"package": evidence.K_GATEWAY_PACKAGE, "test": "TestGatewayRuntimeAdvisories/CT-POL-01/id",
+                  "tags": ["integration"], "runtime_boundary": "shared"}
+        self.assertEqual(evidence.group(docker)[-1], evidence.K_GATEWAY_SHARD)
+        self.assertEqual(evidence.group(dict(docker, runtime_boundary="k-gateway"))[-1], evidence.K_GATEWAY_SHARD)
+        self.assertEqual(evidence.group(dict(docker, runtime_boundary="docker"))[-1], "")
+        self.assertNotEqual(evidence.group(dict(docker, package=evidence.MODULE + "/test/e2e"))[-1], evidence.K_GATEWAY_SHARD)
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            binary, log = directory / "built.test", directory / "run.json"
+            binary.write_bytes(b"binary")
+            package = evidence.K_GATEWAY_PACKAGE
+            lines = ["일회용 k3s 프로필=gateway", json.dumps({"Action": "run", "Package": package, "Test": "TestA"}),
+                     json.dumps({"Action": "pass", "Package": "other"}), "{not json", json.dumps({"Action": "pass", "Package": package})]
+            def profile(command, cwd, env, stdout, **_):
+                self.assertEqual(tuple(command), evidence.K_GATEWAY_LAB)
+                self.assertEqual((env["CODENAME_TEST_K3S_PRODUCT"], env["R3B_TEST_RUN"]), ("1", "^(TestA|TestB)$"))
+                self.assertTrue((Path(env["R3B_PREBUILT_TEST_DIR"]) / "docker.test").is_file())
+                stdout.write("\n".join(lines).encode())
+                return subprocess.CompletedProcess(command, 3)
+            built = subprocess.CompletedProcess([], 0)
+            with mock.patch.object(evidence.subprocess, "run", profile), mock.patch.object(evidence, "go", return_value=built):
+                status = evidence.gateway_cells(directory, directory, binary, package, {"TestB", "TestA"}, log)
+            self.assertEqual(status, 3)
+            self.assertEqual([json.loads(line)["Action"] for line in log.read_text().splitlines()], ["run", "pass"])
+
     def test_forged_records_do_not_replace_a_missing_test(self):
         cases = registry()
         names = subtests(cases)

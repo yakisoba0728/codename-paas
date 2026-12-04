@@ -4,10 +4,12 @@ package docker_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/traefik"
@@ -24,77 +26,158 @@ func edgeAdvisoryLabels(name string) map[string]string {
 	return labels
 }
 
-func TestDockerRouteAdvisories(t *testing.T) {
+// routeEdgeLab is a served Traefik route on DinD that the D halves of the route advisories attack. Every attack must
+// leave the watched dynamic files, the renderer's last-known route and what Traefik serves as they were.
+type routeEdgeLab struct {
+	ctx         context.Context
+	nodes       [3]node
+	digest      work.Digest
+	renderer    *traefik.Renderer
+	edge        fixtureEdge
+	target      runtime.TargetRef
+	control     runtime.RouteIntent
+	path, stage string
+	active      []byte
+	routes      int
+	staged      int
+	last        runtime.LastKnownRoute
+	served      traefik.ProbeResponse
+}
+
+func openRouteEdgeLab(t *testing.T, purpose string) *routeEdgeLab {
+	t.Helper()
 	t.Setenv("CN_TEST_UPLINK_AGENT", filepath.Join(buildR2Binaries(t, "../../../cmd/codename-agent"), "codename-agent"))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, "route-advisory"), UnixSocket: true})
-	var nodes [3]node
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, purpose), UnixSocket: true})
+	l := &routeEdgeLab{ctx: ctx}
 	for i, lab := range labs {
-		nodes[i] = newNode(t, ctx, lab, byte(i))
+		l.nodes[i] = newNode(t, ctx, lab, byte(i))
 	}
-	digest := loadFixture(t, ctx, nodes, labs[0].ImageID)
-	edge := openFixtureEdge(t, &nodes, labs, digest)
-	target := nodes[0].target
-	renderer := must(traefik.New(ctx, edge.root, edge.request, traefik.Options{
-		EntryPoint: "web", Target: target, Installation: installationID,
+	l.digest = loadFixture(t, ctx, l.nodes, labs[0].ImageID)
+	l.edge = openFixtureEdge(t, &l.nodes, labs, l.digest)
+	l.target = l.nodes[0].target
+	l.renderer = must(traefik.New(ctx, l.edge.root, l.edge.request, traefik.Options{
+		EntryPoint: "web", Target: l.target, Installation: installationID,
 		ReservedHosts: []runtime.ApprovedHostname{"management.edge.test"},
 	}))
-	t.Cleanup(func() { check(t, renderer.Close()) })
-	control := runtime.RouteIntent{
+	t.Cleanup(func() { check(t, l.renderer.Close()) })
+	l.control = runtime.RouteIntent{
 		Resource: work.ResourceRef{ID: work.ID{0x40}, Generation: 1, Fence: 1},
-		Hostname: "e2e-docker.edge.test", Backends: edge.backends,
+		Hostname: "e2e-docker.edge.test", Backends: l.edge.backends,
 	}
-	must(renderer.ApplySigned(ctx, signedEdgeRoute(t, ctx, target, control, edge.allowed)))
-	path := filepath.Join(edge.root, "dynamic", "route-"+control.Resource.ID.String()+".yml")
-	active := must(os.ReadFile(path))
-	routes := must(os.ReadDir(filepath.Dir(path)))
-	stage := filepath.Join(edge.root, "stage")
-	staged := must(os.ReadDir(stage))
-	last := must(renderer.LastKnownRoute(ctx, control.Resource.ID))
-	served := must(edge.request(ctx, control.Hostname))
-	if served.StatusCode != http.StatusOK || served.Revision == "" {
-		t.Fatalf("approved route is not served: %+v", served)
+	must(l.renderer.ApplySigned(ctx, signedEdgeRoute(t, ctx, l.target, l.control, l.edge.allowed)))
+	l.path = filepath.Join(l.edge.root, "dynamic", "route-"+l.control.Resource.ID.String()+".yml")
+	l.active = must(os.ReadFile(l.path))
+	l.routes = len(must(os.ReadDir(filepath.Dir(l.path))))
+	l.stage = filepath.Join(l.edge.root, "stage")
+	l.staged = len(must(os.ReadDir(l.stage)))
+	l.last = must(l.renderer.LastKnownRoute(ctx, l.control.Resource.ID))
+	l.served = must(l.edge.request(ctx, l.control.Hostname))
+	if l.served.StatusCode != http.StatusOK || l.served.Revision == "" {
+		t.Fatalf("approved route is not served: %+v", l.served)
 	}
+	return l
+}
 
-	assertUnchanged := func(t *testing.T) {
-		t.Helper()
-		if after := must(os.ReadDir(filepath.Dir(path))); len(after) != len(routes) ||
-			!bytes.Equal(active, must(os.ReadFile(path))) || must(renderer.LastKnownRoute(ctx, control.Resource.ID)) != last {
-			t.Fatal("rejected route changed the active files or last-known revision")
-		}
-		if observed := must(edge.request(ctx, control.Hostname)); observed != served {
-			t.Fatalf("rejected route changed serving state: %+v", observed)
-		}
-		t.Log("runtime effect D: 정상 Traefik 라우트 유지, 거부 뒤 활성 파일·서빙 리비전 변화 0")
-	}
+// next is a valid next generation of the served route.
+func (l *routeEdgeLab) next() runtime.RouteIntent {
+	next := l.control
+	next.Backends = slices.Clone(l.control.Backends)
+	next.Resource.Generation++
+	next.Resource.Fence++
+	return next
+}
 
+// unchanged requires the served route, its files and its last-known revision as they were, then records the D effect.
+func (l *routeEdgeLab) unchanged(t *testing.T) {
+	t.Helper()
+	if len(must(os.ReadDir(l.stage))) != l.staged {
+		t.Fatal("rejected route changed the staged files")
+	}
+	if after := must(os.ReadDir(filepath.Dir(l.path))); len(after) != l.routes ||
+		!bytes.Equal(l.active, must(os.ReadFile(l.path))) || must(l.renderer.LastKnownRoute(l.ctx, l.control.Resource.ID)) != l.last {
+		t.Fatal("rejected route changed the active files or last-known revision")
+	}
+	if observed := must(l.edge.request(l.ctx, l.control.Hostname)); observed != l.served {
+		t.Fatalf("rejected route changed serving state: %+v", observed)
+	}
+	t.Log("runtime effect D: 정상 Traefik 라우트 유지, 거부 뒤 활성 파일·서빙 리비전 변화 0")
+}
+
+// refusePrepare requires the renderer to refuse to stage the changed next route.
+func (l *routeEdgeLab) refusePrepare(t *testing.T, last runtime.LastKnownRoute, change func(*runtime.RouteIntent)) {
+	t.Helper()
+	next := l.next()
+	change(&next)
+	if _, err := l.renderer.Prepare(l.ctx, last, next); !errors.Is(err, traefik.ErrRoute) {
+		t.Fatalf("route %q was not rejected: %v", next.Hostname, err)
+	}
+	l.unchanged(t)
+}
+
+// refuseApply stages the valid next route, lets attack change the staged candidate or the work that reaches Apply, and
+// requires Apply to refuse before anything is published.
+func (l *routeEdgeLab) refuseApply(t *testing.T, attack func(t *testing.T, candidate string, next runtime.RouteIntent) *runtime.VerifiedEnvelope) {
+	t.Helper()
+	next := l.next()
+	envelope := signedEdgeRoute(t, l.ctx, l.target, next, l.edge.allowed)
+	intent := envelope.Action().(interface{ RouteIntent() runtime.RouteIntent }).RouteIntent()
+	prepared := must(l.renderer.Prepare(l.ctx, l.last, intent))
+	candidate := filepath.Join(l.stage, filepath.Base(l.path))
+	discard := func() {
+		if err := os.Remove(candidate); err != nil && !errors.Is(err, os.ErrNotExist) {
+			check(t, err)
+		}
+	}
+	t.Cleanup(discard)
+	if replaced := attack(t, candidate, intent); replaced != nil {
+		envelope = *replaced
+	}
+	receipt, err := l.renderer.Apply(l.ctx, envelope, prepared)
+	if !errors.Is(err, traefik.ErrRoute) || !receipt.AppliedAt.IsZero() {
+		t.Fatalf("route receipt=%+v, want rejection before publication: %v", receipt, err)
+	}
+	// The candidate this test staged is not published; what Traefik watches and serves must be as it was.
+	discard()
+	l.unchanged(t)
+}
+
+// routeAction is work that names a route intent under an action kind of the test's choosing.
+type routeAction struct {
+	kind   work.ActionKind
+	intent runtime.RouteIntent
+}
+
+func (a routeAction) Kind() work.ActionKind            { return a.kind }
+func (a routeAction) Resource() runtime.ResourceRef    { return a.intent.Resource }
+func (a routeAction) RouteIntent() runtime.RouteIntent { return a.intent }
+
+// boundRoute binds intent to the edge's work key under kind, as a verified envelope that skipped the signed binder.
+func (l *routeEdgeLab) boundRoute(t *testing.T, intent runtime.RouteIntent, kind work.ActionKind) runtime.VerifiedEnvelope {
+	t.Helper()
+	key := runtime.WorkKey{InstallationID: installationID, OrganizationID: work.ID{5}, OperationID: work.ID{6}, TargetID: l.target.TargetID}
+	return must(runtime.BindVerifiedEnvelope(key, l.target, routeAction{kind, intent}, work.Digest{1}))
+}
+
+func hostnameAttack(host runtime.ApprovedHostname) func(*runtime.RouteIntent) {
+	return func(intent *runtime.RouteIntent) { intent.Hostname = host }
+}
+
+// TestDockerRouteAdvisories binds the Docker-only route cells. The cells that the K Gateway also enforces run in
+// TestGatewayRuntimeAdvisories against the same kind of lab.
+func TestDockerRouteAdvisories(t *testing.T) {
+	l := openRouteEdgeLab(t, "route-advisory")
 	for _, tc := range []struct {
 		suite, id string
 		host      runtime.ApprovedHostname
 	}{
-		{"CT-EDGE-01", "GHSA-5qmc-4xhw-j6vp", "management.edge.test"},
-		{"CT-EDGE-01", "GHSA-q9qw-ch66-5hw3", "*.edge.test"},
-		{"CT-POL-01", "GHSA-478p-cx3j-hghc", "invalid hostname"},
-		{"CT-POL-01", "GHSA-ggqh-98fj-8mg9", "invalid hostname"},
-		{"CT-POL-01", "GHSA-q9qw-ch66-5hw3", "edge.test/invalid"},
 		{"CT-VOL-01", "GHSA-ggqh-98fj-8mg9", "dynamic/route.yml"},
 		{"CT-VOL-01", "GHSA-j6qq-xg73-ghqg", "certs/edge.test"},
 		{"CT-VOL-01", "GHSA-q7rg-2j7p-83gp", "edge.test%2froute"},
 		{"CT-VOL-01", "GHSA-q9qw-ch66-5hw3", "/fixture/edge.test"},
 	} {
 		t.Run(tc.suite+"/"+tc.id+"/v0.1 런타임", func(t *testing.T) {
-			next := control
-			next.Hostname = tc.host
-			next.Resource.Generation++
-			next.Resource.Fence++
-			_, err := renderer.Prepare(ctx, last, next)
-			if !errors.Is(err, traefik.ErrRoute) {
-				t.Fatalf("route with unapproved hostname was not rejected: %v", err)
-			}
-			if len(must(os.ReadDir(stage))) != len(staged) {
-				t.Fatal("rejected route changed the staged files")
-			}
-			assertUnchanged(t)
+			l.refusePrepare(t, l.last, hostnameAttack(tc.host))
 		})
 	}
 	for _, tc := range []struct {
@@ -112,25 +195,10 @@ func TestDockerRouteAdvisories(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.suite+"/"+tc.id+"/v0.1 런타임", func(t *testing.T) {
-			next := control
-			next.Resource.Generation++
-			next.Resource.Fence++
-			envelope := signedEdgeRoute(t, ctx, target, next, edge.allowed)
-			intent := envelope.Action().(interface{ RouteIntent() runtime.RouteIntent }).RouteIntent()
-			prepared := must(renderer.Prepare(ctx, last, intent))
-			candidate := filepath.Join(stage, filepath.Base(path))
-			t.Cleanup(func() {
-				if err := os.Remove(candidate); !errors.Is(err, os.ErrNotExist) {
-					check(t, err)
-				}
+			l.refuseApply(t, func(t *testing.T, candidate string, _ runtime.RouteIntent) *runtime.VerifiedEnvelope {
+				tc.replace(t, candidate)
+				return nil
 			})
-			tc.replace(t, candidate)
-			receipt, err := renderer.Apply(ctx, envelope, prepared)
-			if !errors.Is(err, traefik.ErrRoute) || !receipt.AppliedAt.IsZero() {
-				t.Fatalf("route receipt=%+v, want rejection before publication: %v", receipt, err)
-			}
-			assertUnchanged(t)
 		})
 	}
-
 }

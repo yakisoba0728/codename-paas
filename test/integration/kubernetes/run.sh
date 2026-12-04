@@ -24,6 +24,11 @@ case "${1:-}" in
         if [[ -n ${R3B_PREBUILT_TEST_DIR:-} && ${CODENAME_TEST_K3S_PRODUCT:-} != 1 ]]; then
           budget=480s
         fi
+        # The RC ledger runs its D·K Gateway product cells in this profile and states their budget.
+        if [[ -n ${R3B_PROFILE_BUDGET:-} ]]; then
+          [[ $R3B_PROFILE_BUDGET =~ ^[1-9][0-9]{1,3}s$ ]]
+          budget=$R3B_PROFILE_BUDGET
+        fi
         exec timeout --signal=TERM --kill-after=20s "$budget" "$script_dir/run.sh" isolated-job "$2"
         ;;
       "")

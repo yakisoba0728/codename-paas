@@ -24,6 +24,9 @@ func TestDockerAdvisoryPlacements(t *testing.T) {
 	before := readDockerAdvisoryState(n)
 
 	for _, tc := range testkit.DockerAdvisoryPlacements {
+		if gatewayShared(tc.Suite, tc.ID) {
+			continue
+		}
 		t.Run(tc.Suite+"/"+tc.ID+"/v0.1 런타임", func(t *testing.T) {
 			in := pinned(n, 0x90, 10, digest, 5, 1)
 			seen := observe(t, n, control)

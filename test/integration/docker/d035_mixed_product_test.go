@@ -132,6 +132,15 @@ WHERE release_id=$1 AND serving_revision_id=$2 AND applied_restart_ordinal=1`, &
 
 func d035MixedFixture(t *testing.T) (*r2Fixture, *k3sLab, *client.Client, work.Digest) {
 	t.Helper()
+	return d035MixedFixtureServing(t, []string{"/bin/sh", "-c", `/bin/httpd -f -p 8080 -h /data &
+pid=$!
+trap 'kill "$pid"; wait "$pid"; exit 0' TERM INT
+wait "$pid"`})
+}
+
+// d035MixedFixtureServing is d035MixedFixture with the image command cmd.
+func d035MixedFixtureServing(t *testing.T, cmd []string) (*r2Fixture, *k3sLab, *client.Client, work.Digest) {
+	t.Helper()
 	namespace, gateway := os.Getenv("R3B_NAMESPACE"), os.Getenv("R3B_GATEWAY_NAMESPACE")
 	if os.Getenv("CODENAME_TEST_K3S_PRODUCT") != "1" || os.Getenv("R3B_DISPOSABLE_PROFILE") != "1" || namespace == "" || gateway == "" {
 		t.Skip("requires the disposable k3s gateway fixture")
@@ -141,10 +150,7 @@ func d035MixedFixture(t *testing.T) (*r2Fixture, *k3sLab, *client.Client, work.D
 	engine := must(nodes[0].NewClient())
 	t.Cleanup(func() { check(t, engine.Close()) })
 	archive := saveFixture(t, ctx, engine, nodes[0].ImageID, &container.Config{
-		Cmd: []string{"/bin/sh", "-c", `/bin/httpd -f -p 8080 -h /data &
-pid=$!
-trap 'kill "$pid"; wait "$pid"; exit 0' TERM INT
-wait "$pid"`},
+		Cmd: cmd,
 		Healthcheck: &container.HealthConfig{
 			Test:     []string{"CMD", "/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"},
 			Interval: time.Second, Timeout: time.Second, Retries: 3,

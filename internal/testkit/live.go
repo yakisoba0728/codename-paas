@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -39,7 +40,24 @@ type liveRun struct {
 
 func newLiveRun(t testing.TB, toggle string) liveRun {
 	t.Helper()
-	return newLiveRunWithTimeout(t, toggle, liveTimeout)
+	timeout := liveTimeout
+	if extended, ok := liveTimeouts.Load(t); ok {
+		timeout = extended.(time.Duration)
+	}
+	return newLiveRunWithTimeout(t, toggle, timeout)
+}
+
+var liveTimeouts sync.Map
+
+// WithLiveTimeout gives the live fixtures that t starts from now on an observation window of timeout instead of the
+// default, for tests that observe one fixture across many cases.
+func WithLiveTimeout(t testing.TB, timeout time.Duration) {
+	t.Helper()
+	if timeout <= liveTimeout {
+		t.Fatalf("live timeout %s does not extend the default %s", timeout, liveTimeout)
+	}
+	liveTimeouts.Store(t, timeout)
+	t.Cleanup(func() { liveTimeouts.Delete(t) })
 }
 
 func newLiveRunWithTimeout(t testing.TB, toggle string, timeout time.Duration) liveRun {
