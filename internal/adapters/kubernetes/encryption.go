@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"strings"
 	"time"
 
@@ -32,9 +33,9 @@ type encryptionAttestation struct {
 // secretsEncrypted proves Secret encryption at rest until the evidence
 // expires. The attestation must name this connector's target and report
 // Secrets encrypted, its 30 days must outlast the evidence, and every k3s
-// server must still publish the encryption configuration hash it names, so
-// disabling encryption or rotating its keys ends the proof. A cluster that
-// publishes no such hash proves nothing.
+// server must still publish the encryption configuration hash it names.
+// A hash change invalidates the proof. Disabling encryption without changing
+// the published hash can remain undetected until the attestation expires.
 func (e *Executor) secretsEncrypted(ctx context.Context, now, expires time.Time) bool {
 	namespace, err := e.kube.CoreV1().Namespaces().Get(ctx, e.config.Namespace, meta.GetOptions{})
 	if err != nil {
@@ -43,7 +44,7 @@ func (e *Executor) secretsEncrypted(ctx context.Context, now, expires time.Time)
 	var attested encryptionAttestation
 	decoder := json.NewDecoder(strings.NewReader(namespace.Annotations[encryptionAttestationKey]))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&attested) != nil || decoder.More() || attested.Target != e.config.Target.TargetID.String() ||
+	if decoder.Decode(&attested) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || attested.Target != e.config.Target.TargetID.String() ||
 		attested.Result != "encrypted" || attested.EncryptionConfig == "" || attested.ObservedAt.After(now.Add(encryptionAttestationSkew)) ||
 		attested.ObservedAt.Add(encryptionAttestationLifetime).Before(expires) {
 		return false
