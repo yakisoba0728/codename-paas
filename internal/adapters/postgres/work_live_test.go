@@ -229,6 +229,9 @@ func signFixtureStep(t *testing.T, ctx context.Context, worker *Store, fence por
 }
 
 func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
+	if !t.Run("DefersFrameReceivedAfterTransactionStart", testReceiptAfterTransactionStart) {
+		t.FailNow()
+	}
 	ctx, store := openWorkFixture(t)
 	_, gateway := openFixture(t, Gateway)
 	n := operationFixture(t, 2, false)
@@ -341,6 +344,53 @@ func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
 	requireOK(t, store.HoldUnacknowledged(ctx, n.OrganizationID))
 	_, err = store.Acquire(ctx, fixtureStepKey(n))
 	wantError(t, err, errcode.WORK002)
+}
+
+func testReceiptAfterTransactionStart(t *testing.T) {
+	ctx, store := openWorkFixture(t)
+	_, gateway := openFixture(t, Gateway)
+	org := scopeA.Ref().OrganizationID
+	frame := []byte("receipt received after worker transaction start")
+
+	requireOK(t, store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		// The gateway commits on a separate connection after this transaction starts.
+		requireOK(t, gateway.InsertReceipt(ctx, org, frame))
+		scoped := tx.(*tenantTx)
+		var receivedAfterStart bool
+		requireOK(t, scoped.raw.QueryRow(ctx, `SELECT received_at > now() FROM receipt_inbox
+			WHERE org_id = $1 AND frame = $2`, postgresID(org), frame).Scan(&receivedAfterStart))
+		if !receivedAfterStart {
+			t.Fatal("fixture receipt did not arrive after the worker transaction started")
+		}
+		row, err := scoped.queries.LockReceiptFrame(ctx, postgresID(org))
+		if err == nil {
+			_, markErr := scoped.queries.MarkReceiptProcessed(ctx, sqlgen.MarkReceiptProcessedParams{
+				OrgID: postgresID(org), InboxID: row.ID,
+			})
+			t.Fatalf("claimed receipt received after transaction start, marking it returned %v", markErr)
+		}
+		wantError(t, err, pgx.ErrNoRows)
+		return nil
+	}))
+
+	calls := 0
+	process := func(_ context.Context, _ ports.TenantTx, got []byte) error {
+		calls++
+		if string(got) != string(frame) {
+			t.Fatalf("inbox frame = %q, want %q", got, frame)
+		}
+		return nil
+	}
+	processed, err := store.WithReceipt(ctx, scopeA, process)
+	requireOK(t, err)
+	if !processed || calls != 1 {
+		t.Fatalf("next transaction processed = %t, callback calls = %d", processed, calls)
+	}
+	processed, err = store.WithReceipt(ctx, scopeA, process)
+	requireOK(t, err)
+	if processed || calls != 1 {
+		t.Fatalf("retired receipt processed again = %t, callback calls = %d", processed, calls)
+	}
 }
 
 func TestWorkStoreUnknownEffect(t *testing.T) {

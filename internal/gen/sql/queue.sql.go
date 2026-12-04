@@ -211,7 +211,7 @@ func (q *Queries) LockPendingNotice(ctx context.Context, arg LockPendingNoticePa
 
 const lockReceiptFrame = `-- name: LockReceiptFrame :one
 SELECT id, frame FROM receipt_inbox
-WHERE org_id = $1 AND processed_at IS NULL
+WHERE org_id = $1 AND processed_at IS NULL AND received_at <= now()
 ORDER BY received_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
 `
 
@@ -220,6 +220,7 @@ type LockReceiptFrameRow struct {
 	Frame []byte
 }
 
+// MarkReceiptProcessed uses the transaction timestamp under the worker UPDATE policy.
 func (q *Queries) LockReceiptFrame(ctx context.Context, orgID pgtype.UUID) (LockReceiptFrameRow, error) {
 	row := q.db.QueryRow(ctx, lockReceiptFrame, orgID)
 	var i LockReceiptFrameRow

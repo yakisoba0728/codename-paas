@@ -64,8 +64,9 @@ ORDER BY visible_at, id LIMIT 64;
 INSERT INTO receipt_inbox (org_id, frame) VALUES (sqlc.arg(org_id), sqlc.arg(frame));
 
 -- name: LockReceiptFrame :one
+-- MarkReceiptProcessed uses the transaction timestamp under the worker UPDATE policy.
 SELECT id, frame FROM receipt_inbox
-WHERE org_id = sqlc.arg(org_id) AND processed_at IS NULL
+WHERE org_id = sqlc.arg(org_id) AND processed_at IS NULL AND received_at <= now()
 ORDER BY received_at, id LIMIT 1 FOR UPDATE SKIP LOCKED;
 
 -- name: MarkReceiptProcessed :execrows
