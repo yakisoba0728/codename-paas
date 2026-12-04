@@ -368,4 +368,8 @@ FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, s.org, op.Metadata.Ui
 		}
 		return phase == "Held"
 	})
+	// Release the fixture application for the next revocation case.
+	_, err := s.admin.Exec(s.ctx, `UPDATE codename.operations SET phase='Cancelled', reason=NULL, finished_at=clock_timestamp()
+WHERE (org_id,id)=($1,$2) AND phase='Held'`, s.org, op.Metadata.Uid)
+	require(t, err)
 }
