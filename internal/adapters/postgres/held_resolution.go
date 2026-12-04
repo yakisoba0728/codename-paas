@@ -13,7 +13,9 @@ import (
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type heldRollback struct {
@@ -180,7 +182,7 @@ func (db *tenantTx) finishAppliedRetryIfConfirmed(ctx context.Context, key ports
 	if resolution != deploy.Retry || !errors.Is(reviewErr, errcode.PLAN003) {
 		return reviewErr
 	}
-	completed, err := db.heldRetryAlreadyConfirmed(ctx, row)
+	completed, err := db.settleReviewedRetry(ctx, key, row)
 	if err != nil {
 		return err
 	}
@@ -190,21 +192,68 @@ func (db *tenantTx) finishAppliedRetryIfConfirmed(ctx context.Context, key ports
 	return settleStep(ctx, db.queries, key, sqlgen.OperationPhaseSucceeded, "")
 }
 
-func (db *tenantTx) heldRetryAlreadyConfirmed(ctx context.Context, row sqlgen.LoadScopedHeldDeploymentRow) (bool, error) {
+func (db *tenantTx) settleReviewedRetry(ctx context.Context, child ports.StepKey, row sqlgen.LoadScopedHeldDeploymentRow) (bool, error) {
 	var reviewed []deploymentHold
 	if json.Unmarshal(row.SanitizedDiff, &reviewed) != nil || len(reviewed) != 1 ||
 		reviewed[0].Parent != model.OperationID(row.SubjectID.Bytes) || reviewed[0].Retry.Attempt == 0 {
 		return false, nil
 	}
 	hold := reviewed[0]
-	var completed bool
+	parent := child
+	parent.OperationID, parent.Step = hold.Parent, hold.Step
+	return db.settleStoredHeldCompletion(ctx, parent, hold.Retry)
+}
+
+func (db *tenantTx) settleStoredHeldCompletion(ctx context.Context, key ports.StepKey, retry heldRetryBinding) (bool, error) {
+	rollout, err := db.lockRolloutReceipt(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	state, err := db.store.lockOperation(ctx, db.queries, key)
+	if err != nil {
+		return false, err
+	}
+	step, _, _, err := lockStepWithOperation(ctx, db.queries, key, state, true, true)
+	if err != nil && !errors.Is(err, ErrAlreadyDone) {
+		return false, err
+	}
+	fence, receipt, params, err := db.readStoredHeldCompletion(ctx, key, retry)
+	if err != nil || fence.Token == 0 {
+		return false, err
+	}
+	if step.CompletedAt.Valid {
+		return true, nil
+	}
+	if state.Phase != sqlgen.OperationPhaseHeld || state.Reason.String != string(model.ReasonResultUnknown) {
+		return false, nil
+	}
+	if err := db.settleRecordedNodeReceipt(ctx, rollout, state, step, fence, receipt, params, false); err != nil {
+		return false, err
+	}
+	step, err = db.queries.LockStep(ctx, stepParams(key))
+	return step.CompletedAt.Valid, databaseError("could not read settled retry step", err)
+}
+
+func (db *tenantTx) readStoredHeldCompletion(ctx context.Context, key ports.StepKey, retry heldRetryBinding) (ports.LeaseFence,
+	ports.StepReceipt, sqlgen.RecordVerifiedReceiptParams, error) {
+	var resource pgtype.UUID
+	var leaseFence, resourceFence, generation int64
+	var code pgtype.Text
+	params := sqlgen.RecordVerifiedReceiptParams{Attempt: retry.Attempt, Phase: "Completed", AgentID: postgresID(retry.Agent), TargetID: postgresID(retry.Target)}
 	err := db.raw.QueryRow(ctx, `
-SELECT EXISTS (SELECT FROM operation_steps s JOIN work_receipts r USING (org_id,operation_id,step_no)
-    WHERE (s.org_id,s.operation_id,s.step_no)=($1,$2,$3) AND s.completed_at IS NOT NULL
-      AND (r.attempt,r.work_digest,r.agent_id,r.target_id)=($4,$5,$6,$7) AND r.phase='Completed')`,
-		db.org(), row.SubjectID, signedStepNumber(uint32(hold.Step)), hold.Retry.Attempt,
-		hold.Retry.WorkDigest[:], postgresID(hold.Retry.Agent), postgresID(hold.Retry.Target)).Scan(&completed)
-	return completed, databaseError("could not check confirmed held retry", err)
+SELECT r.sequence_no::bigint,r.result_code,r.observed_generation::bigint,i.resource_id,i.resource_fence::bigint,i.lease_fence::bigint
+FROM work_receipts r JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
+WHERE (r.org_id,r.operation_id,r.step_no,r.attempt,r.work_digest,r.agent_id,r.target_id)=($1,$2,$3,$4,$5,$6,$7)
+  AND r.phase='Completed'`, db.org(), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step)),
+		retry.Attempt, retry.WorkDigest[:], params.AgentID, params.TargetID).Scan(&params.EnvelopeSequence, &code, &generation, &resource, &resourceFence, &leaseFence)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ports.LeaseFence{}, ports.StepReceipt{}, params, nil
+	}
+	fence := ports.LeaseFence{Key: key, Token: work.ResourceFence(unsignedCounter(leaseFence)), Attempt: unsignedStepNumber(retry.Attempt), WorkDigest: retry.WorkDigest}
+	receipt := ports.StepReceipt{WorkDigest: retry.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeObserved, Code: code.String,
+		Resource: work.ResourceRef{ID: resource.Bytes, Generation: work.Generation(unsignedCounter(generation)), Fence: work.ResourceFence(unsignedCounter(resourceFence))}}}
+	params.Fence = leaseFence
+	return fence, receipt, params, databaseError("could not read confirmed held retry", err)
 }
 
 func (db *tenantTx) resumeHeldParent(ctx context.Context, hold deploymentHold, child ports.StepKey) error {

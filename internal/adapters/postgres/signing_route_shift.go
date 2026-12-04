@@ -59,7 +59,8 @@ type SignedRouteShift struct {
 
 func (tx *SigningStepTx) RouteShiftReceipt(ctx context.Context, e ManagedStepEvidence, current bool) (SignedRouteShift, bool, error) {
 	return tx.routeReceipt(ctx, e.Shift.ID, `AND (CASE WHEN $6::boolean THEN
-        (i.operation_id,i.step_no,i.resource_generation)=($3,$4,$5) ELSE i.resource_generation<$5 END)`,
+        (i.operation_id,i.step_no,i.resource_generation)=($3,$4,$5)
+    ELSE i.resource_generation<$5 AND NOT (`+provedUnacceptedIntent+`) END)`,
 		postgresID(work.ID(tx.key.OperationID)), signedStepNumber(uint32(e.Shift.Step)), signedStepGeneration(e.Shift.Generation), current)
 }
 
@@ -90,14 +91,18 @@ WITH issued AS (
     ORDER BY i.resource_generation DESC,i.resource_fence DESC,i.sequence_no DESC LIMIT 1
 )
 SELECT issued.operation_id IS NOT NULL,issued.operation_id,issued.step_no,issued.resource_generation,issued.resource_fence,
-       issued.sequence_no,issued.work_digest,issued.agent_id,issued.target_id,issued.trust_generation,issued.enrollment_generation,
+       coalesce(r.sequence_no,issued.sequence_no),issued.work_digest,issued.agent_id,issued.target_id,issued.trust_generation,issued.enrollment_generation,
        coalesce(issued.canonical_input,''::bytea),
        coalesce(r.report_signing_bytes,''::bytea),coalesce(r.report_signature,''::bytea)
 FROM (SELECT 1) dummy LEFT JOIN issued ON true
 LEFT JOIN LATERAL (
-    SELECT report_signing_bytes,report_signature FROM work_receipts r
-    WHERE (r.org_id,r.operation_id,r.step_no,r.sequence_no)=(issued.org_id,issued.operation_id,issued.step_no,issued.sequence_no)
-      AND r.phase IN ('Completed','Rejected')
+    SELECT r.sequence_no,r.report_signing_bytes,r.report_signature FROM work_receipts r
+    JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
+    WHERE (i.org_id,i.operation_id,i.step_no,i.work_digest,i.agent_id,i.target_id) =
+        (issued.org_id,issued.operation_id,issued.step_no,issued.work_digest,issued.agent_id,issued.target_id)
+      AND (i.trust_generation,i.enrollment_generation,i.resource_generation,i.resource_fence,i.canonical_input) =
+        (issued.trust_generation,issued.enrollment_generation,issued.resource_generation,issued.resource_fence,issued.canonical_input)
+      AND (r.phase='Completed' OR (r.phase='Rejected' AND r.sequence_no=issued.sequence_no))
     ORDER BY r.phase LIMIT 1
 ) r ON true`, append([]any{postgresID(tx.key.OrganizationID), postgresID(route)}, args...)...).
 		Scan(&found, &operation, &step, &generation, &fence, &sequence, &digest, &agent, &target, &trust, &enrollment,

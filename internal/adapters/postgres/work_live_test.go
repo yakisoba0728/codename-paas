@@ -10,6 +10,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -348,6 +349,13 @@ func testHeldResultConfirmation(t *testing.T) {
 		return fixtureNodeReceipt(ctx, tx, fence, phase, []byte("replayed Accepted"))
 	}))
 	requireOK(t, store.HoldUnacknowledged(ctx, n.OrganizationID))
+	requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
+		operation, err := tx.Operations().Get(ctx, n.OperationID)
+		if err == nil && (operation.Status.Phase != model.OperationHeld || operation.Status.Reason != model.ReasonResultUnknown) {
+			t.Errorf("a missing completion after Accepted left operation status %+v", operation.Status)
+		}
+		return err
+	}))
 	_, err = store.Acquire(ctx, fixtureStepKey(n))
 	wantError(t, err, errcode.WORK002)
 	for _, reportPhase := range []string{"Accepted", "ResultUnknown", "Completed", "Completed"} {
@@ -376,6 +384,46 @@ FROM operations o WHERE (o.org_id,o.id)=($1,$2)`,
 		}
 		return err
 	}))
+}
+
+func TestHeldRetrySettlesCompletionStoredDuringHistoryLock(t *testing.T) {
+	ctx, worker := openWorkFixture(t)
+	n := operationFixture(t, 46, false)
+	insertFixtureStep(t, ctx, worker, n, true)
+	fence, err := worker.Acquire(ctx, fixtureStepKey(n))
+	requireOK(t, err)
+	signFixtureStep(t, ctx, worker, fence, time.Now().Add(-2*time.Minute))
+	requireOK(t, worker.HoldUnacknowledged(ctx, n.OrganizationID))
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	defer func() { _ = admin.Close(context.WithoutCancel(ctx)) }()
+	installation := scopeA.Ref().InstallationID
+	defer clearFixtureHistoryLock(ctx, admin, installation)
+	_, err = admin.Exec(ctx, "UPDATE codename.installations SET issuance_locked=true,issuance_lock_reason='cp-history-regressed' WHERE id=$1", installation)
+	requireOK(t, err)
+	requireOK(t, worker.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		return fixtureNodeReceipt(ctx, tx, fence, "Completed", []byte("completion reported while issuance is locked"))
+	}))
+	clearFixtureHistoryLock(ctx, admin, installation)
+	retry := heldRetryBinding{Attempt: 1, WorkDigest: fence.WorkDigest,
+		Agent: workID("00000000-0000-4000-8000-0000000000a6"), Target: workID("00000000-0000-4000-8000-0000000000a5")}
+	requireOK(t, worker.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		db := tx.(*tenantTx)
+		step, err := db.queries.LockStep(ctx, stepParams(fence.Key))
+		if err != nil {
+			return err
+		}
+		if step.CompletedAt.Valid {
+			t.Fatal("reports-only completion settled the locked operation")
+		}
+		completed, err := db.settleStoredHeldCompletion(ctx, fence.Key, retry)
+		if err == nil && !completed {
+			t.Fatal("stored completion did not settle the reviewed retry before another lease")
+		}
+		return err
+	}))
+	_, err = worker.Acquire(ctx, fence.Key)
+	wantError(t, err, ErrAlreadyDone)
 }
 
 func TestHeldIntentRequiresJournalProofAfterExpiry(t *testing.T) {

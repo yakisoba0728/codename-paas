@@ -39,6 +39,13 @@ type heldIntentEvidence struct {
 	RetryAfter        int64 `json:"-"`
 }
 
+const provedUnacceptedIntent = `NOT EXISTS (SELECT FROM work_receipts report
+    WHERE (report.org_id,report.operation_id,report.step_no,report.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no))
+AND EXISTS (SELECT FROM agent_progress_checkpoints checkpoint
+    WHERE (checkpoint.org_id,checkpoint.agent_id,checkpoint.trust_generation,checkpoint.enrollment_generation)=
+          (i.org_id,i.agent_id,i.trust_generation,i.enrollment_generation)
+      AND checkpoint.journal_proven_at > i.expires_at + interval '5 seconds')`
+
 func readHeldIntentEvidence(ctx context.Context, tx pgx.Tx, org work.ID, op model.OperationID) ([]heldIntentEvidence, error) {
 	rows, err := tx.Query(ctx, `
 SELECT i.step_no,i.attempt,i.sequence_no::bigint,i.agent_id,i.target_id,
@@ -46,12 +53,7 @@ SELECT i.step_no,i.attempt,i.sequence_no::bigint,i.agent_id,i.target_id,
 CASE
     WHEN EXISTS (SELECT FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no,r.sequence_no)=
           (i.org_id,i.operation_id,i.step_no,i.sequence_no) AND r.phase IN ('Completed','Rejected')) THEN 'confirmed'
-    WHEN NOT EXISTS (SELECT FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no,r.sequence_no)=
-          (i.org_id,i.operation_id,i.step_no,i.sequence_no))
-      AND EXISTS (SELECT FROM agent_progress_checkpoints c
-          WHERE (c.org_id,c.agent_id,c.trust_generation,c.enrollment_generation)=
-                (i.org_id,i.agent_id,i.trust_generation,i.enrollment_generation)
-            AND c.journal_proven_at > i.expires_at + interval '5 seconds') THEN 'unaccepted'
+    WHEN `+provedUnacceptedIntent+` THEN 'unaccepted'
     WHEN NOT identity.current THEN 'fenced'
     ELSE 'unknown'
 END, i.authorized_action, identity.current, pause.until_at <= statement_timestamp(),
