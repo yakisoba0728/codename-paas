@@ -413,6 +413,75 @@ func (f *supplyFixture) checkSupplySource(t *testing.T) {
 		t.Fatal("source branch did not preserve untrusted metadata")
 	}
 	f.checkReads(t, path, work.ID(page.Items[0].Uid), &server.GitHubSourceSummary{})
+	source := work.ID(page.Items[0].Uid)
+	assertFixtureHookIndex(t, f.ctx, f.admin, f.org, source, input.ApprovedBranch)
+	f.checkWebhookSourceReads(t, source, "", keyVersion.String(), hookVersion.String())
+	input.BaseGeneration, input.ApprovedBranch = 1, "next"
+	f.apply(t, f.plan(t, path+"/github/plan", input), map[string]string{}, "")
+	assertFixtureHookIndex(t, f.ctx, f.admin, f.org, source, input.ApprovedBranch)
+	f.checkWebhookSourceReads(t, source, "", keyVersion.String(), hookVersion.String())
+}
+
+func assertFixtureHookIndex(t *testing.T, ctx context.Context, admin *pgx.Conn, org, source work.ID, branch string) {
+	t.Helper()
+	var total, matching int
+	require(t, admin.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE h.hook_id=h.source_id AND s.approved_branch=$3)
+FROM codename.source_hook_index h JOIN codename.source_connections s ON (s.org_id,s.id)=(h.org_id,h.source_id)
+WHERE h.org_id=$1 AND h.source_id=$2`, org, source, branch).Scan(&total, &matching))
+	if total != 1 || matching != 1 {
+		t.Fatalf("source hook index has %d rows and %d matching its source UID", total, matching)
+	}
+}
+
+func (f *supplyFixture) checkWebhookSourceReads(t *testing.T, source work.ID, want string, secrets ...string) string {
+	t.Helper()
+	spec, err := server.GetSpec()
+	require(t, err)
+	path := f.orgPath + "/sources"
+	read := func(endpoint, schema string) map[string]any {
+		t.Helper()
+		result := f.send(f.ctx, false, http.MethodGet, endpoint, f.bearer, nil, nil)
+		require(t, result.err)
+		if result.status != http.StatusOK {
+			t.Fatalf("source read returned HTTP %d", result.status)
+		}
+		assertWebhookSecretsHidden(t, string(result.body), secrets...)
+		var data map[string]any
+		require(t, json.Unmarshal(result.body, &data))
+		require(t, spec.Components.Schemas[schema].Value.VisitJSON(data))
+		return data
+	}
+	show := read(path+"/"+source.String(), "GitHubSourceSummary")
+	list := read(path, "GitHubSourceSummaryPage")
+	got := fixtureWebhookPath(t, show, want)
+	for _, raw := range list["items"].([]any) {
+		item := raw.(map[string]any)
+		if item["uid"] == source.String() {
+			fixtureWebhookPath(t, item, want)
+			return got
+		}
+	}
+	t.Fatal("listed sources did not include the tested UID")
+	return ""
+}
+
+func fixtureWebhookPath(t *testing.T, data map[string]any, want string) string {
+	t.Helper()
+	raw, present := data["webhookPath"]
+	got, _ := raw.(string)
+	if got != want || present != (want != "") {
+		t.Fatalf("webhookPath = %q (present=%t), want %q", got, present, want)
+	}
+	return got
+}
+
+func assertWebhookSecretsHidden(t *testing.T, output string, secrets ...string) {
+	t.Helper()
+	for _, secret := range secrets {
+		if strings.Contains(output, secret) {
+			t.Fatal("source output contained a webhook or private key secret")
+		}
+	}
 }
 
 func (f *supplyFixture) seedSupplyVersion(t *testing.T, key, purpose string) work.ID {

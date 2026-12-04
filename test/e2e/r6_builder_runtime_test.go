@@ -197,7 +197,7 @@ func TestBuilderAdvisories(t *testing.T) {
 	r.configureDeployment(t, true)
 	r.startEnrolledBuilder(t)
 	app := r.declareGitApp(t, "r6-app", "https://github.com/"+r6Repo)
-	r.enableGitWorker(t)
+	r.enableGitWorker(t, true)
 
 	// Observing the approved branch creates the release through the worker's GitHub trigger. Observe that operation
 	// so a concurrent manual request does not contend with it for the approved builder.
@@ -250,6 +250,7 @@ FROM codename.work_receipts WHERE org_id=$1 AND operation_id=$2`, r.org, operati
 		}
 	}
 	r.checkBuilderAdvisories(t, app, parseID(t, operation))
+	r.checkWebhookAdvisories(t, r.localPublicWebhook(t))
 	t.Log("출시 빌더가 RunBuild를 완료했고 출시 워크로드 에이전트의 Git 리비전이 배포됐다")
 	builderLog := r.logs("r6-builder-agent")
 	leaks := append(r.leakedCanaries(t), r.leaksIn("builder log", builderLog)...)

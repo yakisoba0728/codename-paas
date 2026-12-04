@@ -273,8 +273,7 @@ func (tx *tenantTx) planSource(ctx context.Context, id pgtype.UUID, input ports.
 		})); err != nil {
 			return err
 		}
-		// New sources use their stable UID as the hook locator. An existing
-		// locator keeps its value when a source is edited.
+		// The source UID is its hook ID (D-051). An edit leaves the index row in place.
 		if err := tx.queries.BindObjectIndex(ctx, id); err != nil {
 			return databaseError("could not bind source hook index", err)
 		}

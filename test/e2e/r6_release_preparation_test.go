@@ -23,11 +23,12 @@ const r6Intake = "/run/codename/r6-supply/intake.sock"
 
 type r6Installation struct {
 	*fullStack
-	peers                        *r6Lab
-	orgPath, environment         string
-	source, registry, keyVersion work.ID
-	pool, group                  work.ID
-	workload, builder            *stackNode
+	peers                                     *r6Lab
+	orgPath, environment                      string
+	source, registry, keyVersion, hookVersion work.ID
+	pool, group                               work.ID
+	workload, builder                         *stackNode
+	webhookKey                                string
 }
 
 func startR6Installation(t *testing.T, release bool) *r6Installation {
@@ -116,10 +117,11 @@ func (r *r6Installation) registerGit(t *testing.T) {
 	defer clear(appKey)
 	push := r.storeSecret(t, "R6_REGISTRY_PUSH", "registry-push", []byte(r6RegistryUser+":"+r.peers.registryPassword))
 	r.keyVersion = r.storeSecret(t, "R6_GITHUB_KEY", "source-key", appKey)
-	hook := r.storeSecret(t, "R6_GITHUB_HOOK", "webhook", []byte(newWorkID(t).String()))
+	r.webhookKey = newWorkID(t).String()
+	r.hookVersion = r.storeSecret(t, "R6_GITHUB_HOOK", "webhook", []byte(r.webhookKey))
 	r.planApply(t, r.orgPath+"/sources/github/plan", map[string]any{
 		"name": "r6-source", "baseGeneration": 0, "appId": r6App, "installationId": strconv.Itoa(r6Install),
-		"repositoryId": strconv.Itoa(r6Repository), "approvedBranch": "main", "privateKeyRef": r.keyVersion, "webhookSecretRef": hook,
+		"repositoryId": strconv.Itoa(r6Repository), "approvedBranch": "main", "privateKeyRef": r.keyVersion, "webhookSecretRef": r.hookVersion,
 	})
 	r.source = r.supplyUID(t, r.orgPath+"/sources", "r6-source")
 
@@ -130,7 +132,7 @@ func (r *r6Installation) registerGit(t *testing.T) {
 	r.registry = r.supplyUID(t, r.orgPath+"/registries", "r6-registry")
 }
 
-func (r *r6Installation) enableGitWorker(t *testing.T) {
+func (r *r6Installation) enableGitWorker(t *testing.T, webhook bool) {
 	t.Helper()
 	appKey, err := os.ReadFile(r.peers.appKeyFile)
 	require(t, err)
@@ -141,10 +143,15 @@ func (r *r6Installation) enableGitWorker(t *testing.T) {
 	require(t, os.Remove(filepath.Join(r.dir, "worker", "server.json")))
 	r.write("worker/github-app.pem", appKey, 0o400)
 	require(t, os.Remove(r.peers.appKeyFile))
-	r.startWorkerWith(map[string]any{"GitHub": map[string]any{
+	github := map[string]any{
 		"AppID": r6App, "Organization": r.org, "PrivateKeyVersion": r.keyVersion,
 		"PrivateKeyFile": "/etc/codename/worker/github-app.pem", "Intake": endpoint{r6Intake, os.Geteuid()},
-	}}, []string{"-v", filepath.Join(r.dir, "run", "r6-supply") + ":" + filepath.Dir(r6Intake) + ":ro"})
+	}
+	mounts := []string{"-v", filepath.Join(r.dir, "run", "r6-supply") + ":" + filepath.Dir(r6Intake) + ":ro"}
+	if webhook {
+		mounts = r.configureWebhookWorker(t, github, mounts)
+	}
+	r.startWorkerWith(map[string]any{"GitHub": github}, mounts)
 	r.wait("the approved GitHub branch head", "worker", func() bool {
 		var commit string
 		err := r.admin.QueryRow(r.ctx, "SELECT head_sha FROM codename.trigger_observation_heads WHERE org_id=$1 AND source_id=$2 AND source_ref='refs/heads/main'",
@@ -247,7 +254,7 @@ func TestR6ReleasePreparation(t *testing.T) {
 	r.registerGit(t)
 	r.configureDeployment(t, false)
 	app := r.declareGitApp(t, "r6-app", "https://github.com/"+r6Repo)
-	r.enableGitWorker(t)
+	r.enableGitWorker(t, false)
 	r.plan(t, r.environment+"/applications/"+app.String()+"/releases/plan", map[string]any{
 		"baseGeneration": 1, "git": map[string]any{"sourceSha": r6Commit, "buildPoolRef": r.pool},
 	})

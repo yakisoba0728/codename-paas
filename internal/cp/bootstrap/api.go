@@ -87,7 +87,7 @@ func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API
 	routers, err := rest.New(ctx, rest.Config{
 		ManagementOrigin: config.ManagementOrigin, AccessProfile: config.AccessProfile,
 		IsolationProfile: config.IsolationProfile, TLSTermination: config.TLSTermination,
-		ListenAddress: address.IP.String(), ListenPort: address.Port,
+		ListenAddress: address.IP.String(), ListenPort: address.Port, WebhookListener: config.WebhookAddress != "",
 	}, deps)
 	if err != nil {
 		_ = tcp.Close()

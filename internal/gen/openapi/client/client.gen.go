@@ -3904,6 +3904,9 @@ type GitHubSourceSummary struct {
 	Name           Name           `json:"name"`
 	RepositoryId   string         `json:"repositoryId"`
 	Uid            UID            `json:"uid"`
+
+	// WebhookPath 이 소스의 receiveGitHubWebhook 수신 경로. 이 설치가 웹훅을 받을 때(public 프로필과 웹훅 리스너)만 있고, 없으면 이 소스는 폴링으로 반영한다. GitHub App에 등록할 URL은 운영자가 정한 public 웹훅 입구의 origin 뒤에 이 값을 붙인 것이다. 끝의 훅 ID는 비밀이 아니며 소스 UID와 같다. 클라이언트는 경로를 조립하지 않고 이 값을 그대로 쓴다. 웹훅 시크릿과 그 버전은 어떤 응답에도 넣지 않는다.
+	WebhookPath *string `json:"webhookPath,omitempty"`
 }
 
 // GitHubSourceSummaryPage defines model for GitHubSourceSummaryPage.

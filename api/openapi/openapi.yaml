@@ -7856,7 +7856,8 @@ components:
       name: hookId
       in: path
       required: true
-      description: 불변 리소스 ID. 인가된 소유 범위에서 해석한다.
+      description: 소스 연결의 훅 ID. 소스 UID와 같고 소스를 고쳐도 바뀌지 않는다. 비밀이 아니며 소스 조회의 webhookPath로 알린다. 수신 조직은 이 값 하나로 찾고 인증은 서명
+        검증이 맡는다.
       schema:
         $ref: '#/components/schemas/UID'
     NotificationId:
@@ -12447,6 +12448,14 @@ components:
           pattern: ^[0-9]{1,20}$
         approvedBranch:
           $ref: '#/components/schemas/UntrustedBlock'
+        webhookPath:
+          type: string
+          readOnly: true
+          maxLength: 64
+          pattern: ^/api/v1/hooks/github/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+          description: 이 소스의 receiveGitHubWebhook 수신 경로. 이 설치가 웹훅을 받을 때(public 프로필과 웹훅 리스너)만 있고, 없으면 이 소스는 폴링으로 반영한다.
+            GitHub App에 등록할 URL은 운영자가 정한 public 웹훅 입구의 origin 뒤에 이 값을 붙인 것이다. 끝의 훅 ID는 비밀이 아니며 소스 UID와 같다. 클라이언트는 경로를
+            조립하지 않고 이 값을 그대로 쓴다. 웹훅 시크릿과 그 버전은 어떤 응답에도 넣지 않는다.
     NotificationPlan:
       type: object
       additionalProperties: false

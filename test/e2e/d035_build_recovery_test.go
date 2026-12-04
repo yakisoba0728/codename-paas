@@ -24,7 +24,7 @@ func TestD035BuilderRecoveryProduct(t *testing.T) {
 	r.configureDeployment(t, true)
 	r.startEnrolledBuilder(t)
 	app := r.declareGitApp(t, "d035-build-recovery", "https://github.com/"+r6Repo)
-	r.enableGitWorker(t)
+	r.enableGitWorker(t, false)
 
 	const role = "r6-builder-agent"
 	var operation string

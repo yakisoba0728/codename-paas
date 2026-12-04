@@ -3,6 +3,7 @@ package rest
 import (
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -52,9 +53,13 @@ func registryView(r ports.RegistryRecord) server.RegistrySummary {
 	return server.RegistrySummary{Uid: server.UID(r.ID), Name: r.Name, Origin: r.Origin, Repository: r.Repository}
 }
 
-func sourceView(r ports.SourceRecord) server.GitHubSourceSummary {
-	return server.GitHubSourceSummary{Uid: server.UID(r.ID), Name: r.Name, RepositoryId: r.RepositoryID,
+func sourceView(r ports.SourceRecord, webhookAvailable bool) server.GitHubSourceSummary {
+	view := server.GitHubSourceSummary{Uid: server.UID(r.ID), Name: r.Name, RepositoryId: r.RepositoryID,
 		ApprovedBranch: server.UntrustedBlock{Source: "github.branch", Text: r.Branch, Untrusted: true}}
+	if webhookAvailable {
+		view.WebhookPath = new(strings.Replace(webhookPath, "{hookId}", r.ID.String(), 1))
+	}
+	return view
 }
 
 func secretView(org work.ID, r ports.SecretRecord) server.SecretRef {
