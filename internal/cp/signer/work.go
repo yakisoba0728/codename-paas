@@ -85,7 +85,7 @@ type WorkApproval struct {
 
 type SystemEvidence struct {
 	Writer                                        trust.Writer
-	ID                                            work.ID
+	ID, VerifiedBuild                             work.ID
 	Scope                                         model.ScopeRef
 	PolicyGeneration                              work.Generation
 	InputDigest                                   work.Digest
@@ -291,11 +291,18 @@ func (a WorkApproval) allowsOrigin(role work.AgentRole) bool {
 	case Schedule:
 		return system
 	case Trigger:
-		return system && role == work.RoleBuilder &&
-			(a.RuntimeAction == work.ActionRunBuild || a.RuntimeAction == work.ActionDeliverSecret)
+		return system && (role == work.RoleBuilder &&
+			(a.RuntimeAction == work.ActionRunBuild || a.RuntimeAction == work.ActionDeliverSecret) ||
+			a.allowsTriggeredRelease(role, a.RuntimeAction))
 	default:
 		return false
 	}
+}
+
+func (a WorkApproval) allowsTriggeredRelease(role work.AgentRole, action work.ActionKind) bool {
+	return a.Operation.Operation.Action == "planAppDeploy" && a.SystemEvidence.VerifiedBuild != (work.ID{}) &&
+		(role == work.RoleWorkload && (action == work.ActionEnsureRevision || action == work.ActionRetireRevision) ||
+			role == work.RoleEdge && action == work.ActionApplyRoute)
 }
 
 func (p CurrentPrincipal) allows(a WorkApproval, now time.Time) bool {
@@ -395,7 +402,7 @@ func (a WorkApproval) allowsRestart(input workcodec.SignerInput) bool {
 func (a WorkApproval) allowsBuild(input workcodec.SignerInput, role work.AgentRole) bool {
 	build, ok := input.BuildSource()
 	if !ok {
-		return a.Origin != Trigger || role == work.RoleBuilder && input.Action == work.ActionDeliverSecret
+		return a.Origin != Trigger || role == work.RoleBuilder && input.Action == work.ActionDeliverSecret || a.allowsTriggeredRelease(role, input.Action)
 	}
 	if a.Origin != Trigger && a.Operation.Authorization.Subject.Kind() != model.SubjectAutomation {
 		return true

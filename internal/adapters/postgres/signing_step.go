@@ -18,7 +18,7 @@ type ManagedStepEvidence struct {
 	Phase                                                                                            model.OperationPhase
 	Action                                                                                           model.Action
 	Project, Environment, Plan, Principal, Credential, Group, Resource, Placement, Service, Revision ports.ID
-	Application                                                                                      ports.ID
+	Application, Observation, VerifiedBuild                                                          ports.ID
 	PlanDigest, ImageDigest                                                                          work.Digest
 	Port                                                                                             int32
 	Repository                                                                                       string
@@ -74,7 +74,7 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 }
 
 var managedStepEvidence = `
-SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, application.id, placement.id,
+SELECT o.project_id, o.environment_id, p.id, o.actor_id, h.id, observed.id, build.id, placement.group_id, application.id, placement.id,
        service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
        image.repository, backend.number, o.policy_generation::bigint,
        intent.resource_generation::bigint, application.generation::bigint, h.expires_at, 1::integer,
@@ -94,7 +94,7 @@ SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, app
        ) AS unsigned_predecessors
 FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
-JOIN operation_authorizations AS a ON (a.org_id, a.operation_id) = (o.org_id, o.id)
+JOIN operation_authorizations AS a ON (a.org_id, a.operation_id, a.authority) = (o.org_id, o.id, o.authority)
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
 ` + dockerStageSQL("$3") + `
 LEFT JOIN approved_restart_steps AS restart
@@ -109,22 +109,44 @@ LEFT JOIN LATERAL (
     WHERE (chosen.org_id, chosen.release_id) = (o.org_id, o.release_id)
     ORDER BY chosen.placement_id OFFSET stage.target_index LIMIT 1
 ) AS released ON true
-JOIN memberships AS m ON (m.org_id, m.user_id) = (o.org_id, a.principal_user_id)
+LEFT JOIN memberships AS m ON (m.org_id, m.user_id) = (o.org_id, a.principal_user_id)
 JOIN organizations AS org ON org.id = o.org_id
 JOIN installations AS i ON i.id = $4
 JOIN environments AS env ON (env.org_id, env.id) = (o.org_id, o.environment_id)
-JOIN human_sessions AS h ON (h.id, h.user_id) = (a.principal_session_id, a.principal_user_id)
-JOIN users AS u ON u.id = h.user_id
+LEFT JOIN human_sessions AS h ON (h.id, h.user_id) = (a.principal_session_id, a.principal_user_id)
+LEFT JOIN users AS u ON u.id = h.user_id
 JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
   = (o.org_id, o.project_id, o.environment_id, o.subject_id)
 JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
   AND (revision.id = restart.revision_id
        OR (o.action = 'planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
-           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')))
+           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')
+           OR (` + approvedGitRevision + `)))
        OR (o.action = 'planReleaseRollback' AND revision.id = release.revision_id))
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
+LEFT JOIN verified_builder_evidence AS build
+  ON (build.org_id,build.id,build.operation_id,build.source_id,build.verified_commit,build.image_digest)
+   = (o.org_id,revision.verified_build_ref,o.id,application.source_id,revision.source_sha,artifact.digest)
+LEFT JOIN source_connections AS source
+  ON (source.org_id,source.id) = (build.org_id,build.source_id)
+  AND build.approved_ref = CASE WHEN left(source.approved_branch,11) = 'refs/heads/' THEN source.approved_branch
+                              ELSE 'refs/heads/' || source.approved_branch END
+  AND source.generation::text = p.runbuild_source->'Git'->>'Generation'
+  AND source.repository_id::text = p.runbuild_source->'Git'->>'Repository'
+  AND source.github_installation_id::text = p.runbuild_source->'Git'->>'Installation'
+  AND source.private_key_version_id::text = p.runbuild_source->'Git'->>'AppKey'
+  AND EXISTS (
+      SELECT FROM secret_versions AS v JOIN secret_refs AS ref ON (ref.org_id,ref.id) = (v.org_id,v.secret_id)
+      WHERE (v.org_id,v.id) = (source.org_id,source.private_key_version_id)
+        AND v.purpose = 'source-key' AND v.revoked_at IS NULL AND ref.archived_at IS NULL AND NOT ref.needs_review
+  )
+LEFT JOIN trigger_observations AS observed
+  ON o.authority = 'github-trigger'
+  AND (observed.org_id,observed.id,observed.source_id,observed.source_ref,observed.observed_sha)
+    = (o.org_id,o.trigger_ref,source.id,build.approved_ref,build.verified_commit)
+  AND observed.id = o.authority_ref AND observed.source_ref = p.typed_input->'head'->>'Ref'
 JOIN placements AS placement ON (placement.org_id, placement.application_id) = (application.org_id, application.id)
   AND placement.id::text = CASE WHEN o.action = 'planAppRestart' THEN restart.placement_id::text
                                 WHEN o.release_id IS NOT NULL THEN released.placement_id::text
@@ -144,17 +166,23 @@ LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, sig
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
   AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND ((stage.phase = 0 AND o.phase IN ('Queued', 'Prepare', 'Drain')) OR (stage.phase = 2 AND o.phase IN ('Verify', 'Shift')) OR (stage.phase = 3 AND o.phase IN ('Shift', 'Drain')))
   AND o.cancel_requested_at IS NULL AND step.lease_expires_at > statement_timestamp() AND step.completed_at IS NULL
-  AND o.authority = 'managed' AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment'
-  AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_kind = 'human'
-  AND p.actor_id = a.principal_user_id AND o.actor_id = a.principal_user_id
+  AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment'
+  AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_id = o.actor_id
+  AND (p.project_id,p.environment_id) = (o.project_id,o.environment_id)
   AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
   AND a.policy_generation = o.policy_generation AND o.policy_generation = greatest(org.policy_generation, env.policy_generation)
-  AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL AND h.revoked_at IS NULL
-  AND h.credential_generation = u.credential_generation AND h.trust_generation = o.trust_generation
-  AND h.expires_at > statement_timestamp() AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
+  AND (
+    (o.authority = 'managed' AND p.actor_kind = 'human' AND o.actor_id = u.id
+     AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL AND h.revoked_at IS NULL
+     AND h.credential_generation = u.credential_generation AND h.trust_generation = o.trust_generation
+     AND h.expires_at > statement_timestamp())
+    OR (o.authority = 'github-trigger' AND p.actor_kind = 'trigger' AND a.authorized_by = o.actor_id AND observed.id IS NOT NULL
+        AND (` + approvedGitArtifact + `))
+  )
+  AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
   AND placement.desired_replicas = 1 AND member.runtime = 'docker'
   AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
-` + matchesRevisionImage + approvedRolloutGeneration + `
+` + dockerRevisionImage + approvedRolloutGeneration + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planReleaseRollback' AND o.release_id IS NOT NULL
@@ -166,7 +194,9 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
     OR (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
       p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
       AND coalesce(p.typed_input->'oci'->>'registryRef', application.registry_id::text) = registry.id::text
-    )))
+    ) OR ((` + approvedGitArtifact + `) AND source.id IS NOT NULL
+          AND registry.generation::text = p.runbuild_source->>'RegistryGeneration'
+          AND registry.origin || '/' || registry.repository = p.runbuild_source->>'Repository')))
   )
   AND intent.resource_id = CASE WHEN stage.phase = 2 THEN shift.id WHEN stage.lifecycle THEN service.id ELSE application.id END
   AND (stage.phase <> 2 OR (intent.target_id = shift.target AND intent.agent_id = shift.agent))
@@ -200,7 +230,7 @@ func (tx *SigningStepTx) Evidence(ctx context.Context) (ManagedStepEvidence, err
 
 func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, error) {
 	var e ManagedStepEvidence
-	var project, env, plan, principal, credential, group, app, resource, placement, service, revision, holder, target, agent pgtype.UUID
+	var project, env, plan, principal, credential, observation, verifiedBuild, group, app, resource, placement, service, revision, holder, target, agent pgtype.UUID
 	var planDigest, imageDigest, nonce, digest []byte
 	var policy, generation, applicationGeneration, lease, fence, enrollment, restartOrdinal, previousOrdinal int64
 	var slot, attempt, stage, minReady, drain, routes int32
@@ -208,6 +238,7 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 	var logicalStep int32
 	var signedKey pgtype.Text
 	var expires time.Time
+	var credentialExpires pgtype.Timestamptz
 	_, err := tx.tx.Exec(ctx, `
 SELECT set_config('app.subject_id', principal_user_id::text, true)
 FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND authority = 'managed'`,
@@ -227,8 +258,8 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 		}
 		return e, pgx.ErrNoRows
 	}
-	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &app, &placement, &service, &revision,
-		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &applicationGeneration, &e.CredentialExpires, &slot,
+	err = rows.Scan(&project, &env, &plan, &principal, &credential, &observation, &verifiedBuild, &group, &app, &placement, &service, &revision,
+		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &applicationGeneration, &credentialExpires, &slot,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
 		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal,
 		&stage, &minReady, &drain, &routes,
@@ -241,6 +272,7 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 		return e, pgx.ErrNoRows
 	}
 	e.Project, e.Environment, e.Plan, e.Principal, e.Credential = project.Bytes, env.Bytes, plan.Bytes, principal.Bytes, credential.Bytes
+	e.Observation, e.VerifiedBuild, e.CredentialExpires = observation.Bytes, verifiedBuild.Bytes, credentialExpires.Time
 	e.Group, e.Resource, e.Placement, e.Service, e.Revision = group.Bytes, resource.Bytes, placement.Bytes, service.Bytes, revision.Bytes
 	e.Application, e.Target, e.Agent = app.Bytes, target.Bytes, agent.Bytes
 	e.PlanDigest, e.ImageDigest, e.Nonce = work.Digest(planDigest), work.Digest(imageDigest), [32]byte(nonce)

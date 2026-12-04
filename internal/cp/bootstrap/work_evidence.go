@@ -222,17 +222,24 @@ func nodeWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepE
 }
 
 func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) {
-	subject, err := model.NewSubject(model.SubjectID(e.evidence.Principal), model.SubjectHuman)
+	row, policy := e.evidence, work.Generation(e.evidence.Policy)
+	origin, kind := signer.Managed, model.SubjectHuman
+	var system signer.SystemEvidence
+	if row.Observation != (work.ID{}) {
+		origin, kind = signer.Trigger, model.SubjectSystem
+		system = signer.SystemEvidence{Writer: trust.API, ID: row.Observation, VerifiedBuild: row.VerifiedBuild,
+			Scope: e.scope, PolicyGeneration: policy, InputDigest: e.approvedInput.Digest}
+	}
+	subject, err := model.NewSubject(model.SubjectID(row.Principal), kind)
 	if err != nil {
 		return signer.WorkAuthority{}, trust.ErrDenied
 	}
-	row, policy := e.evidence, work.Generation(e.evidence.Policy)
 	action := row.Action
 	plan := ports.ChangePlan{ID: ports.PlanID(row.Plan), Scope: e.scope, Action: action, Subject: subject.ID(),
 		Digest: row.PlanDigest, Phase: model.PlanApplied}
 	return signer.WorkAuthority{
 		Installation: trust.InstallState{Writer: trust.Signer, Generation: e.node.TrustGeneration},
-		Approval: signer.WorkApproval{Writer: trust.API, Origin: signer.Managed, Plan: plan, Step: row.Lease.Key.Step,
+		Approval: signer.WorkApproval{Writer: trust.API, Origin: origin, SystemEvidence: system, Plan: plan, Step: row.Lease.Key.Step,
 			AssignmentGroup: row.Group, ResourceID: row.Resource, InputDigest: e.approvedInput.Digest,
 			RuntimeAction: e.action, CredentialID: row.Credential, RestartOrdinal: row.RestartOrdinal,
 			PreviousOrdinal: row.PreviousOrdinal, RestoringRestart: e.restoringRestart,

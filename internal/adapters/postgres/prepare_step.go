@@ -136,6 +136,21 @@ const matchesRevisionImage = `
     WHERE starts_with(declared.reference, image.repository)
   )`
 
+// A Git deployment takes its image from the API's immutable revision for this
+// operation. The signer separately checks the builder evidence itself.
+const approvedGitRevision = `
+      o.action = 'planAppDeploy' AND o.release_id IS NOT NULL
+      AND (revision.origin_operation_id,revision.origin_plan_id) = (o.id,p.id)
+      AND revision.verified_build_ref IS NOT NULL
+      AND revision.source_sha = CASE WHEN o.authority = 'github-trigger' THEN p.typed_input->'head'->>'Commit'
+                                     ELSE p.typed_input->'git'->>'sourceSha' END`
+
+const approvedGitArtifact = approvedGitRevision + `
+      AND registry.id = application.registry_id`
+
+const dockerRevisionImage = `
+  AND ((` + approvedGitArtifact + `) OR (true` + matchesRevisionImage + `))`
+
 var dockerStepInput = `
 SELECT o.project_id, o.environment_id, application.id, service.id, revision.id, placement.id, assignment.id, target.id, agent.id,
        target.server_id, assignment.slot, backend.number, image.repository, artifact.digest::bytea,
@@ -174,21 +189,22 @@ JOIN agents AS agent ON (agent.org_id, agent.target_id) = (target.org_id, target
 JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
     AND (revision.id::text = restart.change->>'Revision'
        OR (o.action = 'planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
-           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')))
+           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')
+           OR (` + approvedGitRevision + `)))
        OR (o.action = 'planReleaseRollback' AND revision.id = release.revision_id))
 LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + rolloutLimitsJoin + revisionImageJoin + dockerRouteShiftJoin + `
-WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 'managed'
+WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND (o.authority = 'managed' OR (o.authority = 'github-trigger' AND p.actor_kind = 'trigger' AND (` + approvedGitArtifact + `)))
   AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment' AND p.phase = 'Applied'
-` + matchesRevisionImage + approvedRolloutGeneration + `
+` + dockerRevisionImage + approvedRolloutGeneration + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
       p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
       AND coalesce(p.typed_input->'oci'->>'registryRef', application.registry_id::text) = registry.id::text
-    )))
+    ) OR (` + approvedGitArtifact + `)))
     OR (o.action = 'planAppRestart' AND o.release_id IS NULL
       AND placement.issued_restart_ordinal > 0 AND restart.change->>'After' = placement.issued_restart_ordinal::text
       AND (restart.change->>'Target', restart.change->>'Interruption') = (target.id::text, '')
