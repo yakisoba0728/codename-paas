@@ -20,6 +20,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -157,6 +158,9 @@ func applyBackupArchive(ctx context.Context, archive *backup.Archive, manifest b
 func verificationFailure(err error) error {
 	if code := errcode.Of(err); code != errcode.PLATFORM002 && errors.Is(err, code) {
 		return err
+	}
+	if errors.Is(err, execargv.ErrPolicy) {
+		return errcode.New(errcode.REQ006, err)
 	}
 	if errors.Is(err, backup.ErrManifest) || errors.Is(err, backup.ErrIntegrity) ||
 		errors.Is(err, recovery.ErrCheckpoint) {

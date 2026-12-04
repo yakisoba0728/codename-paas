@@ -258,21 +258,38 @@ func (f SecretKeyFiles) restoreKeys(_ context.Context, kit string, files backup.
 		return errcode.New(errcode.BACKUP001, errSecretKeyConfiguration)
 	}
 	err = f.WithLock(func() error {
-		if !absent(f.Master, f.Manifest, f.Recipients) {
-			return errSecretKeyConfiguration
+		for _, path := range []string{f.Master, f.Manifest, f.Recipients} {
+			_, err := os.Lstat(path)
+			switch {
+			case err == nil:
+				return errcode.REQ006
+			case !errors.Is(err, os.ErrNotExist):
+				return localKeyRestoreFailure(err)
+			}
 		}
-		if err := publishSecretKeyFile(f.Master, f.WorkerUID, rawMaster, masterKeyLimit); err != nil {
+		if err := publishRestoredKeyFile(f.Master, f.WorkerUID, rawMaster, masterKeyLimit); err != nil {
 			return err
 		}
-		if err := publishSecretKeyFile(f.Manifest, f.WorkerUID, files.Wrapped, manifestKeyLimit); err != nil {
+		if err := publishRestoredKeyFile(f.Manifest, f.WorkerUID, files.Wrapped, manifestKeyLimit); err != nil {
 			return err
 		}
-		return publishSecretKeyFile(f.Recipients, f.APIUID, files.Recipients, recipientKeyLimit)
+		return publishRestoredKeyFile(f.Recipients, f.APIUID, files.Recipients, recipientKeyLimit)
 	})
 	if err != nil {
 		return localKeyRestoreFailure(err)
 	}
 	return nil
+}
+
+func publishRestoredKeyFile(path string, uid int, data []byte, limit int64) error {
+	err := publishSecretKeyFile(path, uid, data, limit)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errSecretKeyConfiguration) || errors.Is(err, errSecretKeyPermissions) {
+		return errcode.New(errcode.REQ006, err)
+	}
+	return errcode.New(errcode.PLATFORM001, err)
 }
 
 func localKeyRestoreFailure(err error) error {

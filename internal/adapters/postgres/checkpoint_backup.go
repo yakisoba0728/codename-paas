@@ -88,13 +88,7 @@ func verifyArchivedCheckpointKey(ctx context.Context, dsn string, installation w
 			return err
 		})
 	})
-	if err != nil {
-		var connect *pgconn.ConnectError
-		if errors.As(err, &connect) {
-			return CheckpointKeyRef{}, BackupDatabaseFailure(err)
-		}
-	}
-	return ref, err
+	return ref, archivedCheckpointFailure(err)
 }
 
 func readVerifiedArchiveCheckpoint(ctx context.Context, tx pgx.Tx, installation work.ID,
@@ -135,5 +129,17 @@ func (store *Store) ActiveCheckpointKey(ctx context.Context, installation work.I
 		ref = CheckpointKeyRef{installation, head.Generation, verifier.OnlineKey()}
 		return nil
 	})
-	return ref, err
+	return ref, archivedCheckpointFailure(err)
+}
+
+// A failed database read can accompany ErrCheckpoint during chain verification.
+// The archive is unverified until the read succeeds.
+func archivedCheckpointFailure(err error) error {
+	var connect *pgconn.ConnectError
+	var query *operationError
+	if errors.As(err, &connect) || errors.As(err, &query) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return BackupDatabaseFailure(err)
+	}
+	return err
 }

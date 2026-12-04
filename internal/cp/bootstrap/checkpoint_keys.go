@@ -400,10 +400,7 @@ func (files checkpointKeyFiles) restore(ctx context.Context, installation work.I
 	if err != nil {
 		return verificationFailure(err)
 	}
-	if err := files.restoreMissingSeed(ref, seed, member.CheckpointSigning); err != nil {
-		return localKeyRestoreFailure(err)
-	}
-	return nil
+	return files.restoreMissingSeed(ref, seed, member.CheckpointSigning)
 }
 
 func (files checkpointKeyFiles) restoreMissingSeed(ref postgres.CheckpointKeyRef, seed, wrapped []byte) error {
@@ -412,18 +409,18 @@ func (files checkpointKeyFiles) restoreMissingSeed(ref postgres.CheckpointKeyRef
 	}
 	if _, err := os.Lstat(filepath.Join(files.path, ref.ID()+".seed")); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
-			return err
+			return localKeyRestoreFailure(err)
 		}
-		return errSecretKeyConfiguration
+		return errcode.REQ006
 	}
 	for _, file := range []struct {
 		ext  string
 		body []byte
 	}{{".age", wrapped}, {".recipient", wrapProof(files.recipient, wrapped)}} {
 		path := filepath.Join(files.path, ref.ID()+file.ext)
-		if err := publishSecretKeyFile(path, 0, file.body, protectedFileLimit); err != nil {
+		if err := publishRestoredKeyFile(path, 0, file.body, protectedFileLimit); err != nil {
 			return err
 		}
 	}
-	return publishSecretKeyFile(filepath.Join(files.path, ref.ID()+".seed"), files.signerUID, seed, ed25519.SeedSize)
+	return publishRestoredKeyFile(filepath.Join(files.path, ref.ID()+".seed"), files.signerUID, seed, ed25519.SeedSize)
 }

@@ -240,7 +240,7 @@ func validateRestoredCheckpointKey(ctx context.Context, dsn string, installation
 		return verificationFailure(err)
 	}
 	err = withCheckpointKeyFiles(func(_ checkpointKeyFiles) error {
-		return publishSecretKeyFile(verifiedCheckpointRecipient, 0, []byte(recipient), recipientKeyLimit)
+		return publishRestoredKeyFile(verifiedCheckpointRecipient, 0, []byte(recipient), recipientKeyLimit)
 	})
 	if err != nil {
 		return localKeyRestoreFailure(err)
