@@ -164,12 +164,15 @@ class ParallelTest(unittest.TestCase):
         expected = {
             "docker-conformance": "docker", "docker-rollout": "docker",
             "product-enrollment": "docker", "product-docker": "docker",
-            "product-k3s": "isolated", "product-k3s-enrollment": "isolated",
+            "product-k3s": "isolated", "product-k3s-transition": "isolated", "product-k3s-enrollment": "isolated",
             "product-runbuild": "docker", "product-runtime-e2e": "docker",
             "product-cp-e2e": "docker",
         }
         self.assertEqual({name: job["lab"] for name, job in jobs.items()}, expected)
         self.assertEqual(jobs["product-k3s"]["product"]["required"], ["TestK3sProductRollout"])
+        transition = jobs["product-k3s-transition"]["product"]
+        self.assertEqual(transition["required"], ["TestS3ProductKubernetesTransitionAdoption"])
+        self.assertIn(transition["postgres_process_coverage"], jobs["product-k3s-transition"]["files"])
         enrollment = jobs["product-k3s-enrollment"]["product"]
         self.assertEqual(enrollment["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "1")
         self.assertEqual(enrollment["required"], ["TestK3sConnectorEnrollmentProduct"])
@@ -201,10 +204,11 @@ class ParallelTest(unittest.TestCase):
     def test_postgres_shards_enforce_the_combined_coverage(self):
         expected = {
             "postgres": ("adapter", "api", "integration"),
-            "postgres-backup": ("backup", "restore"),
+            "postgres-backup": ("backup", "restore", "checkpoint-rehearsal", "checkpoint-restore"),
             "postgres-routing": ("routing",),
             "postgres-queue": ("queue",),
             "postgres-r2": ("r2",),
+            "product-k3s-transition": ("s3-k3s",),
             "product-runbuild": ("runbuild",),
             "product-cp-e2e": ("cp",),
         }
@@ -226,6 +230,8 @@ class ParallelTest(unittest.TestCase):
             for part in ("routing", "queue"):
                 job = next(job for job in jobs if job["id"] == f"postgres-{part}")
                 self.assertIn(f"{part}-core-coverage.out", job["files"])
+            r2_job = next(job for job in jobs if job["id"] == "postgres-r2")
+            self.assertIn("r2-agent-coverage.out", r2_job["files"])
 
             src = CI["MODULE"] + "/internal/adapters/postgres/receipt.go"
             gateway = CI["MODULE"] + "/internal/cp/gateway/gateway.go"

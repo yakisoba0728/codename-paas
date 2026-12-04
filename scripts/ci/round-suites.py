@@ -378,6 +378,7 @@ def run_product(evidence, name):
     env = dict(suite.get("env", {}))
     profiles = ()
     runner = suite.get("runner")
+    postgres_profile = suite.get("postgres_process_coverage")
     if runner == "e2e-cp":
         return product_cp(evidence, name, suite)
     if runner == "dind-agent":
@@ -385,6 +386,11 @@ def run_product(evidence, name):
             return execute(evidence, name, command, package, suite["labs"], required,
                            extra_env=env | fixtures)
     with tempfile.TemporaryDirectory(prefix="cn-product-") as scratch:
+        if postgres_profile:
+            counters = Path(scratch) / "coverage"
+            counters.mkdir()
+            counters.chmod(0o770)
+            env["CN_TEST_R2_COVERAGE_DIR"] = str(counters)
         if runner == "k3s":
             # Match profile.sh and the subprocess builds made by the product fixtures.
             compile_started = time.monotonic()
@@ -404,7 +410,13 @@ def run_product(evidence, name):
             command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection, str(evidence.resolve())]
         elif runner == "e2e-runtime":
             return product_e2e(evidence, name, suite, Path(scratch))
-        return execute(evidence, name, command, package, suite["labs"], required, extra_env=env, profiles=profiles)
+        passed = execute(evidence, name, command, package, suite["labs"], required, extra_env=env, profiles=profiles)
+        if passed and postgres_profile:
+            if not any(counters.glob("covcounters.*")):
+                raise RuntimeError(f"{name}: 제품 PostgreSQL 커버리지 미수집")
+            subprocess.run(["go", "tool", "covdata", "textfmt", f"-i={counters}",
+                            f"-o={evidence / postgres_profile}"], check=True)
+        return passed
 
 
 def candidate_release(root=Path(".")):

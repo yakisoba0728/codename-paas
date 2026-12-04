@@ -139,8 +139,8 @@ test_migrations() (
     local profile="$evidence/postgres-coverage.out" component
     awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
          END { print "mode: atomic"; for (block in statements) print block, statements[block], hits[block] }' \
-        "$evidence"/postgres-{adapter,integration,api,backup,restore,routing,queue,r2,runbuild,cp}-coverage.out >"$profile"
-    for component in adapter integration api backup restore routing queue r2 runbuild cp; do
+        "$evidence"/postgres-{adapter,integration,api,backup,restore,checkpoint-rehearsal,checkpoint-restore,routing,queue,r2,runbuild,cp}-coverage.out >"$profile"
+    for component in adapter integration api backup restore checkpoint-rehearsal checkpoint-restore routing queue r2 runbuild cp; do
         python3 -I "$quality/check-coverage.py" "$evidence/postgres-$component-coverage.out" \
             >"$evidence/postgres-$component-coverage.txt" || true
     done
@@ -189,7 +189,7 @@ require_no_skips() {
 test_migrations_backup() {
     # Retain coverage from the privileged restore CLI and from the PostgreSQL storage used by
     # the MinIO and route labs. The gate checks the same complete adapter package.
-    local work=$1 backupdir backup_process backup_dirs
+    local work=$1 backupdir backup_process backup_dirs goose rehearsal_log
     backupdir="$evidence/postgres-restore-covdata"
     backup_process="$evidence/postgres-restore-coverage.out"
     mkdir -p "$backupdir"
@@ -203,6 +203,20 @@ test_migrations_backup() {
     backup_dirs=$(printf '%s,' "$backupdir"/restore-*)
     go tool covdata textfmt -i="${backup_dirs%,}" -o="$backup_process"
     test -s "$backup_process"
+
+    goose=$("$install_tool" goose)
+    install -m 0700 "$goose" "$work/goose"
+    rehearsal_log="$evidence/postgres-checkpoint-rehearsal.test.log"
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" \
+        CN_TEST_BACKUP_REHEARSAL_CHILD_PROFILE="$evidence/postgres-checkpoint-restore-coverage.out" \
+        phase_time test-migrations.checkpoint-rehearsal go test -tags integration -race -count=1 -timeout=6m \
+            -covermode=atomic -coverpkg=./internal/adapters/postgres \
+            -coverprofile="$evidence/postgres-checkpoint-rehearsal-coverage.out" \
+            -v -run '^TestBackupRehearsalVerifiesCheckpointArchiveLive$' ./internal/cp/bootstrap |
+        tee "$rehearsal_log"
+    require_no_skips "$rehearsal_log"
+    grep -Fq -- '--- PASS: TestBackupRehearsalVerifiesCheckpointArchiveLive (' "$rehearsal_log"
+    test -s "$evidence/postgres-checkpoint-restore-coverage.out"
 }
 
 split_postgres_coverage() {
@@ -317,7 +331,8 @@ coverage() {
     awk 'BEGIN { print "mode: atomic" }
          FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
          END { for (region in statements) print region, statements[region], hits[region] }' \
-        "$profile.complete" "$evidence/product-runbuild-coverage.out" "$evidence/routing-core-coverage.out" "$evidence/queue-core-coverage.out" \
+        "$profile.complete" "$evidence/r2-agent-coverage.out" "$evidence/product-runbuild-coverage.out" \
+        "$evidence/routing-core-coverage.out" "$evidence/queue-core-coverage.out" \
         "$evidence/docker-conformance-coverage.out" "$evidence/docker-rollout-coverage.out" \
         "$evidence/k3s-runtime-gateway-coverage.out" "$evidence/k3s-runtime-ingress-coverage.out" > "$profile"
     rm -- "$profile.complete"

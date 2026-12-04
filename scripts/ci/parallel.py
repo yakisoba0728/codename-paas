@@ -271,6 +271,7 @@ def verify_units(reference, results, destination):
             destination / "unit.test.jsonl")
     units = [results[f"unit-race-{index}"] / "unit-coverage.out" for index in range(len(reference["shards"]))]
     live = [verify_postgres_coverage(reference, results, destination),
+            results["postgres-r2"] / "r2-agent-coverage.out",
             results["product-runbuild"] / "product-runbuild-coverage.out",
             results["postgres-routing"] / "routing-core-coverage.out",
             results["postgres-queue"] / "queue-core-coverage.out"]

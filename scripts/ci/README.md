@@ -51,19 +51,20 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 
 같은 Actions 실행의 계획·잡·빌드 산출물은 실행 ID로 이름을 고정한다. 실패 잡만 재실행하면 그 잡의 증거를 교체하고, 집계기는 이전에 통과한 잡의 증거를 같은 계획 해시와 커밋에 대조한다. `ci-aggregate-<시도>` 아티팩트의 `results.json`에 개별 게이트 실행 시간이 들어 있다. 체크아웃·러너 준비·캐시·증거 업로드를 포함한 벽시계는 Actions 잡 타임라인에 있다. 각 잡의 `phase-timings.jsonl`과 랩 프로세스 증거에서 내부 병목을 구분할 수 있다.
 
-PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API), `postgres-backup`, `postgres-routing`, `postgres-queue`와 `postgres-r2`(역할·출시 프로세스)에서 따로 보존한다. RunBuild 및 CP 제품 검사도 같은 집계에 PostgreSQL 프로필을 제공한다. 라우팅 시험은 에지 전용 gateway·signer 경로도 계측한다. `ci-required`는 등록된 모든 PostgreSQL atomic 프로필을 합쳐 기존 80% 기준을 적용하고 PostgreSQL 어댑터·gateway·signer의 증거가 모두 있는지 확인한다. `make test-migrations`는 직렬로 같은 시험과 기준을 적용한다.
+PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API·체크포인트 서명 CLI), `postgres-backup`(백업 및 체크포인트 리허설·복원), `postgres-routing`, `postgres-queue`와 `postgres-r2`(역할·출시 프로세스·Docker 전환)에서 따로 보존한다. RunBuild, CP, k3s 전환 제품 검사도 PostgreSQL 프로필을 제공한다. 라우팅 시험은 에지 전용 gateway·signer 경로도 계측한다. `ci-required`는 모든 등록 PostgreSQL atomic 프로필을 합쳐 80% 기준을 적용하고 PostgreSQL 어댑터·gateway·signer의 증거를 확인한다. `make test-migrations`는 k3s 없이 실행할 수 있는 PostgreSQL 실환경 시험을 직렬로 같은 기준에 대조한다. R2 제품 에이전트·전송 프로필은 전체 핵심 패키지 집계와 `make cover`에 포함한다.
 
 고정된 초기 DDL과 후보 SHA의 전체 Goose 이관 결과는 필수 `postgres-equivalence` 잡에서 대조한다. PostgreSQL 18.7의 독립 DB 두 개에 설치 원본과 전체 이관을 각각 적용하고, 이관 버전·스키마·권한·트리거·큐 정책을 비교한다. 차이 또는 증거 누락은 `ci-required`를 실패시킨다. 로컬에서는 `make test-migrations-equivalence`를 실행하면 된다. 후보에 0152 채택 또는 0153 갱신 이관이 아직 없으면 비교용 초기 DDL에서 해당 절만 제외한다. 후보 커밋의 모든 이관은 적용한다.
 
 ### 제품 종단 시험
 
-제품 잡 여섯 개는 통합 배치·야간·RC의 참조 스모크다. 잡마다 일회용 VM과 실험 환경을 사용하며, `ci-required`는 잡마다 실제 통과 이벤트와 증거 파일을 요구한다. 잡별 시간 한도는 `jobs.json`에 둔다.
+제품 잡은 통합 배치·야간·RC의 참조 시험이다. 잡마다 일회용 VM과 실험 환경을 사용하며, `ci-required`는 잡마다 실제 통과 이벤트와 증거 파일을 요구한다. 잡별 시간 한도는 `jobs.json`에 둔다.
 
 | 잡 | 시험 | 잡 시간 한도 |
 |---|---|---:|
 | `product-enrollment` | REST 승인부터 에이전트 인증서 발급까지 | 20분 |
 | `product-docker` | 실제 DinD의 배포 수명 주기·재시작·첫 배포와 worker 영수증 | 25분 |
 | `product-k3s` | 일회용 Gateway에서 롤아웃 수명 주기 | 25분 |
+| `product-k3s-transition` | 일회용 Gateway에서 승인된 전환 채택·사용과 제품 PostgreSQL 커버리지 | 25분 |
 | `product-k3s-enrollment` | 별도 일회용 Gateway에서 커넥터 등록과 출시 에이전트의 첫 배포 | 25분 |
 | `product-runbuild` | 전용 DinD 안의 rootless BuildKit·Distribution과 서명 영수증 | 20분 |
 | `product-runtime-e2e` | 출시 스택·노드 등록 및 RC 원장의 런타임 셀 | 25분 |
