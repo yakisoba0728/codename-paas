@@ -8,6 +8,7 @@ import (
 
 	authorization "k8s.io/api/authorization/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
@@ -17,10 +18,19 @@ type grant struct{ group, resource, verb, name string }
 
 var readVerbs = []string{"get", "list", "watch"}
 
+// The default discovery and ServiceAccount issuer roles grant these reads.
+var discoveryURLs = []string{
+	"/api", "/api/*", "/apis", "/apis/*", "/healthz", "/livez", "/openapi", "/openapi/*",
+	"/readyz", "/version", "/version/", "/openid/v1/jwks", "/openid/v1/jwks/",
+	"/.well-known/openid-configuration", "/.well-known/openid-configuration/",
+}
+
 // clusterReads are the unnamed grants that hold cluster-wide for the
 // connector: node listing from its chart, and what every authenticated user holds.
 var clusterReads = []grant{
 	{"", "nodes", "list", ""},
+	{"", "namespaces", "list", ""},
+	{"", "namespaces", "watch", ""},
 	{"authentication.k8s.io", "selfsubjectreviews", "create", ""},
 	{"authorization.k8s.io", "selfsubjectaccessreviews", "create", ""},
 	{"authorization.k8s.io", "selfsubjectrulesreviews", "create", ""},
@@ -29,64 +39,51 @@ var clusterReads = []grant{
 	{"certificates.k8s.io", "clustertrustbundles", "watch", ""},
 }
 
-// systemNamespaces exist in every cluster, where the chart grants nothing.
-// The connector cannot list namespaces, so these are the others it reviews.
-var systemNamespaces = []string{"default", "kube-system", "kube-public", "kube-node-lease"}
-
-// restrictedRBAC reports whether the connector's ServiceAccount reads no
-// Secret, writes only its workloads in the environment namespace, reads only
-// the approved Gateway in the Gateway namespace, holds nothing in the system
-// namespaces, and holds cluster-wide only its chart's reads, named as the
-// chart names them. A grant in a namespace the connector cannot name is
-// outside what it can review.
-func (e *Executor) restrictedRBAC(ctx context.Context) bool {
+func (e *Executor) reviewNamespaceRules(ctx context.Context, namespaces map[string]types.UID) string {
 	_, policies, ok := e.connectorPolicies(ctx)
 	if !ok {
-		return false
+		return rbacIncomplete
 	}
-	scopes := map[string]func(grant) bool{e.config.Namespace: e.permitted}
-	if e.config.Profile == runtime.ProfileGateway && e.config.GatewayNamespace != e.config.Namespace {
-		scopes[e.config.GatewayNamespace] = e.approvedGatewayRead
-	}
-	for _, namespace := range systemNamespaces {
-		if _, named := scopes[namespace]; !named {
-			scopes[namespace] = func(grant) bool { return false }
-		}
-	}
+	names := slices.Sorted(maps.Keys(namespaces))
 	cluster, local := e.chartReads(policies), map[grant]bool{}
-	for namespace, allowed := range scopes {
-		if !e.restrictedIn(ctx, namespace, allowed, cluster, local) {
-			return false
+	for _, namespace := range names {
+		if issue := e.reviewNamespace(ctx, namespace, cluster, local); issue != "" {
+			return issue
 		}
 	}
-	for _, namespace := range append(slices.Collect(maps.Keys(scopes)), "") {
+	for _, namespace := range append(names, "") {
 		for _, verb := range readVerbs {
-			if !e.denied(ctx, namespace, grant{"", "secrets", verb, ""}) {
-				return false
+			if issue := e.denied(ctx, namespace, grant{"", "secrets", verb, ""}); issue != "" {
+				return issue
 			}
 		}
 	}
-	return true
+	return ""
 }
 
-// restrictedIn reviews the connector's rules in a namespace. A grant must be
+// reviewNamespace checks the connector's rules in a namespace. A grant must be
 // one of the cluster reads, or one the namespace allows that does not hold in
 // every namespace. local remembers the grants found to hold in no other way.
-func (e *Executor) restrictedIn(ctx context.Context, namespace string, allowed func(grant) bool, cluster []grant, local map[grant]bool) bool {
-	rules, ok := e.reviewRules(ctx, namespace)
-	if !ok {
-		return false
+func (e *Executor) reviewNamespace(ctx context.Context, namespace string, cluster []grant, local map[grant]bool) string {
+	rules, issue := e.reviewRules(ctx, namespace)
+	if issue != "" {
+		return issue
 	}
 	for _, g := range rules {
 		if slices.Contains(cluster, g) {
 			continue
 		}
-		if !allowed(g) || !local[g] && !e.denied(ctx, "", g) {
-			return false
+		if !e.permitted(namespace, g) {
+			return rbacPermissions
 		}
-		local[g] = true
+		if !local[g] {
+			if issue := e.denied(ctx, "", g); issue != "" {
+				return issue
+			}
+			local[g] = true
+		}
 	}
-	return true
+	return ""
 }
 
 // chartReads are the cluster reads with the chart's named ones: its own
@@ -106,27 +103,28 @@ func (e *Executor) chartReads(policies [2]string) []grant {
 
 // reviewRules expands the connector's rules in a namespace, one grant per
 // named object. A wildcard or an incomplete review cannot be bounded.
-func (e *Executor) reviewRules(ctx context.Context, namespace string) ([]grant, bool) {
+func (e *Executor) reviewRules(ctx context.Context, namespace string) ([]grant, string) {
 	review, err := e.kube.AuthorizationV1().SelfSubjectRulesReviews().Create(ctx, &authorization.SelfSubjectRulesReview{
 		Spec: authorization.SelfSubjectRulesReviewSpec{Namespace: namespace},
 	}, meta.CreateOptions{})
 	if err != nil || review.Status.Incomplete || review.Status.EvaluationError != "" {
-		return nil, false
+		return nil, rbacIncomplete
 	}
 	for _, rule := range review.Status.NonResourceRules {
-		if slices.ContainsFunc(rule.Verbs, func(verb string) bool { return verb != "get" }) {
-			return nil, false
+		if slices.ContainsFunc(rule.Verbs, func(verb string) bool { return verb != "get" }) ||
+			slices.ContainsFunc(rule.NonResourceURLs, func(url string) bool { return !slices.Contains(discoveryURLs, url) }) {
+			return nil, rbacPermissions
 		}
 	}
 	var grants []grant
 	for _, rule := range review.Status.ResourceRules {
 		if slices.Contains(rule.APIGroups, "*") || slices.Contains(rule.Resources, "*") || slices.Contains(rule.Verbs, "*") ||
 			slices.ContainsFunc(rule.Resources, func(resource string) bool { return strings.HasSuffix(resource, "/*") }) {
-			return nil, false
+			return nil, rbacPermissions
 		}
 		grants = append(grants, ruleGrants(rule)...)
 	}
-	return grants, true
+	return grants, ""
 }
 
 func ruleGrants(rule authorization.ResourceRule) []grant {
@@ -147,21 +145,25 @@ func ruleGrants(rule authorization.ResourceRule) []grant {
 	return grants
 }
 
-// permitted reports whether the environment namespace may hold a grant: a
-// read of anything but Secrets, or a write of the connector's workloads.
-func (e *Executor) permitted(g grant) bool {
-	switch {
-	case g.resource == "secrets":
-		return false
-	case slices.Contains(readVerbs, g.verb):
-		return true
+func (e *Executor) permitted(namespace string, g grant) bool {
+	if namespace != e.config.Namespace {
+		return e.config.Profile == runtime.ProfileGateway && namespace == e.config.GatewayNamespace && e.approvedGatewayRead(g)
 	}
-	route := grant{"gateway.networking.k8s.io", "httproutes", "", ""}
+	group, route := "gateway.networking.k8s.io", "httproutes"
 	if e.config.Profile == runtime.ProfileIngress {
-		route = grant{"networking.k8s.io", "ingresses", "", ""}
+		group, route = "networking.k8s.io", "ingresses"
 	}
-	workload := slices.Contains([]grant{{"apps", "deployments", "", ""}, {"", "services", "", ""}, route}, grant{g.group, g.resource, "", ""})
-	return workload && slices.Contains([]string{"create", "update", "patch", "delete", "deletecollection"}, g.verb)
+	switch [2]string{g.group, g.resource} {
+	case [2]string{"apps", "deployments"}:
+		return slices.Contains([]string{"get", "list", "create", "patch", "delete"}, g.verb)
+	case [2]string{"", "services"}:
+		return slices.Contains([]string{"get", "create", "update", "patch"}, g.verb)
+	case [2]string{group, route}:
+		return slices.Contains([]string{"get", "create", "patch"}, g.verb)
+	case [2]string{"", "pods"}, [2]string{"apps", "replicasets"}, [2]string{"discovery.k8s.io", "endpointslices"}:
+		return slices.Contains(readVerbs, g.verb)
+	}
+	return false
 }
 
 // approvedGatewayRead reports whether a grant reads the approved Gateway by
@@ -175,12 +177,18 @@ func (e *Executor) approvedGatewayRead(g grant) bool {
 
 // denied reports whether the authorizer refuses a grant in a namespace, or in
 // every namespace when it is empty.
-func (e *Executor) denied(ctx context.Context, namespace string, g grant) bool {
+func (e *Executor) denied(ctx context.Context, namespace string, g grant) string {
 	resource, subresource, _ := strings.Cut(g.resource, "/")
 	review, err := e.kube.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorization.SelfSubjectAccessReview{
 		Spec: authorization.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorization.ResourceAttributes{
 			Namespace: namespace, Group: g.group, Resource: resource, Subresource: subresource, Verb: g.verb, Name: g.name,
 		}},
 	}, meta.CreateOptions{})
-	return err == nil && !review.Status.Allowed && review.Status.EvaluationError == ""
+	if err != nil || review.Status.EvaluationError != "" {
+		return rbacIncomplete
+	}
+	if review.Status.Allowed {
+		return rbacPermissions
+	}
+	return ""
 }

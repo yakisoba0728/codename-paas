@@ -226,6 +226,8 @@ func fixtureExecutor(t *testing.T, profile string) (*Executor, *apiFixture) {
 	t.Helper()
 	api := &apiFixture{objects: map[string]string{
 		"/version": `{"gitVersion":"v1.37.2+k3s1"}`,
+		"/api/v1/namespaces": `{"apiVersion":"v1","kind":"NamespaceList","metadata":{"resourceVersion":"10"},"items":[
+			{"metadata":{"name":"fixture","uid":"fixture-uid"}},{"metadata":{"name":"operator","uid":"operator-uid"}}]}`,
 		nsPath: `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"fixture",
 			"labels":{"pod-security.kubernetes.io/enforce":"restricted","test":"true"}}}`,
 	}}
@@ -353,6 +355,14 @@ func (a *apiFixture) setStatus(t *testing.T, path, status string) {
 }
 
 func (a *apiFixture) ServeHTTP(response http.ResponseWriter, request *http.Request) {
+	if request.URL.Path == "/api/v1/namespaces" && request.URL.Query().Get("watch") == "true" {
+		response.Header().Set("Content-Type", "application/json")
+		response.WriteHeader(http.StatusOK)
+		if http.NewResponseController(response).Flush() == nil {
+			<-request.Context().Done()
+		}
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	response.Header().Set("Content-Type", "application/json")

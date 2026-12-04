@@ -130,7 +130,7 @@ func assertProvedEvidence(t *testing.T, caps runtime.CapabilitySet) {
 	for _, diagnostic := range caps.Diagnostics {
 		unproved = append(unproved, diagnostic.Field)
 	}
-	if slices.ContainsFunc([]string{"evidence_expiry", "restricted_rbac", "cert_manager"}, func(field string) bool { return slices.Contains(unproved, field) }) ||
+	if slices.ContainsFunc([]string{"evidence_expiry", "restricted_rbac", "rbac_incomplete", "rbac_permissions", "cert_manager"}, func(field string) bool { return slices.Contains(unproved, field) }) ||
 		!slices.Contains(unproved, "network_policy") || !slices.Contains(unproved, "secrets_encryption") {
 		t.Fatalf("a connector that proved its RBAC and cert-manager leaves %v", unproved)
 	}
@@ -176,6 +176,16 @@ func serviceAccountFixture(t *testing.T, deny bool) *KubernetesRuntimeConfig {
 		switch r.URL.Path {
 		case "/version":
 			_, _ = io.WriteString(w, `{"gitVersion":"v1.37.2+k3s1"}`)
+		case "/api/v1/namespaces":
+			if r.URL.Query().Get("watch") == "true" {
+				w.WriteHeader(http.StatusOK)
+				if http.NewResponseController(w).Flush() == nil {
+					<-r.Context().Done()
+				}
+				return
+			}
+			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"NamespaceList","metadata":{"resourceVersion":"10"},`+
+				`"items":[{"metadata":{"name":"workloads","uid":"workloads-uid"}}]}`)
 		case "/api/v1/namespaces/workloads":
 			if deny {
 				w.WriteHeader(http.StatusForbidden)

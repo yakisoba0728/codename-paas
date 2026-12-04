@@ -70,6 +70,8 @@ type Evidence struct {
 	RestrictedRBAC         bool
 	CertificateReady       bool
 	IngressControllerReady bool
+	rbacIssue              string
+	namespaceWatch         *namespaceWatch
 }
 
 type Executor struct {

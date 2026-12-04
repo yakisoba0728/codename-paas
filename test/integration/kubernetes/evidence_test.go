@@ -52,7 +52,7 @@ func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 		}
 		return fields
 	}
-	if unproved := prove(probing); slices.ContainsFunc([]string{"evidence_expiry", "restricted_rbac", "cert_manager", "network_policy"},
+	if unproved := prove(probing); slices.ContainsFunc([]string{"evidence_expiry", "rbac_incomplete", "rbac_permissions", "cert_manager", "network_policy"},
 		func(field string) bool { return slices.Contains(unproved, field) }) {
 		t.Fatalf("the chart's connector did not prove its RBAC, NetworkPolicy and cert-manager: %v", unproved)
 	}
@@ -132,7 +132,7 @@ func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 		}
 		t.Cleanup(revoke)
 		awaitAccess(t, fixture, grant.check, true)
-		if unproved := prove(config); !slices.Contains(unproved, "restricted_rbac") {
+		if unproved := prove(config); !slices.Contains(unproved, "rbac_permissions") {
 			t.Errorf("%s was proved restricted: %v", grant.name, unproved)
 		}
 		revoke()
