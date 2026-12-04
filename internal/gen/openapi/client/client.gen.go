@@ -4180,7 +4180,7 @@ type PlacementDelegation struct {
 	// Constraints Pod nodeSelector로 렌더한 필수 라벨의 키·값.
 	Constraints map[string]string `json:"constraints"`
 
-	// EligibleNodeCount 렌더한 제약을 만족하는 관측 노드 수. 필수 라벨이 같고 Ready이며 스케줄 가능하고 NoSchedule·NoExecute taint가 없는 노드다(알파는 toleration을 렌더하지 않는다).
+	// EligibleNodeCount 렌더한 제약을 만족하는 관측 노드 수. 그룹의 클러스터 후보가 적격일 때 필수 라벨이 같고 Ready이며 스케줄 가능하고 NoSchedule·NoExecute taint가 없는 노드다(알파는 toleration을 렌더하지 않는다). 클러스터 후보가 탈락하면 0이다.
 	EligibleNodeCount int `json:"eligibleNodeCount"`
 
 	// Nodes 그룹 클러스터의 유효한 최근 노드 관측에서 계산한 노드별 판정. 이름순이고 관측이 없으면 생략한다.
@@ -4199,7 +4199,7 @@ type PlacementExplain struct {
 
 // PlacementExplanation defines model for PlacementExplanation.
 type PlacementExplanation struct {
-	// Available 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수이며 delegation.eligibleNodeCount와 같다.
+	// Available 적격 슬롯 수. K는 그룹의 클러스터 후보가 적격일 때 렌더한 제약을 만족하는 관측 노드 수이고(후보가 탈락하면 0) delegation.eligibleNodeCount와 같다.
 	Available int `json:"available"`
 
 	// BasisGeneration 배치 판정에 사용한 근거 세대.

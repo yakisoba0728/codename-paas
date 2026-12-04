@@ -475,6 +475,7 @@ ROLLBACK;
 BEGIN;
 SET LOCAL ROLE codename_api;
 SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+SELECT set_config('app.installation_id','00000000-0000-4000-8000-000000000001',true);
 DO $membership$
 DECLARE affected integer;
 BEGIN
@@ -503,3 +504,144 @@ BEGIN
 END
 $cleared$;
 RESET ROLE;
+
+-- R4RV-007(D-019·D-059 보강): 레지스트리 수집 예약, 참조 보호, 수집 완료 제출 행 삭제.
+-- 조직 A의 계정 c51에 수집할 digest(5a)와 살아 있는 digest(5b)를 둔다. 끝에서 모두 지운다.
+\connect - postgres
+BEGIN;
+INSERT INTO codename.registry_accounts (org_id,id,name,origin,repository)
+VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-000000000c51',
+    'registry-gc','https://gc.example.test','fixture/gc');
+INSERT INTO codename.artifact_submissions
+    (org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms)
+VALUES
+    ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2',
+     '00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8',
+     '00000000-0000-4000-8000-000000000c52','00000000-0000-4000-8000-000000000c51',
+     decode(repeat('5a',32),'hex'),'{linux/amd64}'),
+    ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2',
+     '00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8',
+     '00000000-0000-4000-8000-000000000c53','00000000-0000-4000-8000-000000000c51',
+     decode(repeat('5b',32),'hex'),'{linux/amd64}');
+COMMIT;
+
+\connect - worker_login
+BEGIN;
+SET LOCAL ROLE codename_worker;
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+SELECT codename.lock_registry_digest('00000000-0000-4000-8000-00000000000a',
+    '00000000-0000-4000-8000-000000000c51',decode(repeat('5a',32),'hex'));
+INSERT INTO codename.registry_collection_claims (org_id,registry_id,digest)
+VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-000000000c51',
+    decode(repeat('5a',32),'hex'));
+COMMIT;
+
+\connect - api_login
+BEGIN;
+SET LOCAL ROLE codename_api;
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+SELECT qa4.expect_denied('R4RV-007 수집 중 digest의 제출',
+    $statement$INSERT INTO codename.artifact_submissions
+        (org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms)
+    VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2',
+        '00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8',
+        '00000000-0000-4000-8000-000000000c54','00000000-0000-4000-8000-000000000c51',
+        decode(repeat('5a',32),'hex'),'{linux/amd64}')$statement$, '23514');
+-- 연결 보호는 BEFORE INSERT 트리거라 리비전 FK 검사보다 먼저 거부한다.
+SELECT qa4.expect_denied('R4RV-007 수집 중 digest의 리비전 연결',
+    $statement$INSERT INTO codename.revision_artifacts
+        (org_id,project_id,environment_id,application_id,revision_id,artifact_id)
+    VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2',
+        '00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8',
+        '00000000-0000-4000-8000-000000000c55','00000000-0000-4000-8000-000000000c52')$statement$, '23514');
+SELECT qa4.expect_denied('R4RV-007 API의 수집 예약 추가',
+    'INSERT INTO codename.registry_collection_claims (org_id) SELECT NULL WHERE false');
+DO $api_collection$
+BEGIN
+    IF (SELECT count(*) FROM codename.registry_collection_claims WHERE deleted_at IS NULL) <> 1
+    THEN RAISE EXCEPTION 'API가 수집 중 예약을 읽지 못함'; END IF;
+    RAISE NOTICE 'R4RV-007 수집 중 예약은 제출과 리비전 연결을 23514로 막음';
+END
+$api_collection$;
+ROLLBACK;
+
+\connect - worker_login
+BEGIN;
+SET LOCAL ROLE codename_worker;
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+SELECT qa4.expect_denied('R4RV-007 수집 중 digest의 보호 시각 갱신',
+    $statement$UPDATE codename.artifact_submissions SET protected_until = now() + interval '1 hour'
+    WHERE id = '00000000-0000-4000-8000-000000000c52'$statement$, '23514');
+SELECT qa4.expect_denied('R4RV-007 수집 예약의 digest 변경',
+    'UPDATE codename.registry_collection_claims SET digest = DEFAULT WHERE false');
+DO $collection$
+DECLARE affected integer;
+BEGIN
+    DELETE FROM codename.artifact_submissions WHERE id = '00000000-0000-4000-8000-000000000c53';
+    GET DIAGNOSTICS affected = ROW_COUNT;
+    IF affected <> 0 THEN RAISE EXCEPTION '예약 없는 제출 행 삭제 %행', affected; END IF;
+    DELETE FROM codename.artifact_submissions WHERE id = '00000000-0000-4000-8000-000000000c52';
+    GET DIAGNOSTICS affected = ROW_COUNT;
+    IF affected <> 0 THEN RAISE EXCEPTION '삭제 확인 전 제출 행 삭제 %행', affected; END IF;
+    RAISE NOTICE 'R4RV-007 살아 있는 제출 행 삭제: 0행';
+    PERFORM codename.lock_registry_digest('00000000-0000-4000-8000-00000000000a',
+        '00000000-0000-4000-8000-000000000c51',decode(repeat('5a',32),'hex'));
+    UPDATE codename.registry_collection_claims SET deleted_at = clock_timestamp()
+        WHERE registry_id = '00000000-0000-4000-8000-000000000c51' AND deleted_at IS NULL;
+    GET DIAGNOSTICS affected = ROW_COUNT;
+    IF affected <> 1 THEN RAISE EXCEPTION '삭제 확인 기록 %행', affected; END IF;
+    DELETE FROM codename.artifact_submissions
+        WHERE registry_id = '00000000-0000-4000-8000-000000000c51' AND digest = decode(repeat('5a',32),'hex');
+    GET DIAGNOSTICS affected = ROW_COUNT;
+    IF affected <> 1 THEN RAISE EXCEPTION '수집 완료 제출 행 삭제 %행', affected; END IF;
+    RAISE NOTICE 'R4RV-007 수집 완료 제출 행 삭제: 1행';
+END
+$collection$;
+COMMIT;
+
+\connect - api_login
+BEGIN;
+SET LOCAL ROLE codename_api;
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+INSERT INTO codename.artifact_submissions
+    (org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms)
+VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2',
+    '00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8',
+    '00000000-0000-4000-8000-000000000c56','00000000-0000-4000-8000-000000000c51',
+    decode(repeat('5a',32),'hex'),'{linux/amd64}');
+DO $resubmit$
+BEGIN
+    IF NOT EXISTS (SELECT FROM codename.artifact_submissions WHERE id = '00000000-0000-4000-8000-000000000c56')
+    THEN RAISE EXCEPTION '수집 완료 뒤 같은 앱의 재제출 실패'; END IF;
+    RAISE NOTICE 'R4RV-007 수집 완료 뒤 같은 앱의 재제출 성공';
+END
+$resubmit$;
+COMMIT;
+
+\connect - worker_login
+BEGIN;
+SET LOCAL ROLE codename_worker;
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+DO $recollect$
+DECLARE affected integer;
+BEGIN
+    PERFORM codename.lock_registry_digest('00000000-0000-4000-8000-00000000000a',
+        '00000000-0000-4000-8000-000000000c51',decode(repeat('5a',32),'hex'));
+    UPDATE codename.registry_collection_claims SET claimed_at = clock_timestamp(), deleted_at = NULL
+        WHERE registry_id = '00000000-0000-4000-8000-000000000c51' AND deleted_at IS NOT NULL;
+    GET DIAGNOSTICS affected = ROW_COUNT;
+    IF affected <> 1 THEN RAISE EXCEPTION '같은 예약 행의 재수집 표시 %행', affected; END IF;
+    RAISE NOTICE 'R4RV-007 같은 예약 행을 다시 수집 중으로 바꿈';
+END
+$recollect$;
+SELECT qa4.expect_denied('R4RV-007 재수집 중 재제출 행의 보호 시각 갱신',
+    $statement$UPDATE codename.artifact_submissions SET protected_until = now() + interval '1 hour'
+    WHERE id = '00000000-0000-4000-8000-000000000c56'$statement$, '23514');
+ROLLBACK;
+
+\connect - postgres
+BEGIN;
+DELETE FROM codename.artifact_submissions WHERE registry_id = '00000000-0000-4000-8000-000000000c51';
+DELETE FROM codename.registry_collection_claims WHERE registry_id = '00000000-0000-4000-8000-000000000c51';
+DELETE FROM codename.registry_accounts WHERE id = '00000000-0000-4000-8000-000000000c51';
+COMMIT;
