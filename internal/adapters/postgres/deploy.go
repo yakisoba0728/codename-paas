@@ -399,6 +399,11 @@ func (s DeploymentStore) AcceptDeployment(ctx context.Context, tx ports.TenantTx
 		!sameDeploymentIntent(stored.Intent, db.deploymentIntent) {
 		return errcode.PLAN003
 	}
+	if plan.Action == deploy.Action {
+		if err := db.checkSourceDeploymentInProgress(ctx, resource.Resource.ID, plan.ID); err != nil {
+			return err
+		}
+	}
 	if err := db.checkReleaseInProgress(ctx, resource.Resource.ID); err != nil {
 		return err
 	}
@@ -406,6 +411,28 @@ func (s DeploymentStore) AcceptDeployment(ctx context.Context, tx ports.TenantTx
 		return nil
 	}
 	return db.insertRelease(ctx, plan, resource.Resource.ID, stored.Intent)
+}
+
+// Source intake approves an operation before there is a release to lock out
+// a concurrent deployment. The current apply has already inserted its operation.
+func (db *tenantTx) checkSourceDeploymentInProgress(ctx context.Context, application work.ID, incoming model.PlanID) error {
+	var busy bool
+	err := db.raw.QueryRow(ctx, `
+SELECT EXISTS (
+    SELECT FROM operations o
+    JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+    WHERE (o.org_id,o.subject_id)=($1,$2)
+      AND o.action='planAppDeploy' AND o.plan_id<>$3 AND o.release_id IS NULL
+      AND o.phase IN ('Queued','Resolve','Build','Publish','RetryWait','Cancelling')
+      AND jsonb_typeof(p.sanitized_diff #> '{0,Intent,Source}')='object'
+)`, db.org(), postgresID(application), postgresID(work.ID(incoming))).Scan(&busy)
+	if err != nil {
+		return databaseError("could not check active source deployments", err)
+	}
+	if busy {
+		return errcode.RES002
+	}
+	return nil
 }
 
 // Deployment review holds the application row lock through approval. A

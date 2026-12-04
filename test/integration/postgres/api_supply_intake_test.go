@@ -73,6 +73,57 @@ FROM codename.applications WHERE org_id=$1 AND name='scoped-ci'`, ref.Organizati
 	require(t, err)
 	t.Run("SignedOCI", fixture.checkOCI)
 	t.Run("GitPoolAndReceipt", func(t *testing.T) { fixture.checkGit(t, store, f.workerDSN) })
+	t.Run("DeploymentConflictDuringSourceIntake", fixture.checkDeploymentConflictDuringSourceIntake)
+}
+
+func (f deploymentSupplyFixture) checkDeploymentConflictDuringSourceIntake(t *testing.T) {
+	first := f.apply(t, deploy.Request{OCI: &deploy.OCIInput{Digest: "sha256:" + (work.Digest{91}).String(), RegistryRef: &f.registry}})
+	f.requireDeploymentConflict(t, first, deploy.Request{
+		OCI: &deploy.OCIInput{Digest: "sha256:" + (work.Digest{92}).String(), RegistryRef: &f.registry},
+	})
+	job, err := f.intake.Load(f.ctx, first)
+	require(t, err)
+	if job == nil {
+		t.Fatal("the accepted deployment no longer has a supply job")
+	}
+	proof := ports.OCIApproval{Platforms: []string{"linux/amd64"}}
+	message, err := attestation.OCIApprovalMessage(*job, proof.Platforms)
+	require(t, err)
+	proof.Signature = ed25519.Sign(f.signature, message)
+	_, err = f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: first, OCI: &proof})
+	require(t, err)
+	var hasRelease bool
+	require(t, f.admin.QueryRow(f.ctx, "SELECT release_id IS NOT NULL FROM codename.operations WHERE org_id=$1 AND id=$2",
+		first.Organization, first.Operation).Scan(&hasRelease))
+	if !hasRelease {
+		t.Fatal("the first deployment did not create its release")
+	}
+}
+
+func (f deploymentSupplyFixture) requireDeploymentConflict(t *testing.T, first ports.SupplyWorkRef, input deploy.Request) {
+	t.Helper()
+	var phase string
+	var hasRelease bool
+	require(t, f.admin.QueryRow(f.ctx, "SELECT phase::text, release_id IS NOT NULL FROM codename.operations WHERE org_id=$1 AND id=$2",
+		first.Organization, first.Operation).Scan(&phase, &hasRelease))
+	if phase != "Queued" || hasRelease {
+		t.Fatalf("first source deployment = %s, has release=%t", phase, hasRelease)
+	}
+
+	input.BaseGeneration = f.generation(t)
+	request := model.RequestID(newFixtureID(t))
+	plan, err := f.service.Create(f.ctx, plans.CreateRequest{Scope: f.scope, RequestID: request, Action: deploy.Action, Target: f.app,
+		IdempotencyKey: rand.Text(), Input: input})
+	require(t, err)
+	_, err = f.service.Apply(f.ctx, plans.ApplyRequest{Scope: f.scope, RequestID: request,
+		PlanID: plan.ID, IfMatch: plans.ETag(plan.Digest), IdempotencyKey: rand.Text()})
+	expectCode(t, err, errcode.RES002)
+	var accepted int
+	require(t, f.admin.QueryRow(f.ctx, "SELECT count(*) FROM codename.operations WHERE org_id=$1 AND plan_id=$2",
+		first.Organization, plan.ID).Scan(&accepted))
+	if accepted != 0 {
+		t.Fatalf("overlapping approval left %d operations", accepted)
+	}
 }
 
 func (f deploymentSupplyFixture) exec(t *testing.T, statement string, args ...any) {
@@ -172,6 +223,9 @@ func (f deploymentSupplyFixture) checkGit(t *testing.T, store *postgres.Store, w
 		org, push.String(), secret.String())
 	f.exec(t, "UPDATE codename.registry_accounts SET push_version_id=$1 WHERE org_id=$2 AND id=$3", push.String(), org, f.registry.String())
 	ref := f.apply(t, input)
+	f.requireDeploymentConflict(t, ref, deploy.Request{
+		OCI: &deploy.OCIInput{Digest: "sha256:" + (work.Digest{90}).String(), RegistryRef: &f.registry},
+	})
 	job, err := f.intake.Load(f.ctx, ref)
 	require(t, err)
 	if job == nil || job.Source.Git == nil || job.Source.Git.Pool != pool || job.Source.Git.Builders[0].Server != host ||
@@ -181,6 +235,7 @@ func (f deploymentSupplyFixture) checkGit(t *testing.T, store *postgres.Store, w
 	f.checkPoolLock(t, workerDSN, *job)
 	_, err = f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: ref, VerifiedBuild: newFixtureID(t)})
 	expectCode(t, err, errcode.WORK001)
+	finishFixtureRelease(t, f.ctx, f.admin, ref.Organization, work.ID(ref.Operation), model.OperationFailed)
 
 	// Remove the second eligible pool before using the automatic pool selection.
 	f.exec(t, "DELETE FROM codename.build_pool_members WHERE org_id=$1 AND pool_id=$2", org, other.String())
@@ -221,6 +276,7 @@ func (f deploymentSupplyFixture) checkGit(t *testing.T, store *postgres.Store, w
 	if sha != head.Revision.Commit || proof != evidence.String() {
 		t.Fatalf("revision recorded commit and proof %q, %q", sha, proof)
 	}
+	finishFixtureRelease(t, f.ctx, f.admin, ref.Organization, work.ID(ref.Operation), model.OperationSucceeded)
 }
 
 func (f deploymentSupplyFixture) checkPoolLock(t *testing.T, workerDSN string, job ports.SupplyJob) {
