@@ -99,6 +99,28 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		"install="+installation.String(), "kind="+string(delegation.Kind), "subject="+string(delegation.Subject),
 		"at="+delegation.At.Format(time.RFC3339Nano), "previous="+delegation.Previous.String(),
 		"digest="+delegation.Digest.String(), "key="+rootID, "signature="+hex.EncodeToString(delegation.Signature))
+	t.Run("archived-key-installation-binding", func(t *testing.T) {
+		got, err := postgres.VerifyArchivedCheckpointKey(ctx, source.String(), installation, root)
+		requireKeyTest(t, err)
+		if got.Installation != ref.Installation || got.Generation != ref.Generation || !got.Public.Equal(ref.Public) {
+			t.Fatal("archived checkpoint key does not match the delegation")
+		}
+		got, err = postgres.VerifyArchivedCheckpointKey(ctx, source.String(), work.ID{3}, root)
+		if !errors.Is(err, recovery.ErrCheckpoint) || len(got.Public) != 0 {
+			t.Fatalf("wrong installation returned a key or an unexpected error: %v", err)
+		}
+	})
+	t.Run("archived-key-revoked", func(t *testing.T) {
+		const change = "UPDATE codename.trust_keys SET revoked_at="
+		const key = " WHERE installation_id=:'installation' AND key_id=:'key';"
+		params := []string{"installation=" + installation.String(), "key=" + ref.ID()}
+		checkpointFixtureSQL(t, ctx, source, change+"clock_timestamp()"+key, params...)
+		t.Cleanup(func() { checkpointFixtureSQL(t, ctx, source, change+"NULL"+key, params...) })
+		got, err := postgres.VerifyArchivedCheckpointKey(ctx, source.String(), installation, root)
+		if !errors.Is(err, recovery.ErrCheckpoint) || len(got.Public) != 0 {
+			t.Fatalf("revoked archived delegation returned a key or an unexpected error: %v", err)
+		}
+	})
 	seed := online.Seed()
 	defer clear(seed)
 	wrapped, err := backup.WrapCheckpointKey(archiveCheckpointRef(ref), seed, recipient)

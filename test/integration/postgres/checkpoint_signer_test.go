@@ -13,22 +13,21 @@ import (
 	"io"
 	"math/big"
 	"net/url"
-	"path/filepath"
+	"os"
 	"strings"
+	"testing"
 	"time"
 
 	"filippo.io/age"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
-	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -127,6 +126,21 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 		server.AgentRevokePlan{Reason: "retire fixture agent", Compromised: true, BaseGeneration: 1})
 	f.applied(t, plan, f.applyStepUp(t, plan))
 
+	t.Run("MissingApprovalEvidence", func(t *testing.T) {
+		execute(t, ctx, db, `CREATE POLICY checkpoint_test_hide_mfa ON codename.mfa_consumptions
+			AS RESTRICTIVE FOR SELECT TO codename_signer USING (false)`)
+		t.Cleanup(func() { execute(t, ctx, db, "DROP POLICY checkpoint_test_hide_mfa ON codename.mfa_consumptions") })
+		if output := cli.record(t, ctx); !strings.Contains(output, "checkpoint revocation recording incomplete") {
+			t.Fatal("signer accepted a revocation without visible MFA evidence")
+		}
+		head, err := worker.ReadCheckpointHead(ctx, installation)
+		require(t, err)
+		if head != rotated {
+			t.Fatal("missing MFA evidence changed the checkpoint chain")
+		}
+		assertCheckpointSignerProgress(t, ctx, db, installation, false)
+	})
+
 	// A failed transaction must not publish a partial batch or move its cursor.
 	execute(t, ctx, db, `CREATE POLICY checkpoint_test_block ON codename.recovery_checkpoint_entries AS RESTRICTIVE
 		FOR INSERT TO codename_signer WITH CHECK (event_kind<>'account-deleted')`)
@@ -138,10 +152,12 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 	if unchanged != rotated {
 		t.Fatal("failed checkpoint write left a partial chain")
 	}
+	assertCheckpointSignerProgress(t, ctx, db, installation, false)
 	execute(t, ctx, db, "DROP POLICY checkpoint_test_block ON codename.recovery_checkpoint_entries")
 	if output := cli.record(t, ctx); strings.Contains(output, "checkpoint revocation recording incomplete") {
 		t.Fatal("checkpoint recorder did not recover")
 	}
+	assertCheckpointSignerProgress(t, ctx, db, installation, true)
 	if output := cli.record(t, ctx); strings.Contains(output, "checkpoint revocation recording incomplete") {
 		t.Fatal("checkpoint recorder failed on a restart without pending work")
 	}
@@ -165,6 +181,22 @@ func TestPostgresCheckpointSignerApprovals(t *testing.T) {
 	})
 	assertCheckpointUserCannotReactivate(t, ctx, restore.db, installation, person)
 	cli.fenceRestoredCheckpoint(t, ctx, restore, batch)
+}
+
+func assertCheckpointSignerProgress(t *testing.T, ctx context.Context, db *pgx.Conn, installation work.ID, completed bool) {
+	t.Helper()
+	var cursor, lastSource int64
+	require(t, db.QueryRow(ctx, `SELECT
+		COALESCE((SELECT sequence FROM codename.checkpoint_signer_progress WHERE installation_id=$1), 0),
+		COALESCE((SELECT max(sequence) FROM codename.checkpoint_revocation_sources WHERE installation_id=$1), 0)`,
+		installation).Scan(&cursor, &lastSource))
+	var want int64
+	if completed {
+		want = lastSource
+	}
+	if lastSource == 0 || cursor != want {
+		t.Fatalf("checkpoint signer progress = %d, want %d (last source %d)", cursor, want, lastSource)
+	}
 }
 
 func (s checkpointSnapshot) assertProviderCannotReconnect(t *testing.T, ctx context.Context, apiDSN string,
@@ -293,10 +325,7 @@ func installCheckpointBinary(t *testing.T, ctx context.Context, node testcontain
 	t.Helper()
 	identity, err := age.GenerateHybridIdentity()
 	require(t, err)
-	binary := filepath.Join(t.TempDir(), "codename-server")
-	if out, err := execargv.RunProductFixtureGo(ctx, "build", "-o", binary, "../../../cmd/codename-server"); err != nil {
-		t.Fatalf("build release entry point: %v: %s", err, out)
-	}
+	binary := buildServer(t, ctx, "../../..", t.TempDir())
 	require(t, node.CopyFileToContainer(ctx, binary, "/tmp/codename-server", 0o555))
 	cli := checkpointBinary{node: node, recipient: identity.Recipient().String(), environment: []string{
 		"CODENAME_INSTALLATION_ID=" + installation.String(),
@@ -305,6 +334,13 @@ func installCheckpointBinary(t *testing.T, ctx context.Context, node testcontain
 	}}
 	cli.run(t, ctx, "0:0", "groupadd", "--gid", "23001", "codename-signer")
 	cli.run(t, ctx, "0:0", "useradd", "--uid", "23001", "--gid", "23001", "codename-signer")
+	if os.Getenv("CN_TEST_API_COVERDIR") != "" {
+		fixture := setupCommandFixture{ctx: ctx, node: node, dir: "/tmp"}
+		fixture.enableCoverage(t)
+		covdata := fixture.path("covdata")
+		cli.run(t, ctx, "0:0", "chown", "23001:23001", covdata)
+		cli.environment = append(cli.environment, "GOCOVERDIR="+covdata)
+	}
 	cli.run(t, ctx, "0:0", "mkdir", "-m", "0755", "/etc/codename")
 	for _, role := range []string{"recovery", "signer"} {
 		dsn, err := url.Parse(dsns[role])

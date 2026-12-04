@@ -77,12 +77,18 @@ func runPrivilegedRestoreFixture(t *testing.T, ctx context.Context, node testkit
 		defer clear(data)
 		return node.InstallInput(ctx, data, privilegedRestoreInput)
 	}))
+	restoreCommand := []string{"timeout", "--signal=KILL", "120s", process, "-test.v", "-test.run=^TestPrivilegedRestoreProcess$"}
+	profile := os.Getenv("CN_TEST_BACKUP_REHEARSAL_CHILD_PROFILE")
+	const containerProfile = "/tmp/checkpoint-restore-coverage.out"
+	if profile != "" {
+		restoreCommand = append(restoreCommand, "-test.coverprofile="+containerProfile)
+	}
 	for _, args := range [][]string{
 		{"mkdir", "-m", "0755", "/etc/codename"},
 		{"useradd", "--no-create-home", "codename-signer"},
 		{"mkfifo", "-m", "400", "/tmp/checkpoint-dsn-fifo"},
 		{"ln", "-s", "/tmp/checkpoint-recovery-dsn", "/tmp/checkpoint-dsn-link"},
-		{"timeout", "--signal=KILL", "120s", process, "-test.v", "-test.run=^TestPrivilegedRestoreProcess$"},
+		restoreCommand,
 	} {
 		status, output, err := node.Run(ctx, args,
 			[]string{"CODENAME_TEST_PRIVILEGED_RESTORE=1", "CODENAME_RECOVERY_DATABASE_DSN_FILE=/tmp/checkpoint-recovery-dsn"})
@@ -91,6 +97,14 @@ func runPrivilegedRestoreFixture(t *testing.T, ctx context.Context, node testkit
 		if status != 0 {
 			t.Fatalf("privileged restore fixture command %s exited %d", args[0], status)
 		}
+	}
+	if profile != "" {
+		status, output, err := node.Run(ctx, []string{"cat", containerProfile}, nil)
+		requireKeyTest(t, err)
+		if status != 0 {
+			t.Fatalf("read privileged restore coverage: exit %d", status)
+		}
+		requireKeyTest(t, os.WriteFile(profile, output, 0600))
 	}
 }
 
