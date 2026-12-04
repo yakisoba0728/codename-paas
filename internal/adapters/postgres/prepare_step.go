@@ -48,11 +48,6 @@ const (
 	rolloutStages
 )
 
-// RolloutStep returns the step that runs a stage for the target that owns the given step.
-func RolloutStep(step work.StepNumber, stage RolloutStage) work.StepNumber {
-	return step - step%work.StepNumber(rolloutStages) + work.StepNumber(stage)
-}
-
 func (step DockerStep) action() (string, error) {
 	if step.PullDelivery {
 		return "DeliverSecret", nil
@@ -166,16 +161,16 @@ SELECT o.project_id, o.environment_id, application.id, service.id, revision.id, 
        stage.lifecycle, stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
        routed.count, approved_shift.route_id IS NOT NULL, shift.id, shift.selected_group_id, shift.target, shift.agent,
        shift.route_generation, shift.enrollment_generation, shift.host, approved_shift.profile,
-       coalesce(approved_shift.extra_step_no,approved_shift.logical_step_no,(stage.logical_step / 4) * 4 + 2),stage.logical_step,
+       ` + dockerShiftStep + `,stage.logical_step,
        pull.version_id,pull_version.secret_id,stage.pull_delivery,seal.key_id::bytea
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
-` + dockerStageSQL("$4") + `
+` + dockerStageSQL("$4", plannedRestartTargets) + `
 LEFT JOIN LATERAL (
     SELECT change
     FROM jsonb_array_elements(CASE WHEN o.action = 'planAppRestart' THEN p.sanitized_diff->0->'Changes' END)
          WITH ORDINALITY AS review(change, position)
-    WHERE position = 1 AND stage.target_index = 0
+    WHERE position = stage.target_index + 1
 ) AS restart ON true
 ` + approvedRolloutReleaseJoin + `
 LEFT JOIN LATERAL (

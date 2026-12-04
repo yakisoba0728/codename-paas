@@ -68,6 +68,8 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 		}
 	}
 	service := newStrictServer(config, deps, operations)
+	receiveWebhook := configuredWebhookReceiver(config, operations, deps.ReceiveWebhook)
+	service.webhookAvailable = receiveWebhook != nil
 	service.mcpOperations = mcpOperations
 	listeners := &Routers{}
 	if deps.RequestAudit != nil {
@@ -82,15 +84,15 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 	if err != nil {
 		return nil, err
 	}
-	listeners.webhook = configuredWebhookRouter(config.AccessProfile, operations, deps.ReceiveWebhook)
+	listeners.webhook = webhookRouter(receiveWebhook)
 	return listeners, nil
 }
 
-func configuredWebhookRouter(profile string, operations map[routeKey]operation, receive ReceiveWebhook) http.Handler {
-	if profile != "public" || operations[routeKey{http.MethodPost, webhookPath}].surface != webhook {
-		receive = nil
+func configuredWebhookReceiver(config Config, operations map[routeKey]operation, receive ReceiveWebhook) ReceiveWebhook {
+	if !config.WebhookListener || !config.publicExposure() || operations[routeKey{http.MethodPost, webhookPath}].surface != webhook {
+		return nil
 	}
-	return webhookRouter(receive)
+	return receive
 }
 
 func newStrictServer(config Config, deps Dependencies, operations map[routeKey]operation) *strictServer {

@@ -31,7 +31,11 @@ func loadFixtureNodes(t *testing.T, ctx context.Context, nodes []node, baseImage
 	if len(health) == 1 {
 		image.Healthcheck = health[0]
 	}
-	archive := saveFixture(t, ctx, nodes[0].engine, baseImage, image)
+	return loadFixtureArchive(t, ctx, nodes, saveFixture(t, ctx, nodes[0].engine, baseImage, image))
+}
+
+func loadFixtureArchive(t *testing.T, ctx context.Context, nodes []node, archive []byte) work.Digest {
+	t.Helper()
 	digest := archiveDigest(t, archive)
 	ref := fixtureRepo + "@sha256:" + digest.String()
 	for _, n := range nodes {

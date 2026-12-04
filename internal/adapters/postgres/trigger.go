@@ -28,15 +28,19 @@ func (s *Store) githubBuildIntake(ids ports.IDSource, materialize bool) AdmitGit
 		if !ok || tx.store != s || s.role != API || ids == nil || tx.session.scope.Ref().OrganizationID != head.Organization {
 			return ErrTenantScope
 		}
-		installation := postgresID(tx.session.scope.Ref().InstallationID)
-		if err := tx.queries.BindInstallation(ctx, installation); err != nil {
-			return databaseError("could not bind build intake installation", err)
-		}
-		if err := tx.queries.ShareTrustLock(ctx, installation); err != nil {
-			return databaseError("could not lock build intake trust", err)
+		if err := tx.lockBuildIntakeTrust(ctx); err != nil {
+			return err
 		}
 		return tx.enqueueTriggeredApps(ctx, ids, head, observationID, materialize)
 	}
+}
+
+func (tx *tenantTx) lockBuildIntakeTrust(ctx context.Context) error {
+	installation := postgresID(tx.session.scope.Ref().InstallationID)
+	if err := tx.queries.BindInstallation(ctx, installation); err != nil {
+		return databaseError("could not bind build intake installation", err)
+	}
+	return databaseError("could not lock build intake trust", tx.queries.ShareTrustLock(ctx, installation))
 }
 
 func (tx *tenantTx) enqueueTriggeredApps(ctx context.Context, ids ports.IDSource, head ports.GitHubHeadObservation,
@@ -60,6 +64,25 @@ func (tx *tenantTx) enqueueTriggeredApps(ctx context.Context, ids ports.IDSource
 }
 
 func (tx *tenantTx) enqueueTriggeredBuild(ctx context.Context, ids ports.IDSource, head ports.GitHubHeadObservation,
+	observationID ports.ID, app sqlgen.ReadTriggeredAppsRow, materialize bool) error {
+	generation, err := tx.lockApplicationGeneration(ctx, app.ID.Bytes)
+	if err != nil {
+		return err
+	}
+	if err := tx.checkApplicationIdle(ctx, app.ID.Bytes); err != nil {
+		if blocker := errcode.BlockingOperation(err); blocker != (work.ID{}) {
+			return tx.deferGitHubBuild(ctx, observationID, app.ID.Bytes, blocker)
+		}
+		return err
+	}
+	app.Generation = generation
+	if err := tx.supersedeDeferredGitHubBuild(ctx, app.ID.Bytes); err != nil {
+		return err
+	}
+	return tx.insertTriggeredBuild(ctx, ids, head, observationID, app, materialize)
+}
+
+func (tx *tenantTx) insertTriggeredBuild(ctx context.Context, ids ports.IDSource, head ports.GitHubHeadObservation,
 	observationID ports.ID, app sqlgen.ReadTriggeredAppsRow, materialize bool) error {
 	if app.TrustGeneration <= 0 || app.Generation <= 0 || app.PolicyGeneration <= 0 {
 		return errcode.PLATFORM001

@@ -134,9 +134,12 @@ func buildFailure(resource work.ResourceRef, err error) runtime.Receipt {
 		result.Outcome = runtime.OutcomeRejected
 	case errors.Is(err, buildkit.ErrInput):
 		result.Outcome, result.Code = runtime.OutcomeRejected, string(errcode.RUN001)
+	case errors.Is(err, buildkit.ErrBuildLimit):
+		slog.Warn("build limit exceeded", "requirement", "F-BLD-007", "cause", err)
+		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.BUILD002)
 	case errors.Is(err, buildkit.ErrBuild), errors.Is(err, buildkit.ErrArchive):
 		slog.Warn("build failed", "requirement", "F-BLD-007", "cause", err)
-		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.RUN001)
+		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.BUILD001)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		result.Outcome = runtime.OutcomeObserved
 	default:

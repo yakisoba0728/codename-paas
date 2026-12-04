@@ -19,26 +19,92 @@ type DockerRouteShift struct {
 	Host, Profile            string
 }
 
-// An extra physical route step inherits the API-approved placement and logical
-// Shift step. The normal four-stage numbering remains valid for older approvals.
-func dockerStageSQL(step string) string {
+// The successful deployment sequence uses four Docker steps or six Kubernetes
+// steps. A Kubernetes restoration terminates the rollout at that placement.
+const rolloutPlacementWidth = "CASE WHEN g.runtime='kubernetes' THEN 6 ELSE 4 END"
+
+const rolloutPlacementRanges = `
+    SELECT p.id, row_number() OVER (ORDER BY p.id) - 1 AS target_index,
+           coalesce(sum(` + rolloutPlacementWidth + `) OVER (
+               ORDER BY p.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS first_step,
+           ` + rolloutPlacementWidth + ` AS width
+    FROM placements p
+    JOIN placement_groups g ON (g.org_id,g.id)=(p.org_id,p.group_id)
+`
+
+// Restart commands follow the approved change order. A successful Kubernetes
+// restart takes one command, and its restoration ends the restart.
+const restartTargetWidth = "CASE WHEN g.runtime='kubernetes' THEN 1 ELSE 4 END"
+
+func restartTargetRanges(targets string) string {
+	return `
+    SELECT placement.id, review.target_index,
+           coalesce(sum(` + restartTargetWidth + `) OVER (
+               ORDER BY review.target_index ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS first_step,
+           ` + restartTargetWidth + ` AS width
+    FROM LATERAL (` + targets + `) AS review
+    JOIN placements placement ON (placement.org_id,placement.application_id,placement.id::text)
+        =(o.org_id,o.subject_id,review.placement_id)
+    JOIN placement_groups g ON (g.org_id,g.id)=(placement.org_id,placement.group_id)
+`
+}
+
+const plannedRestartTargets = `
+    SELECT review.change->>'Placement' AS placement_id, review.position - 1 AS target_index
+    FROM jsonb_array_elements(CASE WHEN o.action='planAppRestart' THEN p.sanitized_diff->0->'Changes' END)
+        WITH ORDINALITY AS review(change, position)
+`
+
+const approvedRestartTargets = `
+    SELECT review.placement_id::text, review.step_no AS target_index
+    FROM approved_restart_steps review
+    WHERE (review.org_id,review.plan_id,review.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+      AND o.action='planAppRestart'
+`
+
+const dockerShiftStep = "coalesce(approved_shift.extra_step_no,approved_shift.logical_step_no,stage.logical_step - stage.phase + 2)"
+
+// Extra route work inherits the approved logical Shift. Private pull work
+// decodes to its logical Prepare, preserving the original Docker-only band.
+func dockerStageSQL(step, restartTargets string) string {
 	physical := step + "::integer"
 	base := strconv.FormatUint(uint64(work.DockerPullStepBase), 10)
 	limit := strconv.FormatUint(uint64(work.DockerPullStepLimit), 10)
-	offset := "((" + physical + "-" + base + ") % " + strconv.Itoa(work.DockerPullRoundSize) + ")"
+	position := "(" + physical + "-" + base + ")"
+	offset := "(" + position + " % " + strconv.Itoa(work.DockerPullRoundSize) + ")"
+	layout := "(" + position + " / " + strconv.Itoa(work.DockerPullLayoutSize) + ")"
 	isPull := physical + " >= " + base + " AND " + physical + " < " + limit
 	return `
 LEFT JOIN approved_docker_route_shifts AS extra_shift
-    ON (extra_shift.org_id,extra_shift.operation_id,extra_shift.extra_step_no)=(o.org_id,o.id,` + step + `::integer)
+    ON (extra_shift.org_id,extra_shift.operation_id,extra_shift.extra_step_no)=(o.org_id,o.id,` + physical + `)
 CROSS JOIN LATERAL (
-    SELECT lifecycle, logical_step, pull_step, pull_delivery,
-           CASE WHEN lifecycle THEN logical_step / 4 ELSE logical_step END AS target_index,
-           CASE WHEN lifecycle THEN logical_step % 4 ELSE 0 END AS phase
-    FROM (SELECT o.release_id IS NOT NULL OR o.action = 'planAppRestart' AS lifecycle,
-                 (` + isPull + `) AS pull_step,
-                 (` + isPull + `) AND ` + offset + ` % 2 = 0 AS pull_delivery,
-                 CASE WHEN ` + isPull + ` THEN ` + offset + ` / 2 * 4
-                      ELSE coalesce(extra_shift.logical_step_no,` + physical + `) END AS logical_step) AS kind
+    SELECT o.release_id IS NOT NULL OR o.action = 'planAppRestart' AS lifecycle,
+           (` + isPull + `) AS pull_step,
+           (` + isPull + `) AND ` + offset + ` % 2 = 0 AS pull_delivery,
+           CASE WHEN ` + isPull + ` THEN ` + offset + ` / 2 * 4 + ` + layout + ` % 2 * 2 + ` + layout + ` / 2
+                ELSE coalesce(extra_shift.logical_step_no,` + physical + `) END AS logical_step
+) AS kind
+LEFT JOIN LATERAL (
+    SELECT selected.target_index,
+           CASE WHEN extra_shift.placement_id IS NULL THEN kind.logical_step ELSE (selected.first_step + 2)::integer END AS logical_step,
+           CASE WHEN extra_shift.placement_id IS NULL THEN (kind.logical_step - selected.first_step)::integer ELSE 2 END AS phase
+    FROM (` + rolloutPlacementRanges + `
+        JOIN release_placements rp ON (rp.org_id,rp.placement_id)=(p.org_id,p.id)
+        WHERE (rp.org_id,rp.release_id)=(o.org_id,o.release_id)
+        UNION ALL
+        ` + restartTargetRanges(restartTargets) + `
+    ) selected
+    WHERE selected.width=4 AND (extra_shift.placement_id=selected.id OR (
+        extra_shift.placement_id IS NULL
+        AND kind.logical_step >= selected.first_step AND kind.logical_step < selected.first_step + selected.width
+    ))
+) AS rollout_stage ON kind.lifecycle
+CROSS JOIN LATERAL (
+    SELECT kind.lifecycle,kind.pull_step,kind.pull_delivery,
+           coalesce(rollout_stage.logical_step,kind.logical_step) AS logical_step,
+           coalesce(rollout_stage.target_index::integer,kind.logical_step) AS target_index,
+           coalesce(rollout_stage.phase,0) AS phase
+    WHERE NOT kind.lifecycle OR rollout_stage.target_index IS NOT NULL
 ) AS stage`
 }
 
@@ -69,9 +135,13 @@ const dockerRouteShiftTarget = `
       AND a.trust_generation=o.trust_generation`
 
 const dockerRouteShiftJoin = `
-LEFT JOIN approved_docker_route_shifts AS approved_shift
-    ON (approved_shift.org_id,approved_shift.operation_id,approved_shift.placement_id)=(o.org_id,o.id,placement.id)
-    AND approved_shift.route_ordinal=coalesce(extra_shift.route_ordinal,0)
+LEFT JOIN LATERAL (
+    SELECT saved.org_id,saved.route_id,saved.route_generation,saved.profile,saved.tunnel_id,saved.extra_step_no,
+           stage.logical_step - stage.phase + 2 AS logical_step_no
+    FROM approved_docker_route_shifts saved
+    WHERE (saved.org_id,saved.operation_id,saved.placement_id)=(o.org_id,o.id,placement.id)
+      AND saved.route_ordinal=coalesce(extra_shift.route_ordinal,0)
+) AS approved_shift ON true
 LEFT JOIN LATERAL (` + dockerRouteShiftTarget + `
 ) AS shift ON true`
 
@@ -87,14 +157,14 @@ func (store *Store) DockerRouteShiftsForStep(ctx context.Context, key ports.Step
 
 func (tx *SigningStepTx) DockerRouteShifts(ctx context.Context, e ManagedStepEvidence) ([]DockerRouteShift, error) {
 	key := tx.key
-	key.Step = e.LogicalStep
+	key.Step = e.LogicalStep - work.StepNumber(e.Stage) + work.StepNumber(StageShift)
 	return loadApprovedRouteShifts(ctx, tx.tx, key, e.Placement)
 }
 
 func loadApprovedRouteShifts(ctx context.Context, tx pgx.Tx, key ports.StepKey, placement work.ID) ([]DockerRouteShift, error) {
 	rows, err := tx.Query(ctx, `
 SELECT shift.id,shift.selected_group_id,shift.target,shift.agent,shift.route_generation,shift.enrollment_generation,
-       coalesce(approved_shift.extra_step_no,approved_shift.logical_step_no,$5::integer),
+       coalesce(approved_shift.extra_step_no,$5::integer),
        shift.host,approved_shift.profile
 FROM approved_docker_route_shifts approved_shift
 JOIN operations o ON (o.org_id,o.id)=(approved_shift.org_id,approved_shift.operation_id)
@@ -102,7 +172,7 @@ JOIN placements placement ON (placement.org_id,placement.id)=(approved_shift.org
 LEFT JOIN LATERAL (`+dockerRouteShiftTarget+`) AS shift ON true
 WHERE (approved_shift.org_id,approved_shift.operation_id,approved_shift.placement_id,o.trust_generation)=($1,$2,$3,$4)
 ORDER BY approved_shift.route_ordinal`, postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)), postgresID(placement),
-		signedStepGeneration(uint64(key.TrustGeneration)), signedStepNumber(uint32(RolloutStep(key.Step, StageShift))))
+		signedStepGeneration(uint64(key.TrustGeneration)), signedStepNumber(uint32(key.Step)))
 	if err != nil {
 		return nil, databaseError("could not read approved Docker route shifts", err)
 	}
@@ -158,8 +228,7 @@ func (step *DockerStep) bindRoute(approved DockerRouteShift) error {
 	return nil
 }
 
-func DockerPreparedSteps(logical work.StepNumber, pullVersion work.ID) []int32 {
-	step := RolloutStep(logical, StagePrepare)
+func DockerPreparedSteps(step work.StepNumber, pullVersion work.ID) []int32 {
 	if pullVersion == (work.ID{}) {
 		return []int32{signedStepNumber(uint32(step))}
 	}

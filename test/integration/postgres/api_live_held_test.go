@@ -141,6 +141,7 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 	if executed != 1 {
 		t.Fatalf("approved retry reached the effect %d times", executed)
 	}
+	finishFixtureRelease(t, f.ctx, admin, ref.OrganizationID, work.ID(retry.Metadata.Uid), model.OperationSucceeded)
 	t.Log("worker, REST and CLI: persisted risk escalation, untrusted plan output, destructive MFA, stale effect rejection and one approved retry verified")
 }
 

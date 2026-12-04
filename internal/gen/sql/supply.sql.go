@@ -223,6 +223,22 @@ func (q *Queries) FindSupplySecretScope(ctx context.Context, arg FindSupplySecre
 	return i, err
 }
 
+const indexSupplySourceHook = `-- name: IndexSupplySourceHook :exec
+INSERT INTO source_hook_index (hook_id, org_id, source_id)
+VALUES ($1, $2, $1)
+ON CONFLICT (org_id, source_id) DO NOTHING
+`
+
+type IndexSupplySourceHookParams struct {
+	SourceID pgtype.UUID
+	OrgID    pgtype.UUID
+}
+
+func (q *Queries) IndexSupplySourceHook(ctx context.Context, arg IndexSupplySourceHookParams) error {
+	_, err := q.db.Exec(ctx, indexSupplySourceHook, arg.SourceID, arg.OrgID)
+	return err
+}
+
 const lockSpecGitSource = `-- name: LockSpecGitSource :one
 SELECT id, name::text, github_installation_id, repository_id, approved_branch
 FROM source_connections WHERE org_id = $1 AND id = $2 FOR SHARE

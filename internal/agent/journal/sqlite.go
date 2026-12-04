@@ -20,7 +20,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 const schema = `
 CREATE TABLE IF NOT EXISTS journal (
@@ -127,7 +127,12 @@ func migrate(ctx context.Context, tx *sql.Tx, version uint32, instance, agentID 
 		if _, err := tx.ExecContext(ctx, "ALTER TABLE applied_resource ADD COLUMN ordinal TEXT NOT NULL DEFAULT '0'"); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "PRAGMA user_version = 3")
+	}
+	if version < 4 {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE effect ADD COLUMN run_build INTEGER"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "PRAGMA user_version = 4")
 		return err
 	}
 	return nil
@@ -309,10 +314,13 @@ func storeEffect(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope
 }
 
 func storeBinding(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, counter uint64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO effect VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := tx.ExecContext(ctx, `INSERT INTO effect
+		(operation,step,digest,attempt,lease_fence,resource_fence,receipt,resource_id,run_build)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (operation, step) DO UPDATE SET attempt = excluded.attempt, lease_fence = excluded.lease_fence,
-		resource_fence = excluded.resource_fence, receipt = excluded.receipt`,
-		work.OperationId, work.Step, work.WorkDigest, work.Attempt, work.LeaseFence, work.ResourceFence, counter, work.ResourceId)
+		resource_fence = excluded.resource_fence, receipt = excluded.receipt, run_build = coalesce(effect.run_build, excluded.run_build)`,
+		work.OperationId, work.Step, work.WorkDigest, work.Attempt, work.LeaseFence, work.ResourceFence, counter, work.ResourceId,
+		len(work.Signature) != 0 && workcodec.IsRunBuild(work))
 	if err != nil {
 		return err
 	}
@@ -651,9 +659,10 @@ func (j *Journal) RecoverInterruptedBuilds(ctx context.Context, trust, enrollmen
 }
 
 func interruptedBuilds(ctx context.Context, tx *sql.Tx, trust, enrollment uint64) ([]*workcodec.Receipt, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT r.body, e.body FROM effect f
-		JOIN receipt r ON r.counter = f.receipt JOIN envelope_evidence e ON e.resource = f.resource_id
-		WHERE e.trust = ? AND e.enrollment = ? ORDER BY r.counter`, trust, enrollment)
+	rows, err := tx.QueryContext(ctx, `SELECT r.body, f.resource_id, f.run_build, e.body FROM effect f
+		JOIN receipt r ON r.counter = f.receipt
+		LEFT JOIN envelope_evidence e ON f.run_build IS NULL AND e.resource = f.resource_id AND e.trust = ? AND e.enrollment = ?
+		WHERE f.run_build OR e.body IS NOT NULL ORDER BY r.counter`, trust, enrollment)
 	if err != nil {
 		return nil, err
 	}
@@ -661,10 +670,12 @@ func interruptedBuilds(ctx context.Context, tx *sql.Tx, trust, enrollment uint64
 	var builds []*workcodec.Receipt
 	for rows.Next() {
 		var body, signed []byte
-		if err := rows.Scan(&body, &signed); err != nil {
+		var resource string
+		var runBuild sql.NullBool
+		if err := rows.Scan(&body, &resource, &runBuild, &signed); err != nil {
 			return nil, err
 		}
-		build, err := interruptedBuild(body, signed, trust, enrollment)
+		build, err := interruptedBuild(body, resource, runBuild.Bool, signed, trust, enrollment)
 		if err != nil {
 			return nil, err
 		}
@@ -675,7 +686,7 @@ func interruptedBuilds(ctx context.Context, tx *sql.Tx, trust, enrollment uint64
 	return builds, rows.Err()
 }
 
-func interruptedBuild(body, signed []byte, trust, enrollment uint64) (*workcodec.Receipt, error) {
+func interruptedBuild(body []byte, resource string, runBuild bool, signed []byte, trust, enrollment uint64) (*workcodec.Receipt, error) {
 	receipt := new(workcodec.Receipt)
 	if err := workcodec.Decode(body, receipt); err != nil {
 		return nil, err
@@ -683,15 +694,31 @@ func interruptedBuild(body, signed []byte, trust, enrollment uint64) (*workcodec
 	if receipt.ReceiptPhase != workcodec.Accepted || receipt.TrustGeneration != trust || receipt.EnrollmentGeneration != enrollment {
 		return nil, nil
 	}
-	header := new(workcodec.SignedEnvelope)
-	if err := workcodec.Decode(signed, header); err != nil {
-		return nil, err
-	}
-	if !workcodec.IsRunBuild(header) || header.OperationId != receipt.OperationId ||
-		header.Step != receipt.Step || !bytes.Equal(header.WorkDigest, receipt.WorkDigest) {
-		return nil, nil
+	if !runBuild {
+		legacy, err := legacyBuildAcceptance(signed, receipt)
+		if err != nil || !legacy {
+			return nil, err
+		}
 	}
 	receipt.ObservedGeneration = receipt.ResourceGeneration
-	receipt.ResourceIds = []string{header.ResourceId}
+	receipt.ResourceIds = []string{resource}
 	return receipt, nil
+}
+
+// Version 3 kept only the first signed header for a resource generation. A
+// builder credential delivery in that round can identify its reserved build step.
+func legacyBuildAcceptance(signed []byte, receipt *workcodec.Receipt) (bool, error) {
+	header := new(workcodec.SignedEnvelope)
+	if err := workcodec.Decode(signed, header); err != nil {
+		return false, err
+	}
+	if header.OperationId != receipt.OperationId || header.ResourceGeneration != receipt.ResourceGeneration {
+		return false, nil
+	}
+	if workcodec.IsRunBuild(header) {
+		return header.Step == receipt.Step && bytes.Equal(header.WorkDigest, receipt.WorkDigest), nil
+	}
+	step, attempt, _, valid := work.BuildStepPosition(work.StepNumber(header.Step))
+	return header.Role == workcodec.BuilderRole && header.Action == workcodec.BuildDeliveryWork &&
+		valid && attempt > 0 && step == work.StepNumber(receipt.Step), nil
 }

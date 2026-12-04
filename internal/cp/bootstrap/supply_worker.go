@@ -12,6 +12,7 @@ import (
 )
 
 func supplyDispatch(store *postgres.Store, principal ports.Principal, effects supply.Effects, intake supply.Intake, next ports.DispatchHandler) ports.DispatchHandler {
+	effects.RejectConflict = store.RejectConflictingSupply
 	if build := effects.Build; build != nil {
 		effects.Build = func(ctx context.Context, job ports.SupplyJob) (work.ID, error) {
 			var evidence work.ID

@@ -41,8 +41,13 @@ type approvedSupply struct {
 
 func (s SupplyIntake) Load(ctx context.Context, ref ports.SupplyWorkRef) (*ports.SupplyJob, error) {
 	var job *ports.SupplyJob
-	err := s.withSupply(ctx, ref, func(_ *tenantTx, approved *approvedSupply) error {
+	err := s.withSupply(ctx, ref, func(db *tenantTx, approved *approvedSupply) error {
 		if approved != nil {
+			if !approved.job.Ready {
+				if err := db.verifyApprovedSupply(ctx, approved); err != nil {
+					return err
+				}
+			}
 			job = &approved.job
 		}
 		return nil
@@ -63,6 +68,15 @@ func (s SupplyIntake) Finalize(ctx context.Context, result ports.SupplyResult) (
 			revision = existing.Bytes
 			return lookupError(err)
 		}
+		if _, err := db.lockApplicationGeneration(ctx, approved.job.Application); err != nil {
+			return err
+		}
+		if err := db.checkApplicationIdle(ctx, approved.job.Application, work.ID(approved.job.Ref.Operation)); err != nil {
+			return err
+		}
+		if err := db.verifyApprovedSupply(ctx, approved); err != nil {
+			return err
+		}
 		digest, platforms, err := s.verifySupplyResult(*approved, result)
 		if err != nil {
 			return err
@@ -74,6 +88,27 @@ func (s SupplyIntake) Finalize(ctx context.Context, result ports.SupplyResult) (
 		return s.activateSupplyRelease(ctx, db, *approved, revision)
 	})
 	return revision, err
+}
+
+func (s *Store) RejectConflictingSupply(ctx context.Context, ref ports.SupplyWorkRef) error {
+	return s.inWorkerTx(ctx, ref.Organization, func(tx pgx.Tx, q *sqlgen.Queries) error {
+		org, operation := postgresID(ref.Organization), postgresID(work.ID(ref.Operation))
+		var locked pgtype.UUID
+		err := tx.QueryRow(ctx, `SELECT id FROM operations
+WHERE (org_id,id,trust_generation)=($1,$2,$3) AND action='planAppDeploy' AND release_id IS NULL
+  AND finished_at IS NULL AND cancel_requested_at IS NULL FOR UPDATE`,
+			org, operation, signedStepGeneration(uint64(ref.TrustGeneration))).Scan(&locked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return databaseError("could not lock conflicting supply operation", err)
+		}
+		return databaseError("could not settle conflicting supply operation", q.RecordBuildFailure(ctx, sqlgen.RecordBuildFailureParams{
+			TargetOrgID: org, OperationID: locked, Code: string(errcode.RES002),
+			FailureClass: pgtype.Text{String: model.FailureResourceUnavailable, Valid: true},
+		}))
+	})
 }
 
 func (s SupplyIntake) withSupply(ctx context.Context, ref ports.SupplyWorkRef, run func(*tenantTx, *approvedSupply) error) error {
@@ -137,10 +172,7 @@ func (db *tenantTx) loadApprovedSupply(ctx context.Context, ref ports.SupplyWork
 	if approved.job.Source.Git != nil {
 		approved.job.Artifact = work.BuildArtifactID(ref.Organization, work.ID(ref.Operation), row.PlanID.Bytes)
 	}
-	if !approved.job.Ready {
-		err = db.verifyApprovedSupply(ctx, &approved)
-	}
-	return &approved, err
+	return &approved, nil
 }
 
 func (db *tenantTx) verifyApprovedSupply(ctx context.Context, approved *approvedSupply) error {

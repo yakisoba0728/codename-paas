@@ -199,10 +199,11 @@ func (d productReleaseDispatch) verify(ctx context.Context, app rollout.Applicat
 func (d productReleaseDispatch) ready(ctx context.Context, installation work.ID, key ports.StepKey,
 	source postgres.DockerStep) (netip.AddrPort, bool, time.Time, error) {
 	prepared := key
+	prepareStep := source.LogicalStep - work.StepNumber(source.Stage)
 	if source.PullVersion == (work.ID{}) {
-		prepared.Step = postgres.RolloutStep(key.Step, postgres.StagePrepare)
+		prepared.Step = prepareStep
 	} else {
-		step, err := d.store.CompletedImagePullStep(ctx, key, source.Target, source.Agent, postgres.DockerPreparedSteps(key.Step, source.PullVersion))
+		step, err := d.store.CompletedImagePullStep(ctx, key, source.Target, source.Agent, postgres.DockerPreparedSteps(prepareStep, source.PullVersion))
 		if err != nil {
 			return netip.AddrPort{}, false, time.Time{}, err
 		}

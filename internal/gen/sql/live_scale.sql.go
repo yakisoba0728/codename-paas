@@ -77,8 +77,6 @@ func (q *Queries) AuditLiveScaleSettlement(ctx context.Context, arg AuditLiveSca
 const readLiveScaleBoundary = `-- name: ReadLiveScaleBoundary :one
 SELECT p.id, g.runtime::text AS runtime, s.availability,
     COALESCE(st.active_revision_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS revision,
-    EXISTS (SELECT FROM operations o WHERE o.org_id = p.org_id AND o.subject_kind = 'Application'
-        AND o.subject_id = p.application_id AND o.finished_at IS NULL)::boolean AS in_progress,
     (SELECT count(DISTINCT t.id) FROM placement_group_targets gt
       JOIN targets t ON t.org_id = gt.org_id AND t.id = gt.target_id
       JOIN agents a ON a.org_id = t.org_id AND a.target_id = t.id
@@ -102,7 +100,6 @@ type ReadLiveScaleBoundaryRow struct {
 	Runtime      string
 	Availability string
 	Revision     pgtype.UUID
-	InProgress   bool
 	ReadyTargets int64
 }
 
@@ -114,7 +111,6 @@ func (q *Queries) ReadLiveScaleBoundary(ctx context.Context, arg ReadLiveScaleBo
 		&i.Runtime,
 		&i.Availability,
 		&i.Revision,
-		&i.InProgress,
 		&i.ReadyTargets,
 	)
 	return i, err

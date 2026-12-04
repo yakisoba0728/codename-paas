@@ -3904,6 +3904,9 @@ type GitHubSourceSummary struct {
 	Name           Name           `json:"name"`
 	RepositoryId   string         `json:"repositoryId"`
 	Uid            UID            `json:"uid"`
+
+	// WebhookPath 이 소스의 receiveGitHubWebhook 수신 경로. 이 설치가 웹훅을 받을 때(public 프로필과 웹훅 리스너)만 있고, 없으면 이 소스는 폴링으로 반영한다. GitHub App에 등록할 URL은 운영자가 정한 public 웹훅 입구의 origin 뒤에 이 값을 붙인 것이다. 끝의 훅 ID는 비밀이 아니며 소스 UID와 같다. 클라이언트는 경로를 조립하지 않고 이 값을 그대로 쓴다. 웹훅 시크릿과 그 버전은 어떤 응답에도 넣지 않는다.
+	WebhookPath *string `json:"webhookPath,omitempty"`
 }
 
 // GitHubSourceSummaryPage defines model for GitHubSourceSummaryPage.
@@ -4098,15 +4101,17 @@ type OperationSpec struct {
 
 // OperationStatus defines model for OperationStatus.
 type OperationStatus struct {
-	Attempt            *int                   `json:"attempt,omitempty"`
-	Conditions         []Condition            `json:"conditions"`
-	FailureClass       *string                `json:"failureClass,omitempty"`
-	ObservedGeneration int                    `json:"observedGeneration"`
-	Phase              OperationPhase         `json:"phase"`
-	Problem            *Problem               `json:"problem,omitempty"`
-	Reason             *OperationStatusReason `json:"reason,omitempty"`
-	ReleaseRef         *UID                   `json:"releaseRef,omitempty"`
-	Step               *int                   `json:"step,omitempty"`
+	Attempt            *int           `json:"attempt,omitempty"`
+	Conditions         []Condition    `json:"conditions"`
+	FailureClass       *string        `json:"failureClass,omitempty"`
+	ObservedGeneration int            `json:"observedGeneration"`
+	Phase              OperationPhase `json:"phase"`
+
+	// Problem 실패를 확정한 안정 코드의 문제 본문. 빌드 실패는 E-BUILD-001(failureClass user_build), 빌드 하나의 시간·출력·메모리 상한 초과는 E-BUILD-002(resource)이고 status는 422다. 이 두 코드는 HTTP 응답으로 보내지 않는다.
+	Problem    *Problem               `json:"problem,omitempty"`
+	Reason     *OperationStatusReason `json:"reason,omitempty"`
+	ReleaseRef *UID                   `json:"releaseRef,omitempty"`
+	Step       *int                   `json:"step,omitempty"`
 }
 
 // OperationStatusReason defines model for OperationStatus.Reason.
@@ -4180,7 +4185,7 @@ type PlacementDelegation struct {
 	// Constraints Pod nodeSelector로 렌더한 필수 라벨의 키·값.
 	Constraints map[string]string `json:"constraints"`
 
-	// EligibleNodeCount 렌더한 제약을 만족하는 관측 노드 수. 필수 라벨이 같고 Ready이며 스케줄 가능하고 NoSchedule·NoExecute taint가 없는 노드다(알파는 toleration을 렌더하지 않는다).
+	// EligibleNodeCount 렌더한 제약을 만족하는 관측 노드 수. 그룹의 클러스터 후보가 적격일 때 필수 라벨이 같고 Ready이며 스케줄 가능하고 NoSchedule·NoExecute taint가 없는 노드다(알파는 toleration을 렌더하지 않는다). 클러스터 후보가 탈락하면 0이다.
 	EligibleNodeCount int `json:"eligibleNodeCount"`
 
 	// Nodes 그룹 클러스터의 유효한 최근 노드 관측에서 계산한 노드별 판정. 이름순이고 관측이 없으면 생략한다.
@@ -4199,7 +4204,7 @@ type PlacementExplain struct {
 
 // PlacementExplanation defines model for PlacementExplanation.
 type PlacementExplanation struct {
-	// Available 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수이며 delegation.eligibleNodeCount와 같다.
+	// Available 적격 슬롯 수. K는 그룹의 클러스터 후보가 적격일 때 렌더한 제약을 만족하는 관측 노드 수이고(후보가 탈락하면 0) delegation.eligibleNodeCount와 같다.
 	Available int `json:"available"`
 
 	// BasisGeneration 배치 판정에 사용한 근거 세대.

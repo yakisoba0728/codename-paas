@@ -81,14 +81,14 @@ func (s *strictServer) listRegistry(ctx context.Context, req server.ListRegistry
 
 func (s *strictServer) getSource(ctx context.Context, req server.GetSourceRequestObject) (server.GetSourceResponseObject, error) {
 	row, err := supplyOrgGet(ctx, s, req.OrgId, req.SourceId, "getSource", s.deps.Supply.Reader.Sources)
-	return server.GetSource200JSONResponse{Body: sourceView(row),
+	return server.GetSource200JSONResponse{Body: sourceView(row, s.webhookAvailable),
 		Headers: server.GetSource200ResponseHeaders{ETag: supplyETag(row.SupplyMetadata)}}, err
 }
 
 func (s *strictServer) listSource(ctx context.Context, req server.ListSourceRequestObject) (server.ListSourceResponseObject, error) {
 	items, next, err := supplyOrgList(ctx, s, req.OrgId, "listSource", req.Params.PageSize, req.Params.PageToken,
 		s.deps.Supply.Reader.Sources, func(row ports.SourceRecord) (work.ID, server.GitHubSourceSummary) {
-			return row.ID, sourceView(row)
+			return row.ID, sourceView(row, s.webhookAvailable)
 		})
 	return server.ListSource200JSONResponse{Items: items, NextPageToken: next}, err
 }

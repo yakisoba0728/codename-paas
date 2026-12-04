@@ -2,6 +2,7 @@ package supply
 
 import (
 	"context"
+	"errors"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -14,8 +15,9 @@ type Intake interface {
 }
 
 type Effects struct {
-	Build func(context.Context, ports.SupplyJob) (work.ID, error)
-	OCI   func(context.Context, ports.SupplyJob) (ports.OCIApproval, error)
+	Build          func(context.Context, ports.SupplyJob) (work.ID, error)
+	OCI            func(context.Context, ports.SupplyJob) (ports.OCIApproval, error)
+	RejectConflict func(context.Context, ports.SupplyWorkRef) error
 }
 
 func (effects Effects) Dispatch(intake Intake, next ports.DispatchHandler) ports.DispatchHandler {
@@ -45,6 +47,9 @@ func (effects Effects) Dispatch(intake Intake, next ports.DispatchHandler) ports
 			return err
 		}
 		_, err = intake.Finalize(ctx, result)
+		if errors.Is(err, errcode.RES002) && effects.RejectConflict != nil {
+			return effects.RejectConflict(ctx, ref)
+		}
 		return err
 	}
 }

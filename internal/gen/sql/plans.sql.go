@@ -771,7 +771,13 @@ SELECT o.id,o.plan_id,o.project_id,o.environment_id,o.action,o.phase,coalesce(o.
            WHERE a.org_id = o.org_id AND a.operation_id = o.id AND a.action = 'operation.risk-escalated'
            ORDER BY a.id DESC LIMIT 1
        ) END, '')::text AS reason_detail,
-       (i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS history_regressed
+       (i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS history_regressed,
+       coalesce((
+           SELECT e.payload #>> '{data,reason}' FROM domain_events e
+           WHERE e.org_id=o.org_id AND e.source='/api/v1/operations/' || o.id::text
+             AND e.event_type='example.codename.operation.failed' AND o.phase='Failed'
+           ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1
+       ), '')::text AS failure_code
 FROM operations o
 JOIN organizations org ON org.id = o.org_id
 JOIN installations i ON i.id = org.installation_id
@@ -802,6 +808,7 @@ type ReadOperationDetailRow struct {
 	ApplicationID    pgtype.UUID
 	ReasonDetail     string
 	HistoryRegressed bool
+	FailureCode      string
 }
 
 func (q *Queries) ReadOperationDetail(ctx context.Context, arg ReadOperationDetailParams) (ReadOperationDetailRow, error) {
@@ -824,6 +831,7 @@ func (q *Queries) ReadOperationDetail(ctx context.Context, arg ReadOperationDeta
 		&i.ApplicationID,
 		&i.ReasonDetail,
 		&i.HistoryRegressed,
+		&i.FailureCode,
 	)
 	return i, err
 }

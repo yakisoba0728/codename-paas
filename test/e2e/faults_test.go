@@ -240,15 +240,16 @@ func (p *controlPlane) owner() error {
 }
 
 // githubSource mirrors the integration webhook seed: the public profile, one approved source and one application
-// bound to it. Nothing in the product writes source_hook_index or applications.source_id yet.
+// bound to it. The fixture uses the source UID as its hook ID.
 func (p *controlPlane) githubSource() (any, error) {
 	if err := p.owner(); err != nil {
 		return nil, err
 	}
-	ids, err := freshIDs("project", "environment", "app", "keyRef", "hookRef", "keyVersion", "hookVersion", "source", "hook")
+	ids, err := freshIDs("project", "environment", "app", "keyRef", "hookRef", "keyVersion", "hookVersion", "source")
 	if err != nil {
 		return nil, err
 	}
+	ids["hook"] = ids["source"]
 	statements := []seedStatement{
 		{"UPDATE codename.installations SET access_profile='public', issuance_locked=false WHERE id=$1", []any{p.installation.String()}},
 		{"INSERT INTO codename.projects (org_id,id,name) VALUES ($1,$2,'ch12')", []any{p.org, ids["project"]}},

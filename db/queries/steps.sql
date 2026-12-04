@@ -71,6 +71,24 @@ SET phase=sqlc.arg(phase), failure_class=sqlc.arg(failure_class), retry_at=sqlc.
     finished_at=CASE WHEN sqlc.arg(phase)::operation_phase='Failed' THEN clock_timestamp() END
 WHERE org_id=sqlc.arg(org_id) AND id=sqlc.arg(operation_id);
 
+-- name: RecordBuildFailure :exec
+WITH failed AS (
+    UPDATE operations op
+    SET phase='Failed',failure_class=sqlc.arg(failure_class),retry_at=NULL,finished_at=clock_timestamp()
+    WHERE op.org_id=sqlc.arg(target_org_id) AND op.id=sqlc.arg(operation_id) AND op.phase IN ('Queued','Resolve','Build','Publish','RetryWait')
+    RETURNING op.org_id,op.id,op.project_id,op.environment_id,op.finished_at
+), event AS (
+    SELECT *,gen_random_uuid() AS event_id,'/api/v1/operations/' || id::text AS source,
+           'example.codename.operation.failed'::text AS event_type
+    FROM failed WHERE sqlc.arg(code)::text <> ''
+)
+INSERT INTO domain_events(org_id,id,project_id,environment_id,event_type,source,occurred_at,payload)
+SELECT org_id,event_id,project_id,environment_id,event_type,source,finished_at,
+       jsonb_build_object('specversion','1.0','id',event_id,'type',event_type,'source',source,'time',finished_at,
+           'data',jsonb_build_object('subjectRef',jsonb_build_object('kind','Operation','uid',id),
+                                    'operationRef',id,'reason',sqlc.arg(code)::text))
+FROM event;
+
 -- name: IncrementExecutorWait :exec
 UPDATE operations SET executor_wait_count=executor_wait_count+1 WHERE org_id=sqlc.arg(org_id) AND id=sqlc.arg(operation_id);
 

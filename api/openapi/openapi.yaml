@@ -3388,6 +3388,80 @@ paths:
                       observedGeneration: 0
                       conditions: []
                       reason: cp-history-regressed
+                buildFailed:
+                  value:
+                    apiVersion: codename.example/v1alpha1
+                    kind: Operation
+                    metadata:
+                      uid: 00000000-0000-4000-8000-000000000044
+                      name: deploy-web
+                      generation: 1
+                      resourceVersion: rv-1
+                      createdAt: '2026-12-03T00:00:00Z'
+                      updatedAt: '2026-12-03T00:00:00Z'
+                      org: 00000000-0000-4000-8000-000000000001
+                      project: 00000000-0000-4000-8000-000000000002
+                      environment: 00000000-0000-4000-8000-000000000003
+                    spec:
+                      subjectRef:
+                        kind: Application
+                        uid: 00000000-0000-4000-8000-000000000042
+                      type: deploy
+                      planRef: 00000000-0000-4000-8000-000000000041
+                    status:
+                      phase: Failed
+                      observedGeneration: 0
+                      conditions: []
+                      failureClass: user_build
+                      problem:
+                        type: https://docs.codename.example/problems/E-BUILD-001
+                        title: 빌드 실패
+                        status: 422
+                        retryable: false
+                        detail: 빌드 로그를 확인하고 소스나 Dockerfile을 고친 뒤 다시 배포하세요.
+                        instance: urn:uuid:00000000-0000-4000-8000-000000000045
+                        code: E-BUILD-001
+                        requestId: 00000000-0000-4000-8000-000000000045
+                        operationRef: 00000000-0000-4000-8000-000000000044
+                        remedies:
+                        - action: fixInput
+                buildLimitExceeded:
+                  value:
+                    apiVersion: codename.example/v1alpha1
+                    kind: Operation
+                    metadata:
+                      uid: 00000000-0000-4000-8000-000000000044
+                      name: deploy-web
+                      generation: 1
+                      resourceVersion: rv-1
+                      createdAt: '2026-12-03T00:00:00Z'
+                      updatedAt: '2026-12-03T00:00:00Z'
+                      org: 00000000-0000-4000-8000-000000000001
+                      project: 00000000-0000-4000-8000-000000000002
+                      environment: 00000000-0000-4000-8000-000000000003
+                    spec:
+                      subjectRef:
+                        kind: Application
+                        uid: 00000000-0000-4000-8000-000000000042
+                      type: deploy
+                      planRef: 00000000-0000-4000-8000-000000000041
+                    status:
+                      phase: Failed
+                      observedGeneration: 0
+                      conditions: []
+                      failureClass: resource
+                      problem:
+                        type: https://docs.codename.example/problems/E-BUILD-002
+                        title: 빌드 하나의 상한 초과
+                        status: 422
+                        retryable: false
+                        detail: 빌드가 시간·출력·메모리 상한을 넘었습니다. 빌드를 줄이거나 나눈 뒤 다시 배포하세요.
+                        instance: urn:uuid:00000000-0000-4000-8000-000000000045
+                        code: E-BUILD-002
+                        requestId: 00000000-0000-4000-8000-000000000045
+                        operationRef: 00000000-0000-4000-8000-000000000044
+                        remedies:
+                        - action: fixInput
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -7782,7 +7856,8 @@ components:
       name: hookId
       in: path
       required: true
-      description: 불변 리소스 ID. 인가된 소유 범위에서 해석한다.
+      description: 소스 연결의 훅 ID. 소스 UID와 같고 소스를 고쳐도 바뀌지 않는다. 비밀이 아니며 소스 조회의 webhookPath로 알린다. 수신 조직은 이 값 하나로 찾고 인증은 서명
+        검증이 맡는다.
       schema:
         $ref: '#/components/schemas/UID'
     NotificationId:
@@ -10416,6 +10491,7 @@ components:
           - risk-escalated
         problem:
           $ref: '#/components/schemas/Problem'
+          description: 실패를 확정한 안정 코드의 문제 본문. 빌드 실패는 E-BUILD-001(failureClass user_build), 빌드 하나의 시간·출력·메모리 상한 초과는 E-BUILD-002(resource)이고 status는 422다. 이 두 코드는 HTTP 응답으로 보내지 않는다.
       allOf:
       - if:
           properties:
@@ -11646,7 +11722,7 @@ components:
         eligibleNodeCount:
           type: integer
           minimum: 0
-          description: 렌더한 제약을 만족하는 관측 노드 수. 필수 라벨이 같고 Ready이며 스케줄 가능하고 NoSchedule·NoExecute taint가 없는 노드다(알파는 toleration을 렌더하지 않는다).
+          description: 렌더한 제약을 만족하는 관측 노드 수. 그룹의 클러스터 후보가 적격일 때 필수 라벨이 같고 Ready이며 스케줄 가능하고 NoSchedule·NoExecute taint가 없는 노드다(알파는 toleration을 렌더하지 않는다). 클러스터 후보가 탈락하면 0이다.
         nodes:
           type: array
           maxItems: 500
@@ -11706,7 +11782,7 @@ components:
         available:
           type: integer
           minimum: 0
-          description: 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수이며 delegation.eligibleNodeCount와 같다.
+          description: 적격 슬롯 수. K는 그룹의 클러스터 후보가 적격일 때 렌더한 제약을 만족하는 관측 노드 수이고(후보가 탈락하면 0) delegation.eligibleNodeCount와 같다.
         runtime:
           type: string
           enum: [docker, kubernetes, swarm]
@@ -12372,6 +12448,14 @@ components:
           pattern: ^[0-9]{1,20}$
         approvedBranch:
           $ref: '#/components/schemas/UntrustedBlock'
+        webhookPath:
+          type: string
+          readOnly: true
+          maxLength: 64
+          pattern: ^/api/v1/hooks/github/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+          description: 이 소스의 receiveGitHubWebhook 수신 경로. 이 설치가 웹훅을 받을 때(public 프로필과 웹훅 리스너)만 있고, 없으면 이 소스는 폴링으로 반영한다.
+            GitHub App에 등록할 URL은 운영자가 정한 public 웹훅 입구의 origin 뒤에 이 값을 붙인 것이다. 끝의 훅 ID는 비밀이 아니며 소스 UID와 같다. 클라이언트는 경로를
+            조립하지 않고 이 값을 그대로 쓴다. 웹훅 시크릿과 그 버전은 어떤 응답에도 넣지 않는다.
     NotificationPlan:
       type: object
       additionalProperties: false

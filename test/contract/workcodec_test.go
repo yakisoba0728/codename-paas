@@ -97,6 +97,7 @@ func TestAgentVectors(t *testing.T) {
 		"work-receipt-run-build-rejected-node":      &agentv1.WorkReceipt{},
 		"secret-delivery-binding":                   &agentv1.SecretDeliveryBinding{},
 	}
+	constructors["work-receipt-run-build-completed-build-limit"] = &agentv1.WorkReceipt{}
 	if len(vectors) != len(constructors) {
 		t.Fatalf("fixtures: %d, covered: %d", len(vectors), len(constructors))
 	}

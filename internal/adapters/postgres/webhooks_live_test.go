@@ -25,13 +25,13 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 		defer cancel()
 		setFixtureIssuance(t, cleanup, recovery, true)
 	})
-	source, hook := seedWebhookSource(t, ctx, api, scope, app)
+	source := seedWebhookSource(t, ctx, api, scope, app)
 	ref := scope.Ref()
 	head := ports.GitHubHeadObservation{
 		Organization: ref.OrganizationID, Delivery: work.ID{51},
 		Revision: ports.SourceRevision{Source: ports.SourceConnectionRef(source), Ref: "refs/heads/main", Commit: strings.Repeat("1", 40)},
 	}
-	delivery := ports.GitHubDelivery{HookID: hook, DeliveryID: head.Delivery, Event: "push",
+	delivery := ports.GitHubDelivery{HookID: source, DeliveryID: head.Delivery, Event: "push",
 		Body: []byte(`{"fixture":true}`), Signature: "sha256=" + strings.Repeat("1", 64)}
 	checkWebhookRejectedRoles(t, ctx, api, worker, ref, delivery)
 	forged := delivery
@@ -76,6 +76,15 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 		return false, nil
 	}), headUnavailable)
 	requirePlanSQL(t, worker.ProcessGitHubBatches(ctx, verify))
+	finish := func() {
+		requirePlanSQL(t, worker.inWorkerTx(ctx, ref.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+			_, err := tx.Exec(ctx, `UPDATE operations SET phase='Succeeded', finished_at=clock_timestamp()
+WHERE org_id=$1 AND subject_id=$2 AND authority='github-trigger' AND phase='Queued'`,
+				postgresID(ref.OrganizationID), postgresID(app))
+			return err
+		}))
+	}
+	finish()
 	head.Fence = openFixtureLookup(t, ctx, api, ref, system, head).Number
 	checkBlockedHead(t, ctx, api, recovery, ref, system, head, ids, accept)
 	head.Delivery = work.ID{53}
@@ -100,7 +109,7 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	})
 	requirePlanSQL(t, err)
 	requirePlanSQL(t, worker.RetainGitHubDeliveries(ctx))
-	checkGitHubTransitions(t, ctx, api, ref, system, head, ids, accept)
+	checkGitHubTransitions(t, ctx, api, ref, system, head, ids, accept, finish)
 	checkWebhookAccepted(t, ctx, worker, ref.OrganizationID, work.ID(system.ID()), 3)
 }
 
@@ -174,9 +183,9 @@ func checkBlockedHead(t *testing.T, ctx context.Context, api, recovery *Store, r
 	setFixtureIssuance(t, ctx, recovery, false)
 }
 
-func seedWebhookSource(t *testing.T, ctx context.Context, api *Store, scope model.TenantScope, app work.ID) (work.ID, work.ID) {
+func seedWebhookSource(t *testing.T, ctx context.Context, api *Store, scope model.TenantScope, app work.ID) work.ID {
 	t.Helper()
-	source, hook := work.ID{54}, work.ID{55}
+	source := work.ID{54}
 	err := api.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		ref := scope.Ref()
 		org := postgresID(ref.OrganizationID)
@@ -206,11 +215,11 @@ func seedWebhookSource(t *testing.T, ctx context.Context, api *Store, scope mode
 		`, org, postgresID(source), postgresID(work.ID{57, 0}), postgresID(work.ID{57, 1})); err != nil {
 			return err
 		}
-		if err := q.BindObjectIndex(ctx, postgresID(hook)); err != nil {
+		if err := q.BindObjectIndex(ctx, postgresID(source)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO source_hook_index (hook_id,org_id,source_id) VALUES ($1,$2,$3)",
-			postgresID(hook), org, postgresID(source)); err != nil {
+			postgresID(source), org, postgresID(source)); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, "UPDATE applications SET source_id = $1 WHERE org_id = $2 AND id = $3",
@@ -218,7 +227,7 @@ func seedWebhookSource(t *testing.T, ctx context.Context, api *Store, scope mode
 		return err
 	})
 	requirePlanSQL(t, err)
-	return source, hook
+	return source
 }
 
 func openFixtureLookup(t *testing.T, ctx context.Context, api *Store, ref model.ScopeRef, actor ports.Principal,
@@ -235,7 +244,7 @@ func openFixtureLookup(t *testing.T, ctx context.Context, api *Store, ref model.
 }
 
 func checkGitHubTransitions(t *testing.T, ctx context.Context, api *Store, ref model.ScopeRef, actor ports.Principal,
-	initial ports.GitHubHeadObservation, ids ports.IDSource, accept AdmitGitHubWork) {
+	initial ports.GitHubHeadObservation, ids ports.IDSource, accept AdmitGitHubWork, finish func()) {
 	t.Helper()
 	admit := func(head ports.GitHubHeadObservation) ports.GitHubLookupResult {
 		t.Helper()
@@ -272,6 +281,7 @@ func checkGitHubTransitions(t *testing.T, ctx context.Context, api *Store, ref m
 		t.Fatalf("304 created a transition or an extra recheck: %+v", result)
 	}
 	checkExpiredGitHubLookup(t, ctx, api, ref, actor, head, admit)
+	finish()
 
 	back := initial
 	fence := openFixtureLookup(t, ctx, api, ref, actor, initial)

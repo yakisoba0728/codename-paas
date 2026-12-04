@@ -238,20 +238,20 @@ func (tx *tenantTx) recordDockerRouteShift(ctx context.Context, key ports.StepKe
 	if cmd.Receipt == nil {
 		return 0, false, errcode.AGENT003
 	}
-	var logical int32
+	logical := cmd.Token.Sequence - 1
 	var more bool
 	err := tx.raw.QueryRow(ctx, `
 UPDATE routes r SET observed_generation=r.route_generation,last_probe_at=statement_timestamp()
 FROM approved_docker_route_shifts approved
 WHERE (approved.org_id,approved.operation_id,approved.placement_id,approved.route_id,approved.route_generation)=($1,$2,$3,$4,$5)
   AND (r.org_id,r.id,r.route_generation)=(approved.org_id,approved.route_id,approved.route_generation)
-  AND approved.route_ordinal=$6 AND coalesce(approved.extra_step_no,approved.logical_step_no,$7::integer)=$7
-RETURNING coalesce(approved.logical_step_no,$7), EXISTS (
+  AND approved.route_ordinal=$6 AND coalesce(approved.extra_step_no,$8::integer)=$7
+RETURNING EXISTS (
     SELECT FROM approved_docker_route_shifts following
     WHERE (following.org_id,following.operation_id,following.placement_id)=(approved.org_id,approved.operation_id,approved.placement_id)
       AND following.route_ordinal=approved.route_ordinal+1
 )`, tx.org(), postgresID(work.ID(key.OperationID)), postgresID(cmd.PlacementID), postgresID(cmd.Receipt.ResourceID),
-		signedStepGeneration(uint64(cmd.Receipt.Generation)), signedStepNumber(cmd.RouteShiftIndex), signedStepNumber(uint32(key.Step))).
-		Scan(&logical, &more)
-	return work.StepNumber(unsignedStepNumber(logical)), more, requiredLookupError(err)
+		signedStepGeneration(uint64(cmd.Receipt.Generation)), signedStepNumber(cmd.RouteShiftIndex), signedStepNumber(uint32(key.Step)), signedStepNumber(uint32(logical))).
+		Scan(&more)
+	return logical, more, requiredLookupError(err)
 }

@@ -18,11 +18,21 @@ import (
 
 // IssueRestartOrdinal reserves the next reviewed ordinal in the acceptance transaction.
 func (s *Store) IssueRestartOrdinal(ctx context.Context, transaction ports.TenantTx, app, placement work.ID, generation work.Generation, issued uint64) (uint64, error) {
-	return s.issueRestartOrdinal(ctx, transaction, app, placement, generation, issued, model.PlanID{})
+	tx, _, err := s.restartTransaction(transaction, API)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.lockApplicationGeneration(ctx, app); err != nil {
+		return 0, err
+	}
+	if err := tx.checkApplicationIdle(ctx, app); err != nil {
+		return 0, err
+	}
+	return s.issueRestartOrdinal(ctx, transaction, app, placement, generation, issued)
 }
 
 func (s *Store) issueRestartOrdinal(ctx context.Context, transaction ports.TenantTx, app, placement work.ID,
-	generation work.Generation, issued uint64, plan model.PlanID) (uint64, error) {
+	generation work.Generation, issued uint64) (uint64, error) {
 	tx, scope, err := s.restartTransaction(transaction, API)
 	if err != nil {
 		return 0, err
@@ -33,7 +43,7 @@ func (s *Store) issueRestartOrdinal(ctx context.Context, transaction ports.Tenan
 	ordinal, err := tx.queries.IssueRestartOrdinal(ctx, sqlgen.IssueRestartOrdinalParams{
 		OrgID: tx.org(), ProjectID: postgresID(scope.ProjectID), EnvironmentID: postgresID(scope.EnvironmentID),
 		ApplicationID: postgresID(app), PlacementID: postgresID(placement),
-		Generation: signedStepGeneration(uint64(generation)), PreviousOrdinal: signedStepGeneration(issued), ExcludePlan: postgresID(work.ID(plan)),
+		Generation: signedStepGeneration(uint64(generation)), PreviousOrdinal: signedStepGeneration(issued),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, errcode.PLAN003
@@ -140,6 +150,9 @@ func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.Tena
 	if err != nil || len(review.Changes) == 0 || len(review.Changes) > 500 {
 		return errcode.PLAN003
 	}
+	if err := tx.checkApplicationPlanIdle(ctx, resource.Resource.ID, plan.ID); err != nil {
+		return err
+	}
 	issued := make(map[work.ID]uint64)
 	for _, change := range review.Changes {
 		if change.After <= change.Before || change.After > math.MaxInt64 {
@@ -152,7 +165,7 @@ func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.Tena
 			continue
 		}
 		ordinal, err := tx.store.issueRestartOrdinal(ctx, transaction, resource.Resource.ID, change.Placement,
-			tx.restartGenerations[change.Placement], change.After-1, plan.ID)
+			tx.restartGenerations[change.Placement], change.After-1)
 		if err != nil {
 			return err
 		}

@@ -37,6 +37,7 @@ clusters|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:
 confirmation_consumptions|조직|codename_api:INSERT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 confirmation_tokens|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:revoked_at;codename_backup:SELECT:*;codename_recovery:SELECT:id,org_id,revoked_at;codename_recovery:UPDATE:revoked_at;codename_signer:SELECT:environment_id,expires_at,id,issued_by,max_changes,org_id,plan_digest,plan_id,policy_generation,project_id,revoked_at,risk_level,trust_generation;codename_worker:SELECT:environment_id,expires_at,id,issued_by,max_changes,org_id,plan_digest,plan_id,policy_generation,project_id,revoked_at,risk_level,trust_generation
 decision_replays|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
+deferred_github_triggers|조직|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
 dispatch_organizations|2|codename_api:INSERT:installation_id,next_check_at,org_id;codename_api:SELECT:next_check_at,org_id;codename_api:UPDATE:next_check_at;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 dns_records|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 domain_events|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*

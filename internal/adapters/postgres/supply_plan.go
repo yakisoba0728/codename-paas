@@ -266,10 +266,22 @@ func (tx *tenantTx) planSource(ctx context.Context, id pgtype.UUID, input ports.
 	}
 	setSupplyTarget(review, input.Name, row.Generation)
 	return func(model.PlanID) error {
-		return supplyWrite(tx.queries.WriteSupplySource(ctx, sqlgen.WriteSupplySourceParams{
+		if err := supplyWrite(tx.queries.WriteSupplySource(ctx, sqlgen.WriteSupplySourceParams{
 			OrgID: tx.org(), ID: id, Name: input.Name, GithubAppID: input.AppID,
 			GithubInstallationID: input.InstallationID, RepositoryID: input.RepositoryID, ApprovedBranch: input.ApprovedBranch,
 			PrivateKeyVersionID: key, WebhookSecretVersionID: webhook, BaseGeneration: row.Generation,
+		})); err != nil {
+			return err
+		}
+		if err := tx.deleteDeferredGitHubBranches(ctx, id, input.ApprovedBranch); err != nil {
+			return err
+		}
+		// The source UID is its hook ID (D-051). An edit leaves the index row in place.
+		if err := tx.queries.BindObjectIndex(ctx, id); err != nil {
+			return databaseError("could not bind source hook index", err)
+		}
+		return databaseError("could not index source webhook", tx.queries.IndexSupplySourceHook(ctx, sqlgen.IndexSupplySourceHookParams{
+			OrgID: tx.org(), SourceID: id,
 		}))
 	}, nil
 }

@@ -649,6 +649,14 @@ func writeSpecGroup(ctx context.Context, db *tenantTx, change specChange, target
 }
 
 func writeSpecApplication(ctx context.Context, db *tenantTx, change specChange, target work.ID) error {
+	if change.current.Generation != 0 {
+		if _, err := db.lockApplicationGeneration(ctx, target); err != nil {
+			return err
+		}
+		if err := db.checkApplicationIdle(ctx, target); err != nil {
+			return err
+		}
+	}
 	ref, doc := db.session.scope.Ref(), change.document
 	project, environment, application := postgresID(ref.ProjectID), postgresID(ref.EnvironmentID), postgresID(target)
 	var app specApplication
@@ -668,6 +676,11 @@ func writeSpecApplication(ctx context.Context, db *tenantTx, change specChange, 
 		return err
 	}
 	if change.current.Generation != 0 {
+		_, err := db.raw.Exec(ctx, `DELETE FROM deferred_github_triggers
+WHERE org_id=$1 AND application_id=$2 AND source_id IS DISTINCT FROM $3`, db.org(), application, postgresID(source))
+		if err != nil {
+			return databaseError("could not remove a deferred trigger for the previous source", err)
+		}
 		if err := retireSpecInventory(ctx, db, application, app); err != nil {
 			return err
 		}

@@ -20,6 +20,7 @@ type Config struct {
 	IsolationProfile string
 	ListenAddress    string
 	ListenPort       int
+	WebhookListener  bool
 }
 
 func (c Config) publicExposure() bool { return c.AccessProfile == "public" }
@@ -85,6 +86,7 @@ type strictServer struct {
 	config               Config
 	deps                 Dependencies
 	tailnetJoinAvailable bool
+	webhookAvailable     bool
 }
 
 var _ server.StrictServerInterface = (*strictServer)(nil)

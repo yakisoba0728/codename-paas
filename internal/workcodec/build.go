@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	BuilderRole  = agentv1.AgentRole_AGENT_ROLE_BUILDER
-	RunBuildWork = agentv1.Action_ACTION_RUN_BUILD
+	BuilderRole       = agentv1.AgentRole_AGENT_ROLE_BUILDER
+	RunBuildWork      = agentv1.Action_ACTION_RUN_BUILD
+	BuildDeliveryWork = agentv1.Action_ACTION_DELIVER_SECRET
 )
 
 type BuildScope struct {
@@ -60,7 +61,7 @@ func (BuildDelivery) Kind() work.ActionKind        { return work.ActionDeliverSe
 func (a BuildDelivery) Resource() work.ResourceRef { return a.resource }
 
 func BindBuildDelivery(envelope *SignedEnvelope) (work.VerifiedEnvelope, error) {
-	if envelope.GetRole() != BuilderRole || envelope.GetAction() != agentv1.Action_ACTION_DELIVER_SECRET ||
+	if envelope.GetRole() != BuilderRole || envelope.GetAction() != BuildDeliveryWork ||
 		envelope.GetTargetKind() != ServerTarget || envelope.GetScope() != agentv1.WorkScope_WORK_SCOPE_ENVIRONMENT ||
 		CheckEnvelopeDigests(envelope) != nil {
 		return work.VerifiedEnvelope{}, ErrWorkDenied

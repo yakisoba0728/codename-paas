@@ -63,8 +63,10 @@ func (b *imageBinding) checkGitApplication(t *testing.T) {
 
 	sourcePlan.BaseGeneration = 2
 	b.checkBoundGitSource(t, sourcePlan)
+	b.seedDeferredGitBinding(t, app, source, "refs/heads/release")
 	sourcePlan.ApprovedBranch = "stable"
 	b.accepted(t, b.planned(t, sourcePath, sourcePlan))
+	b.requireDeferredGitBinding(t, app, 0, "branch change")
 	release := b.env + "/applications/" + app.String() + "/releases/plan"
 	sha := strings.Repeat("5", 40)
 	deploy := map[string]any{"baseGeneration": generation, "git": map[string]string{"sourceSha": sha}}
@@ -77,10 +79,45 @@ func (b *imageBinding) checkGitApplication(t *testing.T) {
 	deploy["baseGeneration"] = generation
 	b.planned(t, release, deploy)
 
+	b.seedDeferredGitBinding(t, app, source, "refs/heads/stable")
 	b.applySpec(t, imageApplication(application, bindingImage+":v1", b.group))
+	b.requireDeferredGitBinding(t, app, 0, "source change")
 	b.requireBinding(t, app, b.registry)
 	b.applySpec(t, current)
 	b.requireColumns(t, app, registry.String(), source.String())
+	b.seedDeferredGitBinding(t, app, source, "refs/heads/stable")
+	_, generation = b.application(t, application)
+	deletePath := b.env + "/applications/" + app.String() + "/delete/plan"
+	b.accepted(t, b.planned(t, deletePath, server.BaseGeneration{BaseGeneration: int(generation)}))
+	b.requireDeferredGitBinding(t, app, 0, "application archive")
+}
+
+func (b *imageBinding) seedDeferredGitBinding(t *testing.T, app, source work.ID, ref string) {
+	t.Helper()
+	b.exec(t, `WITH observation AS (
+    INSERT INTO codename.trigger_observations(org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
+    SELECT $1,$4,$3,$5,coalesce(max(transition_no),0)+1,repeat('a',40),clock_timestamp()
+    FROM codename.trigger_observations WHERE (org_id,source_id,source_ref)=($1,$3,$5)
+    RETURNING org_id,id,source_id,source_ref,transition_no
+), blocker AS (
+    SELECT id FROM codename.operations WHERE org_id=$1 AND finished_at IS NOT NULL
+    ORDER BY created_at DESC,id LIMIT 1
+)
+INSERT INTO codename.deferred_github_triggers
+    (org_id,application_id,source_id,source_ref,transition_no,observation_id,blocking_operation_id)
+SELECT observation.org_id,$2,source_id,source_ref,transition_no,observation.id,blocker.id FROM observation,blocker`,
+		b.org, app, source, newFixtureID(t), ref)
+	b.requireDeferredGitBinding(t, app, 1, "fixture setup")
+}
+
+func (b *imageBinding) requireDeferredGitBinding(t *testing.T, app work.ID, want int, action string) {
+	t.Helper()
+	var count int
+	require(t, b.admin.QueryRow(b.ctx, `SELECT count(*) FROM codename.deferred_github_triggers
+WHERE (org_id,application_id)=($1,$2)`, b.org, app).Scan(&count))
+	if count != want {
+		t.Fatalf("deferred GitHub triggers after %s = %d, want %d", action, count, want)
+	}
 }
 
 func boundGitApplication(name, branch string, group, source, registry work.ID) map[string]any {

@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	"github.com/codename-dev/codename/internal/transport/egress/githubread"
 	"github.com/codename-dev/codename/internal/transport/egress/ociregistry"
 )
 
@@ -27,7 +25,15 @@ type Build struct {
 	SourceToken, Push secretvalue.Value
 }
 
-func (b Build) Run(ctx context.Context, githubClient *githubread.Reader, host *buildkit.Builder, send outboundRequest) (digest work.Digest, resultErr error) {
+type buildSource interface {
+	CheckoutWithReadToken(ctx context.Context, repositoryID int64, branch string, token secretvalue.Value, commit, subdir, destination string) error
+}
+
+type buildHost interface {
+	Build(context.Context, buildkit.Request) (buildkit.Artifact, error)
+}
+
+func (b Build) Run(ctx context.Context, githubClient buildSource, host buildHost, send outboundRequest) (digest work.Digest, resultErr error) {
 	target, err := url.Parse(b.Repository)
 	if err != nil || target.Scheme != "https" || target.User != nil || target.RawQuery != "" ||
 		target.Fragment != "" || target.EscapedPath() != target.Path {
@@ -51,7 +57,7 @@ func (b Build) Run(ctx context.Context, githubClient *githubread.Reader, host *b
 		return work.Digest{}, err
 	}
 	if err := githubClient.CheckoutWithReadToken(ctx, b.RepositoryID, b.Branch, b.SourceToken, b.Commit, b.Context, b.Request.ContextDir); err != nil {
-		return work.Digest{}, errors.Join(buildkit.ErrBeforeSession, err)
+		return work.Digest{}, buildStageError(ctx, "checkout source", err)
 	}
 	artifact, err := host.Build(ctx, b.Request)
 	if err != nil {
@@ -64,15 +70,16 @@ func (b Build) Run(ctx context.Context, githubClient *githubread.Reader, host *b
 	}()
 	digest, err = publishBuild(ctx, registryClient, artifact, b.Push)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return work.Digest{}, err
-		}
-		if errors.Is(err, buildkit.ErrArchive) {
-			return work.Digest{}, err
-		}
-		return work.Digest{}, fmt.Errorf("%w: publish OCI export", buildkit.ErrBuildInterrupted)
+		return work.Digest{}, buildStageError(ctx, "publish OCI export", err)
 	}
 	return digest, nil
+}
+
+func buildStageError(ctx context.Context, stage string, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return errors.New(stage + ": " + err.Error())
 }
 
 type outboundRequest = func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error)

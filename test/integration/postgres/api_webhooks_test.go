@@ -3,6 +3,7 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -19,10 +20,17 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	clientboot "github.com/codename-dev/codename/internal/client/bootstrap"
+	"github.com/codename-dev/codename/internal/client/cli"
+	restclient "github.com/codename-dev/codename/internal/client/rest"
 	"github.com/codename-dev/codename/internal/cp/worker/supply"
+	"github.com/codename-dev/codename/internal/domain/identity"
 	domain "github.com/codename-dev/codename/internal/domain/supply"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -34,7 +42,7 @@ import (
 
 func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installation work.ID, root, directory, management, bootstrap, keyFile, dsnFile string) {
 	t.Helper()
-	hook, source, version := f.seedWebhookProcess(t, admin, installation)
+	privateKey, version := f.seedWebhookProcess(t, admin, installation, "https://"+management)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require(t, err)
 	address := listener.Addr().String()
@@ -53,15 +61,28 @@ func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installa
 	}
 	key := rand.Text()
 	verifier := startWebhookVerifyPeer(t, workerUID, f.org, version, key)
-	stop := startAPIBinary(t, f.ctx, root, directory, []string{
+	apiEnv := []string{
 		"CODENAME_INSTALLATION_ID=" + installation.String(), "CODENAME_MANAGEMENT_ADDRESS=" + management,
 		"CODENAME_BOOTSTRAP_SOCKET=" + bootstrap, "CODENAME_IDENTITY_KEY_FILE=" + keyFile, "CODENAME_DATABASE_DSN_FILE=" + dsnFile,
-		"CODENAME_MANAGEMENT_TLS_TERMINATION=edge", "CODENAME_WEBHOOK_ADDRESS=" + address,
-		"CODENAME_GITHUB_INTAKE_SOCKET=" + socket, "CODENAME_GITHUB_WORKER_UID=" + strconv.Itoa(workerUID),
-		"CODENAME_GITHUB_VERIFY_SOCKET=" + verifier,
-	})
-	defer stop()
+		"CODENAME_MANAGEMENT_TLS_TERMINATION=edge",
+	}
+	binary := buildServer(t, f.ctx, root, directory)
+	_, stop := launchRoleBinary(t, f.ctx, binary, "api", append(apiEnv,
+		"CODENAME_WEBHOOK_ADDRESS="+address,
+		"CODENAME_GITHUB_INTAKE_SOCKET="+socket, "CODENAME_GITHUB_WORKER_UID="+strconv.Itoa(workerUID),
+		"CODENAME_GITHUB_VERIFY_SOCKET="+verifier,
+	))
 	f.waitReady(t)
+	sourceAPI := f.webhookSourceSession(t, admin)
+	input := server.GitHubSourcePlan{Name: "release-webhook", AppId: "11", InstallationId: "12", RepositoryId: "13",
+		ApprovedBranch: "main", PrivateKeyRef: server.UID(privateKey), WebhookSecretRef: server.UID(version)}
+	create := sourceAPI.plan(t, sourceAPI.orgPath+"/sources/github/plan", input)
+	sourceAPI.apply(t, create, map[string]string{}, "")
+	source := work.ID(create.Spec.SubjectRef.Uid)
+	assertFixtureHookIndex(t, f.ctx, admin, f.org, source, input.ApprovedBranch)
+	_, err = admin.Exec(f.ctx, "UPDATE codename.applications SET source_id=$1 WHERE org_id=$2 AND name='scoped-ci'", source, f.org)
+	require(t, err)
+	hookPath := sourceAPI.checkWebhookSourceReads(t, source, "/api/v1/hooks/github/"+source.String(), key, privateKey.String(), version.String())
 	store, err := postgres.OpenWorker(f.ctx, f.workerDSN, installation, 4, postgres.DefaultLeaseTTL)
 	require(t, err)
 	defer store.Close()
@@ -87,7 +108,8 @@ func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installa
 		}},
 	}
 	body := `{"ref":"refs/heads/main","after":"` + strings.Repeat("1", 40) + `","repository":{"id":13},"installation":{"id":12}}`
-	path := "http://" + address + "/api/v1/hooks/github/" + hook.String()
+	path := "http://" + address + hookPath
+	f.sendWebhookStatus(t, "http://"+address+strings.Replace(hookPath, source.String(), newFixtureID(t).String(), 1), key, body, newFixtureID(t), http.StatusNotFound)
 	delivery := newFixtureID(t)
 	forged := newFixtureID(t)
 	f.sendWebhookStatus(t, path, "wrong-signing-key", strings.Repeat("a", 1<<20), forged, http.StatusForbidden)
@@ -111,6 +133,17 @@ WHERE o.org_id=$1 AND g.source_id=$2`, f.org.String(), source.String()).Scan(&bu
 		t.Fatal("webhook replay changed the approved head or accepted build count")
 	}
 	f.checkConditionalPollIntake(t, admin, source, fakeHead, intake)
+	assertFixtureWebhookDelivery(t, f.ctx, admin, f.org, source, delivery)
+	input.BaseGeneration, input.ApprovedBranch = 1, "next"
+	sourceAPI.apply(t, sourceAPI.plan(t, sourceAPI.orgPath+"/sources/github/plan", input), map[string]string{}, "")
+	assertFixtureHookIndex(t, f.ctx, admin, f.org, source, input.ApprovedBranch)
+	updated := sourceAPI.checkWebhookSourceReads(t, source, hookPath, key, privateKey.String(), version.String())
+	afterEdit := newFixtureID(t)
+	f.sendWebhookProcess(t, "http://"+address+updated, key, strings.Replace(body, "refs/heads/main", "refs/heads/next", 1), afterEdit)
+	assertFixtureWebhookDelivery(t, f.ctx, admin, f.org, source, afterEdit)
+	t.Run("SourceOutputParity", func(t *testing.T) {
+		sourceAPI.checkWebhookSourceOutputs(t, source, hookPath, key, privateKey.String(), version.String())
+	})
 	t.Log("public webhook API process: signed delivery, head lookup, worker IPC, one build admission and zero replay admissions verified")
 
 	endpoint, err := netip.ParseAddrPort(address)
@@ -126,7 +159,12 @@ WHERE o.org_id=$1 AND g.source_id=$2`, f.org.String(), source.String()).Scan(&bu
 	response, err := f.management.Do(probe)
 	require(t, err)
 	require(t, response.Body.Close())
-	stop()
+	assertWebhookSecretsHidden(t, stop(exitDrained), key, privateKey.String(), version.String())
+
+	withoutHooks := startAPIBinary(t, f.ctx, root, directory, apiEnv)
+	defer withoutHooks()
+	f.waitReady(t)
+	sourceAPI.checkWebhookSourceReads(t, source, "", key, privateKey.String(), version.String())
 }
 
 func (f *apiFixture) checkConditionalPollIntake(t *testing.T, admin *pgx.Conn, source work.ID, sha string,
@@ -241,31 +279,98 @@ func (f *apiFixture) sendWebhookStatus(t *testing.T, path, key, body string, del
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	response, err := f.management.Do(request)
 	require(t, err)
-	require(t, response.Body.Close())
+	defer response.Body.Close()
 	if response.StatusCode != status {
 		t.Fatalf("public webhook listener returned HTTP %d, want %d", response.StatusCode, status)
 	}
+	if status == http.StatusNotFound {
+		var problem server.Problem
+		require(t, json.NewDecoder(response.Body).Decode(&problem))
+		if problem.Code != "E-RES-001" {
+			t.Fatalf("unknown hook returned %s", problem.Code)
+		}
+	}
 }
 
-func (f *apiFixture) seedWebhookProcess(t *testing.T, admin *pgx.Conn, installation work.ID) (work.ID, work.ID, work.ID) {
+func (f *apiFixture) webhookSourceSession(t *testing.T, admin *pgx.Conn) supplyFixture {
 	t.Helper()
-	hook, source, version := newFixtureID(t), newFixtureID(t), newFixtureID(t)
-	keyRef, hookRef, keyVersion := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
-	org := f.org.String()
-	for _, item := range []struct {
-		query string
-		args  []any
-	}{
-		{"UPDATE codename.installations SET access_profile='public', management_origin='https://management.example.test', issuance_locked=false WHERE id=$1", []any{installation.String()}},
-		{"INSERT INTO codename.secret_refs (org_id,id,secret_key,delivery_mode) VALUES ($1,$2,'GITHUB_APP_KEY','file'),($1,$3,'GITHUB_HOOK','file')", []any{org, keyRef, hookRef}},
-		{"INSERT INTO codename.secret_versions (org_id,id,secret_id,version_no,purpose) VALUES ($1,$2,$3,1,'source-key'),($1,$4,$5,1,'webhook')", []any{org, keyVersion, keyRef, version.String(), hookRef}},
-		{`INSERT INTO codename.source_connections (org_id,id,name,github_app_id,github_installation_id,repository_id,approved_branch,private_key_version_id,webhook_secret_version_id)
-VALUES ($1,$2,'release-webhook','11','12','13','main',$3,$4)`, []any{org, source.String(), keyVersion, version.String()}},
-		{"INSERT INTO codename.source_hook_index (hook_id,org_id,source_id) VALUES ($1,$2,$3)", []any{hook.String(), org, source.String()}},
-		{"UPDATE codename.applications SET source_id=$1 WHERE org_id=$2 AND name='scoped-ci'", []any{source.String(), org}},
-	} {
-		_, err := admin.Exec(f.ctx, item.query, item.args...)
-		require(t, err)
+	_, err := admin.Exec(f.ctx, "UPDATE codename.users SET last_totp_step=NULL WHERE id=$1", f.subject)
+	require(t, err)
+	var challenge server.MFAChallenge
+	var issued server.SessionIssued
+	f.call(t, false, "POST", "/api/v1/auth/login", "", map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
+	step := time.Now().Unix() / 30
+	f.call(t, false, "POST", "/api/v1/auth/login/verify", "", map[string]string{
+		"challengeToken": challenge.ChallengeToken, "totp": f.code(step),
+	}, 200, &issued)
+	fixture := supplyFixture{apiFixture: *f, admin: admin, orgPath: "/api/v1/organizations/" + f.org.String(),
+		bearer: issued.SessionToken, clock: &testClock{}}
+	fixture.step = step
+	return fixture
+}
+
+func (f *apiFixture) seedWebhookProcess(t *testing.T, admin *pgx.Conn, installation work.ID, origin string) (work.ID, work.ID) {
+	t.Helper()
+	_, err := admin.Exec(f.ctx, "UPDATE codename.installations SET access_profile='public', management_origin=$2, issuance_locked=false WHERE id=$1", installation, origin)
+	require(t, err)
+	fixture := supplyFixture{apiFixture: *f, admin: admin}
+	return fixture.seedSupplyVersion(t, "GITHUB_APP_KEY", "source-key"), fixture.seedSupplyVersion(t, "GITHUB_HOOK", "webhook")
+}
+
+func assertFixtureWebhookDelivery(t *testing.T, ctx context.Context, admin *pgx.Conn, org, source, delivery work.ID) {
+	t.Helper()
+	var count int
+	require(t, admin.QueryRow(ctx, `SELECT count(*) FROM codename.webhook_deliveries
+WHERE org_id=$1 AND source_id=$2 AND delivery_id=$3`, org, source, delivery).Scan(&count))
+	if count != 1 {
+		t.Fatalf("delivery count for the approved organization and source = %d, want 1", count)
 	}
-	return hook, source, version
+}
+
+func (f *supplyFixture) checkWebhookSourceOutputs(t *testing.T, source work.ID, path string, secrets ...string) {
+	t.Helper()
+	for _, format := range []string{"json", "yaml", "table"} {
+		t.Run("CLI/"+format, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := []string{"source", "show", source.String(), "--org", f.org.String(), "-o", format}
+			options := f.cliOptions(f.bearer, strings.NewReader(""), &stdout, &stderr)
+			if exit := cli.Run(f.ctx, args, options); exit != 0 || !strings.Contains(stdout.String(), path) {
+				t.Fatalf("source show (%s) did not return the published path, exit %d", format, exit)
+			}
+			assertWebhookSecretsHidden(t, stdout.String()+stderr.String(), secrets...)
+		})
+	}
+	t.Run("MCP", func(t *testing.T) {
+		sets := []string{"config", "read"}
+		scope := model.ScopeRef{OrganizationID: f.org}
+		token := f.issueSupplyCredential(t, identity.TokenSpec{Scope: scope}, map[string]any{
+			"kind": "ai", "scopes": []string{"sources:read"}, "toolsets": sets, "ipAllowlist": []string{"127.0.0.0/8"},
+		})
+		var spec []byte
+		options := clientboot.Options{ConfigDir: t.TempDir(), Getenv: func(name string) string {
+			return map[string]string{"CODENAME_SERVER": strings.Replace(f.origin, "http:", "https:", 1), "CODENAME_TOKEN": token}[name]
+		}, MCP: func(_ context.Context, embedded io.Reader, _ *restclient.Client, _ []string) error {
+			var err error
+			spec, err = io.ReadAll(embedded)
+			return err
+		}}
+		if exit := clientboot.Run(f.ctx, []string{"mcp", "serve"}, options); exit != 0 || len(spec) == 0 {
+			t.Fatalf("MCP bootstrap did not load its embedded schema, exit %d", exit)
+		}
+		probe := surfaces{hierarchyFixture: &hierarchyFixture{apiFixture: &f.apiFixture}, spec: spec}
+		session := probe.mcp(t, token, sets)
+		for _, tc := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{"source_show", map[string]any{"orgId": f.org.String(), "sourceId": source.String()}},
+			{"source_list", map[string]any{"orgId": f.org.String()}},
+		} {
+			reply := session.rpc("tools/call", map[string]any{"name": tc.tool, "arguments": tc.args})
+			assertWebhookSecretsHidden(t, string(reply.Result.StructuredContent)+string(reply.Result.Content), secrets...)
+			if reply.Error != nil || reply.Result.IsError || !bytes.Contains(reply.Result.StructuredContent, []byte(path)) {
+				t.Fatalf("%s did not return the published path through the embedded schema", tc.tool)
+			}
+		}
+	})
 }

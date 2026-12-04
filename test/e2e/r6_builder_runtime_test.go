@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -65,6 +66,13 @@ func TestR6RegistryProxy(t *testing.T) {
 		t.Fatal("registry write credential verifier is missing")
 	}
 	proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "127.0.0.1:5001"})
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.StatusCode == http.StatusCreated && response.Request.Method == http.MethodPut &&
+			strings.HasPrefix(response.Request.URL.Path, "/v2/"+r6RegistryRepo+"/manifests/") {
+			fmt.Println("fixture registry manifest committed")
+		}
+		return nil
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet && req.Method != http.MethodHead {
 			name, password, present := req.BasicAuth()
@@ -191,7 +199,7 @@ func TestBuilderAdvisories(t *testing.T) {
 	r.configureDeployment(t, true)
 	r.startEnrolledBuilder(t)
 	app := r.declareGitApp(t, "r6-app", "https://github.com/"+r6Repo)
-	r.enableGitWorker(t)
+	r.enableGitWorker(t, true)
 
 	// Observing the approved branch creates the release through the worker's GitHub trigger. Observe that operation
 	// so a concurrent manual request does not contend with it for the approved builder.
@@ -244,6 +252,7 @@ FROM codename.work_receipts WHERE org_id=$1 AND operation_id=$2`, r.org, operati
 		}
 	}
 	r.checkBuilderAdvisories(t, app, parseID(t, operation))
+	r.checkWebhookAdvisories(t, r.localPublicWebhook(t))
 	if t.Run("ApprovedAIWork", func(t *testing.T) { r.checkApprovedAIBuild(t, app) }) {
 		t.Run("RevokedAIWork", func(t *testing.T) { r.checkRevokedAIBuild(t, app, false) })
 		t.Run("DisabledAIIssuer", func(t *testing.T) { r.checkRevokedAIBuild(t, app, true) })

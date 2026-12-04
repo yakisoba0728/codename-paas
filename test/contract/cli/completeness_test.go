@@ -182,7 +182,7 @@ func TestOutputFormatsAndEveryErrorExit(t *testing.T) {
 			checkErrorFormats(t, errorAPI{code: code, status: httpCode}, exit)
 		})
 	}
-	if err := scanner.Err(); err != nil || len(entries) != 54 {
+	if err := scanner.Err(); err != nil || len(entries) != 56 {
 		t.Fatalf("read %d error codes: %v", len(entries), err)
 	}
 }

@@ -1,10 +1,8 @@
 package postgres
 
 import (
-	"bytes"
 	"context"
 	"math"
-	"slices"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -76,14 +74,14 @@ func (db *tenantTx) approveDockerRouteShift(ctx context.Context, app, operation 
 	if placementCount > math.MaxInt32/maxStagesPerPlacement {
 		return errcode.RUN002
 	}
-	placements = slices.Clone(placements)
-	slices.SortFunc(placements, func(a, b pgtype.UUID) int { return bytes.Compare(a.Bytes[:], b.Bytes[:]) })
-	logicalSteps, ordinals := make(map[pgtype.UUID]int32), make(map[pgtype.UUID]int32)
-	logicalStep := int32(StageShift)
-	for _, placement := range placements {
-		logicalSteps[placement] = logicalStep
-		logicalStep += int32(rolloutStages)
+	if len(shifts) == 0 {
+		return nil
 	}
+	logicalSteps, err := db.dockerShiftSteps(ctx, app, operation, placements)
+	if err != nil {
+		return err
+	}
+	ordinals := make(map[pgtype.UUID]int32)
 	// Normal release commands keep their historical step numbers. Additional
 	// route work is allocated beyond the normal steps and points back to Shift.
 	firstExtra := int64(work.FirstRolloutRouteStep)
@@ -98,7 +96,10 @@ func (db *tenantTx) approveDockerRouteShift(ctx context.Context, app, operation 
 		if err := lockRouteGeneration(ctx, db.raw, db.session.scope.Ref().OrganizationID, shift.route.Bytes); err != nil {
 			return err
 		}
-		logical := logicalSteps[shift.placement]
+		logical, exists := logicalSteps[shift.placement]
+		if !exists {
+			return errcode.PLAN003
+		}
 		ordinal := ordinals[shift.placement]
 		var step pgtype.Int4
 		if ordinal > 0 || shift.profile == "tunnel" {
@@ -121,4 +122,36 @@ SELECT org_id,$2,$4,id,route_generation,$5,$6,$7,$8,$9 FROM advanced`, db.org(),
 		}
 	}
 	return nil
+}
+
+func (db *tenantTx) dockerShiftSteps(ctx context.Context, app, operation pgtype.UUID, placements []pgtype.UUID) (map[pgtype.UUID]int32, error) {
+	rows, err := db.raw.Query(ctx, `
+SELECT selected.id, (selected.first_step + $4)::integer
+FROM operations AS o
+JOIN change_plans AS p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+LEFT JOIN operations AS parent ON o.action='planResolveHeldOperation' AND o.subject_kind='Operation'
+    AND (parent.org_id,parent.id,parent.scope_key)=(o.org_id,o.subject_id,o.scope_key)
+    AND parent.subject_kind='Application'
+CROSS JOIN LATERAL (`+rolloutPlacementRanges+`
+    WHERE (p.org_id,p.application_id)=(o.org_id,$2) AND p.id=ANY($3::uuid[])
+      AND o.action<>'planAppRestart'
+    UNION ALL
+    `+restartTargetRanges(plannedRestartTargets)+`
+) selected
+WHERE (o.org_id,o.id)=($1,$5) AND selected.width=4
+  AND ((o.subject_kind='Application' AND o.subject_id=$2) OR parent.subject_id=$2)`, db.org(), app, placements, int32(StageShift), operation)
+	if err != nil {
+		return nil, databaseError("could not number approved Docker route shifts", err)
+	}
+	defer rows.Close()
+	steps := make(map[pgtype.UUID]int32)
+	for rows.Next() {
+		var placement pgtype.UUID
+		var step int32
+		if err := rows.Scan(&placement, &step); err != nil {
+			return nil, databaseError("could not decode approved Docker route step", err)
+		}
+		steps[placement] = step
+	}
+	return steps, databaseError("could not number approved Docker route shifts", rows.Err())
 }

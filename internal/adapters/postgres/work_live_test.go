@@ -27,6 +27,11 @@ func openWorkFixture(t *testing.T) (context.Context, *Store) {
 func operationFixture(t *testing.T, id byte, rollback bool) ports.DispatchNotice {
 	t.Helper()
 	ctx, api := openFixture(t, API)
+	return createOperationFixture(t, ctx, api, id, rollback, true)
+}
+
+func createOperationFixture(t *testing.T, ctx context.Context, api *Store, id byte, rollback, publish bool) ports.DispatchNotice {
+	t.Helper()
 	org := scopeA.Ref().OrganizationID
 	idOf := func(prefix byte) ports.ID { return ports.ID{0: prefix, 6: 0x40, 8: 0x80, 15: id} }
 	n := ports.DispatchNotice{
@@ -57,9 +62,11 @@ func operationFixture(t *testing.T, id byte, rollback bool) ports.DispatchNotice
 				'organization','managed',$4,1,1)`, orgID, postgresID(ports.ID(n.OperationID)), planID, actor); err != nil {
 			return err
 		}
-		rows := tenantTx{queries: q, store: api, session: session{scope: scopeA}}
-		if err := rows.Outbox().InsertNotice(ctx, n); err != nil {
-			return err
+		if publish {
+			rows := tenantTx{queries: q, store: api, session: session{scope: scopeA}}
+			if err := rows.Outbox().InsertNotice(ctx, n); err != nil {
+				return err
+			}
 		}
 		if rollback {
 			return abort
@@ -206,15 +213,20 @@ func checkDispatchTransaction(t *testing.T, ctx context.Context, store *Store, n
 
 func signFixtureStep(t *testing.T, ctx context.Context, worker *Store, fence ports.LeaseFence, signedAt time.Time) {
 	t.Helper()
+	signFixtureStepAction(t, ctx, worker, fence, signedAt, "workload", "EnsureRevision")
+}
+
+func signFixtureStepAction(t *testing.T, ctx context.Context, worker *Store, fence ports.LeaseFence, signedAt time.Time, role, action string) {
+	t.Helper()
 	agent, target, resource := mustID("00000000-0000-4000-8000-0000000000a6"), mustID("00000000-0000-4000-8000-0000000000a5"), mustID("00000000-0000-4000-8000-0000000000a8")
 	org, op := postgresID(fence.Key.OrganizationID), postgresID(ports.ID(fence.Key.OperationID))
 	requireOK(t, worker.inWorkerTx(ctx, fence.Key.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
 		_, err := tx.Exec(ctx, `INSERT INTO step_signing_intents (org_id,operation_id,step_no,sequence_no,attempt,target_id,
 			agent_id,role,resource_id,resource_generation,resource_fence,work_digest,nonce,authorized_action,
 			canonical_input,issued_at,expires_at,policy_generation,enrollment_generation,trust_generation,lease_fence)
-			VALUES ($1,$2,0,1,$3,$4,$5,'workload',$6,1,1,$7,sha256($2::uuid::text::bytea),
-			'EnsureRevision','{}',now(),now()+interval '30 seconds',1,1,1,$8)`,
-			org, op, int32(fence.Attempt), target, agent, resource, fence.WorkDigest[:], int64(fence.Token))
+			VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8,1,1,$9,sha256($2::uuid::text::bytea),
+			$10,'{}',now(),now()+interval '30 seconds',1,1,1,$11)`,
+			org, op, int32(fence.Key.Step), int32(fence.Attempt), target, agent, role, resource, fence.WorkDigest[:], action, int64(fence.Token))
 		return err
 	}))
 	_, signer := openFixture(t, Signer)
@@ -223,7 +235,7 @@ func signFixtureStep(t *testing.T, ctx context.Context, worker *Store, fence por
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO signed_envelopes (org_id,operation_id,step_no,sequence_no,key_id,signature,signed_at)
-			VALUES ($1,$2,0,1,'fixture-signing',decode(repeat('de',64),'hex'),$3)`, org, op, signedAt)
+			VALUES ($1,$2,$3,1,'fixture-signing',decode(repeat('de',64),'hex'),$4)`, org, op, int32(fence.Key.Step), signedAt)
 		return err
 	}))
 }

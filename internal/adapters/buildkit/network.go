@@ -151,7 +151,7 @@ func (session buildSession) removeNetwork(ctx context.Context) error {
 func (session buildSession) export(ctx context.Context, expected networkFilters, args []string) (err error) {
 	defer func() {
 		if errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			err = errors.Join(ErrBuild, err)
+			err = errors.Join(buildLimit("time"), err)
 		}
 	}()
 	ctx, cancel := context.WithCancel(ctx)
@@ -198,7 +198,7 @@ func (session buildSession) finishExport(ctx context.Context, expected networkFi
 		return err
 	}
 	if exportErr != nil {
-		return sessionError("export", exportErr)
+		return session.exportFailure(ctx, exportErr)
 	}
 	return nil
 }

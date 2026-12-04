@@ -92,7 +92,7 @@ func (r *r6Lab) startGitHub(ctx context.Context) {
 	}
 	r.startContainer(ctx, "github", r.githubIP, &container.Config{
 		Image: testkit.OCIImage, Entrypoint: []string{"/peer/github-peer"}, Cmd: []string{"-test.run=^TestR6GitHubPeer$"},
-		Env: []string{"CODENAME_E2E_R6_GITHUB_PEER=1"},
+		Env: []string{"CODENAME_E2E_R6_GITHUB_PEER=1", "CODENAME_E2E_R6_SLOW_BUILD=" + os.Getenv("CODENAME_E2E_R6_SLOW_BUILD")},
 	}, &container.HostConfig{ReadonlyRootfs: true, Mounts: []mount.Mount{r6Bind(dir, "/peer", true)}})
 }
 

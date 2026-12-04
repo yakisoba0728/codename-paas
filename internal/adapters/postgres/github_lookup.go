@@ -41,6 +41,20 @@ func (s *Store) BeginGitHubLookup(ctx context.Context, installation ports.ID, ac
 
 func (s *Store) AdmitGitHubHead(ctx context.Context, installation ports.ID, actor ports.Principal,
 	observation ports.GitHubHeadObservation, ids ports.IDSource, admit AdmitGitHubWork) (ports.GitHubLookupResult, error) {
+	return s.admitGitHubHead(ctx, installation, actor, observation, ids, admit, nil)
+}
+
+func (s *Store) AdmitGitHubBuildHead(ctx context.Context, installation ports.ID, actor ports.Principal,
+	observation ports.GitHubHeadObservation, ids ports.IDSource, materialize bool) (ports.GitHubLookupResult, error) {
+	return s.admitGitHubHead(ctx, installation, actor, observation, ids, s.githubBuildIntake(ids, materialize),
+		func(ctx context.Context, tx *tenantTx) error {
+			return tx.retryDeferredGitHubBuilds(ctx, ids, observation, materialize)
+		})
+}
+
+func (s *Store) admitGitHubHead(ctx context.Context, installation ports.ID, actor ports.Principal,
+	observation ports.GitHubHeadObservation, ids ports.IDSource, admit AdmitGitHubWork,
+	retry func(context.Context, *tenantTx) error) (ports.GitHubLookupResult, error) {
 	ref, commit := observation.Revision.Ref, observation.Revision.Commit
 	if ids == nil || admit == nil || observation.Fence == 0 || observation.Fence > math.MaxInt64 || !validLookupObservation(observation, commit) {
 		return ports.GitHubLookupResult{}, errcode.REQ006
@@ -48,8 +62,14 @@ func (s *Store) AdmitGitHubHead(ctx context.Context, installation ports.ID, acto
 	var result ports.GitHubLookupResult
 	key := ports.GitHubLookupKey{Organization: observation.Organization, Source: observation.Revision.Source, Ref: ref}
 	err := s.withGitHubLookup(ctx, installation, actor, key, func(tx *tenantTx) error {
+		if _, err := tx.queries.LockOrganizationForApply(ctx, tx.org()); err != nil {
+			return lookupError(err)
+		}
 		var err error
 		result, err = tx.recordGitHubLookup(ctx, installation, observation, ids, admit)
+		if err == nil && result.Accepted && !observation.Failed && retry != nil {
+			return retry(ctx, tx)
+		}
 		return err
 	})
 	if err != nil {

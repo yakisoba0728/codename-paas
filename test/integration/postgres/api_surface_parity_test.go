@@ -634,6 +634,7 @@ func (s *surfaces) mcp(t *testing.T, token string, sets []string, budget ...int)
 type rpcReply struct {
 	Result struct {
 		StructuredContent json.RawMessage
+		Content           json.RawMessage
 		IsError           bool
 		Tools             []struct {
 			Name        string

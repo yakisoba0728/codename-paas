@@ -6,9 +6,11 @@ import (
 	"context"
 	"io"
 	"sync"
+
+	"github.com/codename-dev/codename/internal/adapters/buildkit"
 )
 
-func ServeBuilderFixture(ctx context.Context, config RuntimeConfig, session RuntimeSession, gateway string, send buildOutbound, ready chan<- struct{}) error {
+func ServeBuilderFixture(ctx context.Context, config RuntimeConfig, session RuntimeSession, gateway string, send buildOutbound, ready chan<- struct{}, limits ...buildkit.FixtureLimits) error {
 	config.builderOutbound = send
 	var once sync.Once
 	config.builderStatus = func(held bool, err error) {
@@ -22,5 +24,8 @@ func ServeBuilderFixture(ctx context.Context, config RuntimeConfig, session Runt
 		return err
 	}
 	defer runtime.Close()
+	if len(limits) == 1 {
+		runtime.builder.SetFixtureLimits(limits[0])
+	}
 	return runtime.runBuilder(ctx, gateway, io.Discard)
 }

@@ -209,7 +209,15 @@ func (s *session) operationState(ctx context.Context, api client.ClientInterface
 	switch operation.Status.Phase {
 	case client.OperationPhaseSucceeded:
 		return data, true, nil
-	case client.OperationPhaseFailed, client.OperationPhasePartiallyApplied, client.OperationPhaseHeld:
+	case client.OperationPhaseFailed:
+		if operation.Status.Problem != nil {
+			code := errcode.Code(operation.Status.Problem.Code)
+			if _, known := errcode.Lookup(code); known {
+				return nil, true, operationError(code, id)
+			}
+		}
+		return nil, true, operationError(errcode.WORK002, id)
+	case client.OperationPhasePartiallyApplied, client.OperationPhaseHeld:
 		return nil, true, operationError(errcode.WORK002, id)
 	case client.OperationPhaseCancelled:
 		return nil, true, operationError(errcode.WORK003, id)

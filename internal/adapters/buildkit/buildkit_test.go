@@ -74,6 +74,10 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		}
 	case "network rm":
 		fixture.networkRemoved = true
+	case "oom counter":
+		return execargv.Result{Stdout: []byte("oom_kill 0")}, nil
+	case "inspect":
+		return execargv.Result{Stdout: []byte("false false")}, nil
 	case "create":
 		fixture.createArgs = slices.Clone(args)
 		fixture.checkCreate(args)
@@ -160,6 +164,8 @@ func commandName(args []string) string {
 		return args[4]
 	}
 	switch {
+	case slices.Contains(args, "/sys/fs/cgroup/memory.events"):
+		return "oom counter"
 	case args[6] == "buildctl" && args[7] == "prune":
 		return "prune"
 	case slices.Contains(args, "/usr/sbin/iptables-restore"):

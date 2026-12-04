@@ -143,6 +143,11 @@ SET github_app_id = excluded.github_app_id, github_installation_id = excluded.gi
     generation = source_connections.generation + 1
 WHERE source_connections.id = excluded.id AND source_connections.generation = sqlc.arg(base_generation);
 
+-- name: IndexSupplySourceHook :exec
+INSERT INTO source_hook_index (hook_id, org_id, source_id)
+VALUES (sqlc.arg(source_id), sqlc.arg(org_id), sqlc.arg(source_id))
+ON CONFLICT (org_id, source_id) DO NOTHING;
+
 -- name: LockSupplyCredential :one
 SELECT v.id FROM secret_versions v JOIN secret_refs r ON (r.org_id, r.id) = (v.org_id, v.secret_id)
 WHERE v.org_id = $1 AND v.id = $2 AND v.purpose = $3 AND v.revoked_at IS NULL

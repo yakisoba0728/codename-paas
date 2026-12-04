@@ -53,7 +53,7 @@ func testRestartOrdinals(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn
 			return err
 		})
 	}
-	checkRestartBlocksActiveBatch(t, ctx, admin, ref.OrganizationID, observed, issued, issue)
+	checkRestartBlocksActiveApplication(t, ctx, admin, ref.OrganizationID, observed, issued, issue)
 	require(t, issue(issued, issued+1))
 	if err := issue(issued, issued+1); !errors.Is(err, errcode.PLAN003) {
 		t.Fatalf("발급한 순번의 재사용 거부 실패: %v", err)
@@ -83,19 +83,19 @@ func testRestartOrdinals(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn
 	}
 }
 
-func checkRestartBlocksActiveBatch(t *testing.T, ctx context.Context, admin *pgx.Conn, org work.ID,
+func checkRestartBlocksActiveApplication(t *testing.T, ctx context.Context, admin *pgx.Conn, org work.ID,
 	observed postgres.RestartObservation, issued uint64, issue func(uint64, uint64) error) {
 	t.Helper()
 	_, err := admin.Exec(ctx, `UPDATE codename.operations SET phase='Succeeded', reason=NULL, finished_at=clock_timestamp()
 WHERE org_id=$1 AND subject_id=$2 AND action IN ('planAppDeploy','planAppRestart')`, org.String(), observed.Application.String())
 	require(t, err)
 	var active string
-	require(t, admin.QueryRow(ctx, `UPDATE codename.operations SET phase='Prepare', finished_at=NULL, release_id=$3
+	require(t, admin.QueryRow(ctx, `UPDATE codename.operations SET subject_kind='Application', phase='Prepare', finished_at=NULL, release_id=$3
 WHERE org_id=$1 AND id=(SELECT id FROM codename.operations
   WHERE org_id=$1 AND subject_id=$2 AND action='planAppDeploy' ORDER BY id LIMIT 1)
 RETURNING id::text`, org.String(), observed.Application.String(), observed.Release.String()).Scan(&active))
-	if err := issue(issued, issued+1); !errors.Is(err, errcode.PLAN003) {
-		t.Fatalf("restart while its placement is deploying: %v", err)
+	if err := issue(issued, issued+1); !errors.Is(err, errcode.RES002) || errcode.BlockingOperation(err).String() != active {
+		t.Fatalf("restart while its application is deploying: %v", err)
 	}
 	var current uint64
 	require(t, admin.QueryRow(ctx, "SELECT issued_restart_ordinal FROM codename.placements WHERE org_id=$1 AND id=$2",

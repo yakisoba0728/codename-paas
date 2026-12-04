@@ -280,14 +280,19 @@ func (b *imageBinding) refused(t *testing.T, path string, body any, status int, 
 }
 
 // conflicted applies a plan the server must refuse at apply time.
-func (b *imageBinding) conflicted(t *testing.T, plan server.ChangePlan, code string) {
+func (b *imageBinding) conflicted(t *testing.T, plan server.ChangePlan, code string) server.Problem {
 	t.Helper()
 	var problem server.Problem
+	headers := map[string]string{"If-Match": `"` + plan.Status.Digest + `"`, "Idempotency-Key": rand.Text()}
+	if stepUpRequired(plan) {
+		headers["Codename-Step-Up"] = b.applyStepUp(t, plan)
+	}
 	b.callHeaders(t, false, "POST", "/api/v1/change-plans/"+work.ID(plan.Metadata.Uid).String()+"/apply", b.bearer, map[string]any{},
-		map[string]string{"If-Match": `"` + plan.Status.Digest + `"`, "Idempotency-Key": rand.Text()}, 409, &problem)
+		headers, 409, &problem)
 	if problem.Code != code {
 		t.Fatalf("applying plan %s failed with %s, want %s", work.ID(plan.Metadata.Uid), problem.Code, code)
 	}
+	return problem
 }
 
 // requireAbsent checks that no application of the name exists in the organization.
@@ -324,6 +329,7 @@ func (b *imageBinding) checkDeployment(t *testing.T) {
 	b.web, b.revision = app, revision
 	_, generation = b.application(t, "web")
 	b.planned(t, path+"/releases/plan", map[string]any{"baseGeneration": generation, "revisionRef": revision.String()})
+	finishFixtureRelease(t, b.ctx, b.admin, b.org, work.ID(operation.Metadata.Uid), model.OperationSucceeded)
 }
 
 // requireAcceptedDeployment checks that the apply left the operation queued under the plan it approved, with the
@@ -489,7 +495,44 @@ func (b *imageBinding) checkRebinding(t *testing.T) {
   (org_id,project_id,environment_id,application_id,placement_id,last_healthy_revision_id)
 SELECT org_id,project_id,environment_id,application_id,id,$3 FROM codename.placements WHERE org_id=$1 AND application_id=$2 AND name='default'
 RETURNING placement_id::text`, b.org.String(), b.web.String(), b.revision.String()).Scan((*stringID)(&placement)))
-	rollback := b.accepted(t, b.planned(t, path+"/releases/rollback/plan", map[string]any{"baseGeneration": generation, "placementRef": placement.String()}))
+	pending := b.accepted(t, b.planned(t, path+"/releases/plan", map[string]any{"baseGeneration": generation,
+		"oci": map[string]any{"digest": "sha256:" + work.Digest{2}.String()}}))
+	plan := b.planned(t, path+"/releases/rollback/plan", map[string]any{"baseGeneration": generation, "placementRef": placement.String()})
+	problem := b.conflicted(t, plan, "E-RES-002")
+	if problem.OperationRef == nil || *problem.OperationRef != pending.Metadata.Uid || problem.Remedies == nil ||
+		len(*problem.Remedies) != 1 || (*problem.Remedies)[0].Action != "getOperation" ||
+		(*problem.Remedies)[0].ResourceRef == nil || *(*problem.Remedies)[0].ResourceRef != pending.Metadata.Uid {
+		t.Fatalf("the rollback conflict did not identify operation %s: %+v", pending.Metadata.Uid, problem)
+	}
+	otherDigest := b.planned(t, path+"/releases/plan", map[string]any{"baseGeneration": generation,
+		"oci": map[string]any{"digest": "sha256:" + work.Digest{3}.String()}})
+	b.conflicted(t, otherDigest, "E-RES-002")
+	b.exec(t, "UPDATE codename.operations SET phase='Build' WHERE org_id=$1 AND id=$2", b.org, pending.Metadata.Uid)
+	b.conflicted(t, b.planned(t, b.env+"/spec/plan", b.specRequest(t,
+		imageApplication("web", "registry.example.test/binding/next:v2", b.group))), "E-RES-002")
+	version := b.seedSupplyVersion(t, "APP_SERIALIZED_SECRET", "runtime")
+	var secret work.ID
+	require(t, b.admin.QueryRow(b.ctx, `SELECT secret_id::text FROM codename.secret_versions WHERE org_id=$1 AND id=$2`,
+		b.org, version).Scan((*stringID)(&secret)))
+	b.conflicted(t, b.planned(t, b.orgPath+"/secret-refs/"+secret.String()+"/bind/plan", server.SecretBindingPlan{
+		ApplicationRef: server.UID(b.web), Service: "web", Key: "APP_SERIALIZED_SECRET", Delivery: "file", Version: 1,
+		BaseGeneration: server.Generation(generation),
+	}), "E-RES-002")
+	b.exec(t, "UPDATE codename.operations SET phase='Held', reason='result-unknown' WHERE org_id=$1 AND id=$2", b.org, pending.Metadata.Uid)
+	b.conflicted(t, plan, "E-RES-002")
+	b.exec(t, "UPDATE codename.operations SET reason=NULL, phase='PartiallyApplied', finished_at=clock_timestamp() WHERE org_id=$1 AND id=$2",
+		b.org, pending.Metadata.Uid)
+	// Finish the reviewed rollback even when another queued deployment had to be cancelled first.
+	queued := b.accepted(t, otherDigest)
+	b.conflicted(t, plan, "E-RES-002")
+	queuedPath := "/api/v1/operations/" + queued.Metadata.Uid.String()
+	b.accepted(t, b.planned(t, queuedPath+"/cancel/plan", server.BaseGeneration{BaseGeneration: 1}))
+	var cancelled server.Operation
+	b.call(t, false, "GET", queuedPath, b.bearer, nil, 200, &cancelled)
+	if cancelled.Status == nil || cancelled.Status.Phase != server.OperationPhaseCancelled {
+		t.Fatalf("queued deployment %s did not cancel", queued.Metadata.Uid)
+	}
+	rollback := b.accepted(t, plan)
 	var release server.Release
 	b.call(t, false, "GET", path+"/releases/"+work.ID(rollback.Metadata.Uid).String(), b.bearer, nil, 200, &release)
 	if work.ID(release.Spec.RevisionRef) != b.revision || len(release.Spec.PlacementRefs) != 1 || work.ID(release.Spec.PlacementRefs[0]) != placement {

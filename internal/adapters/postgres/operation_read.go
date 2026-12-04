@@ -46,7 +46,7 @@ func (s *IdentityStore) ReadOperation(ctx context.Context, principal ports.Princ
 			result.Status = model.PhaseChange{Phase: model.OperationHeld, Reason: model.ReasonCPHistoryRegressed}
 		}
 		detail = OperationDetail{Subject: presentedSupplySubject(model.Action(row.Action), row.SubjectID.Bytes, scope.OrganizationID), Application: row.ApplicationID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time,
-			UpdatedAt: clock.Latest(row.CreatedAt.Time, row.FinishedAt.Time), Release: row.ReleaseID.Bytes, FailureClass: row.FailureClass.String}
+			UpdatedAt: clock.Latest(row.CreatedAt.Time, row.FinishedAt.Time), Release: row.ReleaseID.Bytes, FailureClass: row.FailureClass.String, FailureCode: errcode.Code(row.FailureCode)}
 		return nil
 	})
 	return result, detail, err
@@ -90,6 +90,7 @@ func (rows *identityRows) bindOperationOrganization(ctx context.Context, princip
 type OperationDetail struct {
 	Subject, Release, Application work.ID
 	SubjectKind, FailureClass     string
+	FailureCode                   errcode.Code
 	CreatedAt, UpdatedAt          time.Time
 }
 

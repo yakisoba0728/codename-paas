@@ -253,16 +253,13 @@ func NewReleaseWorker(store *postgres.Store, approved rollout.Approval, dispatch
 }
 
 func releaseSourceIntake(ctx context.Context, releases ReleaseDependencies, actor ports.Principal, ids ports.IDSource) (*cpipc.Server, error) {
-	admit := releases.Store.GitHubBuildIntake(ids)
-	if releases.SupplyIntake != nil {
-		admit = releases.Store.GitHubSourceIntake(ids)
-	}
+	materialize := releases.SupplyIntake != nil
 	headIntake := cpipc.GitHubLookupHandlers{
 		Begin: func(ctx context.Context, key ports.GitHubLookupKey) (ports.GitHubLookupFence, error) {
 			return releases.Store.BeginGitHubLookup(ctx, releases.Installation, actor, key)
 		},
 		Complete: func(ctx context.Context, head ports.GitHubHeadObservation) (ports.GitHubLookupResult, error) {
-			return releases.Store.AdmitGitHubHead(ctx, releases.Installation, actor, head, ids, admit)
+			return releases.Store.AdmitGitHubBuildHead(ctx, releases.Installation, actor, head, ids, materialize)
 		},
 	}
 	if releases.SupplyIntake == nil {

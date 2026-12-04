@@ -133,11 +133,17 @@ func TestWebhookRoutesRequirePublicProfile(t *testing.T) {
 		return false, nil
 	}
 	for _, tt := range []struct {
-		profile string
-		status  int
-	}{{"public", http.StatusUnsupportedMediaType}, {"local", http.StatusNotFound}, {"lan", http.StatusNotFound}} {
+		profile  string
+		listener bool
+		status   int
+	}{
+		{"public", true, http.StatusUnsupportedMediaType},
+		{"public", false, http.StatusNotFound},
+		{"local", true, http.StatusNotFound},
+		{"lan", true, http.StatusNotFound},
+	} {
 		writer := httptest.NewRecorder()
-		router := configuredWebhookRouter(tt.profile, operations, receive)
+		router := webhookRouter(configuredWebhookReceiver(Config{AccessProfile: tt.profile, WebhookListener: tt.listener}, operations, receive))
 		router.ServeHTTP(writer, httptest.NewRequestWithContext(t.Context(), http.MethodPost,
 			"/api/v1/hooks/github/00000000-0000-4000-8000-000000000011", nil))
 		if writer.Code != tt.status {

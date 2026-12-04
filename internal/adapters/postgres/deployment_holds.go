@@ -14,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type DeploymentHolds struct{}
@@ -84,7 +85,17 @@ func (DeploymentHolds) AcceptResolution(ctx context.Context, tx ports.TenantTx, 
 	if request.Resolution == deploy.Rollback {
 		return db.acceptHeldRollback(ctx, plan, snapshot)
 	}
-	return nil
+	parent := work.ID(snapshot.Operation.ID)
+	var subject pgtype.UUID
+	var kind string
+	if err := db.raw.QueryRow(ctx, `SELECT subject_id,subject_kind FROM operations WHERE org_id=$1 AND id=$2`,
+		db.org(), postgresID(parent)).Scan(&subject, &kind); err != nil {
+		return rowError("could not load held operation subject", err)
+	}
+	if kind != "Application" {
+		return nil
+	}
+	return db.checkApplicationPlanIdle(ctx, subject.Bytes, plan.ID, parent)
 }
 
 type DeploymentStepEvaluation func(context.Context, ports.TenantTx, deploy.RatedStep) (deploy.Step, deploy.Vector, deploy.Vector, error)

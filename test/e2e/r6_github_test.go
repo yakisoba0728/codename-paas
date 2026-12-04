@@ -210,7 +210,11 @@ func TestR6GitHubPeer(t *testing.T) {
 	}
 	key, err := x509.ParsePKCS1PublicKey(block.Bytes)
 	require(t, err)
-	files := map[string]string{"Dockerfile": r6Dockerfile, "hello.txt": r6BuildInput}
+	dockerfile := r6Dockerfile
+	if os.Getenv("CODENAME_E2E_R6_SLOW_BUILD") == "1" {
+		dockerfile = strings.Replace(dockerfile, "EXPOSE 8080", "RUN [\"/bin/busybox\", \"sleep\", \"20\"]\nEXPOSE 8080", 1)
+	}
+	files := map[string]string{"Dockerfile": dockerfile, "hello.txt": r6BuildInput}
 	for _, name := range []string{"shell.tar.gz", "loader.tar.gz"} {
 		raw, err := os.ReadFile(filepath.Join("/peer", name))
 		require(t, err)

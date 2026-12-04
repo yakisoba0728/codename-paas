@@ -91,7 +91,7 @@ func (p *controlPlane) seedTenant(org, actor, session, label string, number int)
 	ids, err := freshIDs("org", "user", "session", "project", "environment", "outsideProject", "outsideEnvironment",
 		"secret", "secretVersion", "backupSecret", "backupVersion", "spareSecret", "spareVersion", "sourceKey", "sourceKeyVersion",
 		"hookKey", "hookVersion", "registrySecret", "registryVersion", "notifySecret", "notifyVersion", "providerKey", "providerVersion",
-		"volume", "edge", "edgeTarget", "route", "destination", "policy", "backup", "source", "hook", "channel", "account", "tunnel", "enrollment",
+		"volume", "edge", "edgeTarget", "route", "destination", "policy", "backup", "source", "channel", "account", "tunnel", "enrollment",
 		"token", "approval", "release")
 	if err != nil {
 		return seed, err
@@ -168,7 +168,7 @@ VALUES ($1,$2,sha256(convert_to($3,'UTF8')),1,1,now(),now(),now(),now()+interval
 		"notification": ids["notifyVersion"], "provider-cloudflare": ids["providerVersion"]}
 	seed.Volume, seed.Route, seed.Host = ids["volume"], ids["route"], label+".rc.example.test"
 	seed.Destination, seed.Policy, seed.Backup = ids["destination"], ids["policy"], ids["backup"]
-	seed.Source, seed.Hook, seed.Channel, seed.Account, seed.Tunnel = ids["source"], ids["hook"], ids["channel"], ids["account"], ids["tunnel"]
+	seed.Source, seed.Hook, seed.Channel, seed.Account, seed.Tunnel = ids["source"], ids["source"], ids["channel"], ids["account"], ids["tunnel"]
 	seed.Enrollment, seed.Token, seed.Approval = ids["enrollment"], ids["token"], ids["approval"]
 	csr := []byte("rc-csr-" + label + "-" + ids["enrollment"])
 	presented := sha256.Sum256(csr)

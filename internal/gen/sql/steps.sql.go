@@ -355,6 +355,42 @@ func (q *Queries) LockStepSigning(ctx context.Context, arg LockStepSigningParams
 	return err
 }
 
+const recordBuildFailure = `-- name: RecordBuildFailure :exec
+WITH failed AS (
+    UPDATE operations op
+    SET phase='Failed',failure_class=$2,retry_at=NULL,finished_at=clock_timestamp()
+    WHERE op.org_id=$3 AND op.id=$4 AND op.phase IN ('Queued','Resolve','Build','Publish','RetryWait')
+    RETURNING op.org_id,op.id,op.project_id,op.environment_id,op.finished_at
+), event AS (
+    SELECT org_id, id, project_id, environment_id, finished_at,gen_random_uuid() AS event_id,'/api/v1/operations/' || id::text AS source,
+           'example.codename.operation.failed'::text AS event_type
+    FROM failed WHERE $1::text <> ''
+)
+INSERT INTO domain_events(org_id,id,project_id,environment_id,event_type,source,occurred_at,payload)
+SELECT org_id,event_id,project_id,environment_id,event_type,source,finished_at,
+       jsonb_build_object('specversion','1.0','id',event_id,'type',event_type,'source',source,'time',finished_at,
+           'data',jsonb_build_object('subjectRef',jsonb_build_object('kind','Operation','uid',id),
+                                    'operationRef',id,'reason',$1::text))
+FROM event
+`
+
+type RecordBuildFailureParams struct {
+	Code         string
+	FailureClass pgtype.Text
+	TargetOrgID  pgtype.UUID
+	OperationID  pgtype.UUID
+}
+
+func (q *Queries) RecordBuildFailure(ctx context.Context, arg RecordBuildFailureParams) error {
+	_, err := q.db.Exec(ctx, recordBuildFailure,
+		arg.Code,
+		arg.FailureClass,
+		arg.TargetOrgID,
+		arg.OperationID,
+	)
+	return err
+}
+
 const recordEdgeExecutionStatus = `-- name: RecordEdgeExecutionStatus :exec
 UPDATE operations
 SET phase=$1, failure_class=$2, retry_at=$3,

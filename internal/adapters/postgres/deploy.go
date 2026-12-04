@@ -400,7 +400,7 @@ func (s DeploymentStore) AcceptDeployment(ctx context.Context, tx ports.TenantTx
 		return errcode.PLAN003
 	}
 	if stored.Intent.Source != nil {
-		return nil
+		return db.checkApplicationPlanIdle(ctx, resource.Resource.ID, plan.ID)
 	}
 	return db.insertRelease(ctx, plan, resource.Resource.ID, stored.Intent)
 }
@@ -431,6 +431,16 @@ func (db *tenantTx) insertReleaseForSubject(ctx context.Context, plan model.Chan
 	if op.SubjectID.Bytes != subject || op.ProjectID.Bytes != scope.ProjectID || op.EnvironmentID.Bytes != scope.EnvironmentID ||
 		plan.BaseGeneration >= math.MaxInt64 {
 		return errcode.PLAN003
+	}
+	if _, err := db.lockApplicationGeneration(ctx, app); err != nil {
+		return err
+	}
+	exclude := []work.ID{op.ID.Bytes}
+	if subject != app {
+		exclude = append(exclude, subject)
+	}
+	if err := db.checkApplicationIdle(ctx, app, exclude...); err != nil {
+		return err
 	}
 	base := int64(plan.BaseGeneration)
 	application := postgresID(app)

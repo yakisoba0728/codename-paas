@@ -125,7 +125,7 @@ func nextBuildRound(terminal postgres.BuildTerminal, now time.Time) (buildRound,
 	round := buildRound{step: terminal.Step, batch: terminal.Attempt + 1, agent: terminal.Agent}
 	delay, ok := supply.RunBuildRetryDelay(work.ActionRunBuild, terminal.Phase, terminal.Code)
 	if !ok {
-		return round, work.ID{}, errcode.RUN001
+		return round, work.ID{}, terminalBuildError(terminal)
 	}
 	if terminal.Phase == "Completed" {
 		round.step, round.batch = work.NextBuildStep(terminal.Step), 1
@@ -283,7 +283,16 @@ func (i buildIssuer) waitBuild(ctx context.Context, job ports.SupplyJob, lease p
 	if delay, ok := supply.RunBuildRetryDelay(work.ActionRunBuild, result.Phase, result.Code); ok {
 		return work.ID{}, buildDelay{after: max(time.Second, time.Until(result.Verified.Add(delay))), cause: errcode.RUN002}
 	}
-	return work.ID{}, errcode.RUN001
+	return work.ID{}, terminalBuildError(result)
+}
+
+func terminalBuildError(terminal postgres.BuildTerminal) error {
+	code := errcode.Code(terminal.Code)
+	if terminal.Phase == "Completed" && (code == errcode.BUILD001 || code == errcode.BUILD002) ||
+		terminal.Phase == "Rejected" && code == errcode.RUN001 {
+		return code
+	}
+	return errcode.PLATFORM001
 }
 
 func (i buildIssuer) waitBuildStep(ctx context.Context, job ports.SupplyJob, lease ports.LeaseFence) (postgres.BuildTerminal, error) {

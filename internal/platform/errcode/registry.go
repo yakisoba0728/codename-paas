@@ -37,6 +37,8 @@ const (
 	AGENT003    Code = "E-AGENT-003"
 	RUN001      Code = "E-RUN-001"
 	RUN002      Code = "E-RUN-002"
+	BUILD001    Code = "E-BUILD-001"
+	BUILD002    Code = "E-BUILD-002"
 	ROUTE001    Code = "E-ROUTE-001"
 	ROUTE002    Code = "E-ROUTE-002"
 	DNS001      Code = "E-DNS-001"
@@ -94,6 +96,8 @@ var registry = map[Code]Entry{
 	AGENT003:    {Title: "서명·세대·TTL·펜스 거부 또는 로컬 체크포인트 후퇴", HTTPStatus: 409, CLIExit: 5, Retryable: false},
 	RUN001:      {Title: "런타임 능력 또는 지원 조합 없음", HTTPStatus: 422, CLIExit: 1, Retryable: false},
 	RUN002:      {Title: "실행 상태의 준비·격리·정책 검증 실패", HTTPStatus: 422, CLIExit: 1, Retryable: false},
+	BUILD001:    {Title: "빌드 실패. 빌드 단계 실패·결과 검증 실패", CLIExit: 1},
+	BUILD002:    {Title: "빌드 하나의 상한 초과(시간·출력·메모리)", CLIExit: 1},
 	ROUTE001:    {Title: "관리 출처·호스트 전역 소유 충돌", HTTPStatus: 409, CLIExit: 5, Retryable: false},
 	ROUTE002:    {Title: "적용·공개 프로브 또는 인증서 미검증", HTTPStatus: 422, CLIExit: 1, Retryable: false},
 	DNS001:      {Title: "DNS 소유 표식·값 불일치", HTTPStatus: 409, CLIExit: 5, Retryable: false},

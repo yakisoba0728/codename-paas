@@ -46,7 +46,7 @@ func prepareLiveScale(ctx context.Context, tx *tenantTx, evaluation *PlanEvaluat
 }
 
 func canRollLiveScale(binding sqlgen.ReadLiveScaleBoundaryRow, before, after int32) bool {
-	if binding.InProgress || binding.Revision.Bytes == (work.ID{}) || binding.Availability != "replicated" || after <= 0 || before == after {
+	if binding.Revision.Bytes == (work.ID{}) || binding.Availability != "replicated" || after <= 0 || before == after {
 		return false
 	}
 	switch binding.Runtime {
