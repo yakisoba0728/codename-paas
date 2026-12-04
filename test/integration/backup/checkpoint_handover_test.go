@@ -260,3 +260,51 @@ func appendFixtureCheckpoint(t *testing.T, ctx context.Context, admin *pgx.Conn,
 		entry.Kind, entry.Subject, entry.At, entry.Previous[:], entry.Digest[:], entry.Signature)
 	must(t, err)
 }
+
+func TestDelegatedCheckpointSuffixLiveMinIO(t *testing.T) {
+	const bucket = "delegated-checkpoint"
+	ctx := t.Context()
+	remote := handoverBucket(t, bucket)
+	root, signRoot := newSigningKey(t)
+	firstPublic, signFirst := newSigningKey(t)
+	secondPublic, signSecond := newSigningKey(t)
+	initial, err := recovery.SignCheckpointDelegation(recovery.Head{}, installation, 2, firstPublic, now, signRoot)
+	must(t, err)
+	subject, err := (recovery.SubjectKey{Kind: recovery.SubjectNode, Organization: work.ID{20}, Agent: work.ID{21}}).Ref()
+	must(t, err)
+	denial, err := recovery.SignCheckpoint(initial.Head, installation, 2, recovery.CertificateRevoked, subject, now, signFirst)
+	must(t, err)
+	rotated, err := recovery.SignCheckpointDelegation(denial.Head, installation, 2, secondPublic, now, signRoot)
+	must(t, err)
+	subject, err = (recovery.SubjectKey{Kind: recovery.SubjectAccount, User: work.ID{22}}).Ref()
+	must(t, err)
+	last, err := recovery.SignCheckpoint(rotated.Head, installation, 2, recovery.AccountDeleted, subject, now, signSecond)
+	must(t, err)
+	verifier, err := recovery.NewCheckpointVerifier(installation, recovery.Head{}, root)
+	must(t, err)
+	_, err = verifier.Replicate(ctx, remote, denial.Head, []recovery.Checkpoint{initial, denial})
+	must(t, err)
+	_, err = verifier.Replicate(ctx, remote, last.Head, []recovery.Checkpoint{rotated, last})
+	must(t, err)
+	bad, err := recovery.SignCheckpoint(last.Head, installation, 2, recovery.AccountDeleted, subject, now, signFirst)
+	must(t, err)
+	_, err = verifier.Replicate(ctx, remote, bad.Head, []recovery.Checkpoint{bad})
+	requireError(t, err, recovery.ErrCheckpoint)
+
+	destination := recovery.DestinationID("https://s3.example.test", bucket)
+	tail, err := recovery.FollowHandovers(ctx, func(id work.Digest) (recovery.HandoverReplica, error) {
+		if id != destination {
+			return nil, recovery.ErrCheckpoint
+		}
+		return remote, nil
+	}, destination, work.Digest{}, installation, denial.Head, root, func(_ context.Context, after uint64) (recovery.CheckpointBatch, error) {
+		if after != 0 {
+			return recovery.CheckpointBatch{}, recovery.ErrCheckpoint
+		}
+		return recovery.CheckpointBatch{Key: root, Entries: []recovery.Checkpoint{initial, denial}}, nil
+	})
+	must(t, err)
+	if tail.Head != last.Head || len(tail.Entries) != 2 || tail.Entries[0].PublicKey != rotated.PublicKey {
+		t.Fatal("MinIO suffix did not authenticate the remote-only delegation and its denial")
+	}
+}
