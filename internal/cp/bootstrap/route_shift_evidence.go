@@ -10,6 +10,8 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
 func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningStepTx, e postgres.ManagedStepEvidence) ([]byte, error) {
@@ -58,7 +60,22 @@ func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningSte
 	if err != nil || !ready || uplink.Addr() != approved {
 		return nil, trust.ErrDenied
 	}
-	raw, _, err := dockerRouteInput(e.Shift, item.Server, uplink)
+	backend := runtime.RouteWorkBackend{Server: item.Server, Address: uplink}
+	bound, err := tx.EdgeRouteBinding(ctx, e.Shift)
+	if err != nil {
+		return nil, err
+	}
+	if len(e.Signature) != 0 {
+		previous := new(agentwire.WorkInput)
+		if agentwire.Decode(e.Input, previous) != nil || len(previous.GetApplyRoute().GetBackends()) != 1 {
+			return nil, trust.ErrDenied
+		}
+		bound = bound && previous.GetApplyRoute().GetBackends()[0].GetRevisionId() != ""
+	}
+	if bound {
+		backend.Revision, backend.Placement, backend.Target = e.Revision, e.Placement, item.Target
+	}
+	raw, _, err := dockerRouteInput(e.Shift, backend)
 	return raw, err
 }
 

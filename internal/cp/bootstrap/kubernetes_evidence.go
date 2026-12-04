@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -378,6 +379,7 @@ func (o *operationWork) recordServingCheck(fence uint64, report connectorReport)
 func (h connectorHistory) activeRevision() (work.ID, error) {
 	var active work.ID
 	var open *connectorStep
+	var unresolved *postgres.ConnectorIntent
 	settled := map[connectorStep]bool{}
 	key := h.step.Lease.Key
 	err := h.each(work.ID{}, func(row postgres.ConnectorIntent, revision agentwire.ConnectorRevision) (bool, error) {
@@ -402,12 +404,16 @@ func (h connectorHistory) activeRevision() (work.ID, error) {
 			settled[at] = true
 			return false, nil
 		case reportOpen:
+			if unresolved == nil {
+				unresolved = &row
+			}
 			open = &at
 			return false, nil
 		case reportReplaced:
 			if open != nil {
 				return false, errSelectionPending
 			}
+			unresolved = &row
 			return false, errSelectionUnknown
 		case reportForged:
 			return false, trust.ErrDenied
@@ -418,7 +424,57 @@ func (h connectorHistory) activeRevision() (work.ID, error) {
 	if err == nil && open != nil {
 		err = errSelectionPending
 	}
+	if unresolved != nil && (errors.Is(err, errSelectionPending) || errors.Is(err, errSelectionUnknown)) {
+		adopted, found, verifyErr := h.adoptedConnectorBaseline(*unresolved)
+		if verifyErr != nil {
+			return work.ID{}, verifyErr
+		}
+		if found {
+			return adopted, nil
+		}
+	}
 	return active, err
+}
+
+func (h connectorHistory) adoptedConnectorBaseline(prior postgres.ConnectorIntent) (work.ID, bool, error) {
+	ledger, ok := h.ledger.(interface {
+		ConnectorBaseline(context.Context, postgres.KubernetesStepEvidence) (postgres.TransitionBaseline, error)
+		ConnectorBaselineReview(context.Context, postgres.KubernetesStepEvidence, postgres.TransitionBaseline) (postgres.TransitionReview, error)
+	})
+	if !ok {
+		return work.ID{}, false, nil
+	}
+	step := h.step
+	baseline, err := ledger.ConnectorBaseline(h.ctx, step)
+	if errors.Is(err, postgres.ErrNotFound) {
+		return work.ID{}, false, nil
+	}
+	if err != nil {
+		return work.ID{}, false, err
+	}
+	e := baseline.Evidence
+	proof, err := requestproof.ApplyDigest("sha256:"+baseline.PlanDigest.String(), "")
+	if err != nil || baseline.ApplyDigest != proof || e.Operation != prior.Operation || e.Fence != prior.Fence ||
+		e.PreviousAgent != prior.Agent || e.Generation != prior.Generation || e.PreviousWork != prior.Digest ||
+		e.Agent != step.Agent || e.Target != step.Target || e.Resource != step.Service ||
+		e.Application != step.Application || e.Placement != step.Placement ||
+		e.Scope.InstallationID != h.installation || e.Scope.OrganizationID != step.Lease.Key.OrganizationID ||
+		e.Scope.ProjectID != step.Project || e.Scope.EnvironmentID != step.Environment ||
+		e.Trust != uint64(step.Lease.Key.TrustGeneration) || e.Enrollment != step.Enrollment {
+		return work.ID{}, false, errSelectionUnknown
+	}
+	input, err := ledger.ConnectorBaselineReview(h.ctx, step, baseline)
+	if err != nil {
+		return work.ID{}, false, err
+	}
+	seen, err := verifyTransitionReview(input)
+	if err != nil || seen.Revision != e.Revision {
+		return work.ID{}, false, errSelectionUnknown
+	}
+	if _, err := h.ledger.PlacedRevision(h.ctx, step, e.Revision); err != nil {
+		return work.ID{}, false, err
+	}
+	return e.Revision, true, nil
 }
 
 func (h connectorHistory) each(operation work.ID, visit func(postgres.ConnectorIntent, agentwire.ConnectorRevision) (bool, error)) error {

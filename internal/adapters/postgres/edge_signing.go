@@ -50,6 +50,9 @@ func insertEdgeIntent(ctx context.Context, tx pgx.Tx, fresh EdgeWork, fence port
 	var nonce [32]byte
 	rand.Read(nonce[:])
 	e := fresh.Binding
+	if err := lockTransitionResource(ctx, tx, e.Organization, e.Target, e.Route); err != nil {
+		return err
+	}
 	org, target, route := postgresID(e.Organization), postgresID(e.Target), postgresID(e.Route)
 	result, err := tx.Exec(ctx, `INSERT INTO resource_fences
 		(org_id,target_id,resource_id,resource_generation,fence_token,work_digest)

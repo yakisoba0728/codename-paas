@@ -47,11 +47,44 @@ func (e EdgeRoutes) Observe(ctx context.Context, target runtime.TargetRef, resou
 		}
 	}
 	seen, err := renderer.Observe(ctx, resource)
-	if err != nil {
+	if err != nil && seen.Transition == nil {
 		return runtime.Observation{}, err
 	}
 	return runtime.Observation{Resource: seen.Resource, Target: target, Edge: &seen,
 		Ready: !seen.ReadyAt.IsZero(), ObservedAt: time.Now().UTC()}, nil
+}
+
+func (e EdgeRoutes) OwnedResources(ctx context.Context, target runtime.TargetRef) ([]runtime.ResourceRef, error) {
+	if _, err := e.Capabilities(ctx, target); err != nil {
+		return nil, err
+	}
+	found := make(map[work.ID]runtime.ResourceRef)
+	for _, renderer := range []EdgeRenderer{e.Renderer, e.Tunnel} {
+		reader, ok := renderer.(interface {
+			OwnedRoutes(context.Context) ([]runtime.ResourceRef, error)
+		})
+		if !ok {
+			continue
+		}
+		refs, err := reader.OwnedRoutes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, ref := range refs {
+			if _, duplicate := found[ref.ID]; duplicate {
+				found[ref.ID] = runtime.ResourceRef{}
+			} else {
+				found[ref.ID] = ref
+			}
+		}
+	}
+	var result []runtime.ResourceRef
+	for _, ref := range found {
+		if ref.ID != (work.ID{}) {
+			result = append(result, ref)
+		}
+	}
+	return result, nil
 }
 
 func (e EdgeRoutes) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {

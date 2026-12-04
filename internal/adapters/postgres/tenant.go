@@ -37,26 +37,28 @@ func (s session) PrincipalID() ports.SubjectID { return s.scope.Subject().ID() }
 func (s session) TraceID() ports.RequestID { return s.trace }
 
 type tenantTx struct {
-	session             session
-	queries             *sqlgen.Queries
-	raw                 pgx.Tx
-	store               *Store
-	pendingPlan         model.ChangePlan
-	stagedReview        storedDeployment
-	stagedHeld          *deploymentHold
-	deploymentIntent    deploymentIntent
-	rollbackBase        work.Generation
-	restartReview       deploy.RestartReview
-	restartGenerations  map[work.ID]work.Generation
-	hierarchyReview     *hierarchyReview
-	fleetReview         *fleetReview
-	applyingPlan        bool
-	backupConfigBase    *work.Generation
-	backupConfigDiff    *ports.PlanDifferenceRecord
-	supplyDiff          *ports.PlanDifferenceRecord
-	configurationReview *configurationReview
-	backupJobInput      []byte
-	backupJobBase       work.Generation
+	session                  session
+	queries                  *sqlgen.Queries
+	raw                      pgx.Tx
+	store                    *Store
+	pendingPlan              model.ChangePlan
+	stagedReview             storedDeployment
+	stagedHeld               *deploymentHold
+	stagedTransitionAdoption *transitionAdoptionPlan
+	transitionAdoptionMFA    ports.StepUpReceipt
+	deploymentIntent         deploymentIntent
+	rollbackBase             work.Generation
+	restartReview            deploy.RestartReview
+	restartGenerations       map[work.ID]work.Generation
+	hierarchyReview          *hierarchyReview
+	fleetReview              *fleetReview
+	applyingPlan             bool
+	backupConfigBase         *work.Generation
+	backupConfigDiff         *ports.PlanDifferenceRecord
+	supplyDiff               *ports.PlanDifferenceRecord
+	configurationReview      *configurationReview
+	backupJobInput           []byte
+	backupJobBase            work.Generation
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)

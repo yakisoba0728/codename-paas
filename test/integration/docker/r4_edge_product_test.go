@@ -395,3 +395,34 @@ WHERE agent_id=$1 AND target_id=$2 AND observation->>'resource_id'=$3`, r4EdgeAg
 	}
 	return seen.Session.String()
 }
+
+func (f *r2Fixture) assertR4RouteTransitionBinding(edge r4Edge, operation, revision, placement string) {
+	f.t.Helper()
+	var input, signed, signature []byte
+	check(f.t, f.admin.QueryRow(f.ctx, `
+SELECT i.canonical_input,o.report_signing_bytes,o.report_signature
+FROM codename.step_signing_intents i
+JOIN codename.signed_envelopes s USING (org_id,operation_id,step_no,sequence_no)
+JOIN codename.resource_observations o ON (o.org_id,o.target_id,o.agent_id)=(i.org_id,i.target_id,i.agent_id)
+ AND o.observation->>'resource_id'=i.resource_id::text
+WHERE i.operation_id=$1 AND i.resource_id=$2 AND i.authorized_action='ApplyRoute'`, operation, r4EdgeRoute).
+		Scan(&input, &signed, &signature))
+	action := new(agentwire.WorkInput)
+	check(f.t, agentwire.Decode(input, action))
+	endpoints := action.GetApplyRoute().GetBackends()
+	if len(endpoints) != 1 || endpoints[0].GetRevisionId() != revision || endpoints[0].GetPlacementId() != placement ||
+		endpoints[0].GetWorkloadTargetId() != r2Target {
+		f.t.Fatal("the signed edge work does not bind the approved workload")
+	}
+	if !ed25519.Verify(edge.key, signed, signature) {
+		f.t.Fatal("the edge observation is missing a valid node signature")
+	}
+	observation := must(agentwire.DecodeCommittedObservation(signed, signature))
+	bound := observation.GetResources()[0].GetRouteTransitionEvidence()
+	backends := bound.GetBackends()
+	if len(backends) != 1 || backends[0].GetBackendId() != endpoints[0].GetUid() ||
+		backends[0].GetPrivateAddress() != endpoints[0].GetPrivateAddress() || backends[0].GetPort() != endpoints[0].GetPort() ||
+		backends[0].GetRevisionId() != revision || backends[0].GetPlacementId() != placement || backends[0].GetWorkloadTargetId() != r2Target {
+		f.t.Fatal("the edge report does not match the bound backend loaded by Traefik")
+	}
+}

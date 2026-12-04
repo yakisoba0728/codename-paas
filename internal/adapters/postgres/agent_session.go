@@ -200,10 +200,14 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
   active_session_id = excluded.active_session_id, observed_at = excluded.observed_at,
   observation_heartbeat_sequence = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
       THEN agent_progress_checkpoints.observation_heartbeat_sequence ELSE 0 END,
+  edge_route_binding_capable = agent_progress_checkpoints.edge_route_binding_capable
+      AND agent_progress_checkpoints.active_session_id=excluded.active_session_id,
   docker_workload_capable = agent_progress_checkpoints.docker_workload_capable
       AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
   restart_capable = agent_progress_checkpoints.restart_capable
       AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
+  observation_lease_until = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.observation_lease_until END,
   docker_workload_lease_until = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
       THEN agent_progress_checkpoints.docker_workload_lease_until END,
   cluster_binding_capability = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id

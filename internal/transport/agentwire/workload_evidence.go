@@ -15,11 +15,11 @@ import (
 )
 
 func WorkloadEvidenceFrame(observation *Observation) ([]byte, error) {
-	return runtimeReportFrame(workloadEvidencePrefix, observation)
+	return runtimeReportFrame(workloadEvidencePrefix, observation, runtimeReportMax)
 }
 
 func ReadWorkloadEvidenceFrame(frame []byte) ([]byte, bool) {
-	return readRuntimeReportFrame(workloadEvidencePrefix, frame)
+	return readRuntimeReportFrame(workloadEvidencePrefix, frame, runtimeReportMax)
 }
 
 // IsConnectorCandidate identifies the existing revision work fields of a candidate

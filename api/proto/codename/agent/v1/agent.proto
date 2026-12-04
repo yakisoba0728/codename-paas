@@ -214,6 +214,26 @@ message ResourceObservation {
   google.protobuf.Timestamp public_ready_at = 25;
   repeated string ready_edge_backends = 26;
   optional uint64 restart_ordinal = 27;
+  // 현재 라우트의 전체 구성 증거다. 준비 부분집합은 ready_edge_backends에 남긴다.
+  RouteTransitionEvidence route_transition_evidence = 28;
+}
+
+message RouteTransitionEvidence {
+  string route_id = 1;
+  string group_id = 2;
+  uint64 route_generation = 3;
+  string hostname = 4;
+  // 준비 여부와 관계없이 전체 구성원을 backend_id 순으로 정규화한다.
+  repeated RouteTransitionBackend backends = 5;
+}
+
+message RouteTransitionBackend {
+  string backend_id = 1;
+  string private_address = 2;
+  uint32 port = 3;
+  string revision_id = 4;
+  string placement_id = 5;
+  string workload_target_id = 6;
 }
 
 message RouteAddressEvidence {

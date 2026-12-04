@@ -36,3 +36,9 @@ func EncodeTunnelConnector(tunnel, group, remote, secret, version, session work.
 func TunnelTokenBinding(key work.WorkKey, agent, secret, version work.ID, enrollment work.Generation, deliveryKey work.Digest) ([]byte, error) {
 	return workcodec.TunnelTokenBinding(key, agent, secret, version, enrollment, deliveryKey)
 }
+
+func AllowsRouteTransitionInput(envelope *SignedEnvelope, capabilities []string) bool {
+	return workcodec.AllowsRouteTransitionInput(envelope, capabilities)
+}
+
+const EdgeRouteBindingCapability = workcodec.EdgeRouteBindingCapability

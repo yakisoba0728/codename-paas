@@ -315,6 +315,9 @@ type stepIntent struct {
 // after the node settled the holder, so two stages never overlap on one resource.
 func insertStepIntent(ctx context.Context, tx pgx.Tx, fence ports.LeaseFence, intent stepIntent, raw []byte) error {
 	key := fence.Key
+	if err := lockTransitionResource(ctx, tx, key.OrganizationID, intent.Target, intent.Resource); err != nil {
+		return err
+	}
 	var resourceFence int64
 	err := tx.QueryRow(ctx, `
 INSERT INTO resource_fences (org_id, target_id, resource_id, resource_generation, fence_token, work_digest)

@@ -48,6 +48,8 @@ func TestAgentVectors(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(sequence(0))
 	constructors := map[string]proto.Message{
 		"work-input":                        &agentv1.WorkInput{},
+		"work-input-edge-binding":           &agentv1.WorkInput{},
+		"work-input-route-transition":       &agentv1.WorkInput{},
 		"route-backend-health":              &agentv1.WorkInput{},
 		"kubernetes-revision-prepare":       &agentv1.WorkInput{},
 		"kubernetes-revision-shift":         &agentv1.WorkInput{},
@@ -66,6 +68,7 @@ func TestAgentVectors(t *testing.T) {
 		"work-receipt":                      &agentv1.WorkReceipt{},
 		"observation-kubernetes-inventory":  &agentv1.Observation{},
 		"observation":                       &agentv1.Observation{},
+		"observation-route-transition":      &agentv1.Observation{},
 		"observation-route-address":         &agentv1.Observation{},
 		"observation-two-unsorted-slots":    &agentv1.Observation{},
 		"journal-proof":                     &agentv1.JournalProof{},
@@ -133,6 +136,10 @@ func encodeVector(t *testing.T, name string, vector agentVector, message proto.M
 			t.Fatal(err)
 		}
 	case *agentv1.Observation:
+		if name == "observation-route-transition" {
+			backends := msg.Resources[0].RouteTransitionEvidence.Backends
+			backends[0], backends[1] = backends[1], backends[0]
+		}
 		if name == "observation-kubernetes-inventory" {
 			nodes := msg.KubernetesInventory.Nodes
 			node := nodes[0]

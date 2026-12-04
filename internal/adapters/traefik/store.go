@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 const (
@@ -20,11 +21,15 @@ const (
 )
 
 type routeConfig struct {
-	Handle   runtime.PreparedRoute
-	Hostname runtime.ApprovedHostname
-	Revision string
-	Document json.RawMessage
-	Backends []runtime.ApprovedEndpoint `json:",omitempty"`
+	Handle       runtime.PreparedRoute
+	Hostname     runtime.ApprovedHostname
+	Revision     string
+	Document     json.RawMessage
+	Backends     []runtime.ApprovedEndpoint `json:",omitempty"`
+	Group        runtime.ID                 `json:",omitzero"`
+	Installation runtime.ID                 `json:",omitzero"`
+	Organization runtime.ID                 `json:",omitzero"`
+	Target       runtime.ID                 `json:",omitzero"`
 }
 
 type confirmedRoute struct {
@@ -120,13 +125,23 @@ func (r *Renderer) known(ref runtime.ResourceRef) (confirmedRoute, error) {
 		return confirmedRoute{}, fmt.Errorf("%w: invalid last known route", ErrRoute)
 	}
 	if len(route.Backends) != 0 {
-		intent := runtime.RouteIntent{Resource: route.Handle.Resource, Hostname: route.Hostname, Backends: route.Backends}
-		revision, err := routeRevision(intent)
+		revision, err := routeRevision(route.intent())
 		if err != nil || revision != route.Revision {
 			return confirmedRoute{}, fmt.Errorf("%w: invalid confirmed backend inputs", ErrRoute)
 		}
 	}
+	if route.Group != (runtime.ID{}) {
+		_, err := workcodec.RouteTransitionDigest(workcodec.RouteTransition(route.intent()))
+		if err != nil || route.Installation != r.installation || route.Target != r.target.TargetID ||
+			route.Organization == (runtime.ID{}) || route.Removed {
+			return confirmedRoute{}, fmt.Errorf("%w: invalid route ownership or binding", ErrRoute)
+		}
+	}
 	return route, nil
+}
+
+func (r routeConfig) intent() runtime.RouteIntent {
+	return runtime.RouteIntent{Resource: r.Handle.Resource, Group: r.Group, Hostname: r.Hostname, Backends: r.Backends}
 }
 
 func (r *Renderer) writeAtomic(target string, data []byte, mode fs.FileMode) error {

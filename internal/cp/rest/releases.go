@@ -86,3 +86,7 @@ func (s *strictServer) approveApprovalBatch(ctx context.Context, req server.Appr
 	items, err := s.deps.Releases.ApprovalBatch(ctx, s.deps.PlanOperations, Principal(ctx), authSession(ctx).session, proof, req.Params.IdempotencyKey, requested)
 	return server.ApproveApprovalBatch200JSONResponse{Items: items}, hideDenied(err)
 }
+
+func (s *strictServer) planAdoptOperationTransition(ctx context.Context, req server.PlanAdoptOperationTransitionRequestObject) (server.PlanAdoptOperationTransitionResponseObject, error) {
+	return s.deps.PlanOperations.PlanTransitionAdoption(ctx, Principal(ctx), req)
+}

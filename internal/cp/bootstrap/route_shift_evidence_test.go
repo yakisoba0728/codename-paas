@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
@@ -95,7 +96,7 @@ func signedEdgeHistory(t *testing.T, installation work.ID, step postgres.Managed
 		Operation: restartEvidenceID(10), Agent: shift.Agent, Target: shift.Target, Step: shift.Step,
 		Generation: shift.Generation - 1, Fence: 3, Sequence: 1, Trust: 1, Enrollment: 2,
 	}
-	raw, input, err := dockerRouteInput(shift, restartEvidenceID(11), netip.MustParseAddrPort("10.0.0.4:8080"))
+	raw, input, err := dockerRouteInput(shift, runtime.RouteWorkBackend{Server: restartEvidenceID(11), Address: netip.MustParseAddrPort("10.0.0.4:8080")})
 	if err != nil {
 		t.Fatal(err)
 	}

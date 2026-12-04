@@ -697,6 +697,7 @@ deps:
     mayDependOn:
     - runtime-ports
     - data-probe
+    - workcodec
     canUse:
     - yaml
   network:

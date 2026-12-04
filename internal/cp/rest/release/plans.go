@@ -123,7 +123,7 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 		return server.ChangePlan{}, errcode.PLATFORM001
 	}
 	source := "change-plan"
-	if plan.Action == "planAppDeploy" || plan.Action == "planReleaseRollback" || plan.Action == "planResolveHeldOperation" {
+	if plan.Action == "planAppDeploy" || plan.Action == "planReleaseRollback" || plan.Action == "planResolveHeldOperation" || plan.Action == "planAdoptOperationTransition" {
 		source = "deployment-review"
 	}
 	if model.FleetPlan(plan.Action) {
@@ -150,6 +150,9 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	human := scope.Subject().Kind() == model.SubjectHuman
 	if !human && plan.Phase == model.PlanAwaitingApproval {
 		approvals = append(approvals, server.ApprovalRequirement{Count: 1, Kind: "person"})
+	}
+	if human && plan.Action == model.PlanTransitionAdoption && plan.Phase == model.PlanReady {
+		approvals = append(approvals, server.ApprovalRequirement{Count: 1, Kind: "mfa"})
 	}
 	var ownership *server.RouteOwnershipChallenge
 	if display.OwnershipHost != "" && display.OwnershipTXT.Value != "" {
@@ -220,4 +223,21 @@ func (s PlanOperations) PlanHeldResolution(ctx context.Context, actor ports.Prin
 	return server.PlanResolveHeldOperation201JSONResponse{PlanCreatedJSONResponse: server.PlanCreatedJSONResponse{
 		Body: body, Headers: server.PlanCreatedResponseHeaders{Location: new("/api/v1/change-plans/" + work.ID(body.Metadata.Uid).String())},
 	}}, err
+}
+
+func (s PlanOperations) PlanTransitionAdoption(ctx context.Context, actor ports.Principal,
+	req server.PlanAdoptOperationTransitionRequestObject) (server.PlanAdoptOperationTransitionResponseObject, error) {
+	id := model.OperationID(req.OperationId)
+	operation, err := s.Reader.ReleaseOperation(ctx, s.Installation, actor, id)
+	if err != nil {
+		return nil, err
+	}
+	response, err := s.PlanResponse(ctx, plans.CreateRequest{
+		Scope: operation.Scope, RequestID: ports.RequestIDFromContext(ctx), Action: model.PlanTransitionAdoption,
+		Target: work.ID(id), Input: req.Body, IdempotencyKey: req.Params.IdempotencyKey,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return server.PlanAdoptOperationTransition201JSONResponse{PlanCreatedJSONResponse: response}, nil
 }

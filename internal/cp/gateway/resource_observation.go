@@ -57,7 +57,7 @@ func (g *Gateway) recordResourceObservation(ctx context.Context, s stream, l liv
 		return agentwire.Denied()
 	}
 	seen, err := agentwire.ParseResourceObservation(report, now)
-	if err != nil || (seen.Route != nil) != edgeObservationPeer(l) || l.mode != agentwire.Normal || l.resources == nil {
+	if err != nil || (seen.Route != nil || seen.RouteTransition != nil) != edgeObservationPeer(l) || l.mode != agentwire.Normal || l.resources == nil {
 		return nil
 	}
 	if !signedByPeer(s, report) {

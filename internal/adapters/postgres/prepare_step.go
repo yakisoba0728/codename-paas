@@ -319,6 +319,9 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 
 func (store *Store) insertDockerIntent(ctx context.Context, tx pgx.Tx, fence ports.LeaseFence, source DockerStep, raw []byte) error {
 	key := fence.Key
+	if err := lockTransitionResource(ctx, tx, key.OrganizationID, source.Target, source.Resource); err != nil {
+		return err
+	}
 	action, err := source.action()
 	if err != nil {
 		return err

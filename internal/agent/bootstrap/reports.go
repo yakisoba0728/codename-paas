@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -46,23 +47,62 @@ func (s runtimeReportSource) collect(ctx context.Context, reports chan<- *workco
 	if err != nil {
 		return
 	}
+	seenIDs := make(map[work.ID]bool, len(refs))
 	for _, ref := range refs {
 		applied, err := s.journal.LastApplied(ctx, ref.ID)
 		if err != nil || applied.Generation != ref.Generation {
 			continue
 		}
-		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
-		seen, err := s.executor.Observe(probe, s.target, ref)
-		cancel()
-		if err != nil || seen.Resource.ID != ref.ID || seen.Resource.Generation != ref.Generation || seen.Target != s.target {
-			seen = runtime.Observation{}
-		}
-		report := agentwire.RuntimeObservation(ref, seen, applied)
-		select {
-		case <-ctx.Done():
+		seenIDs[ref.ID] = true
+		if !s.reportResource(ctx, reports, ref, applied) {
 			return
-		case reports <- report:
 		}
+	}
+	reader, ok := s.executor.(interface {
+		OwnedResources(context.Context, runtime.TargetRef) ([]runtime.ResourceRef, error)
+	})
+	if !ok {
+		return
+	}
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	owned, err := reader.OwnedResources(probe, s.target)
+	cancel()
+	if err != nil {
+		return
+	}
+	for _, ref := range owned {
+		if !seenIDs[ref.ID] && !s.reportResource(ctx, reports, ref, runtime.AppliedResource{}) {
+			return
+		}
+	}
+}
+
+func (s runtimeReportSource) reportResource(ctx context.Context, reports chan<- *workcodec.Observation,
+	ref work.ResourceRef, applied runtime.AppliedResource) bool {
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	observe := s.executor.Observe
+	if applied == (runtime.AppliedResource{}) {
+		if owner, ok := s.executor.(interface {
+			ObserveOwnedResource(context.Context, runtime.TargetRef, runtime.ResourceRef) (runtime.Observation, error)
+		}); ok {
+			observe = owner.ObserveOwnedResource
+		}
+	}
+	seen, err := observe(probe, s.target, ref)
+	cancel()
+	if err != nil || seen.Resource.ID != ref.ID || seen.Resource.Generation != ref.Generation || seen.Target != s.target {
+		seen = runtime.Observation{}
+	}
+	if applied == (runtime.AppliedResource{}) &&
+		(seen.Edge == nil || seen.Edge.Transition == nil) && !slices.Contains(seen.Conditions, work.ResourceServing) {
+		return true
+	}
+	report := agentwire.RuntimeObservation(ref, seen, applied)
+	select {
+	case <-ctx.Done():
+		return false
+	case reports <- report:
+		return true
 	}
 }
 

@@ -188,7 +188,7 @@ func isPlanPolicy(policy string) bool {
 
 func isApprovalOperation(action string) bool {
 	switch action {
-	case "listApproval", "getApproval", "approveApproval", "approveApprovalBatch", "denyApproval", "planResolveHeldOperation":
+	case "listApproval", "getApproval", "approveApproval", "approveApprovalBatch", "denyApproval", "planResolveHeldOperation", "planAdoptOperationTransition":
 		return true
 	default:
 		return false

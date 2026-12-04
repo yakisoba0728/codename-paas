@@ -95,7 +95,7 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	engine := executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
 	if _, ok := components.Executor.(executor.EdgeRoutes); ok {
-		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability)
+		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability, workcodec.EdgeRouteBindingCapability)
 		runner.Actions[work.ActionApplyRoute] = workcodec.EdgeRouteRequirement()
 	}
 	if config.Role == work.RoleClusterConnector {

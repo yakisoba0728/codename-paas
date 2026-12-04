@@ -201,6 +201,23 @@ func (r *planRows) planPresentation(ctx context.Context, plan model.ChangePlan) 
 			return data, "Application", "rolling", err
 		}
 		return r.hierarchyReview.presentation(plan)
+	case r.stagedTransitionAdoption != nil:
+		review := r.stagedTransitionAdoption
+		before := struct {
+			Operation, Agent  work.ID
+			Generation, Fence uint64
+		}{review.Evidence.Operation, review.Evidence.PreviousAgent, review.Evidence.Generation, review.Evidence.Fence}
+		old, err := json.Marshal(before)
+		if err != nil {
+			return nil, "", "", err
+		}
+		next, err := json.Marshal(review.Evidence)
+		if err != nil {
+			return nil, "", "", err
+		}
+		diff, err := json.Marshal([]ports.PlanDifferenceRecord{{Component: "transition-baseline",
+			Reference: review.Evidence.Resource, Change: "replace", Before: string(old), After: string(next)}})
+		return diff, "Operation", "instant", err
 	case r.stagedHeld != nil:
 		data, err := json.Marshal([]deploymentHold{*r.stagedHeld})
 		return data, "Operation", "instant", err

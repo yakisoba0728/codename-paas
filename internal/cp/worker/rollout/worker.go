@@ -53,6 +53,11 @@ func (w Worker) Start(ctx context.Context, app Application, operation model.Oper
 	if plan.OperationID != work.ID(operation) {
 		return errcode.WORK001
 	}
+	if store, ok := w.Store.(interface {
+		StartRollout(context.Context, Application, releases.Plan) error
+	}); ok {
+		return store.StartRollout(ctx, app, plan)
+	}
 	return w.Store.Update(ctx, app, func(state *releases.State) error {
 		return state.Start(plan)
 	})

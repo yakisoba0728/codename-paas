@@ -1855,6 +1855,25 @@
     }
   },
   {
+    "operationId": "planAdoptOperationTransition",
+    "method": "POST",
+    "path": "/api/v1/operations/{operationId}/adopt-transition/plan",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-DEP-022"
+    ],
+    "cli": {
+      "flow": "plan-apply",
+      "command": "operation adopt-transition"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "운영자 채택 판단과 동작별 MFA"
+    }
+  },
+  {
     "operationId": "planAgentRevoke",
     "method": "POST",
     "path": "/api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan",

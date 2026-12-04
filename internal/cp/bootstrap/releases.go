@@ -36,6 +36,8 @@ type SupplyIntakeConfig struct {
 }
 
 type ReleaseDependencies struct {
+	TransitionReview       ports.TransitionAdoptionReviewer
+	TransitionConfirm      ports.TransitionAdoptionConfirmer
 	TailnetRedeemer        ports.TailnetJoinRedeemer
 	RouteTXT               ports.VerifyRouteTXT
 	Store                  *postgres.Store
@@ -79,7 +81,8 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	hierarchy := postgres.HierarchyActions{}
 	fleet := postgres.FleetPlans{}
 	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy,
-		edge: postgres.EdgeConfiguration{RouteTXT: releases.RouteTXT, RouteWork: agentwire.EncodeRouteWork}}
+		transition: postgres.TransitionAdoptions{Review: releases.TransitionReview, Confirm: releases.TransitionConfirm},
+		edge:       postgres.EdgeConfiguration{RouteTXT: releases.RouteTXT, RouteWork: agentwire.EncodeRouteWork}}
 	backing := postgres.NewPlanStore(releases.Identity, supplyEvaluator(registry.evaluate))
 	registry.backup.Plans = backing
 	registry.edge.Plans = backing
@@ -161,6 +164,7 @@ func startReleaseWithGitHubIntake(ctx context.Context, config APIConfig, deps AP
 }
 
 type releasePlanRegistry struct {
+	transition postgres.TransitionAdoptions
 	deployment postgres.DeploymentStore
 	fleet      postgres.FleetPlans
 	backup     postgres.BackupConfiguration
@@ -172,6 +176,8 @@ type releasePlanRegistry struct {
 func (r *releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, action model.Action,
 	resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
 	switch {
+	case action == model.PlanTransitionAdoption:
+		return r.transition.Evaluate(ctx, tx, resource, input)
 	case plans.EdgeConfiguration(action):
 		return r.edge.Evaluate(ctx, tx, action, resource, input)
 	case postgres.IsBackupJob(action):
@@ -192,11 +198,21 @@ func (r *releasePlanRegistry) PrepareRouteApply(ctx context.Context, tx ports.Te
 	return r.edge.PrepareRouteApply(ctx, tx, plan, meta)
 }
 
+func (r *releasePlanRegistry) ConfirmTransitionApply(ctx context.Context, confirmation ports.TransitionAdoptionConfirmation) error {
+	if r.transition.Confirm == nil {
+		return errcode.RUN002
+	}
+	return r.transition.Confirm(ctx, confirmation)
+}
+
 func (r *releasePlanRegistry) CompletesInTransaction(tx ports.TenantTx, action model.Action) bool {
-	return plans.LocalConfiguration(action) || model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(tx, action)
+	return action == model.PlanTransitionAdoption || plans.LocalConfiguration(action) || model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(tx, action)
 }
 
 func (r *releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+	if action == model.PlanTransitionAdoption {
+		return r.transition.Apply, true
+	}
 	if postgres.IsBackupJob(action) {
 		return r.backupJobs.Apply, true
 	}
@@ -222,6 +238,10 @@ type rolloutStore struct{ store *postgres.Store }
 
 func (s rolloutStore) Update(ctx context.Context, app rollout.Application, run func(*domainrelease.State) error) error {
 	return s.store.UpdateRollout(ctx, app.Scope, app.ID, run)
+}
+
+func (s rolloutStore) StartRollout(ctx context.Context, app rollout.Application, plan domainrelease.Plan) error {
+	return s.store.StartAdoptableRollout(ctx, app.Scope, app.ID, plan)
 }
 
 func NewReleaseWorker(store *postgres.Store, approved rollout.Approval, dispatch rollout.Dispatch) (rollout.Worker, error) {

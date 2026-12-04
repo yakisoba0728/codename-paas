@@ -249,7 +249,7 @@ func receiveEnrollment[I, O agentwire.Message](ctx context.Context, body []byte,
 
 func edgeCapabilities(capabilities []string) []string {
 	result := slices.Clone(capabilities)
-	for _, capability := range []string{agentwire.EdgeRouteCapability, agentwire.ConnectorCapability} {
+	for _, capability := range []string{agentwire.EdgeRouteCapability, agentwire.EdgeRouteBindingCapability, agentwire.ConnectorCapability} {
 		if !slices.Contains(result, capability) {
 			result = append(result, capability)
 		}

@@ -100,9 +100,9 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	}
 	renderer, err := traefik.New(ctx, edge.Directory, routeProbe(management, listener, request), traefik.Options{
 		Target: config.Target, Installation: config.Installation,
-		BackendProbe: edgeBackendProbe(probes, slices.Clone(edge.Peers), slices.Clone(edge.PeerRanges)),
-		PublicProbe:  edgePublicProbe,
-		EntryPoint:   edge.EntryPoint, ReservedHosts: edge.ReservedHosts,
+		BackendProbe:   edgeBackendProbe(probes, slices.Clone(edge.Peers), slices.Clone(edge.PeerRanges)),
+		LoadedBackends: edgeLoadedBackends(management), PublicProbe: edgePublicProbe,
+		EntryPoint: edge.EntryPoint, ReservedHosts: edge.ReservedHosts,
 		ACMEResolver: edge.ACMEResolver, ProbeTimeout: probeTimeout,
 	})
 	if err != nil {
@@ -168,8 +168,8 @@ func (config RuntimeConfig) openTunnelRenderer(ctx context.Context, probes runti
 	return traefik.New(ctx, tunnel.Directory, routeProbe(management, listener, probe.LocalRoute), traefik.Options{
 		Target: config.Target, Installation: config.Installation, EntryPoint: tunnel.EntryPoint,
 		ReservedHosts: edge.ReservedHosts, ProbeTimeout: timeout,
-		BackendProbe: edgeBackendProbe(probes, slices.Clone(edge.Peers), slices.Clone(edge.PeerRanges)),
-		PublicProbe:  edgePublicProbe, ConfirmRolloutPublic: true,
+		BackendProbe:   edgeBackendProbe(probes, slices.Clone(edge.Peers), slices.Clone(edge.PeerRanges)),
+		LoadedBackends: edgeLoadedBackends(management), PublicProbe: edgePublicProbe, ConfirmRolloutPublic: true,
 	})
 }
 
@@ -240,4 +240,10 @@ func (e edgeRuntime) Apply(ctx context.Context, envelope runtime.VerifiedEnvelop
 		report.Code = "public-readiness-pending"
 	}
 	return report, nil
+}
+
+func edgeLoadedBackends(management netip.AddrPort) traefik.LoadedBackends {
+	return func(ctx context.Context, ref runtime.ResourceRef, host runtime.ApprovedHostname, revision string) ([]string, error) {
+		return probe.LocalTraefikBackends(ctx, management, string(host), "route-"+ref.ID.String(), revision)
+	}
 }

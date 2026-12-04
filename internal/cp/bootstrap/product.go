@@ -214,7 +214,17 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 		cancel()
 		return errors.Join(err, workIPC.Wait())
 	}
-	return waitProductPair(cancel, workIPC.Wait, agentIPC.Wait)
+	review, err := startTransitionReview(ctx, store, c.Installation)
+	if err != nil {
+		cancel()
+		return errors.Join(err, workIPC.Wait(), agentIPC.Wait())
+	}
+	if review == nil {
+		return waitProductPair(cancel, workIPC.Wait, agentIPC.Wait)
+	}
+	return waitProductPair(cancel, review.Wait, func() error {
+		return waitProductPair(cancel, workIPC.Wait, agentIPC.Wait)
+	})
 }
 
 func waitProductPair(cancel context.CancelFunc, first, second func() error) error {

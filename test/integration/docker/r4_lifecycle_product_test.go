@@ -53,6 +53,7 @@ func TestR4ProductDockerLifecycle(t *testing.T) {
 	f.assertR4Serving(engine, appID, placement, firstDeploy, firstRev.String(), first)
 	f.assertR4Shifts(edge, firstDeploy, 2)
 	edgeSession := f.assertR4RouteObservation(edge, firstDeploy, r4EdgeRoute, 2)
+	f.assertR4RouteTransitionBinding(edge, firstDeploy, firstRev.String(), placement)
 	if retired := f.r4Retirements(firstDeploy); len(retired) != 0 {
 		t.Fatalf("a first deployment has nothing to retire: %v", retired)
 	}

@@ -38,14 +38,16 @@ type TunnelConnectorObservation struct {
 
 type RouteIntent struct {
 	Resource ResourceRef
+	Group    ID `json:",omitzero"`
 	Hostname ApprovedHostname
 	Backends []ApprovedEndpoint
 }
 
 type EdgeRouteAction struct {
-	Intent  RouteIntent
-	Remove  bool
-	Profile string
+	Intent             RouteIntent
+	Remove             bool
+	Profile            string
+	ExpectedTransition Digest
 }
 
 func (r EdgeRouteAction) Kind() ActionKind         { return ActionApplyRoute }
@@ -54,9 +56,14 @@ func (r EdgeRouteAction) RouteRemoval() bool       { return r.Remove }
 func (r EdgeRouteAction) RouteIntent() RouteIntent { return r.Intent }
 
 type ApprovedEndpoint struct {
-	Host   string
-	Port   uint16
-	Health BackendHealth
+	Host    string
+	Port    uint16
+	Health  BackendHealth
+	Binding RouteBackendBinding `json:",omitzero"`
+}
+
+type RouteBackendBinding struct {
+	ID, Revision, Placement, Target ID
 }
 
 type ProbeKind uint8

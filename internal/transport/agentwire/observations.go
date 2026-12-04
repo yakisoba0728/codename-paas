@@ -63,6 +63,12 @@ func addRouteObservation(result *agentv1.ResourceObservation, route *runtime.Rou
 		return
 	}
 	result.RouteGeneration = new(uint64(route.Resource.Generation))
+	if route.Transition != nil {
+		evidence := workcodec.RouteTransition(*route.Transition)
+		if _, err := workcodec.RouteTransitionDigest(evidence); err == nil {
+			result.RouteTransitionEvidence = evidence
+		}
+	}
 	if !route.ReadyAt.IsZero() {
 		result.PublicReadyAt = timestamppb.New(route.ReadyAt)
 	}

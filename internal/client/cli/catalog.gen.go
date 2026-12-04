@@ -904,6 +904,18 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
+	{Operation: Operation{ID: "planAdoptOperationTransition", Command: "operation adopt-transition", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"operation-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.PlanAdoptOperationTransitionParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.PlanAdoptOperationTransitionWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
 	{Operation: Operation{ID: "planAgentRevoke", Command: "agent revoke", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "agent-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanAgentRevokeParams](input.params)

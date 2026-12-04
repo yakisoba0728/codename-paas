@@ -3,7 +3,6 @@ package bootstrap
 import (
 	"context"
 	"errors"
-	"net/netip"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -38,7 +37,15 @@ func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Applicati
 		}
 		return stagePending(2 * time.Second)
 	}
-	raw, input, err := dockerRouteInput(shift, step.Server, uplink)
+	backend := runtime.RouteWorkBackend{Server: step.Server, Address: uplink}
+	bound, err := d.store.EdgeRouteBinding(ctx, key, shift)
+	if err != nil {
+		return err
+	}
+	if bound {
+		backend.Revision, backend.Placement, backend.Target = step.Revision, step.Placement, step.Target
+	}
+	raw, input, err := dockerRouteInput(shift, backend)
 	if err != nil {
 		return d.settle(ctx, app, cmd, key, shiftFailure(cmd))
 	}
@@ -79,13 +86,13 @@ func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Applicati
 	return err
 }
 
-func dockerRouteInput(shift postgres.DockerRouteShift, server work.ID, uplink netip.AddrPort) ([]byte, agentwire.SignerInput, error) {
-	if server == (work.ID{}) || !validate.PrivateBackendIP(uplink.Addr()) || uplink.Port() == 0 {
+func dockerRouteInput(shift postgres.DockerRouteShift, backend runtime.RouteWorkBackend) ([]byte, agentwire.SignerInput, error) {
+	if backend.Server == (work.ID{}) || !validate.PrivateBackendIP(backend.Address.Addr()) || backend.Address.Port() == 0 {
 		return nil, agentwire.SignerInput{}, errcode.ROUTE002
 	}
 	raw, err := agentwire.EncodeRouteWork(runtime.RouteWorkInput{
 		Route: shift.ID, Group: shift.Group, Host: shift.Host, Profile: shift.Profile,
-		Backends: []runtime.RouteWorkBackend{{Server: server, Address: uplink}},
+		Backends: []runtime.RouteWorkBackend{backend},
 	})
 	if err != nil {
 		return nil, agentwire.SignerInput{}, err

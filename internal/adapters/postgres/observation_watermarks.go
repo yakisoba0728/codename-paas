@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"math"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -16,15 +17,15 @@ type ObservationWatermark struct {
 
 // RecordObservationWatermarks advances the authenticated session heartbeat
 // and its resource floors in the same signer transaction.
-func (tx *AgentTx) RecordObservationWatermarks(ctx context.Context, session work.ID, heartbeat uint64, marks []ObservationWatermark) error {
-	if heartbeat == 0 || heartbeat > math.MaxInt64 {
+func (tx *AgentTx) RecordObservationWatermarks(ctx context.Context, session work.ID, heartbeat uint64, marks []ObservationWatermark, expires time.Time) error {
+	if heartbeat == 0 || heartbeat > math.MaxInt64 || expires.IsZero() {
 		return errcode.AGENT003
 	}
 	org, agent, active := postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session)
 	tag, err := tx.tx.Exec(ctx, `
-UPDATE agent_progress_checkpoints SET observation_heartbeat_sequence=$4
+UPDATE agent_progress_checkpoints SET observation_heartbeat_sequence=$4, observation_lease_until=$5
 WHERE (org_id, agent_id, active_session_id)=($1,$2,$3) AND observation_heartbeat_sequence<$4`,
-		org, agent, active, signedStepGeneration(heartbeat))
+		org, agent, active, signedStepGeneration(heartbeat), timestamp(expires))
 	if err != nil {
 		return databaseError("could not advance the observation heartbeat", err)
 	}

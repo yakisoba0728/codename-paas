@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -41,7 +42,7 @@ func TestSignerObservationWatermarkLedger(t *testing.T) {
 	}
 	heartbeat := func(sequence uint64, marks ...postgres.ObservationWatermark) error {
 		return authority(func(tx *postgres.AgentTx) error {
-			return tx.RecordObservationWatermarks(lab.ctx, checkpoint.Session, sequence, marks)
+			return tx.RecordObservationWatermarks(lab.ctx, checkpoint.Session, sequence, marks, time.Now().Add(time.Minute))
 		})
 	}
 	first, second := postgres.ObservationWatermark{Resource: service, Sequence: 8}, postgres.ObservationWatermark{Resource: other, Sequence: 9}

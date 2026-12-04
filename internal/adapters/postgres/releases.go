@@ -278,7 +278,7 @@ func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRec
 		}
 	}
 	switch {
-	case ports.IsSupplyPlan(action):
+	case ports.IsSupplyPlan(action) || action == model.PlanTransitionAdoption:
 		var differences []ports.PlanDifferenceRecord
 		if json.Unmarshal(raw, &differences) != nil || len(differences) != 1 {
 			return nil, errcode.PLATFORM001

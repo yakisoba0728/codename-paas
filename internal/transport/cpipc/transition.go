@@ -1,0 +1,35 @@
+package cpipc
+
+import (
+	"context"
+
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+const (
+	transitionReviewPath  = "/v1/transitions/review"
+	transitionConfirmPath = "/v1/transitions/confirm"
+)
+
+func StartTransitionReview(ctx context.Context, endpoint Endpoint, review ports.TransitionAdoptionReviewer,
+	confirm ports.TransitionAdoptionConfirmer) (*Server, error) {
+	return serve(ctx, endpoint, map[string]handler{
+		transitionReviewPath: procedure(review),
+		transitionConfirmPath: procedure(func(ctx context.Context, req ports.TransitionAdoptionConfirmation) (struct{}, error) {
+			return struct{}{}, confirm(ctx, req)
+		}),
+	})
+}
+
+func NewTransitionReviewer(endpoint Endpoint) ports.TransitionAdoptionReviewer {
+	return func(ctx context.Context, request ports.TransitionAdoptionRequest) (ports.TransitionAdoptionEvidence, error) {
+		return call[ports.TransitionAdoptionRequest, ports.TransitionAdoptionEvidence](ctx, endpoint, transitionReviewPath, request)
+	}
+}
+
+func NewTransitionConfirmer(endpoint Endpoint) ports.TransitionAdoptionConfirmer {
+	return func(ctx context.Context, request ports.TransitionAdoptionConfirmation) error {
+		_, err := call[ports.TransitionAdoptionConfirmation, struct{}](ctx, endpoint, transitionConfirmPath, request)
+		return err
+	}
+}

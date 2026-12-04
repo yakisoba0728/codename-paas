@@ -2,6 +2,7 @@ package workcodec
 
 import (
 	"net/netip"
+	"slices"
 	"time"
 
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
@@ -9,7 +10,10 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
-const EdgeRouteCapability = "apply-route"
+const (
+	EdgeRouteCapability        = "apply-route"
+	EdgeRouteBindingCapability = "route-backend-binding"
+)
 
 func EdgeRouteRequirement() ActionRequirement {
 	return ActionRequirement{Version: "0.3.0", Capability: EdgeRouteCapability}
@@ -86,14 +90,35 @@ func DecodeEdgeRoute(input *agentv1.WorkInput, resource work.ResourceRef) (work.
 		return work.EdgeRouteAction{}, ErrWorkDenied
 	}
 	intent := work.RouteIntent{Resource: resource, Hostname: work.ApprovedHostname(host)}
-	for _, backend := range route.Backends {
+	bound := false
+	seen := make(map[string]bool, len(route.Backends))
+	for i, backend := range route.Backends {
+		if !validTransitionID(backend.GetUid()) || seen[backend.GetUid()] {
+			return work.EdgeRouteAction{}, ErrWorkDenied
+		}
+		seen[backend.GetUid()] = true
 		endpoint, err := edgeRouteBackend(backend)
 		if err != nil {
 			return work.EdgeRouteAction{}, err
 		}
+		hasBinding := endpoint.Binding != (work.RouteBackendBinding{})
+		if i > 0 && bound != hasBinding {
+			return work.EdgeRouteAction{}, ErrWorkDenied
+		}
+		bound = hasBinding
 		intent.Backends = append(intent.Backends, endpoint)
 	}
-	return work.EdgeRouteAction{Intent: intent, Remove: route.Remove, Profile: profile}, nil
+	if bound {
+		intent.Group = group
+	}
+	var expected work.Digest
+	if digest := route.ExpectedRouteTransitionDigest; len(digest) != 0 {
+		if !bound || len(digest) != len(expected) || work.Digest(digest) == (work.Digest{}) {
+			return work.EdgeRouteAction{}, ErrWorkDenied
+		}
+		expected = work.Digest(digest)
+	}
+	return work.EdgeRouteAction{Intent: intent, Remove: route.Remove, Profile: profile, ExpectedTransition: expected}, nil
 }
 
 func edgeRouteBackend(backend *agentv1.BackendEndpoint) (work.ApprovedEndpoint, error) {
@@ -126,5 +151,25 @@ func edgeRouteBackend(backend *agentv1.BackendEndpoint) (work.ApprovedEndpoint, 
 		health.Interval = time.Duration(probe.IntervalMillis) * time.Millisecond
 		health.Weak = probe.Weak
 	}
-	return work.ApprovedEndpoint{Host: ip.String(), Port: uint16(backend.Port), Health: health}, nil
+	endpoint := work.ApprovedEndpoint{Host: ip.String(), Port: uint16(backend.Port), Health: health}
+	if backend.RevisionId != "" || backend.PlacementId != "" || backend.WorkloadTargetId != "" {
+		if !validTransitionID(backend.RevisionId) || !validTransitionID(backend.PlacementId) || !validTransitionID(backend.WorkloadTargetId) {
+			return work.ApprovedEndpoint{}, ErrWorkDenied
+		}
+		revision, _ := work.ParseID(backend.RevisionId)
+		placement, _ := work.ParseID(backend.PlacementId)
+		target, _ := work.ParseID(backend.WorkloadTargetId)
+		endpoint.Binding = work.RouteBackendBinding{ID: id, Revision: revision, Placement: placement, Target: target}
+	}
+	return endpoint, nil
+}
+
+func AllowsRouteTransitionInput(envelope *SignedEnvelope, capabilities []string) bool {
+	route := envelope.GetInput().GetApplyRoute()
+	if route == nil || slices.Contains(capabilities, EdgeRouteBindingCapability) {
+		return true
+	}
+	return len(route.ExpectedRouteTransitionDigest) == 0 && !slices.ContainsFunc(route.Backends, func(endpoint *agentv1.BackendEndpoint) bool {
+		return endpoint.GetRevisionId() != "" || endpoint.GetPlacementId() != "" || endpoint.GetWorkloadTargetId() != ""
+	})
 }

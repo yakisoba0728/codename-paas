@@ -207,7 +207,7 @@ func HumanFreshMFA(action model.Action, irreversible bool) bool {
 	case !known:
 		return false
 	case rule.Permission == "human" || rule.Permission == "human-mfa" || rule.Permission == "human-fresh-mfa":
-		return rule.Permission == "human-fresh-mfa" || action == "planEnvironmentAIPolicy" ||
+		return rule.Permission == "human-fresh-mfa" || action == "planEnvironmentAIPolicy" || action == model.PlanTransitionAdoption ||
 			(action == model.PlanAgentRevoke && irreversible)
 	default:
 		return irreversible || rule.RequiresApproval

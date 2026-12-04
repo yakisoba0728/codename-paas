@@ -13,6 +13,13 @@ type ResourceReport struct {
 	Sequence, Counter                  uint64
 	ObservedAt                         time.Time
 	Route                              *AppliedResource
+	RouteTransition                    *RouteTransitionReport
+}
+
+type RouteTransitionReport struct {
+	Group    ID
+	Hostname string
+	Digest   Digest
 }
 
 // SignedResourceReport preserves the signing input so the signer can verify the node signature again.

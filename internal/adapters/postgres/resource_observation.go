@@ -31,17 +31,22 @@ WHERE a.org_id=$1 AND a.id=$2 AND f.resource_id=$3 AND f.resource_generation >= 
         OR ($7 AND t.runtime='docker' AND a.approved_roles=ARRAY['edge']::agent_role[] AND EXISTS (
             SELECT FROM routes r
             JOIN placement_groups g ON (g.org_id,g.id)=(r.org_id,r.selected_group_id)
-            JOIN step_signing_intents i ON (i.org_id,i.operation_id,i.step_no)=(r.org_id,$8,$9)
-            JOIN operations o ON (o.org_id,o.id)=(i.org_id,i.operation_id)
-            JOIN signed_envelopes signed ON (signed.org_id,signed.operation_id,signed.step_no,signed.sequence_no)
-                =(i.org_id,i.operation_id,i.step_no,i.sequence_no)
-            WHERE (r.org_id,r.id)=(a.org_id,$3)
-              AND r.route_generation >= $4 AND g.runtime='docker' AND o.scope_kind='environment'
+            WHERE (r.org_id,r.id)=(a.org_id,$3) AND g.runtime='docker'
               AND EXISTS (SELECT ` + dockerGroupEdgeTargets + ` AND edge_target.id=t.id)
-              AND (o.project_id,o.environment_id,i.target_id,i.agent_id,i.resource_id)=(r.project_id,r.environment_id,t.id,a.id,r.id)
-              AND (i.enrollment_generation,i.trust_generation)=(a.enrollment_generation,a.trust_generation)
-              AND i.authorized_action='ApplyRoute' AND i.role='edge'
-              AND i.resource_generation=$4 AND i.work_digest=$10
+              AND (
+                ($11::uuid IS NOT NULL AND (r.selected_group_id,r.host::text,r.route_generation) = ($11,$12,$4)
+                 AND f.resource_generation=$4)
+                OR ($11::uuid IS NULL AND r.route_generation >= $4 AND EXISTS (
+                    SELECT FROM step_signing_intents i
+                    JOIN operations o ON (o.org_id,o.id)=(i.org_id,i.operation_id)
+                    JOIN signed_envelopes signed ON (signed.org_id,signed.operation_id,signed.step_no,signed.sequence_no)
+                        =(i.org_id,i.operation_id,i.step_no,i.sequence_no)
+                    WHERE (i.org_id,i.operation_id,i.step_no)=(r.org_id,$8,$9) AND o.scope_kind='environment'
+                      AND (o.project_id,o.environment_id,i.target_id,i.agent_id,i.resource_id)=(r.project_id,r.environment_id,t.id,a.id,r.id)
+                      AND (i.enrollment_generation,i.trust_generation)=(a.enrollment_generation,a.trust_generation)
+                      AND i.authorized_action='ApplyRoute' AND i.role='edge' AND i.resource_generation=$4 AND i.work_digest=$10
+                ))
+              )
         ))
     )
     AND c.activated_at IS NOT NULL AND c.revoked_at IS NULL
@@ -54,23 +59,25 @@ ORDER BY c.issued_at DESC, c.serial DESC LIMIT 1`
 // sequence it was first given, so a node cannot grow the table beyond its authorized resources.
 const saveResourceObservation = `
 INSERT INTO resource_observations (org_id, target_id, agent_id, observation_seq, observed_at, trust_generation, observation,
-    report_counter, report_content_digest, report_digest, report_signing_bytes, report_key_id, report_signature)
+    report_counter, report_content_digest, report_digest, report_signing_bytes, report_key_id, report_signature, report_session_id)
 SELECT $1, $2, $3, coalesce(
         (SELECT observation_seq FROM resource_observations
          WHERE (org_id, target_id, agent_id) = ($1, $2, $3) AND observation->>'resource_id' = $4::uuid::text),
         (SELECT coalesce(max(observation_seq), 0) + 1 FROM resource_observations WHERE (org_id, target_id, agent_id) = ($1, $2, $3))),
-    $5, $6, $7::jsonb || jsonb_build_object('resource_id', $4::uuid::text), $8, $9, $10, $11, $12, $13
+    $5, $6, $7::jsonb || jsonb_build_object('resource_id', $4::uuid::text), $8, $9, $10, $11, $12, $13, $14
 ON CONFLICT (org_id, target_id, agent_id, observation_seq) DO UPDATE
 SET observed_at=excluded.observed_at, trust_generation=excluded.trust_generation, observation=excluded.observation,
     report_counter=excluded.report_counter, report_content_digest=excluded.report_content_digest, report_digest=excluded.report_digest,
-    report_signing_bytes=excluded.report_signing_bytes, report_key_id=excluded.report_key_id, report_signature=excluded.report_signature
-WHERE resource_observations.observed_at < excluded.observed_at AND resource_observations.report_counter <= excluded.report_counter`
+    report_signing_bytes=excluded.report_signing_bytes, report_key_id=excluded.report_key_id, report_signature=excluded.report_signature, report_session_id=excluded.report_session_id
+WHERE resource_observations.observed_at < excluded.observed_at AND (
+    resource_observations.report_session_id IS DISTINCT FROM excluded.report_session_id
+    OR resource_observations.report_counter <= excluded.report_counter)`
 
 // RecordResourceObservation stores a node report after the caller's signature check
 // passes against the identity key this transaction reads. Reports without authority are dropped.
 func (tx *tenantTx) RecordResourceObservation(ctx context.Context, report runtime.ResourceReport, signed runtime.SignedResourceReport,
 	verify func([32]byte) bool) error {
-	if tx.store.role != Worker || verify == nil || report.Counter == 0 || report.Counter > math.MaxInt64 ||
+	if tx.store.role != Worker || verify == nil || report.Counter > math.MaxInt64 ||
 		report.Generation == 0 || report.Generation > math.MaxInt64 || len(signed.Signature) != 64 ||
 		len(signed.SigningBytes) == 0 || len(signed.SigningBytes) > 262144 || signed.KeyID == "" {
 		return errcode.AGENT003
@@ -85,12 +92,18 @@ func (tx *tenantTx) RecordResourceObservation(ctx context.Context, report runtim
 	if report.Route != nil {
 		applied = *report.Route
 	}
+	var group pgtype.UUID
+	var hostname string
+	if transition := report.RouteTransition; transition != nil {
+		group, hostname = postgresID(transition.Group), transition.Hostname
+	}
 	var target pgtype.UUID
 	var trust int64
 	var der, fingerprint []byte
 	err := tx.raw.QueryRow(ctx, resourceObservationAuthority, tx.org(), postgresID(report.Agent), postgresID(report.Resource),
 		signedStepGeneration(uint64(report.Generation)), postgresID(report.Session), postgresID(tx.store.installation),
-		report.Route != nil, postgresID(applied.OperationID), signedStepNumber(uint32(applied.Step)), applied.WorkDigest[:]).
+		report.Route != nil || report.RouteTransition != nil, postgresID(applied.OperationID), signedStepNumber(uint32(applied.Step)),
+		applied.WorkDigest[:], group, hostname).
 		Scan(&target, &trust, &der, &fingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -105,6 +118,6 @@ func (tx *tenantTx) RecordResourceObservation(ctx context.Context, report runtim
 	digest := sha256.Sum256(signed.SigningBytes)
 	_, err = tx.raw.Exec(ctx, saveResourceObservation, tx.org(), target, postgresID(report.Agent), postgresID(report.Resource),
 		timestamp(report.ObservedAt), trust, signed.Observation, signedStepGeneration(report.Counter), signed.ContentDigest[:],
-		digest[:], signed.SigningBytes, signed.KeyID, signed.Signature)
+		digest[:], signed.SigningBytes, signed.KeyID, signed.Signature, postgresID(report.Session))
 	return databaseError("could not record resource observation", err)
 }

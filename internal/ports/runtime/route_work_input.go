@@ -3,8 +3,8 @@ package runtime
 import "net/netip"
 
 type RouteWorkBackend struct {
-	Server  ID
-	Address netip.AddrPort
+	Server, Revision, Placement, Target ID
+	Address                             netip.AddrPort
 }
 
 type RouteWorkInput struct {

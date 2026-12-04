@@ -302,7 +302,8 @@ func (g *Gateway) dispatch(ctx context.Context, s stream, l live, envelope *agen
 		actions = g.ClusterActions
 	}
 	if err != nil || !actions[action].Allows(l.hello.AgentVersion, l.checkpoint.Capabilities) ||
-		!agentwire.AllowsRestartInput(envelope, l.checkpoint.Capabilities) {
+		!agentwire.AllowsRestartInput(envelope, l.checkpoint.Capabilities) ||
+		!agentwire.AllowsRouteTransitionInput(envelope, l.checkpoint.Capabilities) {
 		return nil
 	}
 	if err := g.check(ctx, l.peer, l.checkpoint.SessionId); err != nil {
