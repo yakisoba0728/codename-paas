@@ -7,13 +7,21 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	clientbootstrap "github.com/codename-dev/codename/internal/client/bootstrap"
 	"github.com/codename-dev/codename/internal/client/cli"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/domain/identity"
@@ -89,18 +97,20 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 	if held.Status == nil || held.Status.Reason == nil || *held.Status.Reason != server.OperationStatusReasonRiskEscalated || held.Status.Problem == nil {
 		t.Fatal("worker hold was not visible through the API")
 	}
-	var resolution server.ChangePlan
+	var created json.RawMessage
 	f.callHeaders(t, false, "POST", operationPath+"/resolve-held/plan", token,
 		map[string]any{"baseGeneration": 1, "resolution": "retry", "reason": "reviewed stateful change"},
-		map[string]string{"Idempotency-Key": rand.Text()}, 201, &resolution)
-	if resolution.Status == nil || resolution.Status.Risk != server.RiskDestructive || len(resolution.Status.Diff) != 1 {
+		map[string]string{"Idempotency-Key": rand.Text()}, 201, &created)
+	var resolution server.ChangePlan
+	require(t, json.Unmarshal(created, &resolution))
+	if resolution.Status == nil || resolution.Status.Risk != server.RiskDestructive {
 		t.Fatal("retry did not carry the worker's higher risk")
 	}
-	change := resolution.Status.Diff[0]
-	if change.Before == nil || change.After == nil || change.Before.Text != "change" || change.After.Text != "destructive" {
-		t.Fatal("retry did not preserve both review grades")
-	}
 	planID := model.PlanID(resolution.Metadata.Uid)
+	if planID == (model.PlanID{}) || resolution.Status.Digest == "" {
+		t.Fatal("retry plan did not publish its ID and digest")
+	}
+	f.checkHeldPlanReview(t, token, work.ID(planID), created)
 	planPath := "/api/v1/change-plans/" + work.ID(planID).String() + "/apply"
 	headers := applyTag(resolution)
 	f.callHeaders(t, false, "POST", planPath, token, map[string]string{}, headers, 403, nil)
@@ -131,7 +141,53 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 	if executed != 1 {
 		t.Fatalf("approved retry reached the effect %d times", executed)
 	}
-	t.Log("worker, REST and CLI: persisted risk escalation, destructive MFA, stale effect rejection and one approved retry verified")
+	t.Log("worker, REST and CLI: persisted risk escalation, untrusted plan output, destructive MFA, stale effect rejection and one approved retry verified")
+}
+
+func (f *apiFixture) checkHeldPlanReview(t *testing.T, token string, planID work.ID, created json.RawMessage) {
+	t.Helper()
+	var body struct {
+		Status struct {
+			Diff json.RawMessage `json:"diff"`
+		} `json:"status"`
+	}
+	require(t, json.Unmarshal(created, &body))
+	const wantDiff = `[{"path":"/step-risk","change":"replace",
+		"before":{"text":"change","source":"deployment-review","untrusted":true,"truncated":false},
+		"after":{"text":"destructive","source":"deployment-review","untrusted":true,"truncated":false}}]`
+	if got := decodeJSON(t, body.Status.Diff); !reflect.DeepEqual(got, decodeJSON(t, []byte(wantDiff))) {
+		t.Fatalf("held plan risk diff = %v, want %s", got, wantDiff)
+	}
+	want := decodeJSON(t, created)
+	var read json.RawMessage
+	f.call(t, false, "GET", "/api/v1/change-plans/"+planID.String(), token, nil, 200, &read)
+	if !reflect.DeepEqual(decodeJSON(t, read), want) {
+		t.Fatal("REST plan show did not return the created plan body")
+	}
+
+	target, err := url.Parse(f.origin)
+	require(t, err)
+	proxy := httptest.NewTLSServer(&httputil.ReverseProxy{Rewrite: func(request *httputil.ProxyRequest) {
+		request.SetURL(target)
+	}})
+	defer proxy.Close()
+	dir := t.TempDir()
+	caFile := filepath.Join(dir, "ca.pem")
+	require(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxy.Certificate().Raw}), 0o600))
+	var stdout, stderr bytes.Buffer
+	env := map[string]string{"CODENAME_SERVER": proxy.URL, "CODENAME_TOKEN": token, "CODENAME_CA_FILE": caFile}
+	options := clientbootstrap.Options{
+		ConfigDir: dir, Stdout: &stdout, Stderr: &stderr,
+		Getenv: func(name string) string { return env[name] },
+	}
+	if code := clientbootstrap.Run(f.ctx, []string{"plan", "show", planID.String(), "-o", "json"}, options); code != 0 {
+		var problem struct{ Code string }
+		_ = json.Unmarshal(stdout.Bytes(), &problem)
+		t.Fatalf("CLI plan show exited with %d (%s): %s", code, problem.Code, stderr.String())
+	}
+	if !json.Valid(stdout.Bytes()) || !reflect.DeepEqual(decodeJSON(t, stdout.Bytes()), want) {
+		t.Fatal("CLI plan show did not return the REST plan body")
+	}
 }
 
 func (f *apiFixture) applyHeldWithCLI(t *testing.T, token string, original work.ID, resolution server.ChangePlan, proof ports.StepUpToken) server.Operation {
