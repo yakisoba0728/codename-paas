@@ -23,10 +23,10 @@ import (
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/moby/moby/client"
 )
 
-const deployRepository = "e2e/workload"
 const deployIntakeDir = "/run/codename/deploy-intake"
 
 func prepareDeployStack(s *fullStack) {
@@ -35,15 +35,19 @@ func prepareDeployStack(s *fullStack) {
 	s.startRegistry()
 }
 
-func (s *fullStack) configureDeployIntake(t *testing.T, org, registry work.ID, key ed25519.PublicKey) {
+type deployRegistryTrust struct {
+	Organization, Registry work.ID
+	Generation             int
+	PublicKey              []byte
+}
+
+func (s *fullStack) configureDeployIntake(t *testing.T, trustKeys []deployRegistryTrust) {
 	t.Helper()
 	dir := filepath.Join(s.dir, "run", "deploy-intake")
 	require(t, os.Mkdir(dir, 0o750))
 	require(t, os.Chmod(dir, os.ModeSetgid|0o750))
 	socket := deployIntakeDir + "/intake.sock"
-	trust := marshalDeploy(t, []map[string]any{{
-		"Organization": org, "Registry": registry, "Generation": 1, "PublicKey": []byte(key),
-	}})
+	trust := marshalDeploy(t, trustKeys)
 
 	s.stopRole("api")
 	s.stopRole("worker")
@@ -121,24 +125,61 @@ func (s *fullStack) deployEnvironment(t *testing.T, node *stackNode) (string, wo
 	return env, s.namedUID(t, org+"/placement-groups", "deploy-group")
 }
 
+type deployTenant struct {
+	stack                                              *fullStack
+	node                                               *stackNode
+	owner                                              caller
+	repository                                         string
+	registry                                           work.ID
+	generation                                         server.Generation
+	environment, application, group, placement, secret string
+}
+
+func (r *deployTenant) orgPath() string { return "/api/v1/organizations/" + r.stack.org }
+func (r *deployTenant) appPath() string { return r.environment + "/applications/" + r.application }
+
+func prepareDeployTenant(t *testing.T, s *fullStack, repository string) *deployTenant {
+	t.Helper()
+	r := &deployTenant{stack: s, repository: repository}
+	r.owner = caller{"owner", s.owner.session, s.api}
+	s.planApply(t, r.orgPath()+"/registries/plan", map[string]any{"name": "deploy-registry", "baseGeneration": 0,
+		"origin": s.registryOrigin(), "repository": repository})
+	r.registry = s.supplyUID(t, r.orgPath()+"/registries", "deploy-registry")
+	return r
+}
+
 func TestDeployAdvisories(t *testing.T) {
 	s := startFullStack(t, prepareDeployStack)
-	org := "/api/v1/organizations/" + s.org
-	s.planApply(t, org+"/registries/plan", map[string]any{"name": "deploy-registry", "baseGeneration": 0,
-		"origin": s.registryOrigin(), "repository": deployRepository})
-	registry := s.supplyUID(t, org+"/registries", "deploy-registry")
-	orgID := parseID(t, s.org)
+	victimStack := s.deployVictim(t)
+	own := prepareDeployTenant(t, s, "e2e/workload")
+	victim := prepareDeployTenant(t, victimStack, "e2e/victim")
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require(t, err)
 	defer clear(private)
-	s.configureDeployIntake(t, orgID, registry, public)
+	s.configureDeployIntake(t, []deployRegistryTrust{
+		{parseID(t, s.org), own.registry, 1, public},
+		{parseID(t, victimStack.org), victim.registry, 1, public},
+	})
+	victim.owner.api, victimStack.api, own.owner.api = s.api, s.api, s.api
 
 	layout, digest := s.deployImage(t)
+	daemons := s.daemons()
+	own.deploy(t, daemons[0], layout, digest, private)
+	victim.deploy(t, daemons[1], layout, digest, private)
+	runDeployCases(t, s, own, victim, daemons[2])
+}
+
+func (r *deployTenant) deploy(t *testing.T, daemon testkit.DinDNode, layout, digest string, private ed25519.PrivateKey) {
+	t.Helper()
+	s := r.stack
+	orgID := parseID(t, s.org)
+	registry := r.registry
+
 	rawDigest, err := hex.DecodeString(strings.TrimPrefix(digest, "sha256:"))
 	require(t, err)
 	image := work.Digest(rawDigest)
 	proof := ports.OCIApproval{Platforms: []string{"linux/" + runtime.GOARCH}}
-	repository := s.registryOrigin() + "/" + deployRepository
+	repository := s.registryOrigin() + "/" + r.repository
 	message, err := attestation.OCIApprovalMessage(ports.SupplyJob{
 		Ref:    ports.SupplyWorkRef{Organization: orgID},
 		Source: ports.DeploymentSource{Registry: registry, RegistryGeneration: 1, Repository: repository, Image: image},
@@ -146,23 +187,19 @@ func TestDeployAdvisories(t *testing.T) {
 	require(t, err)
 	proof.Signature = ed25519.Sign(private, message)
 	host := s.lab.host(registryRole)
-	s.publish(layout, publishJob{Registry: host, Repository: deployRepository, Tag: "workload", Image: digest,
+	s.publish(layout, publishJob{Registry: host, Repository: r.repository, Tag: "workload", Image: digest,
 		Approval: string(marshalDeploy(t, proof))})
 
-	daemon := s.daemons()[0]
 	_, err = s.engine.NetworkConnect(s.ctx, s.lab.name, client.NetworkConnectOptions{Container: daemon.Name})
 	require(t, err)
 	s.docker("exec", daemon.Name, "sh", "-c", "mkdir -p /etc/docker/certs.d/$1 && printf '%b' \"$2\" > /etc/docker/certs.d/$1/ca.crt",
 		"sh", host, strings.ReplaceAll(string(pemBlock("CERTIFICATE", s.lab.ca.Raw)), "\n", "\\n"))
-	node := s.enrollNode(t, "deploy-node", daemon)
-	environment, group := s.deployEnvironment(t, node)
-	s.applyDeclaration(t, environment, "Application", "deploy-app", map[string]any{
-		"source": map[string]any{"image": host + "/" + deployRepository + ":workload"},
-		"services": map[string]any{"web": map[string]any{"type": "web", "availability": "replicated",
-			"ports": []map[string]any{{"name": "http", "port": 8080, "protocol": "http"}}}},
-		"placements": []map[string]any{{"name": "default", "service": "web", "groupRef": group, "replicas": 1}},
-	})
-	app := environment + "/applications/" + s.namedUID(t, environment+"/applications", "deploy-app").String()
+	r.node = s.enrollNode(t, "node-"+r.repository[strings.IndexByte(r.repository, '/')+1:], daemon)
+	environment, group := s.deployEnvironment(t, r.node)
+	r.environment, r.group = environment, group.String()
+	s.applyDeclaration(t, environment, "Application", "deploy-app", r.appSpec())
+	r.application = s.namedUID(t, environment+"/applications", "deploy-app").String()
+	app := r.appPath()
 	s.planApply(t, app+"/artifacts/plan", map[string]any{"baseGeneration": 1, "digest": digest, "registryRef": registry})
 	release := s.planApply(t, app+"/releases/plan", map[string]any{"baseGeneration": 1, "oci": map[string]string{"digest": digest}})
 	operation := "/api/v1/operations/" + work.ID(release.Metadata.Uid).String()
@@ -184,12 +221,26 @@ func TestDeployAdvisories(t *testing.T) {
 		select {
 		case <-deadline.C:
 			t.Fatalf("the OCI deployment did not succeed: %s, engine: %s",
-				redacted(marshalDeploy(t, current.Status)), redacted(strings.Join(node.engineState(t), "\n")))
+				redacted(marshalDeploy(t, current.Status)), redacted(strings.Join(r.node.engineState(t), "\n")))
 		case <-poll.C:
 		}
 	}
-	t.Log("출시 worker가 서명된 OCI 공급을 확정하고 출시 에이전트가 배포를 완료했다")
+	var application server.Application
+	decode(t, s.api.call(t, http.MethodGet, app, s.owner.session, nil, nil), http.StatusOK, "deployed application", &application)
+	r.generation = application.Metadata.Generation
+	require(t, s.admin.QueryRow(s.ctx, `SELECT id::text FROM codename.placements
+WHERE org_id=$1 AND application_id=$2 AND name='default'`, s.org, r.application).Scan(&r.placement))
+	t.Logf("조직 %s의 출시 worker·에이전트 OCI 공급 확정과 배포 완료", s.org)
 	if leaks := s.leakedCanaries(t); len(leaks) != 0 {
 		t.Fatalf("credential appears on %v", leaks)
+	}
+}
+
+func (r *deployTenant) appSpec() map[string]any {
+	return map[string]any{
+		"source": map[string]any{"image": r.stack.lab.host(registryRole) + "/" + r.repository + ":workload"},
+		"services": map[string]any{"web": map[string]any{"type": "web", "availability": "replicated",
+			"ports": []map[string]any{{"name": "http", "port": 8080, "protocol": "http"}}}},
+		"placements": []map[string]any{{"name": "default", "service": "web", "groupRef": r.group, "replicas": 1}},
 	}
 }
