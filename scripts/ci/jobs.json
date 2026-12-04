@@ -14,6 +14,8 @@
   {"id":"postgres-queue","class":"lab","lab":"docker","timeout":20,"gates":["test-migrations-queue"],"files":["postgres-queue-coverage.out"]},
   {"id":"postgres-r2","class":"lab","lab":"docker","timeout":45,"gates":["test-migrations-r2"],"files":["postgres-r2-coverage.out"]},
   {"id":"docker-dind","class":"lab","lab":"docker","gates":["test-dind-smoke"],"files":["dind.lab.json"]},
+  {"id":"docker-conformance","class":"lab","lab":"docker","product":{"path":"test/integration/docker","labs":["dind"],"runner":"dind-agent","cover":["./internal/adapters/docker","./internal/adapters/traefik","./internal/transport/egress/uplink"],"required":["TestDinD","TestDinDDisruptions","TestR3VDinD","TestR3VDisconnect"]},"files":["docker-conformance.test.jsonl","docker-conformance.lab.json","docker-conformance-coverage.out"]},
+  {"id":"docker-rollout","class":"lab","lab":"docker","product":{"path":"test/integration/rollout","labs":["dind"],"cover":["./internal/adapters/docker"],"required":["TestDinDRollout","TestCTLC06RestartRollout"]},"files":["docker-rollout.test.jsonl","docker-rollout.lab.json","docker-rollout-coverage.out"]},
   {"id":"k3s-gateway","class":"lab","lab":"isolated","k3s":"gateway","files":["k3s-runtime-gateway-coverage.out","ir3-kubernetes-gateway.lab.json","round-suites.json"]},
   {"id":"k3s-ingress","class":"lab","lab":"isolated","k3s":"ingress","files":["k3s-runtime-ingress-coverage.out","ir3-kubernetes-ingress.lab.json","round-suites.json"]},
   {"id":"product-enrollment","class":"lab","lab":"docker","timeout":20,"product":{"path":"test/integration/docker","labs":["postgres"],"env":{"CODENAME_TEST_R2_PRODUCT":"1"},"required":["TestR2EnrollmentApprovalOverREST"]},"files":["product-enrollment.test.jsonl","product-enrollment.lab.json"]},

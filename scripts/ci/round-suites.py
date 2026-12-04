@@ -313,8 +313,8 @@ def product_selection(required):
     return "^(" + "|".join(re.escape(test) for test in required) + ")$"
 
 
-def product_test(path, selection, tags="integration", profile=None):
-    coverage = ["-covermode=atomic", "-coverpkg=./internal/adapters/postgres", f"-coverprofile={profile}"] if profile else []
+def product_test(path, selection, tags="integration", profile=None, packages=("./internal/adapters/postgres",)):
+    coverage = ["-covermode=atomic", f"-coverpkg={','.join(packages)}", f"-coverprofile={profile}"] if profile else []
     return ["go", "test", f"-tags={tags}", "-race", "-count=1", "-json",
             "-timeout=12m", "-p=2", "-run", selection, *coverage, f"./{path}"]
 
@@ -355,12 +355,18 @@ def run_product(evidence, name):
     package = go_package(path)
     required = list(suite["required"])
     selection = product_selection(required)
-    command = product_test(path, selection)
+    cover = suite.get("cover")
+    profile = (evidence / f"{name}-coverage.out").resolve() if cover else None
+    command = product_test(path, selection, profile=profile, packages=cover)
     env = dict(suite.get("env", {}))
     profiles = ()
     runner = suite.get("runner")
     if runner == "e2e-cp":
         return product_cp(evidence, name, suite)
+    if runner == "dind-agent":
+        with runtime_agent() as binary:
+            return execute(evidence, name, command, package, suite["labs"], required,
+                           extra_env=env | {"CN_TEST_UPLINK_AGENT": binary})
     with tempfile.TemporaryDirectory(prefix="cn-product-") as scratch:
         if runner == "k3s":
             # Match profile.sh and the subprocess builds made by the product fixtures.

@@ -95,6 +95,7 @@ class ParallelTest(unittest.TestCase):
     def test_presubmit_includes_isolated_product_jobs(self):
         jobs = {job["id"]: job for job in CI["definitions"]("pr", 0) if "product" in job}
         expected = {
+            "docker-conformance": "docker", "docker-rollout": "docker",
             "product-enrollment": "docker", "product-docker": "docker",
             "product-k3s": "isolated", "product-k3s-enrollment": "isolated",
             "product-runbuild": "docker", "product-runtime-e2e": "docker",
@@ -110,6 +111,8 @@ class ParallelTest(unittest.TestCase):
         self.assertIn("TestCriticalAdvisories", cp["product"]["required"])
         self.assertIn("postgres-cp-coverage.out", cp["files"])
         self.assertIn("product-runbuild-coverage.out", jobs["product-runbuild"]["files"])
+        for name in ("docker-conformance", "docker-rollout"):
+            self.assertIn(f"{name}-coverage.out", jobs[name]["files"])
         for name, job in jobs.items():
             self.assertEqual(job["class"], "lab")
             self.assertIn(f"{name}.test.jsonl", job["files"])

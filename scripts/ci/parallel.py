@@ -151,7 +151,7 @@ def perform(root, evidence, description, reference):
     if "shard" in description:
         with (evidence / "unit.test.jsonl").open("w") as events:
             command("go", "test", "-race", "-count=1", "-p", "2", "-parallel", "2", "-json",
-                    "-covermode=atomic", f"-coverprofile={evidence / 'unit-coverage.out'}",
+                    "-covermode=atomic", "-coverpkg=./...", f"-coverprofile={evidence / 'unit-coverage.out'}",
                     *reference["shards"][description["shard"]], env=env, stdout=events)
     elif profile := description.get("k3s"):
         command("make", "--no-print-directory", "ci-k3s-profile", env=env | {"CI_K3S_PROFILE": profile})
@@ -273,6 +273,7 @@ def verify_units(reference, results, destination):
     live = [verify_postgres_coverage(reference, results, destination),
             results["product-runbuild"] / "product-runbuild-coverage.out",
             results["postgres-routing"] / "routing-core-coverage.out"]
+    live.extend(results[job] / f"{job}-coverage.out" for job in ("docker-conformance", "docker-rollout"))
     live.extend(results[f"k3s-{profile}"] / f"k3s-runtime-{profile}-coverage.out"
                 for profile in ("gateway", "ingress"))
     if "ir3-kubernetes" in results:

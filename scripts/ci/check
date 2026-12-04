@@ -284,9 +284,15 @@ coverage() {
     if [[ ! -s "$evidence/k3s-runtime-gateway-coverage.out" || ! -s "$evidence/k3s-runtime-ingress-coverage.out" ]]; then
         run test-k3s
     fi
+    local suite
+    for suite in docker-conformance docker-rollout; do
+        if [[ ! -s "$evidence/$suite-coverage.out" ]]; then
+            python3 -I scripts/ci/round-suites.py --product "$evidence" "$suite"
+        fi
+    done
     local tests="$evidence/unit.test.jsonl"
     printf '단위 시험 이벤트 %s\n' "$tests"
-    go test -p "$go_parallelism" -parallel 4 -count=1 -json "$@" -covermode=atomic -coverprofile="$profile" ./... >"$tests"
+    go test -p "$go_parallelism" -parallel 4 -count=1 -json "$@" -covermode=atomic -coverpkg=./... -coverprofile="$profile" ./... >"$tests"
     python3 -I "$quality/check-test-counts.py" "$quality/test-counts.json" "$tests"
     # The live profile includes the adapter's unit tests, so replace its unit-only entries.
     awk 'FNR == NR {
@@ -298,6 +304,7 @@ coverage() {
          FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
          END { for (region in statements) print region, statements[region], hits[region] }' \
         "$profile.complete" "$evidence/product-runbuild-coverage.out" "$evidence/routing-core-coverage.out" \
+        "$evidence/docker-conformance-coverage.out" "$evidence/docker-rollout-coverage.out" \
         "$evidence/k3s-runtime-gateway-coverage.out" "$evidence/k3s-runtime-ingress-coverage.out" > "$profile"
     rm -- "$profile.complete"
     python3 -I "$quality/check-coverage.py" "$profile"
