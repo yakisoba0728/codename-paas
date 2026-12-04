@@ -122,4 +122,23 @@ func TestPostgresTransitionAdoptionMFA(t *testing.T) {
 	ctx, admin, dsns := migratedFixture(t)
 	runSQLFixture(t, ctx, admin, dsns, "seed.sql")
 	runAdapter(t, ctx, dsns, admin.Config().ConnString(), "-test.run=^TestTransitionAdoptionConsumesMFAOnce$")
+	t.Run("BackupACL", func(t *testing.T) {
+		backup := connect(t, ctx, dsns["backup"])
+		_, err := backup.Exec(ctx, "SET ROLE codename_backup")
+		require(t, err)
+		var uses int
+		require(t, backup.QueryRow(ctx, `SELECT count(*) FROM codename.transition_adoption_uses`).Scan(&uses))
+		if uses != 1 {
+			t.Fatalf("backup cannot read the committed transition adoption use: count=%d", uses)
+		}
+		for _, statement := range []string{
+			`INSERT INTO codename.transition_adoption_uses DEFAULT VALUES`,
+			`UPDATE codename.transition_adoption_uses SET signed_at=now()`,
+			`DELETE FROM codename.transition_adoption_uses`,
+		} {
+			_, err := backup.Exec(ctx, statement)
+			expectSQLState(t, statement, err, "42501", "permission denied")
+		}
+		runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
+	})
 }
