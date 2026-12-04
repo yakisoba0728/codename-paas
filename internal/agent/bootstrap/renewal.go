@@ -7,9 +7,9 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/binary"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"time"
@@ -25,9 +25,10 @@ func (c sessionConfig) renewals(ctx context.Context, current tls.Certificate, ne
 		leaf := current.Leaf
 		key := current.PrivateKey.(ed25519.PrivateKey)
 		lifetime := leaf.NotAfter.Sub(leaf.NotBefore)
-		var entropy [8]byte
-		rand.Read(entropy[:])
-		jitter := time.Duration(binary.BigEndian.Uint64(entropy[:]) % uint64(min(5*time.Minute, lifetime/8)+1))
+		jitter, err := renewalJitter(lifetime)
+		if err != nil {
+			return
+		}
 		timer := time.NewTimer(time.Until(leaf.NotBefore.Add(lifetime/2 + jitter)))
 		defer timer.Stop()
 		select {
@@ -67,6 +68,18 @@ func (c sessionConfig) renewals(ctx context.Context, current tls.Certificate, ne
 		}
 	}()
 	return requests
+}
+
+func renewalJitter(lifetime time.Duration) (time.Duration, error) {
+	if lifetime <= 0 {
+		return 0, session.ErrAuthority
+	}
+	limit := min(5*time.Minute, lifetime/8)
+	jitter, err := rand.Int(rand.Reader, big.NewInt(int64(limit+1)))
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(jitter.Int64()), nil
 }
 
 type renewalRun func(ctx context.Context, cert tls.Certificate, replacement bool, ready func(context.Context) error, next chan<- tls.Certificate) error

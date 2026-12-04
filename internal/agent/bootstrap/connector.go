@@ -110,7 +110,7 @@ func (p sealingKeyFile) retire() error {
 	}
 	defer func() { _ = dir.Close() }()
 	info, err := dir.Stat()
-	if err != nil || !validate.OwnerIs(info, uint32(os.Geteuid())) || info.Mode().Perm()&0o022 != 0 {
+	if err != nil || !validate.OwnerIs(info, int64(os.Geteuid())) || info.Mode().Perm()&0o022 != 0 {
 		return errProvisionedKeyRetirement
 	}
 	public, material, err := p.current(nil)

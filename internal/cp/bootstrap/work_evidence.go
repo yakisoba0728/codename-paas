@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -138,7 +137,7 @@ func (s workEvidenceStore) retiring(ctx context.Context, tx *postgres.SigningSte
 		return retiredInstance{}, trust.ErrDenied
 	}
 	candidate, err := agentwire.DecodeCommittedReceipt(receipts[0].SigningBytes, receipts[0].Signature)
-	if err != nil || !slices.Contains(postgres.DockerPreparedSteps(evidence.Lease.Key.Step, evidence.PullVersion), int32(candidate.Step)) {
+	if err != nil || !matchesDockerPreparedStep(evidence, work.StepNumber(candidate.Step)) {
 		return retiredInstance{}, trust.ErrDenied
 	}
 	prepared := work.StepNumber(candidate.Step)

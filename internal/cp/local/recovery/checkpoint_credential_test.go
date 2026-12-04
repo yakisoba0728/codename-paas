@@ -4,10 +4,11 @@ package recovery
 
 import (
 	"errors"
-	"github.com/codename-dev/codename/internal/platform/validate"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 func TestCheckpointCredentialRotationAndPermission(t *testing.T) {
@@ -103,7 +104,7 @@ func TestCheckpointCredentialProcess(t *testing.T) {
 		check(ReplaceCheckpointCredential(path, workerUID, []byte("fixture"), func() error { return nil }))
 		info, err := os.Stat(path)
 		check(err)
-		if info.Mode() != 0o400 || !validate.OwnerIs(info, workerUID) {
+		if info.Mode() != 0o400 || !validate.OwnerIs(info, int64(workerUID)) {
 			t.Fatal("credential was created with unsafe permissions or owner")
 		}
 	case "read":

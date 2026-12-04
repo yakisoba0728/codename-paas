@@ -101,7 +101,6 @@ func registryRedirect(origin url.URL) func(*http.Request, []*http.Request) error
 			req.Header.Del("Authorization")
 			return errRegistryImage
 		}
-		req.Header.Set("Authorization", via[0].Header.Get("Authorization"))
 		return nil
 	}
 }

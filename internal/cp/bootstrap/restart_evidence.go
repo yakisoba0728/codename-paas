@@ -126,6 +126,11 @@ func ensuresRevision(done priorWork, step postgres.ManagedStepEvidence, ordinal 
 		revision.GetRestartOrdinal() == ordinal
 }
 
+func matchesDockerPreparedStep(evidence postgres.ManagedStepEvidence, step work.StepNumber) bool {
+	prepareSteps := postgres.DockerPreparedSteps(evidence.Lease.Key.Step, evidence.PullVersion)
+	return slices.ContainsFunc(prepareSteps, func(approved int32) bool { return int64(approved) == int64(step) })
+}
+
 // drainEvidence decides which previous instance a drain may retire. Every fact comes from a
 // receipt or readiness report the workload node signed: the candidate was prepared by this
 // operation and is ready for the approved window, and the proposed instance was started by an
@@ -139,8 +144,7 @@ func drainEvidence(installation work.ID, step postgres.ManagedStepEvidence, publ
 		return retiredInstance{}, false
 	}
 	prepared, ok := verifyPriorWork(installation, step, publicKey, receipts[0])
-	prepareSteps := postgres.DockerPreparedSteps(step.Lease.Key.Step, step.PullVersion)
-	if !ok || prepared.Operation != work.ID(step.Lease.Key.OperationID) || !slices.Contains(prepareSteps, int32(prepared.Step)) ||
+	if !ok || prepared.Operation != work.ID(step.Lease.Key.OperationID) || !matchesDockerPreparedStep(step, prepared.Step) ||
 		!ensuresRevision(prepared, step, step.RestartOrdinal) ||
 		!bytes.Equal(prepared.Input.GetEnsureRevision().GetImage().GetDigest(), step.ImageDigest[:]) {
 		return retiredInstance{}, false
