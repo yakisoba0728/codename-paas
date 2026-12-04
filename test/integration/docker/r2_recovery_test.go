@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
@@ -23,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/workcodec"
 	"github.com/jackc/pgx/v5"
 	"github.com/moby/moby/client"
 )
@@ -105,12 +107,7 @@ UPDATE change_plans SET typed_input=jsonb_set(typed_input,'{placementRefs}',
 
 func TestR2RenewalPreservesPreviousLeaseWhenSignerRejectsCandidate(t *testing.T) {
 	f := r2RecoveryFixture(t)
-	issued := f.leavePendingRenewal()
-	peer := f.seededPeer()
-	chain := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issued.Raw})
-	chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.certificate().Certificate[1]})...)
-	f.write("candidate.pem", chain, 0o600)
-	peer.certificate = filepath.Join(f.root, "candidate.pem")
+	peer := f.pendingRenewalPeer()
 	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
 	defer cancel()
 	previous, old, oldHead := f.authenticatedStream(ctx)
@@ -134,6 +131,70 @@ func TestR2RenewalPreservesPreviousLeaseWhenSignerRejectsCandidate(t *testing.T)
 	if _, err := previous.Receive(); err == nil || ctx.Err() != nil {
 		t.Fatalf("previous stream did not close after a valid replacement lease: %v", err)
 	}
+}
+
+func TestR2RenewalReplaysReceiptBeforeReplacingPreviousLease(t *testing.T) {
+	f := r2RecoveryFixture(t)
+	peer := f.pendingRenewalPeer()
+	f.publish()
+	ctx, cancel := context.WithTimeout(f.ctx, 25*time.Second)
+	defer cancel()
+	previous, old, oldHead := f.authenticatedStream(ctx)
+	defer func() { _ = previous.CloseResponse() }()
+	f.sendRenewalHeartbeat(previous, old, oldHead.Counter, 1, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 1))
+
+	envelope := must(receiveAgent[*agentwire.SignedEnvelope](previous))
+	receipt := f.unconfirmedReceipt(ctx, peer, envelope)
+	candidate, next, nextHead := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = candidate.CloseResponse() }()
+	f.sendRenewalReplay(candidate, next, receipt)
+	ack := must(receiveAgent[*agentwire.ReceiptAck](candidate))
+	if ack.SessionId != next.SessionId || ack.CommittedReportSequence != nextHead.Counter {
+		t.Fatalf("unexpected replay acknowledgment for session %s, sequence %d", ack.SessionId, ack.CommittedReportSequence)
+	}
+	f.sendRenewalHeartbeat(previous, old, nextHead.Counter, 2, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 2))
+
+	f.sendRenewalHeartbeat(candidate, next, nextHead.Counter, 1, true)
+	check(t, validateRenewalLease(candidate, next.SessionId, 1))
+	if _, err := previous.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("previous stream did not close after replay and a valid replacement lease: %v", err)
+	}
+}
+
+func (f *r2Fixture) pendingRenewalPeer() r2Peer {
+	f.t.Helper()
+	issued := f.leavePendingRenewal()
+	peer := f.seededPeer()
+	chain := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issued.Raw})
+	chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.certificate().Certificate[1]})...)
+	f.write("candidate.pem", chain, 0o600)
+	peer.certificate = filepath.Join(f.root, "candidate.pem")
+	return peer
+}
+
+func (f *r2Fixture) unconfirmedReceipt(ctx context.Context, peer r2Peer, envelope *agentwire.SignedEnvelope) *agentwire.Receipt {
+	f.t.Helper()
+	j := must(journal.Open(ctx, peer.journal, peer.agent))
+	defer func() { check(f.t, j.Close()) }()
+	key := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
+	receipt, fresh, err := j.Accept(ctx, envelope, hex.EncodeToString(key[:]))
+	check(f.t, err)
+	if !fresh {
+		f.t.Fatal("expected an unconfirmed receipt for fresh work")
+	}
+	return receipt
+}
+
+func (f *r2Fixture) sendRenewalReplay(wire agentwire.Stream, cp *agentwire.HelloResult, receipt *agentwire.Receipt) {
+	f.t.Helper()
+	key := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
+	proof := &agentwire.ReportProof{AgentId: r2Agent, SessionId: cp.SessionId, SessionChallenge: cp.SessionChallenge,
+		KeyId: hex.EncodeToString(key[:])}
+	workcodec.SetReceiptProof(receipt, proof)
+	proof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(receipt)))
+	check(f.t, wire.Send(receipt))
 }
 
 func (f *r2Fixture) sendRenewalHeartbeat(wire agentwire.Stream, cp *agentwire.HelloResult, counter, sequence uint64, valid bool) {

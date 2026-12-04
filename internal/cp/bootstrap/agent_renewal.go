@@ -1,10 +1,12 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"math"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -20,6 +22,41 @@ type sessionCertificate struct {
 	pending  postgres.AgentCertificateRow
 	replaces work.Digest
 	expires  time.Time
+}
+
+func (a agentAuthorityTx) confirmRenewalReplay(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	cert, err := a.sessionCertificate(ctx, cpipc.AgentAuthenticate, req.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if cert.replaces == (work.Digest{}) {
+		return nil, cpipc.ErrDenied
+	}
+	a.cert = cert
+	return a.confirm(ctx, req)
+}
+
+// Admit only receipt sequences covered by the signed journal proof, leaving the
+// previous session and its work lease in place.
+func (a agentAuthorityTx) admitRenewalReplay(ctx context.Context, session work.ID, state postgres.AgentCheckpointRow,
+	cp *agentwire.HelloResult, counter uint64) ([]byte, error) {
+	if cp.ObservationMode != agentwire.Normal || counter <= state.Counter || counter > math.MaxInt64 {
+		return nil, cpipc.ErrDenied
+	}
+	return []byte{byte(agentwire.Normal)}, a.tx.AdmitRenewalReplay(ctx, session, cp.CheckpointProof.ExpiresAt.AsTime(), counter)
+}
+
+func (a agentAuthorityTx) replaysRenewal(state postgres.AgentCheckpointRow, session work.ID) bool {
+	return state.ReplaySession == session && a.now.Before(state.ReplayUntil)
+}
+
+func (a agentAuthorityTx) matchesConfirmation(req cpipc.AgentRequest, state postgres.AgentCheckpointRow,
+	cp *agentwire.HelloResult, proof *agentwire.JournalProof) bool {
+	if len(req.JournalProof) != 0 && a.replaysRenewal(state, req.Session) {
+		return state.Counter == state.ReplayThrough && state.Counter == proof.ReportProof.JournalCounter &&
+			bytes.Equal(state.Digest[:], proof.JournalDigest)
+	}
+	return state.Counter == cp.ExpectedJournalCounter && bytes.Equal(state.Digest[:], cp.ExpectedJournalDigest)
 }
 
 // leaseRenewal confirms the replacement and issues its first lease in the same transaction.

@@ -31,7 +31,12 @@ WHERE i.org_id = $1 AND i.operation_id = $2 AND i.step_no = $3 AND i.sequence_no
   AND i.agent_id = $5 AND i.target_id = $6 AND i.work_digest = $7
   AND i.trust_generation = $8 AND i.enrollment_generation = $9 AND i.attempt = $10
   AND i.lease_fence = $11 AND i.resource_generation = $12 AND i.resource_fence = $13
-  AND p.active_session_id = $14 AND p.trust_generation = i.trust_generation
+  AND (p.active_session_id = $14 OR (
+      p.renewal_replay_session = $14 AND p.renewal_replay_for = p.active_session_id
+      AND p.renewal_replay_until > statement_timestamp()
+      AND $17 <= p.renewal_replay_through
+  ))
+  AND p.trust_generation = i.trust_generation
   AND p.enrollment_generation = i.enrollment_generation
   AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
   AND a.trust_generation = i.trust_generation AND a.enrollment_generation = i.enrollment_generation

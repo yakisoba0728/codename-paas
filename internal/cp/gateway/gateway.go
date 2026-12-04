@@ -202,11 +202,16 @@ func (g *Gateway) release(conn *connection) {
 	delete(g.active, key)
 }
 
-func (g *Gateway) activate(conn *connection, leaseUntil time.Time) bool {
+func (g *Gateway) activate(conn *connection, leaseUntil time.Time, inputClosed <-chan struct{}) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if conn.ctx.Err() != nil || !time.Now().Before(leaseUntil) || g.active[sessionIdentityOf(conn.peer)] != conn {
 		return false
+	}
+	select {
+	case <-inputClosed:
+		return false
+	default:
 	}
 	if conn.previous != nil {
 		conn.previous.cancel()

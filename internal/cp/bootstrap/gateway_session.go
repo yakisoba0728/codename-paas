@@ -47,7 +47,24 @@ func (s gatewaySessions) Checkpoint(ctx context.Context, peer gateway.Peer, hell
 }
 
 func (s gatewaySessions) Confirm(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, proof *agentwire.JournalProof) (agentwire.ObservationMode, error) {
+	return s.confirm(ctx, peer, checkpoint, proof, false)
+}
+
+func (s gatewaySessions) ConfirmRenewalReplay(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, proof *agentwire.JournalProof) error {
+	mode, err := s.confirm(ctx, peer, checkpoint, proof, true)
+	if err != nil {
+		return err
+	}
+	if mode != agentwire.Normal {
+		return cpipc.ErrDenied
+	}
+	return nil
+}
+
+func (s gatewaySessions) confirm(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, proof *agentwire.JournalProof,
+	replay bool) (agentwire.ObservationMode, error) {
 	req := agentPeerRequest(peer, checkpoint.SessionId)
+	req.RenewalReplay = replay
 	body, err := agentwire.Encode(proof)
 	if err != nil {
 		return 0, cpipc.ErrDenied

@@ -7,31 +7,36 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
 func TestGatewayRenewalWaitsUntilItSendsTheFirstLease(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		grant  bool
-		send   error
-		closed bool
-	}{
+	for _, tc := range []handoffCase{
 		{name: "lease denied"},
 		{name: "lease delivery failed", grant: true, send: errors.New("stream closed")},
 		{name: "candidate closed during delivery", grant: true, closed: true},
+		{name: "candidate EOF during delivery", grant: true, eof: true},
+		{name: "receipt replay before first heartbeat", grant: true, replay: true},
 		{name: "lease delivered", grant: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testGatewayRenewalLeaseHandoff(t, tc.grant, tc.send, tc.closed)
+			synctest.Test(t, func(t *testing.T) { testGatewayRenewalLeaseHandoff(t, tc) })
 		})
 	}
 }
 
-func testGatewayRenewalLeaseHandoff(t *testing.T, grant bool, send error, closed bool) {
+type handoffCase struct {
+	name                       string
+	grant, closed, eof, replay bool
+	send                       error
+}
+
+func testGatewayRenewalLeaseHandoff(t *testing.T, tc handoffCase) {
 	t.Helper()
 	previous := testPeer()
 	candidate := previous
@@ -42,7 +47,10 @@ func testGatewayRenewalLeaseHandoff(t *testing.T, grant bool, send error, closed
 		ObservationMode: agentwire.Normal,
 	}
 	authority := &handoffAuthority{gatewayAuthority: gatewayAuthority{peer: candidate}, checkpoint: checkpoint}
-	g := &Gateway{Authority: authority, Relay: handoffRelay{}, Compatibility: agentwire.Compatibility{
+	readEnd := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(readEnd) })
+	inbox := &receiptInbox{}
+	g := &Gateway{Authority: authority, Inbox: inbox, Relay: handoffRelay{onWork: finish}, Compatibility: agentwire.Compatibility{
 		Version: "0.1.0", MinProtocol: 1, Protocol: 1, JournalSchema: 1,
 	}}
 	oldCtx, stop := context.WithCancel(t.Context())
@@ -57,7 +65,15 @@ func testGatewayRenewalLeaseHandoff(t *testing.T, grant bool, send error, closed
 	heartbeat := &agentwire.Heartbeat{
 		SessionId: checkpoint.SessionId, Sequence: 1, TrustGeneration: 1, EnrollmentGeneration: 1,
 	}
-	wire := &handoffWire{fixtureWire: fixtureWire{in: []agentwire.Message{hello, &agentwire.JournalProof{}, heartbeat}}}
+	frames := []agentwire.Message{hello, &agentwire.JournalProof{}}
+	if tc.replay {
+		authority.ack = &agentwire.ReceiptAck{}
+		frames = append(frames, &agentwire.Receipt{
+			AgentId: hello.AgentId, TargetId: hello.TargetId, EnrollmentGeneration: 1, TrustGeneration: 1,
+			ReportProof: &agentwire.ReportProof{AgentId: hello.AgentId, SessionId: checkpoint.SessionId, ReportSequence: 1},
+		})
+	}
+	wire := &handoffWire{fixtureWire: fixtureWire{in: append(frames, heartbeat)}, readEnd: readEnd}
 	candidateCtx, stopCandidate := context.WithCancel(t.Context())
 	defer stopCandidate()
 	wire.beforeSend = func(message agentwire.Message) error {
@@ -67,34 +83,53 @@ func testGatewayRenewalLeaseHandoff(t *testing.T, grant bool, send error, closed
 		if oldCtx.Err() != nil {
 			t.Error("the previous stream closed before the first lease was delivered")
 		}
-		if closed {
-			stopCandidate()
+		switch message.(type) {
+		case *agentwire.ProtocolProblem:
+			finish()
+		case *agentwire.SessionLease:
+			if tc.closed {
+				stopCandidate()
+			}
+			if tc.eof {
+				finish()
+				synctest.Wait()
+			}
 		}
-		return send
+		return tc.send
 	}
-	if grant {
+	if tc.grant {
 		authority.lease = &agentwire.SessionLease{
 			Sequence: 1, ExpiresAt: agentwire.Timestamp(time.Now().Add(time.Minute)),
 		}
 	}
-	transport := peerTransport{cert: cert, stopRead: func() error { return nil },
+	transport := peerTransport{cert: cert, stopRead: func() error { finish(); return nil },
 		response: http.NewResponseController(deadlineRecorder{httptest.NewRecorder()})}
-	if err := g.connect(context.WithValue(candidateCtx, peerKey{}, transport), wire); (!closed && !errors.Is(err, send)) || (closed && err == nil) {
-		t.Fatalf("connect returned %v, want %v", err, send)
+	err = g.connect(context.WithValue(candidateCtx, peerKey{}, transport), wire)
+	checkHandoffResult(t, tc, err, oldCtx.Err() != nil)
+	if tc.replay && (inbox.calls != 1 || !authority.replayAdmitted) {
+		t.Fatalf("renewal receipt replay reached inbox %d times, admitted %t", inbox.calls, authority.replayAdmitted)
 	}
 	if authority.confirmed {
 		t.Error("the replacement checkpoint was confirmed separately from the first lease")
 	}
-	if wantClosed := grant && send == nil && !closed; (oldCtx.Err() != nil) != wantClosed {
-		t.Fatalf("previous stream closed = %v, want %v", oldCtx.Err() != nil, wantClosed)
+}
+
+func checkHandoffResult(t *testing.T, tc handoffCase, err error, previousClosed bool) {
+	t.Helper()
+	if wantClosed := tc.grant && tc.send == nil && !tc.closed && !tc.eof; previousClosed != wantClosed {
+		t.Errorf("previous stream closed = %v, want %v", previousClosed, wantClosed)
+	}
+	if interrupted := tc.closed || tc.eof; (!interrupted && !errors.Is(err, tc.send)) || (interrupted && err == nil) {
+		t.Errorf("connect returned %v, expected interruption %t or send result %v", err, interrupted, tc.send)
 	}
 }
 
 type handoffAuthority struct {
 	gatewayAuthority
-	checkpoint *agentwire.HelloResult
-	lease      *agentwire.SessionLease
-	confirmed  bool
+	checkpoint     *agentwire.HelloResult
+	lease          *agentwire.SessionLease
+	confirmed      bool
+	replayAdmitted bool
 }
 
 func (a *handoffAuthority) Checkpoint(context.Context, Peer, *agentwire.Hello, uint32, []string) (*agentwire.HelloResult, error) {
@@ -104,6 +139,11 @@ func (a *handoffAuthority) Checkpoint(context.Context, Peer, *agentwire.Hello, u
 func (a *handoffAuthority) Confirm(context.Context, Peer, *agentwire.HelloResult, *agentwire.JournalProof) (agentwire.ObservationMode, error) {
 	a.confirmed = true
 	return agentwire.Normal, nil
+}
+
+func (a *handoffAuthority) ConfirmRenewalReplay(context.Context, Peer, *agentwire.HelloResult, *agentwire.JournalProof) error {
+	a.replayAdmitted = true
+	return nil
 }
 
 func (a *handoffAuthority) Lease(context.Context, Peer, *agentwire.HelloResult, *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
@@ -121,12 +161,26 @@ func (a *handoffAuthority) LeaseRenewal(_ context.Context, _ Peer, _ *agentwire.
 type handoffWire struct {
 	fixtureWire
 	beforeSend func(agentwire.Message) error
+	readEnd    <-chan struct{}
+}
+
+func (w *handoffWire) Receive() (agentwire.Message, error) {
+	if len(w.in) == 0 {
+		<-w.readEnd
+	}
+	return w.fixtureWire.Receive()
 }
 
 func (w *handoffWire) Send(message agentwire.Message) error {
 	return w.beforeSend(message)
 }
 
-type handoffRelay struct{ Relay }
+type handoffRelay struct {
+	Relay
+	onWork func()
+}
 
-func (handoffRelay) Work(context.Context, Scope) <-chan *agentwire.SignedEnvelope { return nil }
+func (r handoffRelay) Work(context.Context, Scope) <-chan *agentwire.SignedEnvelope {
+	r.onWork()
+	return nil
+}
