@@ -155,14 +155,18 @@ func applyBackupArchive(ctx context.Context, archive *backup.Archive, manifest b
 }
 
 func verificationFailure(err error) error {
-	if code := errcode.Of(err); errors.Is(err, code) {
+	if code := errcode.Of(err); code != errcode.PLATFORM002 && errors.Is(err, code) {
 		return err
 	}
 	if errors.Is(err, backup.ErrManifest) || errors.Is(err, backup.ErrIntegrity) ||
 		errors.Is(err, recovery.ErrCheckpoint) {
-		return errcode.BACKUP001
+		return errcode.New(errcode.BACKUP001, err)
 	}
-	return errcode.WORK002
+	var localFile *os.PathError
+	if errors.As(err, &localFile) {
+		return errcode.New(errcode.PLATFORM001, err)
+	}
+	return errcode.New(errcode.WORK002, err)
 }
 
 type archiveCommand struct {
@@ -218,33 +222,28 @@ func parseArchiveArguments(args []string, useSocket bool) (archiveCommand, error
 
 func runArchiveCommand(ctx context.Context, args []string, output io.Writer) int {
 	if os.Geteuid() != 0 {
-		_, _ = io.WriteString(output, "backup requires the local root operator\n")
-		return 1
+		return reportCheckpointError(output, errcode.REQ006)
 	}
 	command, err := parseArchiveCommand(args)
 	if err != nil {
 		_, _ = io.WriteString(output, "usage: codename-server backup run|verify [local executor options]\n")
-		return 2
+		return reportCheckpointError(output, errcode.CLI001)
 	}
 	if err := command.serve(ctx); err != nil {
-		if errors.Is(err, errcode.Of(err)) {
-			return reportCheckpointError(output, err)
-		}
-		_, _ = io.WriteString(output, "local backup operation could not be completed\n")
-		return 1
+		return reportCheckpointError(output, verificationFailure(err))
 	}
 	return 0
 }
 
 func (c archiveCommand) serve(ctx context.Context) error {
-	raw, err := readAPISecret(c.credential, 8192)
+	raw, err := readPrivateAPISecret(c.credential, 8192)
 	if err != nil {
-		return err
+		return localKeyRestoreFailure(err)
 	}
 	defer clear(raw)
 	var credential backupArchiveCredential
 	if jsonv2.Unmarshal(raw, &credential, jsonv2.RejectUnknownMembers(true)) != nil {
-		return errcode.BACKUP001
+		return errcode.REQ006
 	}
 	storage, err := c.storageCredential(credential.backupStorageCredential)
 	if err != nil {
@@ -252,7 +251,7 @@ func (c archiveCommand) serve(ctx context.Context) error {
 	}
 	store, release, err := openBackupStorage(egress.New(), credential.Endpoint, credential.Bucket, credential.Prefix, storage)
 	if err != nil {
-		return err
+		return errcode.New(errcode.REQ006, err)
 	}
 	defer release()
 	execute, closeKeys, err := c.executor(store)
@@ -280,14 +279,14 @@ func (c archiveCommand) storageCredential(writer backupStorageCredential) (backu
 	if c.mode == "run" {
 		return writer, nil
 	}
-	raw, err := readAPISecret(c.reader, 8192)
+	raw, err := readPrivateAPISecret(c.reader, 8192)
 	if err != nil {
-		return backupStorageCredential{}, err
+		return backupStorageCredential{}, localKeyRestoreFailure(err)
 	}
 	defer clear(raw)
 	reader, err := parseBackupStorageCredential(raw)
 	if err != nil || reader.AccessKeyID == writer.AccessKeyID || reader.SecretKey == writer.SecretKey {
-		return backupStorageCredential{}, errcode.BACKUP001
+		return backupStorageCredential{}, errcode.REQ006
 	}
 	return reader, nil
 }
@@ -297,15 +296,15 @@ func (c archiveCommand) executor(objects backup.Objects) (ports.BackupArchiveExe
 	if err != nil {
 		return nil, nil, errcode.New(errcode.REQ006, err)
 	}
-	raw, err := readAPISecret(c.dsn, 4096)
+	raw, err := readPrivateAPISecret(c.dsn, 4096)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, localKeyRestoreFailure(err)
 	}
 	dsn := strings.TrimSpace(string(raw))
 	clear(raw)
 	tool, err := backup.NewPostgres(c.program, c.program, c.dir, dsn, c.passfile, cpipc.BackupArchiveBudget)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errcode.New(errcode.REQ006, err)
 	}
 	if c.mode == "run" {
 		return c.createExecutor(archive, tool.WithSnapshotEvidence(postgres.CaptureBackupEvidence))
@@ -323,7 +322,7 @@ func (c archiveCommand) createExecutor(archive *backup.Archive, tool *backup.Pos
 		runner.keys = configuredSecretKeyFiles(keyFileDirectory, c.keyAPI, int(c.uid)).backupKeys
 	} else if os.Getenv(wrappedKeysFile) != "" || os.Getenv(recipientsFile) != "" {
 		clear(key)
-		return nil, nil, errSecretKeyConfiguration
+		return nil, nil, errcode.REQ006
 	}
 	return runner.execute, func() { clear(key) }, nil
 }
@@ -342,22 +341,26 @@ func (c archiveCommand) verifyExecutor(archive *backup.Archive, tool *backup.Pos
 	}
 	var reader string
 	if c.checkpointDSN != "" {
-		raw, err := readAPISecret(c.checkpointDSN, 4096)
+		raw, err := readPrivateAPISecret(c.checkpointDSN, 4096)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, localKeyRestoreFailure(err)
 		}
 		reader = strings.TrimSpace(string(raw))
 		clear(raw)
 		if !postgres.SameRestoreDatabase(dsn, reader) {
-			return nil, nil, errcode.BACKUP001
+			return nil, nil, errcode.REQ006
 		}
 	}
-	identity, err := readAPISecret(c.key, 8192)
+	identity, err := readPrivateAPISecret(c.key, 8192)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, localKeyRestoreFailure(err)
 	}
 	recovery := secretvalue.New([]byte(strings.TrimSpace(string(identity))))
 	clear(identity)
+	if _, err := backup.CheckpointRecipient(recovery); err != nil {
+		recovery.Destroy()
+		return nil, nil, errcode.REQ006
+	}
 	runner := archiveVerification{
 		archive: archive, public: key, restore: tool, recovery: recovery,
 		rehearse: func(ctx context.Context, restore, verify func(context.Context) error) error {
@@ -377,15 +380,15 @@ func (c archiveCommand) verifyExecutor(archive *backup.Archive, tool *backup.Pos
 }
 
 func backupKeyBytes(path string, size int) ([]byte, error) {
-	raw, err := readAPISecret(path, 8192)
+	raw, err := readPrivateAPISecret(path, 8192)
 	if err != nil {
-		return nil, err
+		return nil, localKeyRestoreFailure(err)
 	}
 	defer clear(raw)
 	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
 	if err != nil || len(key) != size {
 		clear(key)
-		return nil, errors.New("invalid local backup signing material")
+		return nil, errcode.REQ006
 	}
 	return key, nil
 }

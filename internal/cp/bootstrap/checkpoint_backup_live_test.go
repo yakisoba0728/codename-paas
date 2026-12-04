@@ -237,7 +237,7 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 				t.Fatalf("rehearsal result = %+v, %v, want %v", result, err, tc.want)
 			}
 			if tc.name == "outside-schema-usage" || tc.name == "outside-table-select" {
-				assertBackupCLIError(t, err, errcode.BACKUP001, 1)
+				assertBackupCLIError(t, err, errcode.BACKUP001, 1, "codename_backup에 백업 스키마 밖의 권한이 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요.")
 			}
 			if copiedKeys != (tc.want == nil && tc.manifest.KeyFiles != nil) {
 				t.Fatal("rehearsal copied storage keys without valid checkpoint evidence or omitted verified keys")

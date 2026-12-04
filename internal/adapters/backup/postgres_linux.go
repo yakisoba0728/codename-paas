@@ -162,7 +162,7 @@ func (p *Postgres) run(ctx context.Context, dump bool, snapshot string, copyArch
 	defer func() { _ = os.RemoveAll(dir) }()
 	fifo := filepath.Join(dir, "archive")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		return err
+		return &os.PathError{Op: "mkfifo", Path: fifo, Err: err}
 	}
 	executable, args, err := p.executable(dir, fifo, dump, snapshot)
 	if err != nil {
@@ -223,6 +223,9 @@ func restorePipe(ctx context.Context, root *os.Root, run func() error, copyArchi
 		return errors.Join(err, <-result)
 	}
 	err = copyArchive(stream)
+	if errors.Is(err, syscall.EPIPE) {
+		err = ErrPostgres
+	}
 	closeErr := stream.Close()
 	if err != nil {
 		cancel()

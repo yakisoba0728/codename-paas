@@ -41,6 +41,9 @@ func CaptureBackupEvidence(ctx context.Context, connection string, dump func(con
 			return databaseError("could not export the backup snapshot", err)
 		}
 		var err error
+		if err := checkBackupDefaultPrivileges(ctx, tx); err != nil {
+			return backupTargetFailure(err)
+		}
 		evidence, err = readDatabaseEvidence(ctx, tx)
 		if err != nil {
 			return err
@@ -153,9 +156,6 @@ func archivedCatalogDigest(ctx context.Context, tx pgx.Tx) (work.Digest, error) 
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path=pg_catalog,pg_temp"); err != nil {
 		return work.Digest{}, databaseError("could not set the backup evidence search path", err)
 	}
-	if err := checkBackupDefaultPrivileges(ctx, tx); err != nil {
-		return work.Digest{}, err
-	}
 	catalog, err := tx.Query(ctx, archiveCatalog)
 	if err != nil {
 		return work.Digest{}, databaseError("could not read archived ACL and row security state", err)
@@ -168,10 +168,10 @@ func archivedCatalogDigest(ctx context.Context, tx pgx.Tx) (work.Digest, error) 
 	return sha256.Sum256(encoded), nil
 }
 
-func checkBackupDefaultPrivileges(ctx context.Context, tx pgx.Tx) error {
+func checkBackupDefaultPrivileges(ctx context.Context, db databaseCatalog) error {
 	var allowed bool
 	// Each of the three schemas needs one table and one sequence grant.
-	err := tx.QueryRow(ctx, `SELECT count(*)=6
+	err := db.QueryRow(ctx, `SELECT count(*)=6
 			AND count(DISTINCT (d.defaclnamespace,d.defaclobjtype))=6
 			AND bool_and(d.defaclrole='codename_migrator'::regrole
 				AND coalesce(n.nspname IN ('codename','codename_queue','codename_migrations'),false)
@@ -183,7 +183,7 @@ func checkBackupDefaultPrivileges(ctx context.Context, tx pgx.Tx) error {
 		return databaseError("could not verify archived default privileges", err)
 	}
 	if !allowed {
-		return restoreEvidenceMismatch("schema or object ACLs: unexpected backup default privileges or missing required grants")
+		return restoreBackupDefaults
 	}
 	return nil
 }

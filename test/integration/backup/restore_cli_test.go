@@ -64,7 +64,12 @@ func (c restoreCLI) run(t *testing.T, ctx context.Context, want int, args ...str
 
 func (c restoreCLI) runForInstallation(t *testing.T, ctx context.Context, installationID string, want int, args ...string) []byte {
 	t.Helper()
-	command := append([]string{"/tmp/restore.test", "-test.run=^TestRestoreCLIProcess$", "--", "restore"}, args...)
+	return c.runCommand(t, ctx, installationID, want, append([]string{"restore"}, args...)...)
+}
+
+func (c restoreCLI) runCommand(t *testing.T, ctx context.Context, installationID string, want int, args ...string) []byte {
+	t.Helper()
+	command := append([]string{"/tmp/restore.test", "-test.run=^TestRestoreCLIProcess$", "--"}, args...)
 	env := []string{"CODENAME_RESTORE_CLI_CHILD=1", "CODENAME_INSTALLATION_ID=" + installationID,
 		"CODENAME_RECOVERY_DATABASE_DSN_FILE=/tmp/recovery-dsn",
 		"CODENAME_DATABASE_DSN_FILE=/tmp/api-dsn", "CODENAME_IDENTITY_KEY_FILE=/tmp/identity-key"}
@@ -76,7 +81,7 @@ func (c restoreCLI) runForInstallation(t *testing.T, ctx context.Context, instal
 	data, err := io.ReadAll(stream)
 	must(t, err)
 	if status != want {
-		t.Fatalf("restore %s exited %d, want %d: %s", args[0], status, want, data)
+		t.Fatalf("%s exited %d, want %d: %s", args[0], status, want, data)
 	}
 	return data
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func archivedCheckpointKey(ctx context.Context, tx pgx.Tx) (*ports.BackupCheckpointKey, error) {
@@ -51,7 +52,7 @@ func VerifyRehearsedBackup(ctx context.Context, dsn, reader, passfile string, in
 	connection := dsn
 	if reader != "" {
 		if !SameRestoreDatabase(dsn, reader) {
-			return CheckpointKeyRef{}, errcode.BACKUP001
+			return CheckpointKeyRef{}, errcode.REQ006
 		}
 		connection = reader
 	}
@@ -87,6 +88,12 @@ func verifyArchivedCheckpointKey(ctx context.Context, dsn string, installation w
 			return err
 		})
 	})
+	if err != nil {
+		var connect *pgconn.ConnectError
+		if errors.As(err, &connect) {
+			return CheckpointKeyRef{}, BackupDatabaseFailure(err)
+		}
+	}
 	return ref, err
 }
 

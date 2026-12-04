@@ -105,6 +105,9 @@ func RotateRestoredLogins(ctx context.Context, dsn string, installation work.ID,
 	authorize := func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		state, err = importedArchiveState(ctx, tx, installation, floor)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return restoreEvidenceMismatch("restored installation is missing")
+		}
 		return err
 	}
 	return rotateDatabaseLogins(ctx, dsn, installation, logins, authorize, func(ctx context.Context, tx pgx.Tx) error {

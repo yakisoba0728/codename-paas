@@ -53,12 +53,12 @@ func TestBackupRehearsalRequiresAnEmptyExclusiveTarget(t *testing.T) {
 		t.Error("restore ran with invalid target authority")
 		return nil
 	}
-	expectBackupDenied(t, OnEmptyBackupTarget(ctx, "%", passfile, "", reject, nil))
-	expectBackupDenied(t, OnEmptyBackupTarget(ctx, targetWithPassword, passfile, "", reject, nil))
-	expectBackupDenied(t, OnEmptyBackupTarget(ctx, target, passfile, "", nil, nil))
+	requireErrorCode(t, OnEmptyBackupTarget(ctx, "%", passfile, "", reject, nil), errcode.REQ006)
+	requireErrorCode(t, OnEmptyBackupTarget(ctx, targetWithPassword, passfile, "", reject, nil), errcode.REQ006)
+	requireErrorCode(t, OnEmptyBackupTarget(ctx, target, passfile, "", nil, nil), errcode.REQ006)
 	unknownTarget := *dsn
 	unknownTarget.Path += "_absent"
-	expectBackupDenied(t, OnEmptyBackupTarget(ctx, unknownTarget.String(), passfile, "", reject, nil))
+	requireErrorCode(t, OnEmptyBackupTarget(ctx, unknownTarget.String(), passfile, "", reject, nil), errcode.REQ006)
 
 	callbackFailure := errors.New("restoration failed")
 	err = OnEmptyBackupTarget(ctx, target, passfile, "", func(ctx context.Context) error {
@@ -75,7 +75,15 @@ func TestBackupRehearsalRequiresAnEmptyExclusiveTarget(t *testing.T) {
 			return err
 		}
 		defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-		_, err = conn.Exec(ctx, "CREATE SCHEMA codename; CREATE SCHEMA codename_queue; CREATE SCHEMA codename_migrations")
+		_, err = conn.Exec(ctx, `
+			CREATE SCHEMA codename AUTHORIZATION codename_migrator;
+			CREATE SCHEMA codename_queue AUTHORIZATION codename_migrator;
+			CREATE SCHEMA codename_migrations AUTHORIZATION codename_migrator;
+			GRANT USAGE ON SCHEMA codename, codename_queue, codename_migrations TO codename_backup;
+			ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator IN SCHEMA codename, codename_queue, codename_migrations
+				GRANT SELECT ON TABLES TO codename_backup;
+			ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator IN SCHEMA codename, codename_queue, codename_migrations
+				GRANT SELECT ON SEQUENCES TO codename_backup`)
 		return err
 	}, nil))
 	expectBackupDenied(t, OnEmptyBackupTarget(ctx, target, passfile, "", reject, nil))
@@ -83,8 +91,13 @@ func TestBackupRehearsalRequiresAnEmptyExclusiveTarget(t *testing.T) {
 
 func expectBackupDenied(t *testing.T, err error) {
 	t.Helper()
-	if !errors.Is(err, errcode.BACKUP001) {
-		t.Fatalf("rehearsal error = %v, want %v", err, errcode.BACKUP001)
+	requireErrorCode(t, err, errcode.BACKUP001)
+}
+
+func requireErrorCode(t *testing.T, err error, code errcode.Code) {
+	t.Helper()
+	if !errors.Is(err, code) {
+		t.Fatalf("rehearsal error = %v, want %v", err, code)
 	}
 }
 

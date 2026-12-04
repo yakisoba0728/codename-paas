@@ -213,6 +213,9 @@ func assertRestorePreflightAdvice(t *testing.T, fixture privilegedRestoreFixture
 		{"missing SET role", "REVOKE codename_migrator FROM rehearsal_migrator",
 			"GRANT codename_migrator TO rehearsal_migrator WITH INHERIT FALSE, SET TRUE",
 			"복원 로그인에 codename_migrator SET 멤버십이 없습니다. DBA가 멤버십을 부여하세요."},
+		{"missing CONNECT", "REVOKE CONNECT ON DATABASE checkpoint_privileged_restore FROM rehearsal_migrator",
+			"GRANT CONNECT ON DATABASE checkpoint_privileged_restore TO rehearsal_migrator",
+			"복원 로그인에 대상 DB의 CONNECT 권한이 없습니다. DB 소유자 또는 DBA가 권한을 부여하세요."},
 		{"public TEMP", "GRANT TEMP ON DATABASE checkpoint_privileged_restore TO PUBLIC",
 			"REVOKE TEMP ON DATABASE checkpoint_privileged_restore FROM PUBLIC",
 			"PUBLIC에 대상 DB의 TEMP 권한이 남아 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."},
@@ -327,10 +330,14 @@ func assertRehearsalKeyMismatch(t *testing.T, fixture privilegedRestoreFixture, 
 	assertBackupCLIError(t, err, errcode.BACKUP001, 1)
 }
 
-func assertBackupCLIError(t *testing.T, err error, want errcode.Code, exit int) {
+func assertBackupCLIError(t *testing.T, err error, want errcode.Code, exit int, advice ...string) {
 	t.Helper()
 	var output bytes.Buffer
-	if status := reportCheckpointError(&output, err); status != exit || output.String() != want.Error()+"\n" || !errors.Is(err, want) {
+	expected := want.Error() + "\n"
+	for _, line := range advice {
+		expected += line + "\n"
+	}
+	if status := reportCheckpointError(&output, err); status != exit || output.String() != expected || !errors.Is(err, want) {
 		t.Errorf("restore error = %v, CLI status = %d, output = %q, want %v and exit %d", err, status, output.String(), want, exit)
 	}
 }

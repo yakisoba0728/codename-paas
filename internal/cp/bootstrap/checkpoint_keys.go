@@ -227,8 +227,11 @@ func (files checkpointKeyFiles) read(ref postgres.CheckpointKeyRef) (ed25519.Pri
 }
 
 func runCheckpointKeys(ctx context.Context, args []string, output io.Writer) int {
-	if len(args) == 0 || os.Geteuid() != 0 {
-		return reportCheckpointError(output, errUsage)
+	if len(args) == 0 {
+		return reportCheckpointError(output, errcode.CLI001)
+	}
+	if os.Geteuid() != 0 {
+		return reportCheckpointError(output, errcode.REQ006)
 	}
 	if args[0] == "restore" {
 		if err := restoreLocalCheckpointKey(ctx, args[1:]); err != nil {
@@ -325,7 +328,7 @@ func restoreLocalCheckpointKey(ctx context.Context, args []string) error {
 	if err != nil {
 		return localKeyRestoreFailure(err)
 	}
-	if json.Unmarshal(rawKit, &kit) != nil {
+	if json.Unmarshal(rawKit, &kit) != nil || !validRestoreIdentity(kit.BackupIdentity) {
 		return errcode.REQ006
 	}
 	verify, err := hex.DecodeString(kit.BackupVerifyKey)
@@ -351,7 +354,7 @@ func (files checkpointKeyFiles) restore(ctx context.Context, installation work.I
 ) error {
 	scratch, err := os.MkdirTemp("", "codename-checkpoint-restore-")
 	if err != nil {
-		return localKeyRestoreFailure(err)
+		return errcode.New(errcode.PLATFORM001, err)
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	archive, organization, release, err := openArchive(restoreStart{
@@ -374,9 +377,14 @@ func (files checkpointKeyFiles) restore(ctx context.Context, installation work.I
 	if err != nil {
 		return verificationFailure(err)
 	}
-	store, err := openCheckpointDB(ctx, os.Getenv("CODENAME_RECOVERY_DATABASE_DSN_FILE"), postgres.Recovery)
+	dsn, err := readPrivateAPISecret(os.Getenv("CODENAME_RECOVERY_DATABASE_DSN_FILE"), 4096)
 	if err != nil {
-		return err
+		return localKeyRestoreFailure(err)
+	}
+	defer clear(dsn)
+	store, err := postgres.Open(ctx, strings.TrimSpace(string(dsn)), postgres.Recovery, 2)
+	if err != nil {
+		return postgres.BackupDatabaseFailure(err)
 	}
 	defer store.Close()
 	ref, err := store.ActiveCheckpointKey(ctx, installation, root)

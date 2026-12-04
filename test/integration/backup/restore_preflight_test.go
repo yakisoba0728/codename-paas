@@ -4,11 +4,13 @@ package backup_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
@@ -89,7 +91,18 @@ func checkRestoreInitialSettings(t *testing.T, ctx context.Context, cli restoreC
 	t.Helper()
 	cli.database(t, ctx, "/tmp/restore-initial-dsn", dsn)
 	const kit = "/tmp/restore-initial-kit"
-	cli.file(t, ctx, kit, []byte(`{"backup_identity":"fixture","backup_verify_key":"`+strings.Repeat("12", 32)+`"}`))
+	_, identity, err := backup.GenerateRecoveryKey()
+	must(t, err)
+	defer identity.Destroy()
+	must(t, identity.Reveal(func(raw []byte) error {
+		data, err := json.Marshal(map[string]string{
+			"backup_identity": string(raw), "backup_verify_key": strings.Repeat("12", 32),
+		})
+		must(t, err)
+		defer clear(data)
+		cli.file(t, ctx, kit, data)
+		return nil
+	}))
 	for _, tc := range []struct{ name, installationID, kitPath string }{
 		{"missing installation ID", "", kit},
 		{"missing database login configuration", installation.String(), kit},
@@ -102,6 +115,53 @@ func checkRestoreInitialSettings(t *testing.T, ctx context.Context, cli restoreC
 				"--scratch", "/tmp/absent-scratch", "--db-logins-file", "/tmp/absent-db-logins")
 			if string(output) != errcode.REQ006.Error()+"\n" {
 				t.Fatalf("restore output = %q, want only %s", output, errcode.REQ006)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, directory string
+		code            errcode.Code
+		exit            int
+	}{
+		{"missing storage file", "/var", errcode.REQ006, 1},
+		{"read-only credential directory", "/sys", errcode.PLATFORM001, 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config, err := json.Marshal(map[string]any{
+				"dsn_file": "/tmp/restore-initial-dsn", "directory": tc.directory,
+				"roles": map[string]any{
+					"api": map[string]int{"uid": 1001}, "worker": map[string]int{"uid": 1002},
+					"signer": map[string]int{"uid": 1003}, "gateway": map[string]int{"uid": 1004},
+					"recovery": struct{}{}, "backup": struct{}{}, "migrator": struct{}{},
+				},
+			})
+			must(t, err)
+			configPath := "/tmp/restore-login-config-" + strings.ReplaceAll(tc.name, " ", "-")
+			cli.file(t, ctx, configPath, config)
+			output := cli.run(t, ctx, tc.exit,
+				"--from", strings.Repeat("ab", 32), "--recovery-kit", kit, "--dsn-file", "/tmp/restore-initial-dsn",
+				"--storage-file", "/tmp/absent-storage", "--postgres-tool", "/usr/lib/postgresql/18/bin/pg_restore",
+				"--scratch", "/tmp/absent-scratch", "--db-logins-file", configPath)
+			if string(output) != tc.code.Error()+"\n" {
+				t.Fatalf("restore output = %q, want only %s", output, tc.code)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"rehearsal missing local credential", []string{"backup", "verify", "--socket", "/tmp/backup", "--worker-uid", "1001",
+			"--backup-credential-file", "/tmp/absent-storage", "--scratch", "/tmp", "--dsn-file", "/tmp/restore-initial-dsn",
+			"--postgres-tool", "/usr/lib/postgresql/18/bin/pg_restore", "--recovery-key-file", kit, "--verification-key-file", kit,
+			"--read-credential-file", "/tmp/absent-reader"}},
+		{"checkpoint restore missing recovery kit", []string{"checkpoint", "key", "restore", "--from", strings.Repeat("ab", 32),
+			"--recovery-kit", "/tmp/absent-recovery-kit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := cli.runCommand(t, ctx, installation.String(), 1, tc.args...)
+			if string(output) != errcode.REQ006.Error()+"\n" {
+				t.Fatalf("output = %q, want only %s", output, errcode.REQ006)
 			}
 		})
 	}

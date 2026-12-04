@@ -498,25 +498,40 @@ func waitAPIWithRouteCompletion(cancel context.CancelFunc, api *API, route *cpip
 }
 
 func readAPISecret(path string, limit int64) ([]byte, error) {
+	data, err := readPrivateAPISecret(path, limit)
+	if err != nil {
+		return nil, errAPIConfiguration
+	}
+	return data, nil
+}
+
+func readPrivateAPISecret(path string, limit int64) ([]byte, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errAPIConfiguration
 	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return nil, errAPIConfiguration
+		return nil, err
 	}
 	defer func() { _ = root.Close() }()
 	file, err := root.Open(filepath.Base(path))
 	if err != nil {
-		return nil, errAPIConfiguration
+		return nil, err
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() < 1 || info.Size() > limit {
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() < 1 || info.Size() > limit {
 		return nil, errAPIConfiguration
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil || len(data) == 0 || int64(len(data)) > limit {
+	if err != nil {
+		clear(data)
+		return nil, err
+	}
+	if len(data) == 0 || int64(len(data)) > limit {
 		clear(data)
 		return nil, errAPIConfiguration
 	}

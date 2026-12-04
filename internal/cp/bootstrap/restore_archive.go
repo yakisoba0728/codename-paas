@@ -43,7 +43,7 @@ func runRestoreStart(ctx context.Context, args []string, output io.Writer) int {
 	start, err := parseRestoreStart(args)
 	if err != nil {
 		_, _ = fmt.Fprintln(output, restoreUsage)
-		return 2
+		return reportCheckpointError(output, errcode.CLI001)
 	}
 	input, err := start.inputs()
 	if err != nil {
@@ -55,7 +55,7 @@ func runRestoreStart(ctx context.Context, args []string, output io.Writer) int {
 	}
 	files, err := prepareRecoveryDatabaseFiles(start.databaseLogins)
 	if err != nil {
-		return reportCheckpointError(output, errcode.New(errcode.REQ006, err))
+		return reportRestoreError(output, err)
 	}
 	if !postgres.SameRestoreDatabase(input.dsn, files.admin) {
 		_ = os.RemoveAll(files.directory)
@@ -79,7 +79,7 @@ func restoreDatabaseStatus(ctx context.Context, output io.Writer, installation w
 	status, err := rotatedRecoveryStatus(ctx, installation, files)
 	if err != nil {
 		_, _ = fmt.Fprintln(output, "staged database credentials:", files.directory)
-		return reportRestoreError(output, err)
+		return reportCheckpointError(output, postgres.BackupDatabaseFailure(err))
 	}
 	err = json.NewEncoder(output).Encode(struct {
 		recovery.Status
@@ -104,20 +104,27 @@ func (s restoreStart) inputs() (restoreArchiveInputs, error) {
 		return input, localKeyRestoreFailure(err)
 	}
 	defer clear(raw)
-	if json.Unmarshal(raw, &input.kit) != nil || input.kit.BackupIdentity == "" {
+	if json.Unmarshal(raw, &input.kit) != nil || !validRestoreIdentity(input.kit.BackupIdentity) {
 		return input, errcode.REQ006
 	}
 	input.public, err = hex.DecodeString(input.kit.BackupVerifyKey)
 	if err != nil || len(input.public) != ed25519.PublicKeySize {
 		return input, errcode.REQ006
 	}
-	dsn, err := readAPISecret(s.dsn, 4096)
+	dsn, err := readPrivateAPISecret(s.dsn, 4096)
 	if err != nil {
-		return input, errcode.REQ006
+		return input, localKeyRestoreFailure(err)
 	}
 	defer clear(dsn)
 	input.dsn = strings.TrimSpace(string(dsn))
 	return input, nil
+}
+
+func validRestoreIdentity(value string) bool {
+	identity := secretvalue.New([]byte(value))
+	defer identity.Destroy()
+	_, err := backup.CheckpointRecipient(identity)
+	return err == nil
 }
 
 func reportRestoreError(output io.Writer, err error) int {
@@ -175,7 +182,10 @@ func (s restoreStart) importArchive(ctx context.Context, installation work.ID, i
 			}
 		}
 		*startedRotation = true
-		return postgres.RotateRestoredLogins(ctx, files.admin, installation, input.kit.TrustFloor, files.logins)
+		if err := postgres.RotateRestoredLogins(ctx, files.admin, installation, input.kit.TrustFloor, files.logins); err != nil {
+			return postgres.BackupDatabaseFailure(err)
+		}
+		return nil
 	}, postgres.RestoreLoginPlan{AdminDSN: files.admin, Logins: files.logins, Evidence: manifest.Database}, s.dbaPrepared)
 }
 
@@ -193,11 +203,11 @@ func (s restoreStart) openArchive(installation work.ID) (*backup.Archive, work.I
 	var credential backupArchiveCredential
 	raw, err := readSecretKeyFile(s.storage, 0, protectedFileLimit)
 	if err != nil {
-		return nil, work.ID{}, nil, errcode.BACKUP001
+		return nil, work.ID{}, nil, localKeyRestoreFailure(err)
 	}
 	defer clear(raw)
 	if json.Unmarshal(raw, &credential) != nil || credential.Installation != installation || credential.Organization == (work.ID{}) {
-		return nil, work.ID{}, nil, errcode.BACKUP001
+		return nil, work.ID{}, nil, errcode.REQ006
 	}
 	objects, release, err := openBackupStorage(egress.New(), credential.Endpoint, credential.Bucket, credential.Prefix, credential.backupStorageCredential)
 	if err != nil {
@@ -215,7 +225,7 @@ func validateRestoredCheckpointKey(ctx context.Context, dsn string, installation
 	root, _ := hex.DecodeString(kit.CheckpointVerifyKey)
 	key, err := postgres.VerifyArchivedCheckpointKey(ctx, dsn, installation, root)
 	if err != nil {
-		return errcode.BACKUP001
+		return verificationFailure(err)
 	}
 	identity := secretvalue.New([]byte(kit.BackupIdentity))
 	defer identity.Destroy()
@@ -227,7 +237,7 @@ func validateRestoredCheckpointKey(ctx context.Context, dsn string, installation
 	}
 	recipient, err := backup.CheckpointRecipient(identity)
 	if err != nil {
-		return err
+		return verificationFailure(err)
 	}
 	err = withCheckpointKeyFiles(func(_ checkpointKeyFiles) error {
 		return publishSecretKeyFile(verifiedCheckpointRecipient, 0, []byte(recipient), recipientKeyLimit)

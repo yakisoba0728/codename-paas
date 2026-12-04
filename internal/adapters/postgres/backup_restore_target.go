@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
@@ -19,7 +20,7 @@ func OnEmptyBackupTarget(ctx context.Context, dsn, passfile, readerDSN string, r
 	if readerDSN != "" {
 		config, err := pgx.ParseConfig(readerDSN)
 		if err != nil || config.User == "" || !SameRestoreDatabase(dsn, readerDSN) {
-			return errcode.BACKUP001
+			return errcode.REQ006
 		}
 		reader = config.User
 	}
@@ -37,7 +38,7 @@ func OnImportedBackupTarget(ctx context.Context, dsn, passfile string,
 	restore, lock func(context.Context) error, loginPlan RestoreLoginPlan, dbaPrepared bool,
 ) error {
 	if lock == nil || !SameRestoreDatabase(dsn, loginPlan.AdminDSN) {
-		return errcode.BACKUP001
+		return errcode.REQ006
 	}
 	return onEmptyBackupTarget(ctx, dsn, passfile, "", restore, lock, &loginPlan, !dbaPrepared)
 }
@@ -47,11 +48,15 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile, reader string,
 ) error {
 	connection, err := backupTargetConnection(dsn, passfile)
 	if err != nil || restore == nil {
-		return errcode.BACKUP001
+		return errcode.REQ006
 	}
-	conn, err := pgx.Connect(ctx, connection)
+	config, err := pgx.ParseConfig(connection)
 	if err != nil {
-		return errcode.BACKUP001
+		return errcode.REQ006
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return BackupDatabaseFailure(err)
 	}
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -81,22 +86,18 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile, reader string,
 	if err := restore(ctx); err != nil {
 		return err
 	}
-	var restored bool
-	if err := conn.QueryRow(ctx, `SELECT to_regnamespace('codename') IS NOT NULL
-		AND to_regnamespace('codename_queue') IS NOT NULL
-		AND to_regnamespace('codename_migrations') IS NOT NULL
-		AND EXISTS (SELECT FROM pg_roles WHERE rolname='codename_backup' AND rolbypassrls AND NOT rolsuper AND NOT rolcanlogin)`).Scan(&restored); err != nil || !restored {
-		return errcode.BACKUP001
-	}
 	if err := checkPreparedRestore(ctx, conn); err != nil {
-		return backupTargetFailure(err)
+		return backupTargetFailure(backupPreflightError{err})
+	}
+	if err := checkBackupACLPolicy(ctx, conn); err != nil {
+		return backupTargetFailure(backupPreflightError{err})
 	}
 	if err := checkLogins(ctx); err != nil {
-		return backupTargetFailure(err)
+		return backupTargetFailure(backupPreflightError{err})
 	}
 	if loginPlan != nil {
 		if err := checkRestoredDatabaseEvidence(ctx, loginPlan.AdminDSN, *loginPlan.Evidence); err != nil {
-			return err
+			return backupTargetFailure(err)
 		}
 	}
 	if complete != nil {
@@ -108,10 +109,10 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile, reader string,
 func backupTargetConnection(dsn, passfile string) (string, error) {
 	target, err := url.Parse(dsn)
 	if err != nil || target.User == nil {
-		return "", errcode.BACKUP001
+		return "", errcode.REQ006
 	}
 	if _, embedded := target.User.Password(); embedded {
-		return "", errcode.BACKUP001
+		return "", errcode.REQ006
 	}
 	query := target.Query()
 	if query.Get("sslmode") == "" {
@@ -136,20 +137,56 @@ func preflightBackupTarget(ctx context.Context, conn *pgx.Conn, prepare bool) er
 	if err := checkPreparedRestore(ctx, conn); err != nil {
 		return err
 	}
-	var empty bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('codename.backup-rehearsal', 0))
-        AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public')
+	var locked, empty bool
+	err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('codename.backup-rehearsal', 0)),
+        NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public')
             AND left(nspname, 3) <> 'pg_')
-        AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')`).Scan(&empty); err != nil || !empty {
+        AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')`).Scan(&locked, &empty)
+	if err != nil {
+		return databaseError("could not inspect the isolated restore target", err)
+	}
+	if !locked || !empty {
 		return errcode.BACKUP001
 	}
 	return nil
 }
 
+// BackupDatabaseFailure classifies errors from archive recovery database operations.
+func BackupDatabaseFailure(err error) error {
+	if errors.Is(err, ErrPoolConfiguration) {
+		return errcode.REQ006
+	}
+	return backupTargetFailure(backupPreflightError{err})
+}
+
+func backupConnectionFailure(err error) error {
+	var connect *pgconn.ConnectError
+	if errors.As(err, &connect) {
+		var pgErr *pgconn.PgError
+		if errors.As(connect, &pgErr) {
+			switch pgErr.Code {
+			case "42501":
+				return backupTargetFailure(backupPreflightError{restoreWriterConnect})
+			case "28000", "28P01":
+				return backupTargetFailure(backupPreflightError{restoreWriterAuth})
+			case "3D000":
+				return errcode.REQ006
+			}
+		}
+	}
+	return errcode.New(errcode.WORK002, err)
+}
+
 func backupTargetFailure(err error) error {
+	code := errcode.Of(err)
+	var connect *pgconn.ConnectError
 	switch {
-	case errors.Is(err, errcode.BACKUP001):
+	case code != errcode.PLATFORM002 && errors.Is(err, code):
 		return err
+	case errors.As(err, &connect):
+		return backupConnectionFailure(err)
+	case errors.Is(err, restoreWriterAuth):
+		return errcode.New(errcode.REQ006, err)
 	case errors.Is(err, ErrRestoreACL), errors.Is(err, ErrRestoreRole), errors.Is(err, ErrRestorePreparation),
 		errors.Is(err, ErrExternalPrimary), errors.Is(err, errLoginMembership), errors.Is(err, errLoginIsolation), errors.Is(err, errLoginAuthority):
 		return errcode.New(errcode.BACKUP001, err)
@@ -185,6 +222,18 @@ func RestorePreflightAdvice(err error) string {
 		return "public 스키마에 허용 범위 밖의 CREATE 권한이 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."
 	case errors.Is(preflight, restoreRuntimeDDL):
 		return "실행 역할 또는 로그인에 대상 DB의 CREATE 또는 TEMP 권한이 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."
+	case errors.Is(preflight, restoreWriterConnect):
+		return "복원 로그인에 대상 DB의 CONNECT 권한이 없습니다. DB 소유자 또는 DBA가 권한을 부여하세요."
+	case errors.Is(preflight, restoreWriterAuth):
+		return "대상 DB가 복원 로그인의 인증을 거부했습니다. DBA가 로그인과 인증 설정을 확인하세요."
+	case errors.Is(preflight, restoreBackupRole):
+		return "백업 역할의 속성·멤버십 또는 소유권이 규칙과 다릅니다. DBA가 역할을 점검하세요."
+	case errors.Is(preflight, restoreBackupSchema):
+		return "백업 대상 스키마 또는 스키마 권한이 규칙과 다릅니다. DB 소유자 또는 DBA가 스키마와 권한을 확인하세요."
+	case errors.Is(preflight, restoreBackupObjects):
+		return "백업 역할의 표·시퀀스·열·함수 권한이 규칙과 다릅니다. DB 소유자 또는 DBA가 객체 권한을 확인하세요."
+	case errors.Is(preflight, restoreBackupDefaults):
+		return "백업 역할의 기본 권한이 규칙과 다릅니다. DB 소유자 또는 DBA가 기본 권한을 확인하세요."
 	case errors.Is(preflight, restoreBackupScope):
 		return "codename_backup에 백업 스키마 밖의 권한이 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."
 	case errors.Is(preflight, errLoginMembership):

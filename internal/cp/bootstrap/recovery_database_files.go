@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -46,7 +47,7 @@ func prepareRecoveryDatabaseFiles(path string) (recoveryDatabaseFiles, error) {
 	}
 	dsn, err := readSecretKeyFile(config.DSNFile, 0, protectedFileLimit)
 	if err != nil {
-		return recoveryDatabaseFiles{}, errRecoveryDatabaseFiles
+		return recoveryDatabaseFiles{}, localKeyRestoreFailure(err)
 	}
 	defer clear(dsn)
 	admin := strings.TrimSpace(string(dsn))
@@ -54,7 +55,10 @@ func prepareRecoveryDatabaseFiles(path string) (recoveryDatabaseFiles, error) {
 	if err != nil || address.User == nil || len(address.Path) < 2 ||
 		(address.Scheme != "postgres" && address.Scheme != "postgresql") ||
 		strings.ContainsAny(address.Host, ",%") || strings.Contains(address.Path[1:], "/") {
-		return recoveryDatabaseFiles{}, errRecoveryDatabaseFiles
+		return recoveryDatabaseFiles{}, errcode.New(errcode.REQ006, errRecoveryDatabaseFiles)
+	}
+	if _, err := url.ParseQuery(address.RawQuery); err != nil {
+		return recoveryDatabaseFiles{}, errcode.New(errcode.REQ006, err)
 	}
 	return stageRecoveryDatabaseFiles(config, admin, address)
 }
@@ -63,24 +67,24 @@ func readRecoveryDatabaseConfig(path string) (recoveryDatabaseConfig, error) {
 	var config recoveryDatabaseConfig
 	raw, err := readSecretKeyFile(path, 0, protectedFileLimit)
 	if err != nil {
-		return recoveryDatabaseConfig{}, errRecoveryDatabaseFiles
+		return recoveryDatabaseConfig{}, localKeyRestoreFailure(err)
 	}
 	defer clear(raw)
 	if json.Unmarshal(raw, &config) != nil || !config.valid() {
-		return recoveryDatabaseConfig{}, errRecoveryDatabaseFiles
+		return recoveryDatabaseConfig{}, errcode.New(errcode.REQ006, errRecoveryDatabaseFiles)
+	}
+	info, err := os.Lstat(config.Directory)
+	if err != nil {
+		return recoveryDatabaseConfig{}, localKeyRestoreFailure(err)
+	}
+	if !info.IsDir() || info.Mode().Perm()&0o022 != 0 || !validate.OwnedByRoot(info) {
+		return recoveryDatabaseConfig{}, errcode.New(errcode.REQ006, errRecoveryDatabaseFiles)
 	}
 	return config, nil
 }
 
 func (config recoveryDatabaseConfig) valid() bool {
 	if !filepath.IsAbs(config.Directory) || filepath.Clean(config.Directory) != config.Directory || len(config.Roles) != 7 {
-		return false
-	}
-	info, err := os.Lstat(config.Directory)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
-		return false
-	}
-	if !validate.OwnedByRoot(info) {
 		return false
 	}
 	seen := make(map[int]bool, 4)
@@ -103,12 +107,12 @@ func (config recoveryDatabaseConfig) valid() bool {
 func stageRecoveryDatabaseFiles(config recoveryDatabaseConfig, admin string, address *url.URL) (recoveryDatabaseFiles, error) {
 	directory, err := os.MkdirTemp(config.Directory, "database-")
 	if err != nil {
-		return recoveryDatabaseFiles{}, errRecoveryDatabaseFiles
+		return recoveryDatabaseFiles{}, errcode.New(errcode.PLATFORM001, err)
 	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		_ = os.RemoveAll(directory)
-		return recoveryDatabaseFiles{}, errRecoveryDatabaseFiles
+		return recoveryDatabaseFiles{}, errcode.New(errcode.PLATFORM001, err)
 	}
 	defer func() { _ = root.Close() }()
 	files := recoveryDatabaseFiles{admin: admin, directory: directory}
@@ -118,7 +122,7 @@ func stageRecoveryDatabaseFiles(config recoveryDatabaseConfig, admin string, add
 		connection, err := stageDatabaseLogin(root, role, file.UID, address, login)
 		if err != nil {
 			_ = os.RemoveAll(directory)
-			return recoveryDatabaseFiles{}, errRecoveryDatabaseFiles
+			return recoveryDatabaseFiles{}, errcode.New(errcode.PLATFORM001, err)
 		}
 		if role == "recovery" {
 			files.recoveryDSN = connection
@@ -127,7 +131,7 @@ func stageRecoveryDatabaseFiles(config recoveryDatabaseConfig, admin string, add
 	}
 	if err := publishCredentialDirectory(config.Directory, directory); err != nil {
 		_ = os.RemoveAll(directory)
-		return recoveryDatabaseFiles{}, errRecoveryDatabaseFiles
+		return recoveryDatabaseFiles{}, errcode.New(errcode.PLATFORM001, err)
 	}
 	return files, nil
 }

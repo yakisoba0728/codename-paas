@@ -48,15 +48,15 @@ func backupArchivePath(path string) bool {
 func ServeBackupArchive(parent context.Context, path string, workerUID uint32, execute ports.BackupArchiveExecutor) error {
 	if !backupArchivePath(path) || os.Geteuid() != 0 || workerUID == 0 || execute == nil ||
 		!ownedSocketDirectory(filepath.Dir(path)) {
-		return ErrConfig
+		return errcode.New(errcode.REQ006, ErrConfig)
 	}
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
-		return ErrUnavailable
+		return errcode.New(errcode.PLATFORM001, ErrUnavailable)
 	}
 	defer func() { _ = listener.Close() }()
 	if err := os.Chmod(path, 0o660); err != nil {
-		return ErrUnavailable
+		return errcode.New(errcode.PLATFORM001, ErrUnavailable)
 	}
 	stop := context.AfterFunc(parent, func() { _ = listener.Close() })
 	defer stop()

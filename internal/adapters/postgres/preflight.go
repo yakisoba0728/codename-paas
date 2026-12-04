@@ -27,6 +27,8 @@ func (reason restoreACLViolation) Error() string {
 func (reason restoreACLViolation) Unwrap() error { return ErrRestoreACL }
 
 const (
+	restoreWriterConnect   restoreACLViolation = "restore login lacks CONNECT on the target database"
+	restoreWriterAuth      restoreACLViolation = "restore login authentication was rejected"
 	restoreMigratorCreate  restoreACLViolation = "codename_migrator lacks CREATE on the target database"
 	restorePublicTemporary restoreACLViolation = "PUBLIC can create temporary objects"
 	restorePublicConnect   restoreACLViolation = "PUBLIC still has CONNECT"
@@ -147,46 +149,6 @@ func checkPreparedRestore(ctx context.Context, conn *pgx.Conn) error {
 	}
 	if _, err := conn.Exec(ctx, "RESET ROLE"); err != nil {
 		return databaseError("could not reset restore role", err)
-	}
-	return checkBackupRestoreScope(ctx, conn)
-}
-
-// These target permissions are checked separately from the signed dump catalog.
-func checkBackupRestoreScope(ctx context.Context, conn *pgx.Conn) error {
-	var outside bool
-	err := conn.QueryRow(ctx, `WITH backup_role AS (
-		SELECT oid FROM pg_roles WHERE rolname='codename_backup'
-	), outside_schemas AS (
-		SELECT oid, nspname FROM pg_namespace
-		WHERE nspname NOT IN ('codename','codename_queue','codename_migrations')
-	), outside_relations AS (
-		SELECT c.oid,c.relowner,c.relacl,n.nspname FROM pg_class c JOIN outside_schemas n ON n.oid=c.relnamespace
-	), outside_acls AS (
-		SELECT nspname, relowner AS owner, relacl AS acl FROM outside_relations
-		UNION ALL
-		SELECT c.nspname, c.relowner, a.attacl FROM pg_attribute a JOIN outside_relations c ON c.oid=a.attrelid
-			WHERE a.attacl IS NOT NULL AND NOT a.attisdropped
-		UNION ALL
-		SELECT n.nspname, p.proowner, p.proacl FROM pg_proc p JOIN outside_schemas n ON n.oid=p.pronamespace
-		UNION ALL
-		SELECT n.nspname, t.typowner, t.typacl FROM pg_type t JOIN outside_schemas n ON n.oid=t.typnamespace
-	)
-	SELECT EXISTS (
-		SELECT FROM backup_role r, outside_schemas n
-		WHERE n.nspname NOT IN ('pg_catalog','information_schema')
-			AND has_schema_privilege(r.oid,n.oid,'USAGE,CREATE')
-	) OR EXISTS (
-		SELECT FROM backup_role r, outside_acls o
-		WHERE o.owner=r.oid OR EXISTS (
-			SELECT FROM aclexplode(o.acl) a
-			WHERE a.grantee=r.oid OR (a.grantee=0 AND o.nspname NOT IN ('pg_catalog','information_schema'))
-		)
-	)`).Scan(&outside)
-	if err != nil {
-		return databaseError("could not verify the backup role's privileges outside the dump schemas", err)
-	}
-	if outside {
-		return restoreBackupScope
 	}
 	return nil
 }
