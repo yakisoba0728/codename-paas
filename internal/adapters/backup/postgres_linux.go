@@ -18,7 +18,10 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-var ErrPostgres = errors.New("postgres backup command failed")
+var (
+	ErrPostgres              = errors.New("postgres backup command failed")
+	ErrPostgresConfiguration = errors.New("postgres backup command configuration rejected")
+)
 
 type backupSnapshot func(context.Context, string, func(context.Context, string) error) (ports.BackupDatabaseEvidence, error)
 
@@ -166,7 +169,7 @@ func (p *Postgres) run(ctx context.Context, dump bool, snapshot string, copyArch
 	}
 	executable, args, err := p.executable(dir, fifo, dump, snapshot)
 	if err != nil {
-		return err
+		return errors.Join(ErrPostgresConfiguration, err)
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {

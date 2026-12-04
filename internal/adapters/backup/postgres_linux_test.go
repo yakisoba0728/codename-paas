@@ -75,6 +75,8 @@ func TestPostgresFixedArchivePipes(t *testing.T) {
 	if err := p.Restore(ctx, strings.NewReader(fixtureArchive)); err == nil {
 		t.Fatal("cancelled restore succeeded")
 	}
+	p.restore = "relative-restore"
+	requireError(t, p.Restore(t.Context(), strings.NewReader(fixtureArchive)), ErrPostgresConfiguration)
 }
 
 func postgresFixtureExecutable(t *testing.T, dir string) string {
