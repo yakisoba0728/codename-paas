@@ -91,25 +91,11 @@ func TestRegistryArchiveVerifiesTheSelectedPlatformDescriptor(t *testing.T) {
 				t.Fatal(err)
 			}
 			root := registryDigest(sha256.Sum256(index))
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Authorization") != "Bearer fixture" {
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				switch r.URL.Path {
-				case repository + "manifests/" + root:
-					w.Header().Set("Content-Type", ociIndexType)
-					_, _ = w.Write(index)
-				case repository + "manifests/" + digest:
-					w.Header().Set("Content-Type", ociManifestType)
-					_, _ = w.Write(manifest)
-				case repository + "blobs/" + configDigest:
-					_, _ = w.Write(config)
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			t.Cleanup(server.Close)
+			server := registryArchiveServer(t, map[string]registryArchiveResponse{
+				repository + "manifests/" + root:     {mediaType: ociIndexType, body: index},
+				repository + "manifests/" + digest:   {mediaType: ociManifestType, body: manifest},
+				repository + "blobs/" + configDigest: {mediaType: "application/octet-stream", body: config},
+			})
 			origin, err := url.Parse(server.URL + repository)
 			if err != nil {
 				t.Fatal(err)
@@ -126,6 +112,30 @@ func TestRegistryArchiveVerifiesTheSelectedPlatformDescriptor(t *testing.T) {
 			assertRegistryArchiveContains(t, &output, configDigest, root, digest)
 		})
 	}
+}
+
+type registryArchiveResponse struct {
+	mediaType string
+	body      []byte
+}
+
+func registryArchiveServer(t *testing.T, files map[string]registryArchiveResponse) *httptest.Server {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		file, ok := files[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", file.mediaType)
+		_, _ = w.Write(file.body)
+	}))
+	t.Cleanup(server.Close)
+	return server
 }
 
 func assertRegistryArchiveContains(t *testing.T, output io.Reader, digests ...string) {

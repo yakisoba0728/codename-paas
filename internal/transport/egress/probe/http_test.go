@@ -197,12 +197,13 @@ func TestLocalTraefikBackendsRequiresTheSameRevisionAcrossTheRead(t *testing.T) 
 		serviceName   string
 		serviceStatus int
 		changed       bool
+		backends      []string
 		want          error
 	}{
-		{"stable revision", name, http.StatusOK, false, nil},
-		{"changed revision", name, http.StatusOK, true, ErrDestination},
-		{"different service", "foreign@file", http.StatusOK, false, ErrDestination},
-		{"unavailable service", name, http.StatusServiceUnavailable, false, ErrDestination},
+		{"stable revision", name, http.StatusOK, false, []string{backend}, nil},
+		{"changed revision", name, http.StatusOK, true, nil, ErrDestination},
+		{"different service", "foreign@file", http.StatusOK, false, nil, ErrDestination},
+		{"unavailable service", name, http.StatusServiceUnavailable, false, nil, ErrDestination},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var observed atomic.Int32
@@ -228,12 +229,8 @@ func TestLocalTraefikBackendsRequiresTheSameRevisionAcrossTheRead(t *testing.T) 
 				t.Fatal(err)
 			}
 			backends, err := LocalTraefikBackends(t.Context(), endpoint, host, route, revision)
-			var expected []string
-			if tc.want == nil {
-				expected = []string{backend}
-			}
-			if !errors.Is(err, tc.want) || !slices.Equal(backends, expected) {
-				t.Fatalf("backends = %v, %v; want %v, %v", backends, err, expected, tc.want)
+			if !errors.Is(err, tc.want) || !slices.Equal(backends, tc.backends) {
+				t.Fatalf("backends = %v, %v; want %v, %v", backends, err, tc.backends, tc.want)
 			}
 		})
 	}
