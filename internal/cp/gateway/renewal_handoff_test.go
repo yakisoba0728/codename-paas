@@ -46,6 +46,7 @@ func testGatewayRenewalLeaseHandoff(t *testing.T, tc handoffCase) {
 	checkpoint := &agentwire.HelloResult{
 		SessionId: candidate.Identity.AgentId, ProtocolVersion: 1, EnrollmentGeneration: 1, TrustGeneration: 1,
 		ObservationMode: agentwire.Normal,
+		CheckpointProof: &agentwire.CheckpointProof{ExpiresAt: agentwire.Timestamp(time.Now().Add(2 * time.Minute))},
 	}
 	authority := &handoffAuthority{gatewayAuthority: gatewayAuthority{peer: candidate}, checkpoint: checkpoint}
 	readEnd := make(chan struct{})

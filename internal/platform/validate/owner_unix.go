@@ -30,9 +30,9 @@ func OwnedByUID(info os.FileInfo, uid int) bool {
 }
 
 // OwnerIs reports whether the file metadata names the expected OS user.
-func OwnerIs(info os.FileInfo, uid uint32) bool {
+func OwnerIs(info os.FileInfo, uid int64) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && stat.Uid == uid
+	return ok && int64(stat.Uid) == uid
 }
 
 func OwnedByRoot(info os.FileInfo) bool {

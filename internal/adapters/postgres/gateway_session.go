@@ -22,12 +22,13 @@ type GatewayNode struct {
 }
 
 type GatewayNodeState struct {
-	Runtime string
-	Roles   []string
-	Policy  work.Generation
-	Expires time.Time
-	Active  work.ID
-	Head    ports.JournalCheckpoint
+	Runtime            string
+	Roles              []string
+	Policy             work.Generation
+	CurrentCertificate bool
+	Expires            time.Time
+	Active             work.ID
+	Head               ports.JournalCheckpoint
 }
 
 type GatewayWatermark struct {
@@ -80,7 +81,14 @@ func (store *Store) InGatewaySession(ctx context.Context, node GatewayNode, run 
 
 func (s *GatewaySessionTx) read(ctx context.Context) error {
 	n, state := s.node, &s.State
-	err := s.tx.QueryRow(ctx, `SELECT t.runtime::text,a.approved_roles::text[],o.policy_generation,c.expires_at
+	err := s.tx.QueryRow(ctx, `SELECT t.runtime::text,a.approved_roles::text[],o.policy_generation,c.expires_at,
+		COALESCE(c.serial = (
+			SELECT cert.serial FROM agent_certificates AS cert
+			WHERE (cert.org_id,cert.agent_id,cert.trust_generation,cert.enrollment_generation)
+				= (c.org_id,c.agent_id,c.trust_generation,c.enrollment_generation)
+				AND cert.activated_at IS NOT NULL
+			ORDER BY cert.activated_at DESC, cert.issued_at DESC, cert.serial DESC LIMIT 1
+		), false)
 		FROM agents a JOIN agent_certificates c ON (c.org_id,c.agent_id)=(a.org_id,a.id)
 		JOIN targets t ON (t.org_id,t.id)=(a.org_id,a.target_id) JOIN organizations o ON o.id=a.org_id
 		JOIN installations i ON i.id=$1
@@ -93,7 +101,7 @@ func (s *GatewaySessionTx) read(ctx context.Context) error {
 		AND NOT(i.restore_locked OR i.upgrade_failed_locked OR i.issuance_locked)
 		AND NOT EXISTS(SELECT FROM recovery_states r WHERE r.installation_id=i.id AND r.stage<>'unlocked')`,
 		postgresID(n.Peer.InstallationID), postgresID(n.Peer.OrganizationID), postgresID(n.Peer.AgentID), postgresID(n.Peer.TargetID),
-		n.Serial, n.Leaf, n.IdentityDigest[:], n.Enrollment, n.Generation).Scan(&state.Runtime, &state.Roles, &state.Policy, &state.Expires)
+		n.Serial, n.Leaf, n.IdentityDigest[:], n.Enrollment, n.Generation).Scan(&state.Runtime, &state.Roles, &state.Policy, &state.Expires, &state.CurrentCertificate)
 	if err != nil {
 		return gatewaySessionLookup(err)
 	}

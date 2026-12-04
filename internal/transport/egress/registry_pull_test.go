@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -47,6 +48,40 @@ func TestRegistryRedirectRequiresApprovedOriginAndRepository(t *testing.T) {
 				t.Fatal("registry redirect authorization did not match its scope")
 			}
 		})
+	}
+}
+
+func TestRegistryRedirectPreservesCredentialForApprovedRepository(t *testing.T) {
+	const repository = "/v2/team/image/"
+	mux := http.NewServeMux()
+	mux.HandleFunc(repository+"manifests/fixture", redirectTo(repository+"blobs/fixture", http.StatusFound))
+	mux.HandleFunc(repository+"blobs/fixture", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := httptest.NewTLSServer(mux)
+	t.Cleanup(server.Close)
+	origin, err := url.Parse(server.URL + repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := server.Client()
+	client.CheckRedirect = registryRedirect(*origin)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, origin.String()+"manifests/fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer fixture")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("approved registry redirect returned %d", response.StatusCode)
 	}
 }
 

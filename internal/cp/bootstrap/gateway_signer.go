@@ -214,7 +214,8 @@ func (s *GatewaySessionSigner) confirm(ctx context.Context, tx *postgres.Gateway
 	if p.mode != agentwire.Normal {
 		return cpipc.GatewaySessionResult{Mode: int32(p.mode)}, nil
 	}
-	if tx.State.Head.Counter != p.offer.ExpectedJournalCounter || !bytes.Equal(tx.State.Head.Digest[:], p.offer.ExpectedJournalDigest) {
+	if !allowsOrdinaryConfirmation(tx.State.CurrentCertificate, req.Session) ||
+		tx.State.Head.Counter != p.offer.ExpectedJournalCounter || !bytes.Equal(tx.State.Head.Digest[:], p.offer.ExpectedJournalDigest) {
 		return cpipc.GatewaySessionResult{}, errcode.AGENT003
 	}
 	if err := tx.Confirm(ctx, req.Session, p.instance, p.schema); err != nil {
@@ -232,7 +233,7 @@ func (p gatewaySession) matches(node postgres.GatewayNode, state postgres.Gatewa
 }
 
 func (p gatewaySession) valid(node postgres.GatewayNode, state postgres.GatewayNodeState, session work.ID) bool {
-	return p.matches(node, state, session) && state.Active == session && p.mode == agentwire.Normal
+	return state.CurrentCertificate && p.matches(node, state, session) && state.Active == session && p.mode == agentwire.Normal
 }
 
 func (p gatewaySession) verifyReport(message agentwire.Message, proof *agentwire.ReportProof, keyID string) bool {

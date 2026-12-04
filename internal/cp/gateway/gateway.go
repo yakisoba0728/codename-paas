@@ -179,16 +179,21 @@ func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelF
 	}
 	current := &connection{ctx: ctx, peer: peer, cancel: cancel}
 	if old != nil && old.ctx.Err() == nil {
-		if old.previous != nil || peer.Fingerprint == old.peer.Fingerprint ||
-			peer.Replaces != old.peer.Fingerprint || !SameIdentity(peer.Identity, old.peer.Identity) {
+		sameIdentity := SameIdentity(peer.Identity, old.peer.Identity)
+		if sameIdentity && peer.RenewalCommitted && old.peer.pendingRenewal() && peer.Fingerprint == old.peer.Fingerprint {
+			old.cancel()
+			if old.previous != nil {
+				old.previous.cancel()
+			}
+		} else if old.previous != nil || peer.Fingerprint == old.peer.Fingerprint ||
+			peer.Replaces != old.peer.Fingerprint || !sameIdentity {
 			old.cancel()
 			if old.previous != nil {
 				old.previous.cancel()
 			}
 			g.recordQuarantine(ctx, key, duplicateIdentity(key, old.peer, peer))
 			return nil, agentwire.Denied()
-		}
-		if peer.RenewalCommitted {
+		} else if peer.RenewalCommitted {
 			old.cancel()
 		} else {
 			current.previous = old

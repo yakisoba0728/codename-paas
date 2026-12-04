@@ -50,7 +50,13 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 		return nil, a.store.ClearRenewalReplay(ctx, scope, req.Session)
 	}
 	var outgoing []byte
-	err := a.store.InAgentTx(ctx, scope, verb == cpipc.AgentConfirm || renewalLease(verb, req), func(tx *postgres.AgentTx) error {
+	inTx := func(run func(*postgres.AgentTx) error) error {
+		if verb == cpipc.AgentConfirm && req.RenewalReplay {
+			return a.store.InRenewalReplayTx(ctx, scope, run)
+		}
+		return a.store.InAgentTx(ctx, scope, verb == cpipc.AgentConfirm || renewalLease(verb, req), run)
+	}
+	err := inTx(func(tx *postgres.AgentTx) error {
 		loadIdentity := tx.Identity
 		switch verb {
 		case cpipc.AgentAuthenticate, cpipc.AgentCheckpoint, cpipc.AgentConfirm, cpipc.AgentCheck, cpipc.AgentAck:
@@ -307,7 +313,7 @@ func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest, r
 }
 
 func (a agentAuthorityTx) confirmWritable(ctx context.Context, state postgres.AgentCheckpointRow, capabilities []string, renewing bool) error {
-	if !renewing && (len(a.cert.pending.Serial) != 0 || isRenewalCheckpoint(state.Session)) {
+	if !renewing && !allowsOrdinaryConfirmation(len(a.cert.pending.Serial) == 0, state.Session) {
 		return cpipc.ErrDenied
 	}
 	if err := a.tx.SaveCheckpoint(ctx, a.row, state); err != nil {

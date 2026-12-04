@@ -117,6 +117,10 @@ func (a agentAuthorityTx) leaseRenewal(ctx context.Context, req cpipc.AgentReque
 
 const renewalCheckpointVersion = 8
 
+func allowsOrdinaryConfirmation(currentCertificate bool, session work.ID) bool {
+	return currentCertificate && !isRenewalCheckpoint(session)
+}
+
 func isRenewalCheckpoint(session work.ID) bool {
 	return session[6]>>4 == renewalCheckpointVersion
 }

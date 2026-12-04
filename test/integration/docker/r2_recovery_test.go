@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -293,6 +295,52 @@ func (f *r2Fixture) startSecondRenewalGateway() string {
 	return address
 }
 
+func TestR2StandaloneGatewaySignerRejectsPendingRenewal(t *testing.T) {
+	f := r2RecoveryFixture(t)
+	peer := f.pendingRenewalPeer()
+	address := f.startStandaloneRenewalGateway()
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	previous, old, oldHead := f.authenticatedStream(ctx)
+	defer func() { _ = previous.CloseResponse() }()
+	f.sendRenewalHeartbeat(previous, old, oldHead.Counter, 1, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 1))
+	before := f.renewalState()
+
+	candidate, _, _ := f.authenticatedPeerStreamAt(ctx, peer, address)
+	defer func() { _ = candidate.CloseResponse() }()
+	if frame, err := candidate.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("standalone signer did not reject the pending certificate: frame %T, error %v", frame, err)
+	}
+	if after := f.renewalState(); before != after {
+		t.Fatalf("standalone signer changed session authority: before %+v, after %+v", before, after)
+	}
+	f.sendRenewalHeartbeat(previous, old, oldHead.Counter, 2, true)
+	check(t, validateRenewalLease(previous, old.SessionId, 2))
+}
+
+func (f *r2Fixture) startStandaloneRenewalGateway() string {
+	f.t.Helper()
+	const gatewayUID = 21002
+	env := []string{"-e", "CODENAME_INSTALLATION_ID=" + r2Installation, "-e", "CODENAME_DATABASE_DSN_FILE=/database",
+		"-e", "CODENAME_GATEWAY_SIGNER_SOCKET=/sockets/standalone.sock", "-e", "CODENAME_GATEWAY_AGENT_VERSION=0.1.0"}
+	f.startRoleInstance("signer", "standalone-signer", os.Geteuid(), os.Getegid(), nil, append(slices.Clone(env),
+		"-e", "CODENAME_GATEWAY_SIGNER_GATEWAY_UID="+strconv.Itoa(gatewayUID), "-e", "CODENAME_WORK_SIGNING_SEED_FILE=/work.seed",
+		"-v", f.root+"/private/work.seed:/work.seed:ro", "-v", f.root+"/ipc:/sockets")...)
+	f.wait("standalone signer socket", func() bool {
+		_, err := os.Stat(filepath.Join(f.root, "ipc/standalone.sock"))
+		return err == nil
+	})
+	address := r2Address(f.t)
+	f.startRoleInstance("gateway", "standalone-gateway", gatewayUID, os.Getegid(), nil, append(env,
+		"-e", "CODENAME_GATEWAY_SIGNER_UID="+strconv.Itoa(os.Geteuid()), "-e", "CODENAME_GATEWAY_LISTEN_ADDRESS="+address,
+		"-e", "CODENAME_GATEWAY_NODE_CA_FILE=/ca.pem", "-e", "CODENAME_GATEWAY_KEY_FILE=/gateway.key",
+		"-e", "CODENAME_GATEWAY_CERT_FILE=/gateway.pem", "-v", f.root+"/ipc:/sockets:ro", "-v", f.root+"/ca.pem:/ca.pem:ro",
+		"-v", f.root+"/gateway.key:/gateway.key:ro", "-v", f.root+"/gateway.pem:/gateway.pem:ro")...)
+	f.waitGatewayAt(address)
+	return address
+}
+
 func TestR2RenewalRejoinsAfterCommittedLeaseResponseIsLost(t *testing.T) {
 	f := r2RecoveryFixture(t)
 	peer := f.pendingRenewalPeer()
@@ -314,8 +362,6 @@ func TestR2RenewalRejoinsAfterCommittedLeaseResponseIsLost(t *testing.T) {
 			&current, r2Agent, next.SessionId)
 		return current
 	})
-	check(t, candidate.CloseRequest())
-	check(t, candidate.CloseResponse())
 	if _, err := previous.Receive(); err == nil || ctx.Err() != nil {
 		t.Fatalf("previous session remained open after confirmation: %v", err)
 	}
@@ -329,6 +375,76 @@ func TestR2RenewalRejoinsAfterCommittedLeaseResponseIsLost(t *testing.T) {
 	if active != resumed.SessionId {
 		t.Fatal("reconnect did not become the only active session")
 	}
+	// The first candidate was still open and its final lease was unread at reconnect.
+	_, _ = candidate.Receive()
+	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("the replaced candidate did not close: %v", err)
+	}
+	f.assertSignerQuarantine(false)
+}
+
+func TestR2RenewalClearsReplayAtCheckpointExpiryWithoutHeartbeat(t *testing.T) {
+	f := r2RecoveryFixture(t)
+	previous, _, peer, ctx := f.previousRenewalSession(t)
+	envelope := must(receiveAgent[*agentwire.SignedEnvelope](previous))
+	receipt := f.unconfirmedReceipt(ctx, peer, envelope)
+	streamCtx, cancel := context.WithTimeout(f.ctx, 45*time.Second)
+	defer cancel()
+	candidate, next, _ := f.authenticatedPeerStream(streamCtx, peer)
+	defer func() { _ = candidate.CloseResponse() }()
+	f.sendRenewalReplay(candidate, next, receipt)
+	must(receiveAgent[*agentwire.ReceiptAck](candidate))
+
+	var admitted bool
+	f.query(`SELECT renewal_replay_session::text=$2 AND renewal_replay_until > clock_timestamp()
+FROM agent_progress_checkpoints WHERE agent_id=$1`, &admitted, r2Agent, next.SessionId)
+	if !admitted {
+		t.Fatal("receipt replay was not admitted")
+	}
+	f.waitWithin(time.Until(next.CheckpointProof.ExpiresAt.AsTime())+3*time.Second, "natural expiry clears all replay columns", f.renewalReplayCleared)
+}
+
+func TestR2RenewalEOFCancelsSignerWaitingToAdmitReplay(t *testing.T) {
+	f := r2RecoveryFixture(t)
+	previous, _, peer, ctx := f.previousRenewalSession(t)
+	envelope := must(receiveAgent[*agentwire.SignedEnvelope](previous))
+	receipt := f.unconfirmedReceipt(ctx, peer, envelope)
+	candidate, next, _ := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = candidate.CloseResponse() }()
+
+	blocker := must(pgx.Connect(ctx, f.adminDSN))
+	defer func() { check(t, blocker.Close(context.WithoutCancel(ctx))) }()
+	tx := must(blocker.Begin(ctx))
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('codename.trust:' || $1::uuid::text, 0))`, r2Installation)
+	check(t, err)
+	admissionWaiting := func() bool {
+		var waiting bool
+		f.query(`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+  AND wait_event='advisory' AND query LIKE 'SELECT pg_advisory_xact_lock(hashtextextended(''codename.trust:%')`, &waiting)
+		return waiting
+	}
+	f.sendRenewalReplay(candidate, next, receipt)
+	f.waitWithin(3*time.Second, "signer admission waiting for installation trust", admissionWaiting)
+	check(t, candidate.CloseRequest())
+	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
+		t.Fatalf("candidate did not close after EOF: %v", err)
+	}
+	if admissionWaiting() {
+		t.Fatal("signer still waiting for trust after candidate EOF")
+	}
+	check(t, tx.Commit(ctx))
+	if !f.renewalReplayCleared() {
+		t.Fatal("canceled signer admission left replay columns populated")
+	}
+}
+
+func (f *r2Fixture) renewalReplayCleared() bool {
+	f.t.Helper()
+	var cleared bool
+	f.query(`SELECT num_nonnulls(renewal_replay_session, renewal_replay_for, renewal_replay_until,
+  renewal_replay_through, renewal_replay_after)=0 FROM agent_progress_checkpoints WHERE agent_id=$1`, &cleared, r2Agent)
+	return cleared
 }
 
 func TestR2RenewalEOFCancelsReceiptBeforeWorkerCommit(t *testing.T) {
@@ -392,9 +508,7 @@ func (f *r2Fixture) assertRenewalReplayClearedOnEOF(ctx context.Context, candida
 	if _, err := candidate.Receive(); err == nil || ctx.Err() != nil {
 		f.t.Fatalf("candidate EOF did not cancel replay: %v", err)
 	}
-	var cleared bool
-	f.query("SELECT renewal_replay_session IS NULL FROM agent_progress_checkpoints WHERE agent_id=$1", &cleared, r2Agent)
-	if !cleared {
+	if !f.renewalReplayCleared() {
 		f.t.Fatal("candidate replay remains admitted after EOF")
 	}
 }

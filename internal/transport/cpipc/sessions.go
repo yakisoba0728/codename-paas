@@ -85,7 +85,8 @@ func NewSessionClient(endpoint Endpoint) (*SessionClient, error) {
 }
 
 func (c *SessionClient) Call(ctx context.Context, verb SessionVerb, request AgentRequest) ([]byte, error) {
-	return call[AgentRequest, []byte](ctx, c.endpoint, string(verb), request)
+	return callWithRequestLimit[AgentRequest, []byte](ctx, c.endpoint, string(verb), request, callDeadline, maxBody,
+		verb == AgentConfirm && request.RenewalReplay)
 }
 
 type QuarantineHandlers struct {

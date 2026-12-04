@@ -14,6 +14,6 @@ func OwnedByUser(os.FileInfo) bool { return false }
 
 func OwnedByUID(os.FileInfo, int) bool { return false }
 
-func OwnerIs(os.FileInfo, uint32) bool { return false }
+func OwnerIs(os.FileInfo, int64) bool { return false }
 
 func OwnedByRoot(os.FileInfo) bool { return false }
