@@ -94,6 +94,41 @@ WHERE a.id=$1 AND a.target_id=$2 AND a.approved_roles=ARRAY['cluster-connector']
 	})
 }
 
+// TestK3sCandidateIngressBoundary checks the public registration contract on a
+// disposable Ingress cluster, which has no Gateway API CRDs.
+func TestK3sCandidateIngressBoundary(t *testing.T) {
+	if os.Getenv("CN_TEST_VM_INGRESS_BOUNDARY") != "1" {
+		t.Skip("CN_TEST_VM_INGRESS_BOUNDARY=1 requires a disposable Ingress VM")
+	}
+	_, admin, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
+	check(t, err)
+	groups := must(admin.Discovery().ServerGroups())
+	if slices.ContainsFunc(groups.Groups, func(group meta.APIGroup) bool {
+		return group.Name == "gateway.networking.k8s.io"
+	}) {
+		t.Fatal("Ingress VM unexpectedly serves the Gateway API")
+	}
+	f := r2Setup(t, t.Context(), buildR2Binaries(t, "../../../cmd/codename-server"), work.Digest(must(hex.DecodeString(k3sImage))))
+	f.startConnectorEnrollmentRoles()
+	human := f.restApprover(1)
+	body := r2Config{
+		"name": "d035-ingress", "baseGeneration": 0, "namespace": "d035-ingress",
+		"projectRef": "00000000-0000-4000-8000-0000000000a2", "environmentRef": "00000000-0000-4000-8000-0000000000a3",
+		"spec": r2Config{"runtime": "kubernetes", "distribution": "k3s"},
+	}
+	path := "/api/v1/organizations/" + r2Org + "/clusters/connect/plan"
+	status, response := human.send(human.sessions[0], http.MethodPost, path, body, map[string]string{"Idempotency-Key": rand.Text()})
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+		t.Fatalf("Ingress-only registration returned %d: %s", status, response)
+	}
+	var count int
+	f.query("SELECT count(*) FROM clusters WHERE org_id=$1 AND name='d035-ingress'", &count, r2Org)
+	if count != 0 {
+		t.Fatalf("refused Ingress-only registration created %d clusters", count)
+	}
+	t.Logf("Gateway API 미등록 Ingress VM에서 Gateway 없는 공개 연결 계획 거부 HTTP %d, 클러스터 저장 0", status)
+}
+
 func (a *r2RESTApprover) verifyCluster(cluster work.ID) (int, []byte) {
 	path := "/api/v1/organizations/" + r2Org + "/clusters/" + cluster.String() + "/verify"
 	return a.send(a.sessions[0], http.MethodPost, path, r2Config{}, nil)

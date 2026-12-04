@@ -36,6 +36,7 @@ import (
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 const r4RESTEnv = "/api/v1/organizations/" + r2Org + "/projects/00000000-0000-4000-8000-0000000000a2/environments/00000000-0000-4000-8000-0000000000a3"
@@ -46,20 +47,47 @@ func TestR4RESTFirstDockerDeploymentReservesSlot(t *testing.T) {
 	}
 	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r4-rest-", UnixSocket: true})
-	var nodes [3]node
-	for i, lab := range labs {
-		nodes[i] = newNode(t, ctx, lab, byte(i))
-	}
-	image := loadFixture(t, ctx, nodes, labs[0].ImageID, &container.HealthConfig{
+	ctx := t.Context()
+	health := &container.HealthConfig{
 		Test:     []string{"CMD", "/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"},
 		Interval: time.Second, Timeout: time.Second, Retries: 3,
-	})
+	}
+	var engine *client.Client
+	var image, nextImage work.Digest
+	socket := os.Getenv("CN_TEST_VM_DOCKER_SOCKET")
+	if socket != "" {
+		if !filepath.IsAbs(socket) || os.Getenv("CN_TEST_VM_BINARY_DIR") == "" {
+			t.Fatal("VM validation needs an absolute socket and verified candidate binaries")
+		}
+		engine = must(client.New(client.WithHost("unix://" + socket)))
+		t.Cleanup(func() { check(t, engine.Close()) })
+		info := must(engine.Info(ctx, client.InfoOptions{}))
+		t.Logf("VM Docker engine %s %s", info.Info.Name, info.Info.ID)
+		image = loadFixtureNodes(t, ctx, []node{{engine: engine}}, roleImage, health)
+		if os.Getenv("CN_TEST_VM_DOCKER_ROLLBACK") == "1" {
+			must(engine.ImageTag(ctx, client.ImageTagOptions{Source: fixtureRepo + "@sha256:" + image.String(), Target: fixtureRepo + ":first"}))
+			health.Interval = 2 * time.Second
+			nextImage = loadFixtureNodes(t, ctx, []node{{engine: engine}}, roleImage, health)
+			if image == nextImage {
+				t.Fatal("VM rollback needs two distinct image digests")
+			}
+		}
+	} else {
+		var labs []testkit.DinDNode
+		ctx, labs = testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r4-rest-", UnixSocket: true})
+		var nodes [3]node
+		for i, lab := range labs {
+			nodes[i] = newNode(t, ctx, lab, byte(i))
+		}
+		engine = nodes[0].engine
+		image = loadFixture(t, ctx, nodes, labs[0].ImageID, health)
+	}
+
 	f := r2Setup(t, ctx, root, image)
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
-	stop := f.startAgent(strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://"))
+	stop := f.startAgent(strings.TrimPrefix(engine.DaemonHost(), "unix://"))
 	f.wait("the enrolled Docker agent has a signed writable lease", func() bool {
 		var leased bool
 		f.query(`SELECT coalesce((SELECT docker_workload_lease_until>statement_timestamp()
@@ -67,7 +95,11 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 		return leased
 	})
 
-	api, intake, key := f.startR4REST(image)
+	images := []work.Digest{image}
+	if nextImage != (work.Digest{}) {
+		images = append(images, nextImage)
+	}
+	api, intake, key := f.startR4REST(images...)
 	app := api.declareApplication("r4-rest-first", 0)
 	var assigned int
 	f.query("SELECT count(*) FROM assignments WHERE application_id=$1", &assigned, app.Metadata.Uid)
@@ -82,14 +114,59 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 	var specMatch bool
 	f.query(`SELECT r.immutable_spec=a.spec AND NOT (r.immutable_spec ?| ARRAY['port','repository']) FROM revisions r JOIN applications a ON (a.org_id,a.id)=(r.org_id,r.application_id)
 WHERE r.id=$1`, &specMatch, revision.String())
-	workloads := r4WorkloadContainers(t, nodes[0].engine)
+	workloads := r4WorkloadContainers(t, engine)
+	if socket != "" {
+		workloads = slices.DeleteFunc(workloads, func(container container.Summary) bool {
+			return container.Labels["codename.example/application"] != app.Metadata.Uid.String()
+		})
+	}
 	if assigned != 1 || !specMatch || len(workloads) != 1 || workloads[0].Labels["codename.example/revision"] != revision.String() ||
 		!strings.Contains(workloads[0].Image, image.String()) || workloads[0].State != container.StateRunning {
 		t.Fatalf("first REST deployment: assignments=%d specMatch=%t workloads=%v", assigned, specMatch, workloads)
 	}
+	t.Logf("Docker product deployment app=%s operation=%s revision=%s digest=sha256:%s container=%s",
+		app.Metadata.Uid, op.Metadata.Uid, revision, image, workloads[0].ID)
+	if nextImage != (work.Digest{}) {
+		api.assertVMDockerRollback(app, intake, key, engine, revision, image, nextImage)
+	}
 	api.assertR4RoutePlanning(intake, key, image)
 	stop()
 	api.assertNoReachableSlot(intake, key, image)
+}
+
+func (a r4REST) assertVMDockerRollback(app server.Application, intake postgres.SupplyIntake, key ed25519.PrivateKey,
+	engine *client.Client, stable work.ID, image, nextImage work.Digest) {
+	f := a.f
+	f.t.Helper()
+	appID := app.Metadata.Uid.String()
+	path := r4RESTEnv + "/applications/" + appID
+	var placement string
+	f.query("SELECT id::text FROM placements WHERE application_id=$1", &placement, appID)
+
+	a.call(http.MethodGet, path, nil, "", http.StatusOK, &app)
+	next, nextRevision := a.deploy(app, intake, key, nextImage)
+	nextID := next.Metadata.Uid.String()
+	f.waitR4Rollout(nextID)
+	f.assertR4Retired(nextID, stable.String())
+
+	a.call(http.MethodGet, path, nil, "", http.StatusOK, &app)
+	rollback := a.apply(a.plan(path+"/releases/rollback/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "placementRef": placement, "revisionRef": stable.String(),
+	}))
+	rollbackID := rollback.Metadata.Uid.String()
+	f.waitR4Rollout(rollbackID)
+	f.assertR4Retired(rollbackID, nextRevision.String())
+	var active string
+	f.query("SELECT active_revision_id::text FROM release_placement_states WHERE placement_id=$1", &active, placement)
+	workloads := slices.DeleteFunc(r4WorkloadContainers(f.t, engine), func(item container.Summary) bool {
+		return item.Labels["codename.example/application"] != appID
+	})
+	if active != stable.String() || len(workloads) != 1 || workloads[0].State != container.StateRunning ||
+		workloads[0].Labels["codename.example/revision"] != active || !strings.Contains(workloads[0].Image, image.String()) {
+		f.t.Fatalf("VM rollback operation %s active=%s workloads=%v", rollbackID, active, workloads)
+	}
+	f.t.Logf("Docker VM rollback operation=%s revision=%s digest=sha256:%s container=%s",
+		rollbackID, stable, image, workloads[0].ID)
 }
 
 func (a r4REST) assertR4RoutePlanning(intake postgres.SupplyIntake, key ed25519.PrivateKey, image work.Digest) {

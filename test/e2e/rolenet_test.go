@@ -174,7 +174,11 @@ func (s *fullStack) startRoleNetwork(database netip.AddrPort) {
 	for name, port := range map[string]string{"api": managementPort, "gateway": gatewayPort, "enrollment": enrollmentPort} {
 		address := netip.MustParseAddrPort(net.JoinHostPort(s.address.String(), port))
 		peer.Inbound = append(peer.Inbound, inboundRelay{Name: name, Target: address.String()})
-		listener, err := (&net.ListenConfig{}).Listen(s.ctx, "tcp4", address.String())
+		bind := address.String()
+		if s.vmGateway != nil && name != "api" {
+			bind = net.JoinHostPort(s.vmGateway.String(), port)
+		}
+		listener, err := (&net.ListenConfig{}).Listen(s.ctx, "tcp4", bind)
 		require(s.t, err)
 		s.t.Cleanup(func() { _ = listener.Close() })
 		go relayEntry(s.ctx, listener, filepath.Join(dir, name+".sock"))

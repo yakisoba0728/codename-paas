@@ -137,7 +137,13 @@ func TestR2ProductProcesses(t *testing.T) {
 func buildR2(t *testing.T) string {
 	t.Helper()
 	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
-	runR2Build(t, "test", "-c", "-o", filepath.Join(root, "signer-probe.test"), "../../../internal/transport/cpipc")
+	if probe := os.Getenv("CN_TEST_VM_SIGNER_PROBE"); probe != "" {
+		target := filepath.Join(root, "signer-probe.test")
+		check(t, os.WriteFile(target, must(os.ReadFile(probe)), 0o755))
+		check(t, os.Chmod(target, 0o755))
+	} else {
+		runR2Build(t, "test", "-c", "-o", filepath.Join(root, "signer-probe.test"), "../../../internal/transport/cpipc")
+	}
 	return root
 }
 
@@ -146,6 +152,15 @@ func buildR2Binaries(t *testing.T, packages ...string) string {
 	root := must(os.MkdirTemp("", "cn-r2i-product-"))
 	t.Cleanup(func() { check(t, os.RemoveAll(root)) })
 	check(t, os.Chmod(root, 0o755))
+	if directory := os.Getenv("CN_TEST_VM_BINARY_DIR"); directory != "" {
+		for _, pkg := range packages {
+			binary := filepath.Base(pkg)
+			target := filepath.Join(root, binary)
+			check(t, os.WriteFile(target, must(os.ReadFile(filepath.Join(directory, binary))), 0o755))
+			check(t, os.Chmod(target, 0o755))
+		}
+		return root
+	}
 	buildArgs := []string{"build", "-o", root}
 	if os.Getenv("CN_TEST_R2_COVERAGE_DIR") != "" {
 		const module = "github.com/codename-dev/codename/"
