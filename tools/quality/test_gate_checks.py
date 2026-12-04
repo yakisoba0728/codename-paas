@@ -232,6 +232,33 @@ class TestParityRequirements(unittest.TestCase):
         self.assertEqual(sorted(required.group(1).split()), sorted(declared))
 
 
+class TestGosecEvidence(unittest.TestCase):
+    def test_report_checks_issues_and_scan_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory, "gosec-full.json")
+            clean = {"Golang errors": {}, "Stats": {"files": 1, "lines": 1, "found": 0}, "Issues": None}
+            findings = clean | {"Stats": clean["Stats"] | {"found": 1}, "Issues": [
+                {"severity": "MEDIUM"},
+                {"suppressions": [{"kind": "inSource", "justification": "검증한 argv"}]},
+            ]}
+            cases = [
+                (None, 1, False),
+                (clean, 0, True),
+                (findings, 1, True),
+                (findings, 0, False),
+                (findings, 2, False),
+                (clean | {"Golang errors": {"example.go": ["analysis error"]}}, 1, False),
+                (clean | {"Issues": {}}, 0, False),
+                (clean | {"Stats": clean["Stats"] | {"files": 0}}, 0, False),
+            ]
+            for index, (result, status, expected) in enumerate(cases):
+                with self.subTest(case=index):
+                    if result is not None:
+                        report.write_text(json.dumps(result))
+                    outcome = run_gate("check-gosec-report.py", directory, str(report), str(status))
+                    self.assertEqual(outcome.returncode == 0, expected, outcome.stderr)
+
+
 class TestLicenseEvidence(unittest.TestCase):
     def test_all_identified_licenses_must_be_allowed(self):
         module = "example.test/library"

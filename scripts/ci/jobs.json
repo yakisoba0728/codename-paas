@@ -3,7 +3,7 @@
   {"id":"vet","class":"plain","gates":["vet"]},
   {"id":"build-boot","class":"plain","gates":["build","boot-smoke"],"files":["binaries.sha256"]},
   {"id":"generated","class":"plain","gates":["check-generated","check-postgres-source","check-sql-generated"]},
-  {"id":"contracts-boundaries","class":"plain","node":true,"gates":["check-contracts-only","arch-lint","test-regression"]},
+  {"id":"contracts-boundaries","class":"plain","node":true,"gates":["check-contracts-only","arch-lint","test-regression"],"files":["mutation.json"]},
   {"id":"unit-race-0","class":"plain","shard":0,"files":["unit.test.jsonl","unit-coverage.out"]},
   {"id":"unit-race-1","class":"plain","shard":1,"files":["unit.test.jsonl","unit-coverage.out"]},
   {"id":"unit-race-2","class":"plain","shard":2,"files":["unit.test.jsonl","unit-coverage.out"]},
@@ -26,6 +26,6 @@
   {"id":"product-runtime-e2e","class":"lab","lab":"docker","timeout":25,"product":{"path":"test/e2e","labs":["postgres","dind"],"runner":"e2e-runtime","required":["TestStackServesTheOwner","TestStackEnrollsANode","TestStackEnrollsABuilder","TestRuntimeAdvisories","TestHarnessWithholdsCredentials","TestStackCleanupKeepsToItsRun"],"deploy_required":["TestDeployAdvisories"]},"files":["product-runtime-e2e.test.jsonl","product-runtime-e2e.lab.json","product-runtime-e2e-deploy.test.jsonl","product-runtime-e2e-deploy.lab.json"]},
   {"id":"product-cp-e2e","class":"lab","lab":"docker","timeout":25,"product":{"path":"test/e2e","labs":["postgres"],"runner":"e2e-cp","required":["TestCriticalAdvisories"]},"files":["product-cp-e2e.test.jsonl","product-cp-e2e.lab.json","postgres-cp-coverage.out"]},
   {"id":"vuln","class":"plain","gates":["vuln"],"files":["govulncheck.txt"]},
-  {"id":"sec","class":"plain","gates":["sec"]},
+  {"id":"sec","class":"plain","gates":["sec"],"files":["gosec-full.json"]},
   {"id":"sbom","class":"plain","after":["build-boot"],"gates":["sbom"],"files":["codename-server.sbom.json","codename-agent.sbom.json","codename.sbom.json"]}
 ]

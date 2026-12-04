@@ -103,6 +103,11 @@ regression() {
     python3 -I scripts/ci/test_parallel.py
     python3 -IB -m unittest discover -s "$quality" -p test_licenses.py
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
+    security_regression
+}
+
+security_regression() {
+    CN_MUTATION_REPORT="$evidence/mutation.json" ./test/security/run
 }
 
 test_migrations() (
@@ -337,9 +342,12 @@ vuln() (
 )
 
 sec() {
-    local scanner
+    local scanner full_status=0
     scanner=$("$install_tool" gosec)
     python3 -I "$quality/check-suppressions.py" .
+    sha256sum -- "$quality/gosec-package-loading.patch"
+    "$scanner" -fmt json -out "$evidence/gosec-full.json" -track-suppressions -exclude-generated ./... || full_status=$?
+    python3 -I "$quality/check-gosec-report.py" "$evidence/gosec-full.json" "$full_status"
     "$scanner" -severity high -color=false -exclude-generated ./...
     "$scanner" -include=G107,G204,G304,G402 -severity low -color=false -exclude-generated ./...
 }
@@ -447,7 +455,7 @@ dispatch() {
         test-migrations-queue) test_migrations queue ;;
         test-migrations-r2) test/integration/docker/r2-coverage "$evidence" --collect ;;
         test-parity) test_parity ;;
-        test-security) CN_MUTATION_REPORT="$evidence/mutation.json" ./test/security/run ;;
+        test-security) security_regression ;;
         test-postgres-smoke) python3 -I scripts/ci/live-labs.py "$evidence" postgres ;;
         test-dind-smoke) python3 -I scripts/ci/live-labs.py "$evidence" dind ;;
         test-docker-smoke) python3 -I scripts/ci/live-labs.py "$evidence" postgres dind ;;
@@ -516,7 +524,7 @@ fi
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
-    ci-pr|ci-round|cover|test-race|test-migrations|test-migrations-database|test-migrations-labs|test-migrations-backup|test-migrations-routing|test-migrations-queue|test-migrations-r2|test-parity|test-security|test-providers|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|test-upgrade-restore|vuln|scan-security|sbom)
+    ci-pr|ci-round|cover|test-race|test-migrations|test-migrations-database|test-migrations-labs|test-migrations-backup|test-migrations-routing|test-migrations-queue|test-migrations-r2|test-parity|test-regression|test-security|test-providers|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|test-upgrade-restore|vuln|sec|scan-security|sbom)
         evidence_root=${CI_EVIDENCE_ROOT:-dist/ci}
         mkdir -p "$evidence_root"
         evidence=$(mktemp -d "$evidence_root/run.XXXXXXXX")
