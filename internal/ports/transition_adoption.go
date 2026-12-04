@@ -25,6 +25,10 @@ type TransitionAdoptionEvidence struct {
 	RouteWorkloads                           work.Digest
 	RouteWorkloadReports                     work.Digest `json:",omitzero"`
 	RouteWorkloadAgents                      string      `json:",omitempty"`
+	RouteHostname                            string      `json:",omitempty"`
+	RouteGroup                               work.ID     `json:",omitzero"`
+	PreviousRouteDigest                      work.Digest `json:",omitzero"`
+	PreviousRouteGeneration                  uint64      `json:",omitempty"`
 }
 
 type TransitionAdoptionReviewer func(context.Context, TransitionAdoptionRequest) (TransitionAdoptionEvidence, error)

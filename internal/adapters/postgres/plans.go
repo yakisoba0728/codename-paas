@@ -460,7 +460,13 @@ func transitionPlanPresentation(review *transitionAdoptionPlan) ([]byte, string,
 	before := struct {
 		Operation, Agent, Revision work.ID
 		Generation, Fence          uint64
-	}{review.Evidence.Operation, review.Evidence.PreviousAgent, review.Evidence.PreviousRevision, review.Evidence.Generation, review.Evidence.Fence}
+		RouteGeneration            uint64      `json:",omitempty"`
+		RouteDigest                work.Digest `json:",omitzero"`
+	}{
+		Operation: review.Evidence.Operation, Agent: review.Evidence.PreviousAgent, Revision: review.Evidence.PreviousRevision,
+		Generation: review.Evidence.Generation, Fence: review.Evidence.Fence,
+		RouteGeneration: review.Evidence.PreviousRouteGeneration, RouteDigest: review.Evidence.PreviousRouteDigest,
+	}
 	old, err := json.Marshal(before)
 	if err != nil {
 		return nil, "", "", err

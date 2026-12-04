@@ -69,22 +69,34 @@ func verifyTransitionReview(input postgres.TransitionReview) (ports.TransitionAd
 		}
 		evidence.Revision = seen.Revision
 	} else {
-		route, err := approvedTransitionRoute(input, uint64(seen.Generation))
-		if err != nil {
+		if err := reviewRouteSelection(input, seen, now, &evidence); err != nil {
 			return ports.TransitionAdoptionEvidence{}, err
 		}
-		verified, err := validateEdgeTransition(input, route, seen.RouteTransition, now)
-		if err != nil {
-			return ports.TransitionAdoptionEvidence{}, err
-		}
-		evidence.RouteDigest, evidence.RouteWorkloads = verified.Digest, verified.Workloads
-		evidence.RouteWorkloadReports = verified.Reports
-		evidence.RouteWorkloadAgents = verified.Agents
-		evidence.RouteGeneration = uint64(seen.Generation)
-		evidence.Revision, evidence.Placement, evidence.RestartOrdinal = verified.Revision, verified.Placement, verified.Ordinal
 	}
 	evidence.Sequence, evidence.ObservedAt, evidence.Report = seen.Sequence, seen.ObservedAt, digest
 	return evidence, nil
+}
+
+func reviewRouteSelection(input postgres.TransitionReview, seen runtime.ResourceReport, now time.Time, evidence *ports.TransitionAdoptionEvidence) error {
+	route, err := approvedTransitionRoute(input, uint64(seen.Generation))
+	if err != nil {
+		return err
+	}
+	verified, err := validateEdgeTransition(input, route, seen.RouteTransition, now)
+	if err != nil {
+		return err
+	}
+	evidence.RouteDigest, evidence.RouteWorkloads = verified.Digest, verified.Workloads
+	evidence.RouteWorkloadReports, evidence.RouteWorkloadAgents = verified.Reports, verified.Agents
+	evidence.RouteGeneration, evidence.RouteGroup, evidence.RouteHostname = uint64(seen.Generation), route.Group, string(route.Hostname)
+	evidence.Revision, evidence.Placement, evidence.RestartOrdinal = verified.Revision, verified.Placement, verified.Ordinal
+	if prior, err := approvedTransitionRoute(input, input.PrecedingRouteGeneration); err == nil {
+		evidence.PreviousRouteGeneration = input.PrecedingRouteGeneration
+		if digest, err := agentwire.RouteTransitionDigestForIntent(prior); err == nil {
+			evidence.PreviousRouteDigest = digest
+		}
+	}
+	return nil
 }
 
 func matchesConnectorSelection(report *agentwire.Observation, seen runtime.ResourceReport, previous agentwire.ConnectorRevision, generation uint64) bool {
