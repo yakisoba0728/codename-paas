@@ -476,6 +476,11 @@ func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest, pre
 	if err := a.tx.RecordObservationWatermarks(ctx, req.Session, h.Sequence, marks, expiry); err != nil {
 		return nil, err
 	}
+	if !prepare {
+		if err := a.tx.RecordJournalProof(ctx, req.Session, h.TrustGeneration, h.EnrollmentGeneration, h.ReportProof.JournalCounter); err != nil {
+			return nil, err
+		}
+	}
 	return a.signSessionLease(lease, prepare)
 }
 

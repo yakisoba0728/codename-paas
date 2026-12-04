@@ -324,6 +324,9 @@ func (s *GatewaySessionSigner) lease(ctx context.Context, tx *postgres.GatewaySe
 	if err := tx.RecordObservationWatermarks(ctx, beat.Sequence, marks, until); err != nil {
 		return cpipc.GatewaySessionResult{}, err
 	}
+	if err := tx.SessionLedger().RecordJournalProof(ctx, tx.State.Active, beat.TrustGeneration, beat.EnrollmentGeneration, beat.ReportProof.JournalCounter); err != nil {
+		return cpipc.GatewaySessionResult{}, err
+	}
 	frame.Signature, err = s.sign(frame)
 	p.sequence, p.until = beat.Sequence, until
 	return gatewayFrame(frame, err)
