@@ -2960,6 +2960,13 @@ type AgentQuarantineReleaseInput struct {
 	IncidentId UID `json:"incidentId"`
 }
 
+// AgentRevokePlan 노드 폐기 계획 입력. baseGeneration은 getAgent의 metadata.generation이다. compromised가 참이면 그 노드의 모든 인증서도 폐기해 이전 노드 서명을 증거로 쓰지 않는다. 그 노드의 미결 전환은 운영자 채택 경로(D-015)로 푼다. compromised가 거짓이면 인증서 기록을 남겨 이전 영수증을 계속 검증한다.
+type AgentRevokePlan struct {
+	BaseGeneration int    `json:"baseGeneration"`
+	Compromised    bool   `json:"compromised"`
+	Reason         string `json:"reason"`
+}
+
 // AgentRole defines model for AgentRole.
 type AgentRole string
 
@@ -5994,6 +6001,15 @@ type ReleaseAgentQuarantineParams struct {
 	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
 }
 
+// PlanAgentRevokeParams defines parameters for PlanAgentRevoke.
+type PlanAgentRevokeParams struct {
+	// IdempotencyKey 주체·범위·작업·입력에 결속한 키.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+
+	// AcceptLanguage 표시용 메시지 언어 선택.
+	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
+}
+
 // DisableAIParams defines parameters for DisableAI.
 type DisableAIParams struct {
 	// IdempotencyKey 주체·범위·작업·입력에 결속한 키.
@@ -6134,6 +6150,15 @@ type PlanClusterConnectParams struct {
 
 // GetClusterParams defines parameters for GetCluster.
 type GetClusterParams struct {
+	// AcceptLanguage 표시용 메시지 언어 선택.
+	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
+}
+
+// PlanClusterRemoveParams defines parameters for PlanClusterRemove.
+type PlanClusterRemoveParams struct {
+	// IdempotencyKey 주체·범위·작업·입력에 결속한 키.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+
 	// AcceptLanguage 표시용 메시지 언어 선택.
 	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
 }
@@ -6966,6 +6991,9 @@ type PlanResolveHeldOperationJSONRequestBody = ResolveHeldOperationPlan
 // ReleaseAgentQuarantineJSONRequestBody defines body for ReleaseAgentQuarantine for application/json ContentType.
 type ReleaseAgentQuarantineJSONRequestBody = AgentQuarantineReleaseInput
 
+// PlanAgentRevokeJSONRequestBody defines body for PlanAgentRevoke for application/json ContentType.
+type PlanAgentRevokeJSONRequestBody = AgentRevokePlan
+
 // DisableAIJSONRequestBody defines body for DisableAI for application/json ContentType.
 type DisableAIJSONRequestBody = BaseGeneration
 
@@ -6983,6 +7011,9 @@ type PlanBuildPoolSetJSONRequestBody = BuildPoolPlan
 
 // PlanClusterConnectJSONRequestBody defines body for PlanClusterConnect for application/json ContentType.
 type PlanClusterConnectJSONRequestBody = ClusterPlan
+
+// PlanClusterRemoveJSONRequestBody defines body for PlanClusterRemove for application/json ContentType.
+type PlanClusterRemoveJSONRequestBody = BaseGeneration
 
 // VerifyClusterJSONRequestBody defines body for VerifyCluster for application/json ContentType.
 type VerifyClusterJSONRequestBody = Empty
@@ -9117,6 +9148,24 @@ type ClientInterface interface {
 	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
 	ReleaseAgentQuarantine(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, body ReleaseAgentQuarantineJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// PlanAgentRevokeWithBody 노드 신뢰를 폐기하는 계획을 만든다. 앱·볼륨·노드의 컨테이너와 클러스터 객체는 지우지 않는다.
+	//
+	// 적용은 공통 change-plans 경로에서 사람의 동작별 MFA를 확인하고, 되돌릴 수 없으므로 새 MFA 증거를 요구한다. 적용 거래는 에이전트와 현재 봉인 키를 폐기하고, compromised가 참이면 그 노드의 모든 인증서도 폐기한다. 폐기 순번·감사·완료 Operation을 같은 거래에 쓰고 signer가 체크포인트에 certificate-revoked를 남긴다. 온라인 노드는 60초 안에 스트림을 잃고 새 작업 서명은 0건이다. 이미 폐기된 에이전트는 E-RES-002(409), 기준 세대가 바뀌었으면 E-PLAN-003(409)이다. 서버 해체(planServerRemove)와 클러스터 해체(planClusterRemove)는 대상의 모든 에이전트가 폐기된 뒤에만 적용된다.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan (the `PlanAgentRevoke` operationId).
+	PlanAgentRevokeWithBody(ctx context.Context, orgId OrgId, agentId AgentId, params *PlanAgentRevokeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PlanAgentRevoke 노드 신뢰를 폐기하는 계획을 만든다. 앱·볼륨·노드의 컨테이너와 클러스터 객체는 지우지 않는다.
+	//
+	// 적용은 공통 change-plans 경로에서 사람의 동작별 MFA를 확인하고, 되돌릴 수 없으므로 새 MFA 증거를 요구한다. 적용 거래는 에이전트와 현재 봉인 키를 폐기하고, compromised가 참이면 그 노드의 모든 인증서도 폐기한다. 폐기 순번·감사·완료 Operation을 같은 거래에 쓰고 signer가 체크포인트에 certificate-revoked를 남긴다. 온라인 노드는 60초 안에 스트림을 잃고 새 작업 서명은 0건이다. 이미 폐기된 에이전트는 E-RES-002(409), 기준 세대가 바뀌었으면 E-PLAN-003(409)이다. 서버 해체(planServerRemove)와 클러스터 해체(planClusterRemove)는 대상의 모든 에이전트가 폐기된 뒤에만 적용된다.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan (the `PlanAgentRevoke` operationId).
+	PlanAgentRevoke(ctx context.Context, orgId OrgId, agentId AgentId, params *PlanAgentRevokeParams, body PlanAgentRevokeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// DisableAIWithBody 조직 단위 AI 쓰기 정책 세대를 변경한다.
 	//
 	// Takes any type of body and a specified content type.
@@ -9235,6 +9284,24 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /api/v1/organizations/{orgId}/clusters/{clusterId} (the `GetCluster` operationId).
 	GetCluster(ctx context.Context, orgId OrgId, clusterId ClusterId, params *GetClusterParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PlanClusterRemoveWithBody 커넥터 폐기가 끝난 클러스터의 해체 계획을 만든다. 클러스터 객체는 지우지 않는다.
+	//
+	// 커넥터 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 커넥터, 열린 등록, 남은 배치·라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 적용은 클러스터를 Decommissioned로 두고 클러스터 대상을 배치·라우팅 후보에서 빼며 네임스페이스 예약을 푼다. 바인딩은 이력으로 남긴다. 클러스터 안의 네임스페이스·Deployment·Secret·VAP 정리는 운영자가 한다.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/remove/plan (the `PlanClusterRemove` operationId).
+	PlanClusterRemoveWithBody(ctx context.Context, orgId OrgId, clusterId ClusterId, params *PlanClusterRemoveParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PlanClusterRemove 커넥터 폐기가 끝난 클러스터의 해체 계획을 만든다. 클러스터 객체는 지우지 않는다.
+	//
+	// 커넥터 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 커넥터, 열린 등록, 남은 배치·라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 적용은 클러스터를 Decommissioned로 두고 클러스터 대상을 배치·라우팅 후보에서 빼며 네임스페이스 예약을 푼다. 바인딩은 이력으로 남긴다. 클러스터 안의 네임스페이스·Deployment·Secret·VAP 정리는 운영자가 한다.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/remove/plan (the `PlanClusterRemove` operationId).
+	PlanClusterRemove(ctx context.Context, orgId OrgId, clusterId ClusterId, params *PlanClusterRemoveParams, body PlanClusterRemoveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// VerifyClusterWithBody 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
 	//
@@ -9838,14 +9905,18 @@ type ClientInterface interface {
 	// Corresponds with POST /api/v1/organizations/{orgId}/servers/{serverId}/edit/plan (the `PlanServerEdit` operationId).
 	PlanServerEdit(ctx context.Context, orgId OrgId, serverId ServerId, params *PlanServerEditParams, body PlanServerEditJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanServerRemoveWithBody 노드 신뢰 폐기와 소유 영향의 해체 계획을 만든다. 볼륨을 보존한다.
+	// PlanServerRemoveWithBody 에이전트 폐기가 끝난 서버의 해체 계획을 만든다. 볼륨을 보존한다.
+	//
+	// 노드 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 에이전트, 열린 등록, 남은 배치·에지 라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 폐기된 노드를 향한 정리 단계는 노드에 보내지 않고 CP 기록만 닫는다. 적용은 서버를 Decommissioned로 두고 노드의 컨테이너와 볼륨 데이터는 지우지 않는다.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/servers/{serverId}/remove/plan (the `PlanServerRemove` operationId).
 	PlanServerRemoveWithBody(ctx context.Context, orgId OrgId, serverId ServerId, params *PlanServerRemoveParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanServerRemove 노드 신뢰 폐기와 소유 영향의 해체 계획을 만든다. 볼륨을 보존한다.
+	// PlanServerRemove 에이전트 폐기가 끝난 서버의 해체 계획을 만든다. 볼륨을 보존한다.
+	//
+	// 노드 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 에이전트, 열린 등록, 남은 배치·에지 라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 폐기된 노드를 향한 정리 단계는 노드에 보내지 않고 CP 기록만 닫는다. 적용은 서버를 Decommissioned로 두고 노드의 컨테이너와 볼륨 데이터는 지우지 않는다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -10926,6 +10997,44 @@ func (c *Client) ReleaseAgentQuarantine(ctx context.Context, orgId OrgId, agentI
 	return c.Client.Do(req)
 }
 
+// PlanAgentRevokeWithBody 노드 신뢰를 폐기하는 계획을 만든다. 앱·볼륨·노드의 컨테이너와 클러스터 객체는 지우지 않는다.
+//
+// 적용은 공통 change-plans 경로에서 사람의 동작별 MFA를 확인하고, 되돌릴 수 없으므로 새 MFA 증거를 요구한다. 적용 거래는 에이전트와 현재 봉인 키를 폐기하고, compromised가 참이면 그 노드의 모든 인증서도 폐기한다. 폐기 순번·감사·완료 Operation을 같은 거래에 쓰고 signer가 체크포인트에 certificate-revoked를 남긴다. 온라인 노드는 60초 안에 스트림을 잃고 새 작업 서명은 0건이다. 이미 폐기된 에이전트는 E-RES-002(409), 기준 세대가 바뀌었으면 E-PLAN-003(409)이다. 서버 해체(planServerRemove)와 클러스터 해체(planClusterRemove)는 대상의 모든 에이전트가 폐기된 뒤에만 적용된다.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan (the `PlanAgentRevoke` operationId).
+func (c *Client) PlanAgentRevokeWithBody(ctx context.Context, orgId OrgId, agentId AgentId, params *PlanAgentRevokeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanAgentRevokeRequestWithBody(c.Server, orgId, agentId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PlanAgentRevoke 노드 신뢰를 폐기하는 계획을 만든다. 앱·볼륨·노드의 컨테이너와 클러스터 객체는 지우지 않는다.
+//
+// 적용은 공통 change-plans 경로에서 사람의 동작별 MFA를 확인하고, 되돌릴 수 없으므로 새 MFA 증거를 요구한다. 적용 거래는 에이전트와 현재 봉인 키를 폐기하고, compromised가 참이면 그 노드의 모든 인증서도 폐기한다. 폐기 순번·감사·완료 Operation을 같은 거래에 쓰고 signer가 체크포인트에 certificate-revoked를 남긴다. 온라인 노드는 60초 안에 스트림을 잃고 새 작업 서명은 0건이다. 이미 폐기된 에이전트는 E-RES-002(409), 기준 세대가 바뀌었으면 E-PLAN-003(409)이다. 서버 해체(planServerRemove)와 클러스터 해체(planClusterRemove)는 대상의 모든 에이전트가 폐기된 뒤에만 적용된다.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan (the `PlanAgentRevoke` operationId).
+func (c *Client) PlanAgentRevoke(ctx context.Context, orgId OrgId, agentId AgentId, params *PlanAgentRevokeParams, body PlanAgentRevokeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanAgentRevokeRequest(c.Server, orgId, agentId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // DisableAIWithBody 조직 단위 AI 쓰기 정책 세대를 변경한다.
 //
 // Takes any type of body and a specified content type.
@@ -11225,6 +11334,44 @@ func (c *Client) PlanClusterConnect(ctx context.Context, orgId OrgId, params *Pl
 // Corresponds with GET /api/v1/organizations/{orgId}/clusters/{clusterId} (the `GetCluster` operationId).
 func (c *Client) GetCluster(ctx context.Context, orgId OrgId, clusterId ClusterId, params *GetClusterParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetClusterRequest(c.Server, orgId, clusterId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PlanClusterRemoveWithBody 커넥터 폐기가 끝난 클러스터의 해체 계획을 만든다. 클러스터 객체는 지우지 않는다.
+//
+// 커넥터 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 커넥터, 열린 등록, 남은 배치·라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 적용은 클러스터를 Decommissioned로 두고 클러스터 대상을 배치·라우팅 후보에서 빼며 네임스페이스 예약을 푼다. 바인딩은 이력으로 남긴다. 클러스터 안의 네임스페이스·Deployment·Secret·VAP 정리는 운영자가 한다.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/remove/plan (the `PlanClusterRemove` operationId).
+func (c *Client) PlanClusterRemoveWithBody(ctx context.Context, orgId OrgId, clusterId ClusterId, params *PlanClusterRemoveParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanClusterRemoveRequestWithBody(c.Server, orgId, clusterId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PlanClusterRemove 커넥터 폐기가 끝난 클러스터의 해체 계획을 만든다. 클러스터 객체는 지우지 않는다.
+//
+// 커넥터 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 커넥터, 열린 등록, 남은 배치·라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 적용은 클러스터를 Decommissioned로 두고 클러스터 대상을 배치·라우팅 후보에서 빼며 네임스페이스 예약을 푼다. 바인딩은 이력으로 남긴다. 클러스터 안의 네임스페이스·Deployment·Secret·VAP 정리는 운영자가 한다.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/remove/plan (the `PlanClusterRemove` operationId).
+func (c *Client) PlanClusterRemove(ctx context.Context, orgId OrgId, clusterId ClusterId, params *PlanClusterRemoveParams, body PlanClusterRemoveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanClusterRemoveRequest(c.Server, orgId, clusterId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -12777,7 +12924,9 @@ func (c *Client) PlanServerEdit(ctx context.Context, orgId OrgId, serverId Serve
 	return c.Client.Do(req)
 }
 
-// PlanServerRemoveWithBody 노드 신뢰 폐기와 소유 영향의 해체 계획을 만든다. 볼륨을 보존한다.
+// PlanServerRemoveWithBody 에이전트 폐기가 끝난 서버의 해체 계획을 만든다. 볼륨을 보존한다.
+//
+// 노드 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 에이전트, 열린 등록, 남은 배치·에지 라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 폐기된 노드를 향한 정리 단계는 노드에 보내지 않고 CP 기록만 닫는다. 적용은 서버를 Decommissioned로 두고 노드의 컨테이너와 볼륨 데이터는 지우지 않는다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -12794,7 +12943,9 @@ func (c *Client) PlanServerRemoveWithBody(ctx context.Context, orgId OrgId, serv
 	return c.Client.Do(req)
 }
 
-// PlanServerRemove 노드 신뢰 폐기와 소유 영향의 해체 계획을 만든다. 볼륨을 보존한다.
+// PlanServerRemove 에이전트 폐기가 끝난 서버의 해체 계획을 만든다. 볼륨을 보존한다.
+//
+// 노드 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 에이전트, 열린 등록, 남은 배치·에지 라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 폐기된 노드를 향한 정리 단계는 노드에 보내지 않고 CP 기록만 닫는다. 적용은 서버를 Decommissioned로 두고 노드의 컨테이너와 볼륨 데이터는 지우지 않는다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -15818,6 +15969,84 @@ func NewReleaseAgentQuarantineRequestWithBody(server string, orgId OrgId, agentI
 	return req, nil
 }
 
+// NewPlanAgentRevokeRequest calls the generic PlanAgentRevoke builder with application/json body
+func NewPlanAgentRevokeRequest(server string, orgId OrgId, agentId AgentId, params *PlanAgentRevokeParams, body PlanAgentRevokeJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPlanAgentRevokeRequestWithBody(server, orgId, agentId, params, "application/json", bodyReader)
+}
+
+// NewPlanAgentRevokeRequestWithBody constructs an http.Request for the PlanAgentRevoke method, with any body, and a specified content type
+func NewPlanAgentRevokeRequestWithBody(server string, orgId OrgId, agentId AgentId, params *PlanAgentRevokeParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "orgId", orgId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "agentId", agentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/organizations/" + pathParam0 + "/agents/" + pathParam1 + "/revoke/plan"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam0)
+
+		if params.AcceptLanguage != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Accept-Language", *params.AcceptLanguage, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Accept-Language", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewDisableAIRequest calls the generic DisableAI builder with application/json body
 func NewDisableAIRequest(server string, orgId OrgId, params *DisableAIParams, body DisableAIJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -16852,6 +17081,84 @@ func NewGetClusterRequest(server string, orgId OrgId, clusterId ClusterId, param
 			}
 
 			req.Header.Set("Accept-Language", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPlanClusterRemoveRequest calls the generic PlanClusterRemove builder with application/json body
+func NewPlanClusterRemoveRequest(server string, orgId OrgId, clusterId ClusterId, params *PlanClusterRemoveParams, body PlanClusterRemoveJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPlanClusterRemoveRequestWithBody(server, orgId, clusterId, params, "application/json", bodyReader)
+}
+
+// NewPlanClusterRemoveRequestWithBody constructs an http.Request for the PlanClusterRemove method, with any body, and a specified content type
+func NewPlanClusterRemoveRequestWithBody(server string, orgId OrgId, clusterId ClusterId, params *PlanClusterRemoveParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "orgId", orgId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "clusterId", clusterId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/organizations/" + pathParam0 + "/clusters/" + pathParam1 + "/remove/plan"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam0)
+
+		if params.AcceptLanguage != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Accept-Language", *params.AcceptLanguage, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Accept-Language", headerParam1)
 		}
 
 	}
@@ -23826,6 +24133,24 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
 	ReleaseAgentQuarantineWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, body ReleaseAgentQuarantineJSONRequestBody, reqEditors ...RequestEditorFn) (*ReleaseAgentQuarantineResponse, error)
 
+	// PlanAgentRevokeWithBodyWithResponse 노드 신뢰를 폐기하는 계획을 만든다. 앱·볼륨·노드의 컨테이너와 클러스터 객체는 지우지 않는다.
+	//
+	// 적용은 공통 change-plans 경로에서 사람의 동작별 MFA를 확인하고, 되돌릴 수 없으므로 새 MFA 증거를 요구한다. 적용 거래는 에이전트와 현재 봉인 키를 폐기하고, compromised가 참이면 그 노드의 모든 인증서도 폐기한다. 폐기 순번·감사·완료 Operation을 같은 거래에 쓰고 signer가 체크포인트에 certificate-revoked를 남긴다. 온라인 노드는 60초 안에 스트림을 잃고 새 작업 서명은 0건이다. 이미 폐기된 에이전트는 E-RES-002(409), 기준 세대가 바뀌었으면 E-PLAN-003(409)이다. 서버 해체(planServerRemove)와 클러스터 해체(planClusterRemove)는 대상의 모든 에이전트가 폐기된 뒤에만 적용된다.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan (the `PlanAgentRevoke` operationId).
+	PlanAgentRevokeWithBodyWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *PlanAgentRevokeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanAgentRevokeResponse, error)
+
+	// PlanAgentRevokeWithResponse 노드 신뢰를 폐기하는 계획을 만든다. 앱·볼륨·노드의 컨테이너와 클러스터 객체는 지우지 않는다.
+	//
+	// 적용은 공통 change-plans 경로에서 사람의 동작별 MFA를 확인하고, 되돌릴 수 없으므로 새 MFA 증거를 요구한다. 적용 거래는 에이전트와 현재 봉인 키를 폐기하고, compromised가 참이면 그 노드의 모든 인증서도 폐기한다. 폐기 순번·감사·완료 Operation을 같은 거래에 쓰고 signer가 체크포인트에 certificate-revoked를 남긴다. 온라인 노드는 60초 안에 스트림을 잃고 새 작업 서명은 0건이다. 이미 폐기된 에이전트는 E-RES-002(409), 기준 세대가 바뀌었으면 E-PLAN-003(409)이다. 서버 해체(planServerRemove)와 클러스터 해체(planClusterRemove)는 대상의 모든 에이전트가 폐기된 뒤에만 적용된다.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan (the `PlanAgentRevoke` operationId).
+	PlanAgentRevokeWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *PlanAgentRevokeParams, body PlanAgentRevokeJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanAgentRevokeResponse, error)
+
 	// DisableAIWithBodyWithResponse 조직 단위 AI 쓰기 정책 세대를 변경한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -23958,6 +24283,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/v1/organizations/{orgId}/clusters/{clusterId} (the `GetCluster` operationId).
 	GetClusterWithResponse(ctx context.Context, orgId OrgId, clusterId ClusterId, params *GetClusterParams, reqEditors ...RequestEditorFn) (*GetClusterResponse, error)
+
+	// PlanClusterRemoveWithBodyWithResponse 커넥터 폐기가 끝난 클러스터의 해체 계획을 만든다. 클러스터 객체는 지우지 않는다.
+	//
+	// 커넥터 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 커넥터, 열린 등록, 남은 배치·라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 적용은 클러스터를 Decommissioned로 두고 클러스터 대상을 배치·라우팅 후보에서 빼며 네임스페이스 예약을 푼다. 바인딩은 이력으로 남긴다. 클러스터 안의 네임스페이스·Deployment·Secret·VAP 정리는 운영자가 한다.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/remove/plan (the `PlanClusterRemove` operationId).
+	PlanClusterRemoveWithBodyWithResponse(ctx context.Context, orgId OrgId, clusterId ClusterId, params *PlanClusterRemoveParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanClusterRemoveResponse, error)
+
+	// PlanClusterRemoveWithResponse 커넥터 폐기가 끝난 클러스터의 해체 계획을 만든다. 클러스터 객체는 지우지 않는다.
+	//
+	// 커넥터 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 커넥터, 열린 등록, 남은 배치·라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 적용은 클러스터를 Decommissioned로 두고 클러스터 대상을 배치·라우팅 후보에서 빼며 네임스페이스 예약을 푼다. 바인딩은 이력으로 남긴다. 클러스터 안의 네임스페이스·Deployment·Secret·VAP 정리는 운영자가 한다.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/remove/plan (the `PlanClusterRemove` operationId).
+	PlanClusterRemoveWithResponse(ctx context.Context, orgId OrgId, clusterId ClusterId, params *PlanClusterRemoveParams, body PlanClusterRemoveJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanClusterRemoveResponse, error)
 
 	// VerifyClusterWithBodyWithResponse 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
 	//
@@ -24629,14 +24972,18 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/v1/organizations/{orgId}/servers/{serverId}/edit/plan (the `PlanServerEdit` operationId).
 	PlanServerEditWithResponse(ctx context.Context, orgId OrgId, serverId ServerId, params *PlanServerEditParams, body PlanServerEditJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanServerEditResponse, error)
 
-	// PlanServerRemoveWithBodyWithResponse 노드 신뢰 폐기와 소유 영향의 해체 계획을 만든다. 볼륨을 보존한다.
+	// PlanServerRemoveWithBodyWithResponse 에이전트 폐기가 끝난 서버의 해체 계획을 만든다. 볼륨을 보존한다.
+	//
+	// 노드 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 에이전트, 열린 등록, 남은 배치·에지 라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 폐기된 노드를 향한 정리 단계는 노드에 보내지 않고 CP 기록만 닫는다. 적용은 서버를 Decommissioned로 두고 노드의 컨테이너와 볼륨 데이터는 지우지 않는다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/servers/{serverId}/remove/plan (the `PlanServerRemove` operationId).
 	PlanServerRemoveWithBodyWithResponse(ctx context.Context, orgId OrgId, serverId ServerId, params *PlanServerRemoveParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanServerRemoveResponse, error)
 
-	// PlanServerRemoveWithResponse 노드 신뢰 폐기와 소유 영향의 해체 계획을 만든다. 볼륨을 보존한다.
+	// PlanServerRemoveWithResponse 에이전트 폐기가 끝난 서버의 해체 계획을 만든다. 볼륨을 보존한다.
+	//
+	// 노드 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 에이전트, 열린 등록, 남은 배치·에지 라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 폐기된 노드를 향한 정리 단계는 노드에 보내지 않고 CP 기록만 닫는다. 적용은 서버를 Decommissioned로 두고 노드의 컨테이너와 볼륨 데이터는 지우지 않는다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -29343,6 +29690,154 @@ func (r ReleaseAgentQuarantineResponse) ContentType() string {
 	return ""
 }
 
+// PlanAgentRevokeResponse201Headers the declared response headers of an HTTP 201 response for PlanAgentRevoke
+type PlanAgentRevokeResponse201Headers struct {
+	CacheControl *string
+	ETag         *string
+	Location     *string
+}
+
+// PlanAgentRevokeResponse401Headers the declared response headers of an HTTP 401 response for PlanAgentRevoke
+type PlanAgentRevokeResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+// PlanAgentRevokeResponse429Headers the declared response headers of an HTTP 429 response for PlanAgentRevoke
+type PlanAgentRevokeResponse429Headers struct {
+	RetryAfter *int
+}
+
+type PlanAgentRevokeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *PlanCreated
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
+	ApplicationproblemJSON410 *Gone
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *TooLarge
+	// ApplicationproblemJSON415 the response for an HTTP 415 `application/problem+json` response
+	ApplicationproblemJSON415 *UnsupportedMediaType
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *Problem
+	// Headers201 the parsed response headers for an HTTP 201 response
+	Headers201 *PlanAgentRevokeResponse201Headers
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *PlanAgentRevokeResponse401Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *PlanAgentRevokeResponse429Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r PlanAgentRevokeResponse) GetJSON201() *PlanCreated {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON410() *Gone {
+	return r.ApplicationproblemJSON410
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON413() *TooLarge {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON415 returns the response for an HTTP 415 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON415() *UnsupportedMediaType {
+	return r.ApplicationproblemJSON415
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r PlanAgentRevokeResponse) GetApplicationproblemJSONDefault() *Problem {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r PlanAgentRevokeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PlanAgentRevokeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PlanAgentRevokeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PlanAgentRevokeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // DisableAIResponse401Headers the declared response headers of an HTTP 401 response for DisableAI
 type DisableAIResponse401Headers struct {
 	WWWAuthenticate *string
@@ -30952,6 +31447,154 @@ func (r GetClusterResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetClusterResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PlanClusterRemoveResponse201Headers the declared response headers of an HTTP 201 response for PlanClusterRemove
+type PlanClusterRemoveResponse201Headers struct {
+	CacheControl *string
+	ETag         *string
+	Location     *string
+}
+
+// PlanClusterRemoveResponse401Headers the declared response headers of an HTTP 401 response for PlanClusterRemove
+type PlanClusterRemoveResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+// PlanClusterRemoveResponse429Headers the declared response headers of an HTTP 429 response for PlanClusterRemove
+type PlanClusterRemoveResponse429Headers struct {
+	RetryAfter *int
+}
+
+type PlanClusterRemoveResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *PlanCreated
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
+	ApplicationproblemJSON410 *Gone
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *TooLarge
+	// ApplicationproblemJSON415 the response for an HTTP 415 `application/problem+json` response
+	ApplicationproblemJSON415 *UnsupportedMediaType
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *Problem
+	// Headers201 the parsed response headers for an HTTP 201 response
+	Headers201 *PlanClusterRemoveResponse201Headers
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *PlanClusterRemoveResponse401Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *PlanClusterRemoveResponse429Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r PlanClusterRemoveResponse) GetJSON201() *PlanCreated {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON410() *Gone {
+	return r.ApplicationproblemJSON410
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON413() *TooLarge {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON415 returns the response for an HTTP 415 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON415() *UnsupportedMediaType {
+	return r.ApplicationproblemJSON415
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r PlanClusterRemoveResponse) GetApplicationproblemJSONDefault() *Problem {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r PlanClusterRemoveResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PlanClusterRemoveResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PlanClusterRemoveResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PlanClusterRemoveResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -41623,6 +42266,36 @@ func (c *ClientWithResponses) ReleaseAgentQuarantineWithResponse(ctx context.Con
 	return ParseReleaseAgentQuarantineResponse(rsp)
 }
 
+// PlanAgentRevokeWithBodyWithResponse 노드 신뢰를 폐기하는 계획을 만든다. 앱·볼륨·노드의 컨테이너와 클러스터 객체는 지우지 않는다.
+//
+// 적용은 공통 change-plans 경로에서 사람의 동작별 MFA를 확인하고, 되돌릴 수 없으므로 새 MFA 증거를 요구한다. 적용 거래는 에이전트와 현재 봉인 키를 폐기하고, compromised가 참이면 그 노드의 모든 인증서도 폐기한다. 폐기 순번·감사·완료 Operation을 같은 거래에 쓰고 signer가 체크포인트에 certificate-revoked를 남긴다. 온라인 노드는 60초 안에 스트림을 잃고 새 작업 서명은 0건이다. 이미 폐기된 에이전트는 E-RES-002(409), 기준 세대가 바뀌었으면 E-PLAN-003(409)이다. 서버 해체(planServerRemove)와 클러스터 해체(planClusterRemove)는 대상의 모든 에이전트가 폐기된 뒤에만 적용된다.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan (the `PlanAgentRevoke` operationId).
+func (c *ClientWithResponses) PlanAgentRevokeWithBodyWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *PlanAgentRevokeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanAgentRevokeResponse, error) {
+	rsp, err := c.PlanAgentRevokeWithBody(ctx, orgId, agentId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanAgentRevokeResponse(rsp)
+}
+
+// PlanAgentRevokeWithResponse 노드 신뢰를 폐기하는 계획을 만든다. 앱·볼륨·노드의 컨테이너와 클러스터 객체는 지우지 않는다.
+//
+// 적용은 공통 change-plans 경로에서 사람의 동작별 MFA를 확인하고, 되돌릴 수 없으므로 새 MFA 증거를 요구한다. 적용 거래는 에이전트와 현재 봉인 키를 폐기하고, compromised가 참이면 그 노드의 모든 인증서도 폐기한다. 폐기 순번·감사·완료 Operation을 같은 거래에 쓰고 signer가 체크포인트에 certificate-revoked를 남긴다. 온라인 노드는 60초 안에 스트림을 잃고 새 작업 서명은 0건이다. 이미 폐기된 에이전트는 E-RES-002(409), 기준 세대가 바뀌었으면 E-PLAN-003(409)이다. 서버 해체(planServerRemove)와 클러스터 해체(planClusterRemove)는 대상의 모든 에이전트가 폐기된 뒤에만 적용된다.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan (the `PlanAgentRevoke` operationId).
+func (c *ClientWithResponses) PlanAgentRevokeWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *PlanAgentRevokeParams, body PlanAgentRevokeJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanAgentRevokeResponse, error) {
+	rsp, err := c.PlanAgentRevoke(ctx, orgId, agentId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanAgentRevokeResponse(rsp)
+}
+
 // DisableAIWithBodyWithResponse 조직 단위 AI 쓰기 정책 세대를 변경한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -41868,6 +42541,36 @@ func (c *ClientWithResponses) GetClusterWithResponse(ctx context.Context, orgId 
 		return nil, err
 	}
 	return ParseGetClusterResponse(rsp)
+}
+
+// PlanClusterRemoveWithBodyWithResponse 커넥터 폐기가 끝난 클러스터의 해체 계획을 만든다. 클러스터 객체는 지우지 않는다.
+//
+// 커넥터 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 커넥터, 열린 등록, 남은 배치·라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 적용은 클러스터를 Decommissioned로 두고 클러스터 대상을 배치·라우팅 후보에서 빼며 네임스페이스 예약을 푼다. 바인딩은 이력으로 남긴다. 클러스터 안의 네임스페이스·Deployment·Secret·VAP 정리는 운영자가 한다.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/remove/plan (the `PlanClusterRemove` operationId).
+func (c *ClientWithResponses) PlanClusterRemoveWithBodyWithResponse(ctx context.Context, orgId OrgId, clusterId ClusterId, params *PlanClusterRemoveParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanClusterRemoveResponse, error) {
+	rsp, err := c.PlanClusterRemoveWithBody(ctx, orgId, clusterId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanClusterRemoveResponse(rsp)
+}
+
+// PlanClusterRemoveWithResponse 커넥터 폐기가 끝난 클러스터의 해체 계획을 만든다. 클러스터 객체는 지우지 않는다.
+//
+// 커넥터 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 커넥터, 열린 등록, 남은 배치·라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 적용은 클러스터를 Decommissioned로 두고 클러스터 대상을 배치·라우팅 후보에서 빼며 네임스페이스 예약을 푼다. 바인딩은 이력으로 남긴다. 클러스터 안의 네임스페이스·Deployment·Secret·VAP 정리는 운영자가 한다.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/remove/plan (the `PlanClusterRemove` operationId).
+func (c *ClientWithResponses) PlanClusterRemoveWithResponse(ctx context.Context, orgId OrgId, clusterId ClusterId, params *PlanClusterRemoveParams, body PlanClusterRemoveJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanClusterRemoveResponse, error) {
+	rsp, err := c.PlanClusterRemove(ctx, orgId, clusterId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanClusterRemoveResponse(rsp)
 }
 
 // VerifyClusterWithBodyWithResponse 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
@@ -43104,7 +43807,9 @@ func (c *ClientWithResponses) PlanServerEditWithResponse(ctx context.Context, or
 	return ParsePlanServerEditResponse(rsp)
 }
 
-// PlanServerRemoveWithBodyWithResponse 노드 신뢰 폐기와 소유 영향의 해체 계획을 만든다. 볼륨을 보존한다.
+// PlanServerRemoveWithBodyWithResponse 에이전트 폐기가 끝난 서버의 해체 계획을 만든다. 볼륨을 보존한다.
+//
+// 노드 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 에이전트, 열린 등록, 남은 배치·에지 라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 폐기된 노드를 향한 정리 단계는 노드에 보내지 않고 CP 기록만 닫는다. 적용은 서버를 Decommissioned로 두고 노드의 컨테이너와 볼륨 데이터는 지우지 않는다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -43117,7 +43822,9 @@ func (c *ClientWithResponses) PlanServerRemoveWithBodyWithResponse(ctx context.C
 	return ParsePlanServerRemoveResponse(rsp)
 }
 
-// PlanServerRemoveWithResponse 노드 신뢰 폐기와 소유 영향의 해체 계획을 만든다. 볼륨을 보존한다.
+// PlanServerRemoveWithResponse 에이전트 폐기가 끝난 서버의 해체 계획을 만든다. 볼륨을 보존한다.
+//
+// 노드 신뢰 폐기는 이 계획에 넣지 않고 planAgentRevoke로 먼저 한다. 폐기되지 않은 에이전트, 열린 등록, 남은 배치·에지 라우트는 검토에 막는 항목으로 표시하고 적용을 E-RES-002(409)로 거부한다. 폐기된 노드를 향한 정리 단계는 노드에 보내지 않고 CP 기록만 닫는다. 적용은 서버를 Decommissioned로 두고 노드의 컨테이너와 볼륨 데이터는 지우지 않는다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -47901,6 +48608,163 @@ func ParseReleaseAgentQuarantineResponse(rsp *http.Response) (*ReleaseAgentQuara
 	return response, nil
 }
 
+// ParsePlanAgentRevokeResponse parses an HTTP response from a PlanAgentRevokeWithResponse call
+func ParsePlanAgentRevokeResponse(rsp *http.Response) (*PlanAgentRevokeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PlanAgentRevokeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest PlanCreated
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
+		var dest Gone
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON410 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest TooLarge
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest UnsupportedMediaType
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 201:
+		var headers PlanAgentRevokeResponse201Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "uri-reference"}); err != nil {
+				return nil, err
+			}
+			headers.Location = &value
+		}
+		response.Headers201 = &headers
+	case rsp.StatusCode == 401:
+		var headers PlanAgentRevokeResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	case rsp.StatusCode == 429:
+		var headers PlanAgentRevokeResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseDisableAIResponse parses an HTTP response from a DisableAIWithResponse call
 func ParseDisableAIResponse(rsp *http.Response) (*DisableAIResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -49464,6 +50328,163 @@ func ParseGetClusterResponse(rsp *http.Response) (*GetClusterResponse, error) {
 		response.Headers401 = &headers
 	case rsp.StatusCode == 429:
 		var headers GetClusterResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePlanClusterRemoveResponse parses an HTTP response from a PlanClusterRemoveWithResponse call
+func ParsePlanClusterRemoveResponse(rsp *http.Response) (*PlanClusterRemoveResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PlanClusterRemoveResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest PlanCreated
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
+		var dest Gone
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON410 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest TooLarge
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest UnsupportedMediaType
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 201:
+		var headers PlanClusterRemoveResponse201Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "uri-reference"}); err != nil {
+				return nil, err
+			}
+			headers.Location = &value
+		}
+		response.Headers201 = &headers
+	case rsp.StatusCode == 401:
+		var headers PlanClusterRemoveResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	case rsp.StatusCode == 429:
+		var headers PlanClusterRemoveResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

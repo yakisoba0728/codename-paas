@@ -120,6 +120,9 @@ func (store *Store) SignEdgeWork(ctx context.Context, installation work.ID, step
 		if err := q.ShareTrustLock(ctx, postgresID(installation)); err != nil {
 			return databaseError("could not lock edge signing trust", err)
 		}
+		if err := lockNodeRevocation(ctx, tx, step.Key.OrganizationID, false); err != nil {
+			return err
+		}
 		source, err := loadEdgeWorkSource(ctx, tx, installation, step.Key)
 		if err != nil {
 			return err

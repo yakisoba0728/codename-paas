@@ -63,6 +63,9 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 		if err := q.ShareTrustLock(ctx, postgresID(installation)); err != nil {
 			return databaseError("could not lock signing installation", err)
 		}
+		if err := lockNodeRevocation(ctx, tx, key.OrganizationID, false); err != nil {
+			return err
+		}
 		if err := q.LockStepSigning(ctx, sqlgen.LockStepSigningParams(stepParams(key))); err != nil {
 			return databaseError("could not lock signing step", err)
 		}

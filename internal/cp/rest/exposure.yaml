@@ -69,6 +69,8 @@ management:
   - planServerAdd
   - planServerEdit
   - planServerRemove
+  - planAgentRevoke
+  - planClusterRemove
   - planClusterConnect
   - planPlacementGroupSet
   - explainPlacement

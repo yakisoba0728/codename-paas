@@ -185,7 +185,7 @@ func (r *planRows) planPresentation(ctx context.Context, plan model.ChangePlan) 
 		data, err := json.Marshal([]ports.PlanDifferenceRecord{*r.supplyDiff})
 		return data, supplySubjectKind(plan.Action), "instant", err
 	case r.fleetReview != nil:
-		if err := r.fleetReview.check(); err != nil {
+		if err := r.fleetReview.checkReview(plan.Action); err != nil {
 			return nil, "", "", err
 		}
 		data, err := json.Marshal(r.fleetReview.differences)
@@ -450,5 +450,6 @@ func (*PlanStore) InInstallTx(context.Context, ports.InstallAction, ports.TxMode
 
 func (r *planRows) LockOrganizationForApply(ctx context.Context) error {
 	_, err := r.queries.LockOrganizationForApply(ctx, r.org())
+	r.applyingPlan = err == nil
 	return lookupError(err)
 }

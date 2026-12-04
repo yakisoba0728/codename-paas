@@ -30,6 +30,8 @@ var catalog = map[model.Action]Rule{
 	"planServerAdd":              {Permission: "servers:write", Risk: model.RiskSensitive, Toolsets: []string{"servers"}},
 	"planServerEdit":             {Permission: "servers:write", Risk: model.RiskSensitive, Toolsets: []string{"servers"}},
 	"planServerRemove":           {Permission: "servers:write", Risk: model.RiskDestructive, Toolsets: []string{"servers"}},
+	"planAgentRevoke":            {Permission: "human-mfa", Risk: model.RiskDestructive},
+	"planClusterRemove":          {Permission: "servers:write", Risk: model.RiskDestructive, Toolsets: []string{"servers"}},
 	"planClusterConnect":         {Permission: "servers:write", Risk: model.RiskSensitive, Toolsets: []string{"servers"}},
 	"verifyCluster":              {Permission: "inventory:read", Risk: model.RiskRead, Toolsets: []string{"servers", "read"}},
 	"listEnrollment":             {Permission: "human-mfa", Risk: model.RiskRead},

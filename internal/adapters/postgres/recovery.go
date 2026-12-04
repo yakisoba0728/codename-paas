@@ -195,6 +195,12 @@ func (tx *recoveryTx) ReapplyDenial(ctx context.Context, entry recovery.Checkpoi
 	if !revoked {
 		return recovery.ErrRestore
 	}
+	if subject.Kind == recovery.SubjectNode {
+		_, err := tx.tx.Exec(ctx, `UPDATE agent_sealing_keys SET revoked_at=$3
+WHERE org_id=$1 AND agent_id=$2 AND retired_at IS NULL AND revoked_at IS NULL`,
+			postgresID(subject.Organization), postgresID(subject.Agent), entry.At)
+		return databaseError("could not reapply sealing key revocation", err)
+	}
 	return nil
 }
 

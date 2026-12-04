@@ -99,6 +99,9 @@ func (s *strictServer) authorizeBearer(ctx context.Context, op operation, token 
 	if err != nil {
 		return nil, err
 	}
+	if auth.Operation == string(model.PlanAgentRevoke) && principal.Kind() != model.SubjectHuman {
+		return nil, errcode.AUTH002
+	}
 	response, err := next(context.WithValue(ctx, principalKey{}, principal), w, r, request)
 	if auth.OrganizationID != "" || isPlanPolicy(auth.Policy) || isBackupConfiguration(auth.Operation) {
 		err = hideDenied(err)

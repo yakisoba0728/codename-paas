@@ -112,6 +112,9 @@ func (store *Store) SignConnectorReconnect(ctx context.Context, install, org, gr
 		if err := q.ShareTrustLock(ctx, postgresID(install)); err != nil {
 			return err
 		}
+		if err := lockNodeRevocation(ctx, tx, org, false); err != nil {
+			return err
+		}
 		claim, err := store.readReconnectClaim(ctx, tx, install, org, group, tunnel)
 		if err != nil || claim.Session == (work.ID{}) {
 			return errors.Join(err, errcode.TUN001)

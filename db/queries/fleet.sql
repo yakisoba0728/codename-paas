@@ -15,8 +15,9 @@ ORDER BY s.id LIMIT sqlc.arg(page_limit);
 
 -- name: ReadFleetClusters :many
 SELECT c.id, c.name::text AS name, c.distribution, c.generation::bigint AS generation, c.created_at, c.updated_at,
-       t.capabilities, EXISTS (
-           SELECT 1 FROM cluster_bindings b WHERE b.org_id = c.org_id AND b.cluster_id = c.id AND b.verified_at IS NOT NULL
+       t.capabilities, c.decommissioned_at, EXISTS (
+           SELECT 1 FROM cluster_bindings b WHERE b.org_id = c.org_id AND b.cluster_id = c.id
+               AND b.verified_at IS NOT NULL AND c.decommissioned_at IS NULL
        ) AS verified
 FROM clusters c
 LEFT JOIN targets t ON t.org_id = c.org_id AND t.cluster_id = c.id
@@ -140,15 +141,15 @@ SELECT id, name::text AS name, generation::bigint AS generation, decommissioned_
     ARRAY(SELECT id FROM volume_claims WHERE org_id = s.org_id AND server_id = s.id ORDER BY id)::uuid[] AS claims,
     ARRAY(SELECT r.route_id FROM route_groups r JOIN placement_groups g ON g.org_id = r.org_id AND g.id = r.group_id
           WHERE g.org_id = s.org_id AND g.edge_server_id = s.id ORDER BY r.route_id)::uuid[] AS routes,
-    EXISTS(SELECT FROM agents a JOIN targets t ON t.org_id = a.org_id AND t.id = a.target_id
-           WHERE t.org_id = s.org_id AND t.server_id = s.id AND a.revoked_at IS NULL) AS live_agent,
-    EXISTS(SELECT FROM enrollments e JOIN targets t ON t.org_id = e.org_id AND t.id = e.target_id
+    ARRAY(SELECT a.id FROM agents a JOIN targets t ON t.org_id = a.org_id AND t.id = a.target_id
+           WHERE t.org_id = s.org_id AND t.server_id = s.id AND a.revoked_at IS NULL ORDER BY a.id)::uuid[] AS live_agents,
+    ARRAY(SELECT e.id FROM enrollments e JOIN targets t ON t.org_id = e.org_id AND t.id = e.target_id
            WHERE t.org_id = s.org_id AND t.server_id = s.id AND e.revoked_at IS NULL AND e.expires_at > now()
-               AND e.phase IN ('Pending', 'Approved')) AS live_enrollment
+               AND e.phase IN ('Pending', 'Approved') AND e.agent_id IS NULL ORDER BY e.id)::uuid[] AS live_enrollments
 FROM servers s WHERE s.org_id = $1 AND s.id = $2;
 
 -- name: FleetClusterReview :one
-SELECT generation::bigint AS generation, distribution
+SELECT generation::bigint AS generation, distribution, decommissioned_at
 FROM clusters WHERE org_id = $1 AND id = $2;
 
 -- name: FleetClusterBindingConflict :one
@@ -198,7 +199,7 @@ INSERT INTO clusters (org_id, id, name, distribution) VALUES ($1, $2, $3, $4);
 INSERT INTO targets (org_id, id, runtime, cluster_id) VALUES ($1, $2, 'kubernetes', $3);
 
 -- name: TouchFleetCluster :execrows
-UPDATE clusters SET generation = generation + 1, updated_at = clock_timestamp() WHERE org_id = $1 AND id = $2;
+UPDATE clusters SET generation = generation + 1, updated_at = clock_timestamp() WHERE org_id = $1 AND id = $2 AND decommissioned_at IS NULL;
 
 -- name: InsertFleetClusterBinding :exec
 INSERT INTO cluster_bindings (org_id, project_id, environment_id, cluster_id, namespace, gateway_namespace, gateway_name, gateway_listener)
@@ -233,11 +234,12 @@ WHERE s.org_id = sqlc.arg(org_id) AND s.project_id = sqlc.arg(project_id) AND s.
 ORDER BY p.id LIMIT 1;
 
 -- name: ReadFleetPlacementCandidates :many
-SELECT t.id, t.server_id, t.cluster_id, s.labels, t.capabilities, s.isolation_degraded, s.decommissioned_at,
+SELECT t.id, t.server_id, t.cluster_id, s.labels, t.capabilities, s.isolation_degraded,
+    coalesce(s.decommissioned_at,c.decommissioned_at)::timestamptz AS decommissioned_at,
     coalesce(s.roles @> ARRAY['workload']::agent_role[], false)::boolean AS workload_role,
     EXISTS (SELECT FROM cluster_bindings b
             WHERE b.org_id = t.org_id AND b.cluster_id = t.cluster_id AND b.environment_id = sqlc.arg(environment_id)
-                AND b.verified_at IS NOT NULL) AS cluster_verified,
+                AND b.verified_at IS NOT NULL AND c.decommissioned_at IS NULL) AS cluster_verified,
     EXISTS (SELECT FROM agents active JOIN organizations o ON o.id = active.org_id
             JOIN installations i ON i.id = o.installation_id
             WHERE active.org_id = t.org_id AND active.target_id = t.id AND active.approved_at IS NOT NULL
@@ -250,6 +252,7 @@ SELECT t.id, t.server_id, t.cluster_id, s.labels, t.capabilities, s.isolation_de
 FROM placement_group_targets m
 JOIN targets t ON t.org_id = m.org_id AND t.id = m.target_id
 LEFT JOIN servers s ON s.org_id = t.org_id AND s.id = t.server_id
+LEFT JOIN clusters c ON c.org_id = t.org_id AND c.id = t.cluster_id
 WHERE m.org_id = sqlc.arg(org_id) AND m.group_id = sqlc.arg(group_id)
 ORDER BY t.id LIMIT 101;
 

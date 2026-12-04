@@ -1855,6 +1855,26 @@
     }
   },
   {
+    "operationId": "planAgentRevoke",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/agents/{agentId}/revoke/plan",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "destructive",
+    "features": [
+      "F-SRV-011",
+      "F-SEC-017"
+    ],
+    "cli": {
+      "flow": "plan-apply",
+      "command": "agent revoke"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람의 노드 신뢰 폐기 판단과 동작별 MFA"
+    }
+  },
+  {
     "operationId": "planAppDelete",
     "method": "POST",
     "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/delete/plan",
@@ -2115,6 +2135,28 @@
     "mcp": {
       "exposure": "tool",
       "name": "cluster_connect",
+      "toolset": [
+        "servers"
+      ]
+    }
+  },
+  {
+    "operationId": "planClusterRemove",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/clusters/{clusterId}/remove/plan",
+    "stability": "alpha",
+    "policy": "servers:write",
+    "risk": "destructive",
+    "features": [
+      "F-SRV-011"
+    ],
+    "cli": {
+      "flow": "plan-apply",
+      "command": "cluster remove"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "cluster_remove",
       "toolset": [
         "servers"
       ]

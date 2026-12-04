@@ -40,9 +40,10 @@ type FleetServer struct {
 
 type FleetCluster struct {
 	FleetObject
-	Distribution string
-	Capabilities json.RawMessage
-	Verified     bool
+	Distribution   string
+	Capabilities   json.RawMessage
+	Verified       bool
+	Decommissioned *time.Time
 }
 
 type FleetTargetRef struct {

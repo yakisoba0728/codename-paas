@@ -239,6 +239,9 @@ func (store *Store) SignTunnelConnector(ctx context.Context, installation work.I
 		if err := q.ShareTrustLock(ctx, postgresID(installation)); err != nil {
 			return databaseError("could not lock connector signing trust", err)
 		}
+		if err := lockNodeRevocation(ctx, tx, step.Key.OrganizationID, false); err != nil {
+			return err
+		}
 		claim, err := store.loadTunnelConnectorClaim(ctx, tx, installation, step.Key)
 		if err != nil {
 			return err

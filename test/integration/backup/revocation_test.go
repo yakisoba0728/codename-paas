@@ -33,6 +33,8 @@ func TestCheckpointRecoveryRevocationPermissions(t *testing.T) {
 	installRecoveryTargetsSchema(t, ctx, admin)
 	applyRecoveryMigration(t, ctx, admin, "recovery_revocations_write_once")
 	checkWriteOnceRevocationPolicies(t, ctx, admin)
+	applyRecoveryMigration(t, ctx, admin, "fleet_inventory")
+	applyRecoveryMigration(t, ctx, admin, "node_revocation")
 	seedRecoveryTargets(t, ctx, admin)
 
 	const user = "00000000-0000-4000-8000-000000000031"
@@ -225,19 +227,29 @@ func seedReplayCredentials(t *testing.T, ctx context.Context, admin *pgx.Conn, o
 		(org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at)
 		VALUES ($1,$2,decode('25','hex'),2,1,decode('42','hex'),now(),now()+interval '1 day')`, org, f.node)
 	must(t, err)
+	_, err = admin.Exec(ctx, `INSERT INTO codename.agent_sealing_keys
+		(org_id,agent_id,enrollment_generation,key_id,public_key,bound_at,retired_at)
+		VALUES ($1,$2,1,sha256(sha256('current')),sha256('current'),$3::timestamptz - interval '2 minutes',NULL),
+		       ($1,$2,1,sha256(sha256('retired')),sha256('retired'),$3::timestamptz - interval '3 minutes',$3::timestamptz - interval '1 minute')`, org, f.node, now)
+	must(t, err)
 	return f
 }
 
 func checkReplayedCredentials(t *testing.T, ctx context.Context, admin *pgx.Conn, org string, f replayCredentials) {
 	t.Helper()
-	var session, token, node, certificate, provider bool
+	var session, token, node, certificate, provider, activeSealRevoked, oldSealKept bool
 	must(t, admin.QueryRow(ctx, `SELECT
 		EXISTS (SELECT FROM codename.human_sessions WHERE id=$1 AND revoked_at=$6),
 		EXISTS (SELECT FROM codename.api_tokens WHERE org_id=$2 AND id=$3 AND revoked_at=$6),
 		EXISTS (SELECT FROM codename.agents WHERE org_id=$2 AND id=$4 AND revoked_at=$6),
 		EXISTS (SELECT FROM codename.agent_certificates WHERE org_id=$2 AND agent_id=$4 AND serial=decode('25','hex') AND revoked_at=$6),
-		EXISTS (SELECT FROM codename.provider_accounts WHERE org_id=$2 AND id=$5 AND NOT active)`,
-		f.session, org, f.token, f.node, f.provider, now).Scan(&session, &token, &node, &certificate, &provider))
+		EXISTS (SELECT FROM codename.provider_accounts WHERE org_id=$2 AND id=$5 AND NOT active),
+		EXISTS (SELECT FROM codename.agent_sealing_keys WHERE (org_id,agent_id)=($2,$4) AND retired_at IS NULL AND revoked_at=$6),
+		EXISTS (SELECT FROM codename.agent_sealing_keys WHERE (org_id,agent_id)=($2,$4) AND retired_at IS NOT NULL AND revoked_at IS NULL)`,
+		f.session, org, f.token, f.node, f.provider, now).Scan(&session, &token, &node, &certificate, &provider, &activeSealRevoked, &oldSealKept))
+	if !activeSealRevoked || !oldSealKept {
+		t.Fatal("replayed revocation did not revoke only the current sealing key")
+	}
 	if !session || !token || !node || !certificate || !provider {
 		t.Fatalf("replay did not persist denials: session=%t token=%t node=%t certificate=%t provider=%t",
 			session, token, node, certificate, provider)

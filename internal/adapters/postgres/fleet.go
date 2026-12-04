@@ -71,7 +71,7 @@ func (store *Store) FleetClusters(ctx context.Context, query ports.FleetQuery) (
 		})
 	}, func(row sqlgen.ReadFleetClustersRow) ports.FleetCluster {
 		return ports.FleetCluster{FleetObject: fleetObject(row.ID, row.Name, row.Generation, row.CreatedAt, row.UpdatedAt),
-			Distribution: row.Distribution, Capabilities: row.Capabilities, Verified: row.Verified}
+			Distribution: row.Distribution, Capabilities: row.Capabilities, Verified: row.Verified, Decommissioned: fleetTime(row.DecommissionedAt)}
 	})
 }
 

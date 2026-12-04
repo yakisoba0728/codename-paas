@@ -19,7 +19,7 @@ import (
 // signer derives the stage and the expected serving revision again from node
 // receipts, so a proposal that disagrees with them is never signed.
 func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollout.Application, cmd releases.Command, notice ports.DispatchNotice) error {
-	token, scope := cmd.Token, app.Scope.Ref()
+	token := cmd.Token
 	if cmd.Exclusive || token.Resource.ID != cmd.PlacementID {
 		return errcode.WORK001
 	}
@@ -28,10 +28,20 @@ func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollou
 	if !cmd.Restart && token.Phase == releases.Verify {
 		return d.verifyKubernetesCandidate(ctx, app, cmd, key)
 	}
+	if !cmd.Restart && cmd.Retiring.ID != (work.ID{}) && (token.Phase == releases.Drain || token.Phase == releases.Retire) {
+		if handled, err := d.store.SettleRevokedRetirement(ctx, app.Scope, app.ID, key, token); handled || err != nil {
+			return err
+		}
+	}
 	if !cmd.Restart && (token.Phase == releases.Drain ||
 		token.Phase == releases.Retire && cmd.Retiring == (releases.Revision{})) {
 		return d.store.SettleKubernetesCommand(ctx, app.Scope, app.ID, key, token)
 	}
+	return d.issueKubernetes(ctx, app, cmd, key)
+}
+
+func (d productReleaseDispatch) issueKubernetes(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey) error {
+	token, scope := cmd.Token, app.Scope.Ref()
 	action, stage, revision := connectorCommand(cmd)
 	if action == 0 {
 		return errcode.WORK001

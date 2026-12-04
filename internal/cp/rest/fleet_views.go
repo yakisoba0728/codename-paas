@@ -74,7 +74,10 @@ func fleetServerView(scope ports.TenantScope, row ports.FleetServer) server.Serv
 
 func fleetClusterView(scope ports.TenantScope, row ports.FleetCluster) server.Cluster {
 	status := &server.ClusterStatus{Phase: server.CommonPhasePending, Conditions: []server.Condition{}, Capabilities: fleetCapabilities(row.Capabilities)}
-	if row.Verified {
+	switch {
+	case row.Decommissioned != nil:
+		status.Phase = server.CommonPhaseDecommissioned
+	case row.Verified:
 		status.Phase = server.CommonPhaseUnknown
 	}
 	return server.Cluster{ApiVersion: server.CodenameExamplev1alpha1, Kind: "Cluster", Metadata: fleetMetadata(scope, row.FleetObject, nil),

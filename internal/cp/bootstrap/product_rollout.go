@@ -90,8 +90,18 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	if token.Target.Kind == work.RuntimeKubernetes {
 		return d.submitKubernetes(ctx, app, cmd, notice)
 	}
+	return d.submitDocker(ctx, app, cmd, notice)
+}
+
+func (d productReleaseDispatch) submitDocker(ctx context.Context, app rollout.Application, cmd releases.Command, notice ports.DispatchNotice) error {
+	token := cmd.Token
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, Step: notice.Step,
 		TrustGeneration: notice.TrustGeneration, HolderID: d.holder}
+	if token.Phase == releases.Drain && cmd.Retiring.ID != (work.ID{}) {
+		if handled, err := d.store.SettleRevokedRetirement(ctx, app.Scope, app.ID, key, token); handled || err != nil {
+			return err
+		}
+	}
 	step, err := d.store.DockerStepSource(ctx, key)
 	if err != nil {
 		return err

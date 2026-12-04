@@ -47,6 +47,9 @@ func (store *Store) logGrantTx(ctx context.Context, session ports.LogSession, so
 		if err := q.ShareTrustLock(ctx, installation); err != nil {
 			return err
 		}
+		if err := lockNodeRevocation(ctx, tx, session.Organization, false); err != nil {
+			return err
+		}
 		var allowed bool
 		err := tx.QueryRow(ctx, logSourceAuthorizedSQL, installation, postgresID(source.Organization), postgresID(source.Agent),
 			session.Session.TrustGeneration, postgresID(source.Application), session.Session.EnrollmentGeneration,

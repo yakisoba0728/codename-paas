@@ -69,6 +69,9 @@ func (store *Store) InAgentTx(ctx context.Context, scope AgentScope, exclusiveTr
 		} else if err := q.ShareTrustLock(ctx, postgresID(scope.Installation)); err != nil {
 			return databaseError("could not lock agent trust", err)
 		}
+		if err := lockNodeRevocation(ctx, tx, scope.Org, false); err != nil {
+			return err
+		}
 		if err := lockAgentReceipts(ctx, tx, scope.Org, scope.Agent); err != nil {
 			return err
 		}
@@ -96,6 +99,7 @@ JOIN agent_sealing_keys AS seal ON (seal.org_id, seal.agent_id, seal.enrollment_
   AND seal.revoked_at IS NULL AND seal.retired_at IS NULL
 JOIN targets AS t ON (t.org_id, t.id) = (a.org_id, a.target_id)
 LEFT JOIN servers AS s ON (s.org_id, s.id) = (t.org_id, t.server_id)
+LEFT JOIN clusters AS cluster ON (cluster.org_id,cluster.id)=(t.org_id,t.cluster_id)
 WHERE a.org_id = $1 AND a.id = $2 AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
   AND a.trust_generation = i.trust_generation
   AND (NOT $4::boolean OR NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked))
@@ -106,7 +110,8 @@ WHERE a.org_id = $1 AND a.id = $2 AND a.approved_at IS NOT NULL AND a.revoked_at
       AND q.released_at IS NULL
   ))
   AND ((t.runtime = 'docker' AND s.id IS NOT NULL AND s.decommissioned_at IS NULL)
-    OR (t.runtime = 'kubernetes' AND a.approved_roles = ARRAY['cluster-connector']::agent_role[]))
+    OR (t.runtime = 'kubernetes' AND cluster.id IS NOT NULL AND cluster.decommissioned_at IS NULL
+        AND a.approved_roles = ARRAY['cluster-connector']::agent_role[]))
   AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp()`
 
 func (tx *AgentTx) Identity(ctx context.Context) (AgentIdentityRow, error) {

@@ -328,6 +328,14 @@ func (unexposedResponse) VisitReleaseAgentQuarantineResponse(w http.ResponseWrit
 	return writeUnexposed(w)
 }
 
+func (UnexposedStrictServer) PlanAgentRevoke(context.Context, PlanAgentRevokeRequestObject) (PlanAgentRevokeResponseObject, error) {
+	return unexposedResponse{}, nil
+}
+
+func (unexposedResponse) VisitPlanAgentRevokeResponse(w http.ResponseWriter) error {
+	return writeUnexposed(w)
+}
+
 func (UnexposedStrictServer) DisableAI(context.Context, DisableAIRequestObject) (DisableAIResponseObject, error) {
 	return unexposedResponse{}, nil
 }
@@ -429,6 +437,14 @@ func (UnexposedStrictServer) GetCluster(context.Context, GetClusterRequestObject
 }
 
 func (unexposedResponse) VisitGetClusterResponse(w http.ResponseWriter) error {
+	return writeUnexposed(w)
+}
+
+func (UnexposedStrictServer) PlanClusterRemove(context.Context, PlanClusterRemoveRequestObject) (PlanClusterRemoveResponseObject, error) {
+	return unexposedResponse{}, nil
+}
+
+func (unexposedResponse) VisitPlanClusterRemoveResponse(w http.ResponseWriter) error {
 	return writeUnexposed(w)
 }
 
