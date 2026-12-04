@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -182,5 +183,58 @@ func TestTraefikRouteRejectsProviderChangeDuringHTTP200(t *testing.T) {
 	})
 	if err != nil || status != http.StatusOK || revision != "" {
 		t.Fatalf("old HTTP response was attributed to the candidate revision: %d %q %v", status, revision, err)
+	}
+}
+
+func TestLocalTraefikBackendsRequiresTheSameRevisionAcrossTheRead(t *testing.T) {
+	const host, route = "app.example.test", "route-fixture"
+	const revision = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const replacement = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	const backend = "http://192.0.2.8:8080"
+	name := route + "-" + revision + "@file"
+	for _, tc := range []struct {
+		name          string
+		serviceName   string
+		serviceStatus int
+		changed       bool
+		want          error
+	}{
+		{"stable revision", name, http.StatusOK, false, nil},
+		{"changed revision", name, http.StatusOK, true, ErrDestination},
+		{"different service", "foreign@file", http.StatusOK, false, ErrDestination},
+		{"unavailable service", name, http.StatusServiceUnavailable, false, ErrDestination},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var observed atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/http/routers":
+					loaded := revision
+					if observed.Add(1) > 1 && tc.changed {
+						loaded = replacement
+					}
+					_, _ = fmt.Fprintf(w, `[{"name":%q,"rule":%q,"service":%q,"status":"enabled"}]`,
+						route+"@file", "Host(`"+host+"`)", route+"-"+loaded)
+				case "/api/http/services/" + name:
+					w.WriteHeader(tc.serviceStatus)
+					_, _ = fmt.Fprintf(w, `{"name":%q,"status":"enabled","loadBalancer":{"servers":[{"url":%q}]}}`, tc.serviceName, backend)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			endpoint, err := netip.ParseAddrPort(strings.TrimPrefix(server.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			backends, err := LocalTraefikBackends(t.Context(), endpoint, host, route, revision)
+			var expected []string
+			if tc.want == nil {
+				expected = []string{backend}
+			}
+			if !errors.Is(err, tc.want) || !slices.Equal(backends, expected) {
+				t.Fatalf("backends = %v, %v; want %v, %v", backends, err, expected, tc.want)
+			}
+		})
 	}
 }
