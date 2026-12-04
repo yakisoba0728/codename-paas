@@ -24,11 +24,26 @@ func TestCommandHelpAndExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw, err := os.ReadFile("../testdata/catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog []struct {
+		ID string `json:"operationId"`
+	}
+	if err := json.Unmarshal(raw, &catalog); err != nil || len(catalog) == 0 {
+		t.Fatalf("invalid operation catalog: %v", err)
+	}
+	expected := make([]string, 0, len(catalog))
+	for _, op := range catalog {
+		expected = append(expected, op.ID)
+	}
+
 	exposed := restExposure(t)
-	count := 0
+	checked := make([]string, 0, len(catalog))
 	for _, path := range doc.Paths.Map() {
 		for _, op := range path.Operations() {
-			count++
+			checked = append(checked, op.OperationID)
 			t.Run(op.OperationID, func(t *testing.T) {
 				if slices.Contains(exposed.Management, op.OperationID) || slices.Contains(exposed.Unix, op.OperationID) || slices.Contains(exposed.Webhook, op.OperationID) {
 					checkCommandHelp(t, mapping(t, op), exposed.Management)
@@ -36,8 +51,10 @@ func TestCommandHelpAndExamples(t *testing.T) {
 			})
 		}
 	}
-	if count != 131 {
-		t.Fatalf("checked %d operations, want 131", count)
+	slices.Sort(expected)
+	slices.Sort(checked)
+	if !slices.Equal(checked, expected) {
+		t.Fatalf("checked operation IDs differ from the catalog: got %v, want %v", checked, expected)
 	}
 }
 
