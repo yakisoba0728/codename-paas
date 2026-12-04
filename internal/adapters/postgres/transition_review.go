@@ -17,16 +17,18 @@ import (
 )
 
 type TransitionReview struct {
-	Evidence      ports.TransitionAdoptionEvidence
-	Role          string
-	Floor         uint64
-	LeaseUntil    time.Time
-	Node          AgentIdentityRow
-	PreviousInput []byte
-	Reports       []SignedObservation
-	RouteGroup    work.ID
-	RouteHostname string
-	CheckBackend  func(work.ApprovedEndpoint) (RouteBackendReview, error)
+	Evidence                 ports.TransitionAdoptionEvidence
+	Role                     string
+	Floor                    uint64
+	LeaseUntil               time.Time
+	Node                     AgentIdentityRow
+	PreviousInput            []byte
+	PrecedingRoute           []byte
+	PrecedingRouteGeneration uint64
+	Reports                  []SignedObservation
+	RouteGroup               work.ID
+	RouteHostname            string
+	CheckBackend             func(work.ApprovedEndpoint) (RouteBackendReview, error)
 }
 
 func (store *Store) ReviewTransition(ctx context.Context, request ports.TransitionAdoptionRequest,
@@ -236,6 +238,10 @@ WHERE (o.org_id,o.project_id,o.environment_id,o.id)=($1,$3,$4,$5)
 	step := SigningStepTx{tx: tx, key: ports.StepKey{OrganizationID: key.OrganizationID}}
 	result.RouteGroup = group.Bytes
 	if result.Role == "edge" {
+		result.PrecedingRoute, result.PrecedingRouteGeneration, err = precedingRoute(ctx, tx, *e)
+		if err != nil {
+			return result, err
+		}
 		result.CheckBackend = func(backend work.ApprovedEndpoint) (RouteBackendReview, error) {
 			return readTransitionBackend(ctx, tx, request, group.Bytes, backend)
 		}
@@ -268,12 +274,21 @@ WHERE (cp.org_id,cp.agent_id,cp.trust_generation,cp.enrollment_generation,wm.res
 }
 
 type RouteBackendReview struct {
-	Agent, Session, Operation, Service work.ID
-	Step                               work.StepNumber
-	Floor, Journal, Generation         uint64
-	Work                               work.Digest
-	Node                               AgentIdentityRow
-	Reports                            []ReadinessReport
+	Agent, Session, Service work.ID
+	Slot                    uint32
+	Floor, Journal          uint64
+	LeaseUntil              time.Time
+	Node                    AgentIdentityRow
+	Reports                 []SignedObservation
+	Placed                  PlacedRevision
+	ReadWork                func(uint64) ([]RouteBackendWork, error)
+}
+
+type RouteBackendWork struct {
+	Operation work.ID
+	Step      work.StepNumber
+	Digest    work.Digest
+	Input     []byte
 }
 
 func readTransitionBackend(ctx context.Context, tx pgx.Tx, request ports.TransitionAdoptionRequest, group work.ID,
@@ -281,58 +296,122 @@ func readTransitionBackend(ctx context.Context, tx pgx.Tx, request ports.Transit
 	bind := backend.Binding
 	scope := request.Scope
 	var source RouteBackendReview
-	var agent, session, operation, service pgtype.UUID
-	var step int32
-	var sequence, counter, generation int64
-	var digest []byte
+	var agent, service pgtype.UUID
+	var slot int32
+	var candidates int64
 	err := tx.QueryRow(ctx, `
-SELECT agent.id,cp.active_session_id,i.operation_id,i.step_no,r.service_id,wm.observation_sequence,
-    cp.counter::bigint,i.resource_generation::bigint,i.work_digest::bytea
+SELECT agent.id,r.service_id,slot.slot,count(*) OVER ()
 FROM routes r
 JOIN placements p ON (p.org_id,p.project_id,p.environment_id,p.application_id,p.service_id,p.group_id,p.id)
     =(r.org_id,r.project_id,r.environment_id,r.application_id,r.service_id,$5,$6)
 JOIN assignments slot ON (slot.org_id,slot.placement_id,slot.target_id,slot.server_id)=(p.org_id,p.id,$7,$8)
 JOIN servers host ON (host.org_id,host.id)=(slot.org_id,slot.server_id)
-JOIN agents agent ON (agent.org_id,agent.target_id)=(slot.org_id,slot.target_id)
-JOIN resource_fences f ON (f.org_id,f.target_id,f.resource_id)=(r.org_id,agent.target_id,r.service_id)
-JOIN step_signing_intents i ON (i.org_id,i.target_id,i.agent_id,i.resource_id,i.resource_fence,i.work_digest)
-    =(f.org_id,f.target_id,agent.id,f.resource_id,f.fence_token,f.work_digest)
-JOIN signed_envelopes signed ON (signed.org_id,signed.operation_id,signed.step_no,signed.sequence_no)
-    =(i.org_id,i.operation_id,i.step_no,i.sequence_no)
-JOIN operations approved ON (approved.org_id,approved.id,approved.project_id,approved.environment_id,approved.subject_id)
-    =(i.org_id,i.operation_id,r.project_id,r.environment_id,r.application_id)
+JOIN targets target ON (target.org_id,target.id,target.server_id)=(host.org_id,slot.target_id,host.id)
+JOIN agents agent ON (agent.org_id,agent.target_id)=(target.org_id,target.id)
+JOIN organizations org ON org.id=r.org_id
+JOIN installations inst ON inst.id=org.installation_id
 JOIN agent_progress_checkpoints cp ON (cp.org_id,cp.agent_id,cp.trust_generation,cp.enrollment_generation)
-    =(i.org_id,i.agent_id,i.trust_generation,i.enrollment_generation)
-JOIN agent_observation_watermarks wm ON (wm.org_id,wm.agent_id,wm.session_id,wm.heartbeat_sequence,wm.resource_id)
-    =(cp.org_id,cp.agent_id,cp.active_session_id,cp.observation_heartbeat_sequence,r.service_id)
-WHERE (r.org_id,r.project_id,r.environment_id,r.id,r.selected_group_id)=($1,$2,$3,$4,$5)
+    =(agent.org_id,agent.id,agent.trust_generation,agent.enrollment_generation)
+WHERE (r.org_id,r.project_id,r.environment_id,r.id,r.selected_group_id,inst.id)=($1,$2,$3,$4,$5,$10)
   AND host.private_address=$9::inet AND host.decommissioned_at IS NULL AND slot.retired_at IS NULL
-  AND i.role='workload' AND i.authorized_action='EnsureRevision'
-  AND agent.approved_roles=ARRAY['workload']::agent_role[] AND agent.revoked_at IS NULL
-  AND cp.observation_lease_until>statement_timestamp()`, postgresID(scope.OrganizationID), postgresID(scope.ProjectID),
-		postgresID(scope.EnvironmentID), postgresID(request.Resource), postgresID(group), postgresID(bind.Placement),
-		postgresID(bind.Target), postgresID(bind.ID), backend.Host).
-		Scan(&agent, &session, &operation, &step, &service, &sequence, &counter, &generation, &digest)
+  AND target.runtime='docker' AND agent.approved_roles=ARRAY['workload']::agent_role[]
+  AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL AND agent.trust_generation=inst.trust_generation
+  AND cp.docker_serving_capable AND NOT (inst.issuance_locked OR inst.restore_locked OR inst.upgrade_failed_locked)`,
+		postgresID(scope.OrganizationID), postgresID(scope.ProjectID), postgresID(scope.EnvironmentID), postgresID(request.Resource),
+		postgresID(group), postgresID(bind.Placement), postgresID(bind.Target), postgresID(bind.ID), backend.Host, postgresID(scope.InstallationID)).
+		Scan(&agent, &service, &slot, &candidates)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return source, errcode.RUN002
 	}
 	if err != nil {
 		return source, databaseError("could not locate the route workload", err)
 	}
-	source.Agent, source.Session, source.Operation, source.Service = agent.Bytes, session.Bytes, operation.Bytes, service.Bytes
-	source.Step, source.Floor, source.Journal = work.StepNumber(unsignedStepNumber(step)), unsignedCounter(sequence), unsignedCounter(counter)
-	source.Generation, source.Work = unsignedCounter(generation), work.Digest(digest)
+	if candidates != 1 {
+		return source, errcode.RUN002
+	}
+	source.Agent, source.Service, source.Slot = agent.Bytes, service.Bytes, unsignedStepNumber(slot)
 	current := &AgentTx{tx: tx, scope: AgentScope{Installation: scope.InstallationID, Org: scope.OrganizationID, Agent: source.Agent}}
 	source.Node, err = current.Identity(ctx)
 	if err != nil {
 		return source, err
 	}
-	source.Reports, err = readReadinessReports(ctx, tx, postgresID(scope.OrganizationID), operation, postgresID(bind.Target), step)
+	source.Session, source.Journal, source.Floor, source.LeaseUntil, err = transitionObservationFloor(ctx, tx,
+		scope.OrganizationID, source.Agent, source.Service, source.Node.Trust, source.Node.Enrollment)
+	if err != nil {
+		return source, err
+	}
+	source.Placed, err = loadPlacedRevision(ctx, tx, scope.OrganizationID, bind.Placement, source.Service, bind.Revision)
+	if err != nil {
+		return source, rowError("could not read the route workload revision", err)
+	}
+	source.Reports, err = (&SigningStepTx{tx: tx, key: ports.StepKey{OrganizationID: scope.OrganizationID}}).
+		ConnectorObservations(ctx, KubernetesStepEvidence{ManagedStepEvidence: ManagedStepEvidence{
+			Agent: source.Agent, Target: bind.Target, Service: source.Service,
+		}}, 4)
+	source.ReadWork = func(generation uint64) ([]RouteBackendWork, error) {
+		return readRouteBackendWork(ctx, tx, request, bind.Target, source.Service, generation)
+	}
 	return source, err
+}
+
+func readRouteBackendWork(ctx context.Context, tx pgx.Tx, request ports.TransitionAdoptionRequest,
+	target, service work.ID, generation uint64) ([]RouteBackendWork, error) {
+	scope := request.Scope
+	rows, err := tx.Query(ctx, `
+SELECT i.operation_id,i.step_no,i.work_digest::bytea,i.canonical_input
+FROM step_signing_intents i
+JOIN signed_envelopes signed USING (org_id,operation_id,step_no,sequence_no)
+JOIN work_receipts receipt USING (org_id,operation_id,step_no,sequence_no)
+JOIN operations o ON (o.org_id,o.id)=(i.org_id,i.operation_id)
+JOIN routes r ON (r.org_id,r.project_id,r.environment_id,r.application_id)=(o.org_id,o.project_id,o.environment_id,o.subject_id)
+JOIN resource_fences f ON (f.org_id,f.target_id,f.resource_id)=(i.org_id,i.target_id,i.resource_id)
+WHERE (i.org_id,o.project_id,o.environment_id,r.id,i.target_id,i.resource_id,i.resource_generation)=($1,$2,$3,$4,$5,$6,$7)
+  AND i.role='workload' AND i.authorized_action='EnsureRevision' AND i.resource_fence<=f.fence_token
+  AND receipt.phase='Completed' AND receipt.result_code IS NULL
+  AND o.action IN ('planAppDeploy','planAppRestart','planReleaseRollback')
+ORDER BY i.resource_fence DESC LIMIT 32`, postgresID(scope.OrganizationID), postgresID(scope.ProjectID),
+		postgresID(scope.EnvironmentID), postgresID(request.Resource), postgresID(target), postgresID(service), signedStepGeneration(generation))
+	if err != nil {
+		return nil, databaseError("could not read prior route workload permits", err)
+	}
+	result, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RouteBackendWork, error) {
+		var item RouteBackendWork
+		var op pgtype.UUID
+		var step int32
+		var digest []byte
+		err := row.Scan(&op, &step, &digest, &item.Input)
+		item.Operation, item.Step, item.Digest = op.Bytes, work.StepNumber(unsignedStepNumber(step)), digestValue(digest)
+		return item, err
+	})
+	return result, databaseError("could not read completed route workload permits", err)
 }
 
 func lockTransitionResource(ctx context.Context, tx pgx.Tx, organization, target, resource work.ID) error {
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('codename/transition/' || $1::text,0))`,
 		organization.String()+"/"+target.String()+"/"+resource.String())
 	return databaseError("could not lock the transition resource", err)
+}
+
+// The held transition may not have reached the edge. Only the immediately
+// preceding approved configuration is an alternative basis for the same route.
+func precedingRoute(ctx context.Context, tx pgx.Tx, evidence ports.TransitionAdoptionEvidence) ([]byte, uint64, error) {
+	var raw []byte
+	var generation int64
+	err := tx.QueryRow(ctx, `
+SELECT i.canonical_input,i.resource_generation::bigint
+FROM step_signing_intents i
+JOIN signed_envelopes signed USING (org_id,operation_id,step_no,sequence_no)
+JOIN operations o ON (o.org_id,o.id)=(i.org_id,i.operation_id)
+JOIN approved_docker_route_shifts approved ON (approved.org_id,approved.operation_id,approved.route_id,approved.route_generation)
+    =(i.org_id,i.operation_id,i.resource_id,i.resource_generation)
+WHERE (i.org_id,i.target_id,i.resource_id,o.project_id,o.environment_id,o.subject_id)=($1,$2,$3,$4,$5,$6)
+  AND i.resource_generation<$7 AND i.resource_fence<$8 AND i.role='edge' AND i.authorized_action='ApplyRoute'
+ORDER BY i.resource_generation DESC,i.resource_fence DESC LIMIT 1`,
+		postgresID(evidence.Scope.OrganizationID), postgresID(evidence.Target), postgresID(evidence.Resource),
+		postgresID(evidence.Scope.ProjectID), postgresID(evidence.Scope.EnvironmentID), postgresID(evidence.Application),
+		signedStepGeneration(evidence.Generation), signedStepGeneration(evidence.Fence)).Scan(&raw, &generation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, nil
+	}
+	return raw, unsignedCounter(generation), databaseError("could not read the preceding approved route", err)
 }

@@ -8,10 +8,11 @@ type RouteWorkBackend struct {
 }
 
 type RouteWorkInput struct {
-	Route, Group  ID
-	Host, Profile string
-	Remove        bool
-	Backends      []RouteWorkBackend
+	Route, Group       ID
+	Host, Profile      string
+	Remove             bool
+	ExpectedTransition Digest
+	Backends           []RouteWorkBackend
 }
 
 type RouteWorkEncoder func(RouteWorkInput) ([]byte, error)

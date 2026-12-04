@@ -18,6 +18,9 @@ func EncodeRouteWork(input runtime.RouteWorkInput) ([]byte, error) {
 	route := &agentv1.ApplyRoute{
 		RouteId: input.Route.String(), GroupId: input.Group.String(), Host: input.Host, Profile: profile, Remove: input.Remove,
 	}
+	if input.ExpectedTransition != (work.Digest{}) {
+		route.ExpectedRouteTransitionDigest = input.ExpectedTransition[:]
+	}
 	for _, backend := range input.Backends {
 		endpoint := &agentv1.BackendEndpoint{
 			Uid: backend.Server.String(), PrivateAddress: backend.Address.Addr().String(), Port: uint32(backend.Address.Port()),

@@ -18,9 +18,13 @@ type TransitionAdoptionEvidence struct {
 	PreviousAgent, Agent, Session, Revision  work.ID
 	Application, Placement, PreviousRevision work.ID
 	Generation, Fence, Enrollment, Trust     uint64
-	Sequence, Journal                        uint64
+	Sequence, Journal, RestartOrdinal        uint64
+	RouteGeneration                          uint64
 	ObservedAt                               time.Time
 	RouteDigest, PreviousWork, Report        work.Digest
+	RouteWorkloads                           work.Digest
+	RouteWorkloadReports                     work.Digest `json:",omitzero"`
+	RouteWorkloadAgents                      string      `json:",omitempty"`
 }
 
 type TransitionAdoptionReviewer func(context.Context, TransitionAdoptionRequest) (TransitionAdoptionEvidence, error)

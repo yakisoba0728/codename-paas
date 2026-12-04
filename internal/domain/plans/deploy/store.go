@@ -179,6 +179,14 @@ func (r registry) CompletesInTransaction(tx ports.TenantTx, action model.Action)
 	return ok && base.CompletesInTransaction(tx, action)
 }
 
+func (r registry) ConfirmTransitionApply(ctx context.Context, confirmation ports.TransitionAdoptionConfirmation) error {
+	base, ok := r.base.(plans.TransitionApplyPreparation)
+	if !ok {
+		return errcode.RUN002
+	}
+	return base.ConfirmTransitionApply(ctx, confirmation)
+}
+
 func (r registry) PrepareRouteApply(ctx context.Context, tx ports.TenantTx, plan model.ChangePlan,
 	meta plans.Metadata) (func(context.Context) context.Context, error) {
 	base, ok := r.base.(plans.RouteApplyPreparation)

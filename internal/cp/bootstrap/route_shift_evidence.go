@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"net/netip"
 	"time"
 
@@ -21,7 +22,8 @@ func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningSte
 	if err := s.checkShiftOrder(ctx, tx, e); err != nil {
 		return nil, err
 	}
-	if _, err := s.checkedRouteShift(ctx, tx, e, false); err != nil {
+	expected, err := s.approvedRouteBaseline(ctx, tx, e)
+	if err != nil {
 		return nil, err
 	}
 	item, err := tx.ShiftWorkload(ctx, e)
@@ -75,7 +77,7 @@ func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningSte
 	if bound {
 		backend.Revision, backend.Placement, backend.Target = e.Revision, e.Placement, item.Target
 	}
-	raw, _, err := dockerRouteInput(e.Shift, backend)
+	raw, _, err := dockerRouteInput(e.Shift, backend, expected)
 	return raw, err
 }
 
@@ -151,4 +153,40 @@ func (s workEvidenceStore) checkedRouteOnItsEdge(ctx context.Context, tx *postgr
 		return priorWork{}, err
 	}
 	return s.checkedRouteShift(ctx, tx, e, current)
+}
+
+func (s workEvidenceStore) approvedRouteBaseline(ctx context.Context, tx *postgres.SigningStepTx, step postgres.ManagedStepEvidence) (work.Digest, error) {
+	prior, found, err := tx.RouteShiftReceipt(ctx, step, false)
+	if err != nil || !found {
+		return work.Digest{}, err
+	}
+	baseline, err := tx.RouteBaseline(ctx, step)
+	if errors.Is(err, postgres.ErrNotFound) || (err == nil && baseline.Evidence.Fence < prior.Fence) {
+		_, err := s.checkedRouteShift(ctx, tx, step, false)
+		return work.Digest{}, err
+	}
+	if err != nil {
+		return work.Digest{}, err
+	}
+	e := baseline.Evidence
+	if e.Operation != prior.Operation || e.Fence != prior.Fence || e.PreviousAgent != prior.Agent ||
+		e.PreviousWork != prior.Digest || e.Generation != prior.Generation || e.Agent != step.Shift.Agent ||
+		e.Target != step.Shift.Target || e.Resource != step.Shift.ID || e.Application != step.Application ||
+		e.Scope.InstallationID != s.installation || e.Scope.OrganizationID != step.Lease.Key.OrganizationID ||
+		e.Scope.ProjectID != step.Project || e.Scope.EnvironmentID != step.Environment ||
+		e.Trust != uint64(step.Lease.Key.TrustGeneration) || e.Enrollment != step.Shift.Enrollment ||
+		prior.Target != step.Shift.Target || e.Fence >= step.Fence || e.RouteDigest == (work.Digest{}) ||
+		!bytes.Equal(prior.Receipt.Input, baseline.PreviousInput) {
+		return work.Digest{}, trust.ErrDenied
+	}
+	input, err := tx.RouteBaselineReview(ctx, step, baseline)
+	if err != nil {
+		return work.Digest{}, trust.ErrDenied
+	}
+	seen, err := verifyTransitionReview(input)
+	if err != nil || seen.RouteDigest != e.RouteDigest || seen.RouteWorkloads != e.RouteWorkloads ||
+		seen.RouteWorkloadAgents != e.RouteWorkloadAgents {
+		return work.Digest{}, trust.ErrDenied
+	}
+	return seen.RouteDigest, nil
 }

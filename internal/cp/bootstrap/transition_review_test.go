@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,6 +108,9 @@ func TestRouteTransitionRejectsMissingOrUnboundWorkloadEvidence(t *testing.T) {
 		change func(*postgres.RouteBackendReview, *runtime.RouteTransitionReport)
 	}{
 		{name: "matching current workload proof"},
+		{name: "tampered workload signature", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) {
+			p.Reports = []postgres.SignedObservation{{SigningBytes: p.Reports[0].SigningBytes, Signature: make([]byte, 64)}}
+		}},
 		{name: "missing backend evidence", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Reports = nil }},
 		{name: "newer workload watermark", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Floor++ }},
 		{name: "different workload target", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Node.Target = work.ID{99} }},
@@ -120,7 +124,7 @@ func TestRouteTransitionRejectsMissingOrUnboundWorkloadEvidence(t *testing.T) {
 			result, err := validateEdgeTransition(postgres.TransitionReview{
 				CheckBackend: func(work.ApprovedEndpoint) (postgres.RouteBackendReview, error) { return p, nil },
 			}, approved, &current, now)
-			if (scenario.change == nil) != (err == nil && result == digest) {
+			if (scenario.change == nil) != (err == nil && result.Digest == digest) {
 				t.Fatalf("route verification = %v, error %v", result, err)
 			}
 		})
@@ -133,18 +137,38 @@ func routeWorkloadFixture(t *testing.T, endpoint work.ApprovedEndpoint, now time
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof := postgres.RouteBackendReview{Agent: work.ID{24}, Session: work.ID{25}, Operation: work.ID{26}, Service: work.ID{27},
-		Step: 0, Floor: 4, Journal: 3, Generation: 2, Work: work.Digest{1},
+	proof := postgres.RouteBackendReview{Agent: work.ID{24}, Session: work.ID{25}, Service: work.ID{27}, Slot: 1,
+		Floor: 4, Journal: 3, LeaseUntil: now.Add(time.Minute),
+		Placed: postgres.PlacedRevision{ID: endpoint.Binding.Revision, Repository: "docker.io/library/nginx", ImageDigest: work.Digest{2}, Port: 80},
 		Node: postgres.AgentIdentityRow{Target: endpoint.Binding.Target, PublicKey: [32]byte(public),
 			KeyFingerprint: sha256.Sum256(public), ExpiresAt: now.Add(time.Minute)}}
-	resource := runtime.ResourceRef{ID: proof.Service, Generation: 2}
-	applied := runtime.AppliedResource{Generation: resource.Generation, RevisionID: endpoint.Binding.Revision,
-		WorkDigest: proof.Work, OperationID: proof.Operation}
+	_, input, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
+		Application: work.ID{30}, Service: proof.Service, Revision: endpoint.Binding.Revision, Placement: endpoint.Binding.Placement,
+		Slot: proof.Slot, Repository: proof.Placed.Repository, ImageDigest: proof.Placed.ImageDigest, Port: proof.Placed.Port,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof.ReadWork = func(generation uint64) ([]postgres.RouteBackendWork, error) {
+		if generation != 2 {
+			return nil, nil
+		}
+		return []postgres.RouteBackendWork{{Operation: work.ID{26}, Digest: work.Digest{1}, Input: input}}, nil
+	}
+	resource := runtime.ResourceRef{ID: proof.Service, Generation: 3}
+	serving := runtime.DockerReplica{Resource: runtime.ResourceRef{ID: proof.Service, Generation: 2},
+		InstanceID: strings.Repeat("a", 64), PlacementID: endpoint.Binding.Placement, Slot: 1,
+		RevisionID: endpoint.Binding.Revision, Running: true, ImageDigest: proof.Placed.ImageDigest,
+		Uplink:     netip.AddrPortFrom(netip.MustParseAddr(endpoint.Host), endpoint.Port),
+		SpecDigest: runtime.DockerSpecDigest(proof.Placed.Repository, proof.Placed.ImageDigest, 80, 0, 0, nil)}
+	candidate := serving
+	candidate.Resource, candidate.InstanceID, candidate.RevisionID = resource, strings.Repeat("b", 64), work.ID{29}
+	candidate.Uplink = netip.AddrPortFrom(serving.Uplink.Addr(), serving.Uplink.Port()+1)
 	observation := agentwire.RuntimeObservation(resource, runtime.Observation{
-		Ready: true, RevisionID: endpoint.Binding.Revision, ObservedAt: now, Conditions: []work.ResourceCondition{work.ResourceReady},
-		Docker: []runtime.DockerReplica{{Resource: resource, RevisionID: endpoint.Binding.Revision, Running: true,
-			Uplink: netip.AddrPortFrom(netip.MustParseAddr(endpoint.Host), endpoint.Port), ImageDigest: work.Digest{2}}},
-	}, applied)
+		Ready: true, RevisionID: candidate.RevisionID, ObservedAt: now, Conditions: []work.ResourceCondition{work.ResourceReady},
+		Docker: []runtime.DockerReplica{candidate, serving},
+	}, runtime.AppliedResource{Generation: resource.Generation, RevisionID: candidate.RevisionID,
+		WorkDigest: work.Digest{3}, OperationID: work.ID{31}})
 	observation.Sequence = proof.Floor
 	challenge := work.SessionChallenge(proof.Session)
 	observation.ReportProof = &agentwire.ReportProof{AgentId: proof.Agent.String(), SessionId: proof.Session.String(),
@@ -154,6 +178,6 @@ func routeWorkloadFixture(t *testing.T, endpoint work.ApprovedEndpoint, now time
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof.Reports = []postgres.ReadinessReport{{SigningBytes: body, Signature: ed25519.Sign(private, body)}}
+	proof.Reports = []postgres.SignedObservation{{SigningBytes: body, Signature: ed25519.Sign(private, body)}}
 	return proof
 }

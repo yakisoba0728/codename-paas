@@ -14,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
 )
 
 type TransitionAdoptions struct {
@@ -107,9 +108,6 @@ func (a TransitionAdoptions) Apply(ctx context.Context, tx ports.TenantTx, plan 
 		return errcode.PLAN003
 	}
 	e := staged.Evidence
-	if e.RouteDigest != (work.Digest{}) {
-		return errcode.RUN002
-	}
 	if err := db.queries.ShareTrustLock(ctx, postgresID(plan.Scope.InstallationID)); err != nil {
 		return databaseError("could not lock transition adoption trust", err)
 	}
@@ -120,6 +118,9 @@ func (a TransitionAdoptions) Apply(ctx context.Context, tx ports.TenantTx, plan 
 		return err
 	}
 	if err := lockAgentReceipts(ctx, db.raw, plan.Scope.OrganizationID, e.Agent); err != nil {
+		return err
+	}
+	if err := lockRouteWorkloadReports(ctx, db.raw, e); err != nil {
 		return err
 	}
 	if err := lockTransitionResource(ctx, db.raw, plan.Scope.OrganizationID, e.Target, e.Resource); err != nil {
@@ -164,6 +165,24 @@ SELECT EXISTS (SELECT FROM transition_adoptions WHERE (org_id,target_id,resource
 			return errcode.RES002
 		}
 		return errcode.PLAN003
+	}
+	return nil
+}
+
+func lockRouteWorkloadReports(ctx context.Context, tx pgx.Tx, evidence ports.TransitionAdoptionEvidence) error {
+	if evidence.RouteDigest == (work.Digest{}) {
+		return nil
+	}
+	var previous string
+	for encoded := range strings.SplitSeq(evidence.RouteWorkloadAgents, ",") {
+		agent, err := work.ParseID(encoded)
+		if err != nil || agent == (work.ID{}) || agent == evidence.Agent || encoded != agent.String() || encoded <= previous {
+			return errcode.RUN002
+		}
+		if err := lockAgentReceipts(ctx, tx, evidence.Scope.OrganizationID, agent); err != nil {
+			return err
+		}
+		previous = encoded
 	}
 	return nil
 }

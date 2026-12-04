@@ -45,7 +45,14 @@ func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Applicati
 	if bound {
 		backend.Revision, backend.Placement, backend.Target = step.Revision, step.Placement, step.Target
 	}
-	raw, input, err := dockerRouteInput(shift, backend)
+	expected, err := d.store.AdoptedRouteDigest(ctx, key, shift)
+	if err != nil {
+		return err
+	}
+	if expected != (work.Digest{}) && !bound {
+		return errcode.RUN002
+	}
+	raw, input, err := dockerRouteInput(shift, backend, expected)
 	if err != nil {
 		return d.settle(ctx, app, cmd, key, shiftFailure(cmd))
 	}
@@ -86,12 +93,12 @@ func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Applicati
 	return err
 }
 
-func dockerRouteInput(shift postgres.DockerRouteShift, backend runtime.RouteWorkBackend) ([]byte, agentwire.SignerInput, error) {
+func dockerRouteInput(shift postgres.DockerRouteShift, backend runtime.RouteWorkBackend, expected work.Digest) ([]byte, agentwire.SignerInput, error) {
 	if backend.Server == (work.ID{}) || !validate.PrivateBackendIP(backend.Address.Addr()) || backend.Address.Port() == 0 {
 		return nil, agentwire.SignerInput{}, errcode.ROUTE002
 	}
 	raw, err := agentwire.EncodeRouteWork(runtime.RouteWorkInput{
-		Route: shift.ID, Group: shift.Group, Host: shift.Host, Profile: shift.Profile,
+		Route: shift.ID, Group: shift.Group, Host: shift.Host, Profile: shift.Profile, ExpectedTransition: expected,
 		Backends: []runtime.RouteWorkBackend{backend},
 	})
 	if err != nil {

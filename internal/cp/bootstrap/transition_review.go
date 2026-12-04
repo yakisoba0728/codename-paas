@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -47,22 +48,15 @@ func verifyTransitionReview(input postgres.TransitionReview) (ports.TransitionAd
 		return ports.TransitionAdoptionEvidence{}, errcode.RUN002
 	}
 	var previous agentwire.ConnectorRevision
-	var route work.RouteIntent
-	var err error
-	switch input.Role {
-	case connectorRole:
+	if input.Role == connectorRole {
+		var err error
 		previous, err = agentwire.ReadConnectorRevision(input.PreviousInput)
 		if err != nil || previous.Service != evidence.Resource ||
 			(previous.Stage != runtime.KubernetesShift && previous.Stage != runtime.KubernetesRestart) {
 			return ports.TransitionAdoptionEvidence{}, errcode.RUN002
 		}
 		evidence.PreviousRevision = previous.Expected
-	case "edge":
-		route, err = approvedTransitionRoute(input)
-		if err != nil {
-			return ports.TransitionAdoptionEvidence{}, err
-		}
-	default:
+	} else if input.Role != "edge" {
 		return ports.TransitionAdoptionEvidence{}, errcode.RUN002
 	}
 	report, seen, digest := latestTransitionReport(input, now)
@@ -70,20 +64,33 @@ func verifyTransitionReview(input postgres.TransitionReview) (ports.TransitionAd
 		return ports.TransitionAdoptionEvidence{}, errcode.RUN002
 	}
 	if input.Role == connectorRole {
-		if seen.Revision == (work.ID{}) || (seen.Revision != previous.Revision && seen.Revision != previous.Expected) ||
-			seen.Route != nil || seen.RouteTransition != nil || !agentwire.IsServingResourceObservation(report) {
+		if !matchesConnectorSelection(report, seen, previous, evidence.Generation) {
 			return ports.TransitionAdoptionEvidence{}, errcode.RUN002
 		}
 		evidence.Revision = seen.Revision
 	} else {
-		routeDigest, err := validateEdgeTransition(input, route, seen.RouteTransition, now)
+		route, err := approvedTransitionRoute(input, uint64(seen.Generation))
 		if err != nil {
 			return ports.TransitionAdoptionEvidence{}, err
 		}
-		evidence.RouteDigest = routeDigest
+		verified, err := validateEdgeTransition(input, route, seen.RouteTransition, now)
+		if err != nil {
+			return ports.TransitionAdoptionEvidence{}, err
+		}
+		evidence.RouteDigest, evidence.RouteWorkloads = verified.Digest, verified.Workloads
+		evidence.RouteWorkloadReports = verified.Reports
+		evidence.RouteWorkloadAgents = verified.Agents
+		evidence.RouteGeneration = uint64(seen.Generation)
+		evidence.Revision, evidence.Placement, evidence.RestartOrdinal = verified.Revision, verified.Placement, verified.Ordinal
 	}
 	evidence.Sequence, evidence.ObservedAt, evidence.Report = seen.Sequence, seen.ObservedAt, digest
 	return evidence, nil
+}
+
+func matchesConnectorSelection(report *agentwire.Observation, seen runtime.ResourceReport, previous agentwire.ConnectorRevision, generation uint64) bool {
+	return seen.Revision != (work.ID{}) &&
+		(seen.Revision == previous.Expected || (seen.Revision == previous.Revision && uint64(seen.Generation) == generation)) &&
+		seen.Route == nil && seen.RouteTransition == nil && agentwire.IsServingResourceObservation(report)
 }
 
 func latestTransitionReport(input postgres.TransitionReview, now time.Time) (*agentwire.Observation, runtime.ResourceReport, work.Digest) {
@@ -101,7 +108,8 @@ func latestTransitionReport(input postgres.TransitionReview, now time.Time) (*ag
 		}
 		seen, err := agentwire.ParseResourceObservation(report, now)
 		if err != nil || seen.Resource != evidence.Resource || seen.Agent != evidence.Agent || seen.Session != evidence.Session ||
-			seen.Sequence < input.Floor || seen.Counter != evidence.Journal || uint64(seen.Generation) != evidence.Generation {
+			seen.Sequence < input.Floor || seen.Counter != evidence.Journal ||
+			(input.Role == connectorRole && uint64(seen.Generation) > evidence.Generation) {
 			continue
 		}
 		if seen.Sequence == selected.Sequence {
@@ -118,14 +126,21 @@ func latestTransitionReport(input postgres.TransitionReview, now time.Time) (*ag
 	return latest, selected, digest
 }
 
-func approvedTransitionRoute(input postgres.TransitionReview) (work.RouteIntent, error) {
+func approvedTransitionRoute(input postgres.TransitionReview, generation uint64) (work.RouteIntent, error) {
 	message := new(agentwire.WorkInput)
 	e := input.Evidence
-	if input.CheckBackend == nil || agentwire.Decode(input.PreviousInput, message) != nil {
+	raw := input.PreviousInput
+	if generation != e.Generation {
+		if generation != input.PrecedingRouteGeneration || generation == 0 || generation >= e.Generation {
+			return work.RouteIntent{}, errcode.RUN002
+		}
+		raw = input.PrecedingRoute
+	}
+	if input.CheckBackend == nil || agentwire.Decode(raw, message) != nil {
 		return work.RouteIntent{}, errcode.RUN002
 	}
 	action, err := agentwire.DecodeEdgeRoute(message, work.ResourceRef{ID: e.Resource,
-		Generation: work.Generation(e.Generation), Fence: work.ResourceFence(e.Fence)})
+		Generation: work.Generation(generation), Fence: work.ResourceFence(e.Fence)})
 	if err != nil || action.Remove || action.Intent.Group != input.RouteGroup ||
 		action.Intent.Hostname != work.ApprovedHostname(input.RouteHostname) {
 		return work.RouteIntent{}, errcode.RUN002
@@ -133,41 +148,116 @@ func approvedTransitionRoute(input postgres.TransitionReview) (work.RouteIntent,
 	return action.Intent, nil
 }
 
-func validateEdgeTransition(input postgres.TransitionReview, approved work.RouteIntent, seen *runtime.RouteTransitionReport, now time.Time) (work.Digest, error) {
-	expected, err := agentwire.RouteTransitionDigestForIntent(approved)
-	if err != nil || seen == nil || seen.Digest != expected {
-		return work.Digest{}, errcode.RUN002
-	}
-	for _, endpoint := range approved.Backends {
-		proof, err := input.CheckBackend(endpoint)
-		if err != nil || !matchesRouteWorkload(proof, endpoint, now) {
-			return work.Digest{}, errcode.RUN002
-		}
-	}
-	return expected, nil
+type verifiedTransitionRoute struct {
+	Digest, Workloads, Reports work.Digest
+	Revision, Placement        work.ID
+	Ordinal                    uint64
+	Agents                     string
 }
 
-func matchesRouteWorkload(proof postgres.RouteBackendReview, endpoint work.ApprovedEndpoint, now time.Time) bool {
-	ip, err := netip.ParseAddr(endpoint.Host)
-	if err != nil || proof.Node.Target != endpoint.Binding.Target || proof.Floor == 0 ||
-		!now.Before(proof.Node.ExpiresAt) {
-		return false
+func validateEdgeTransition(input postgres.TransitionReview, approved work.RouteIntent, seen *runtime.RouteTransitionReport, now time.Time) (verifiedTransitionRoute, error) {
+	expected, err := agentwire.RouteTransitionDigestForIntent(approved)
+	if err != nil || seen == nil || seen.Digest != expected {
+		return verifiedTransitionRoute{}, errcode.RUN002
 	}
-	uplink := netip.AddrPortFrom(ip, endpoint.Port)
-	challenge := work.SessionChallenge(proof.Session)
-	fingerprint := hex.EncodeToString(proof.Node.KeyFingerprint[:])
-	for _, row := range proof.Reports {
-		report, err := agentwire.DecodeCommittedObservation(row.SigningBytes, row.Signature)
-		if err != nil || report.GetReportProof().GetKeyId() != fingerprint ||
-			!bytes.Equal(report.GetReportProof().GetSessionChallenge(), challenge[:]) ||
-			!ed25519.Verify(proof.Node.PublicKey[:], row.SigningBytes, row.Signature) {
+	result := verifiedTransitionRoute{Digest: expected}
+	hash, reports := sha256.New(), sha256.New()
+	agents := make([]string, 0, len(approved.Backends))
+	for i, endpoint := range approved.Backends {
+		proof, err := input.CheckBackend(endpoint)
+		if err != nil {
+			return verifiedTransitionRoute{}, errcode.RUN002
+		}
+		selected, signed := matchRouteWorkload(proof, endpoint, now)
+		if selected == nil {
+			return verifiedTransitionRoute{}, errcode.RUN002
+		}
+		sum, err := agentwire.DockerServingInstanceDigest(selected)
+		if err != nil {
+			return verifiedTransitionRoute{}, errcode.RUN002
+		}
+		hash.Write(proof.Agent[:])
+		hash.Write(proof.Session[:])
+		hash.Write(sum[:])
+		reports.Write(signed[:])
+		agents = append(agents, proof.Agent.String())
+		if i == 0 {
+			result.Revision, result.Placement, result.Ordinal = endpoint.Binding.Revision, endpoint.Binding.Placement, selected.GetRestartOrdinal()
+		} else if result.Revision != endpoint.Binding.Revision || result.Placement != endpoint.Binding.Placement || result.Ordinal != selected.GetRestartOrdinal() {
+			// A complete multi-revision pool can be recorded without claiming a single serving revision.
+			result.Revision, result.Placement, result.Ordinal = work.ID{}, work.ID{}, 0
+		}
+	}
+	copy(result.Workloads[:], hash.Sum(nil))
+	copy(result.Reports[:], reports.Sum(nil))
+	slices.Sort(agents)
+	result.Agents = strings.Join(slices.Compact(agents), ",")
+	return result, nil
+}
+
+func matchRouteWorkload(proof postgres.RouteBackendReview, endpoint work.ApprovedEndpoint, now time.Time) (*agentwire.DockerServingRevision, work.Digest) {
+	ip, err := netip.ParseAddr(endpoint.Host)
+	if err != nil || proof.Node.Target != endpoint.Binding.Target || proof.Floor == 0 || proof.ReadWork == nil ||
+		!now.Before(proof.Node.ExpiresAt) || !now.Before(proof.LeaseUntil) {
+		return nil, work.Digest{}
+	}
+	uplink := netip.AddrPortFrom(ip, endpoint.Port).String()
+	report, seen, signed := latestTransitionReport(postgres.TransitionReview{Node: proof.Node, Floor: proof.Floor,
+		Reports: proof.Reports, Evidence: ports.TransitionAdoptionEvidence{Agent: proof.Agent, Session: proof.Session,
+			Journal: proof.Journal, TransitionAdoptionRequest: ports.TransitionAdoptionRequest{Resource: proof.Service}}}, now)
+	if !seen.DockerServing {
+		return nil, work.Digest{}
+	}
+	selected := dockerInstanceAt(report, uplink)
+	if selected == nil || selected.RevisionId != endpoint.Binding.Revision.String() ||
+		selected.PlacementId != endpoint.Binding.Placement.String() || selected.Slot != proof.Slot ||
+		!bytes.Equal(selected.ImageDigest, proof.Placed.ImageDigest[:]) {
+		return nil, work.Digest{}
+	}
+	if !matchesBackendPermit(proof, selected) {
+		return nil, work.Digest{}
+	}
+	return selected, signed
+}
+
+func dockerInstanceAt(report *agentwire.Observation, uplink string) *agentwire.DockerServingRevision {
+	var selected *agentwire.DockerServingRevision
+	for _, candidate := range report.GetResources()[0].GetDockerServingRevisions() {
+		if candidate.PrivateUplink != uplink {
 			continue
 		}
-		seen, err := agentwire.ParseWorkloadEvidence(report, now)
-		if err == nil && !seen.Connector && seen.Ready && seen.Agent == proof.Agent && seen.Session == proof.Session &&
-			seen.Operation == proof.Operation && seen.Step == proof.Step && seen.Resource == proof.Service &&
-			seen.WorkDigest == proof.Work && uint64(seen.Generation) == proof.Generation && seen.Revision == endpoint.Binding.Revision &&
-			seen.Uplink == uplink && seen.Counter == proof.Journal && seen.Sequence >= proof.Floor {
+		if selected != nil {
+			return nil
+		}
+		selected = candidate
+	}
+	return selected
+}
+
+func matchesBackendPermit(proof postgres.RouteBackendReview, selected *agentwire.DockerServingRevision) bool {
+	permits, err := proof.ReadWork(selected.AppliedGeneration)
+	if err != nil {
+		return false
+	}
+	for _, permit := range permits {
+		if ref := selected.AppliedWork; ref != nil && (ref.OperationId != permit.Operation.String() ||
+			ref.Step != uint32(permit.Step) || !bytes.Equal(ref.WorkDigest, permit.Digest[:])) {
+			continue
+		}
+		msg := new(agentwire.WorkInput)
+		if agentwire.Decode(permit.Input, msg) != nil {
+			continue
+		}
+		revision := msg.GetEnsureRevision()
+		spec := runtime.DockerSpecDigest(proof.Placed.Repository, proof.Placed.ImageDigest, uint16(proof.Placed.Port),
+			selected.GetRestartOrdinal(), 0, nil)
+		if revision.GetServiceId() == proof.Service.String() && revision.GetRevisionId() == selected.RevisionId &&
+			revision.GetPlacementId() == selected.PlacementId && revision.GetSlot() == selected.Slot &&
+			revision.GetRestartOrdinal() == selected.GetRestartOrdinal() &&
+			bytes.Equal(revision.GetImage().GetDigest(), selected.ImageDigest) &&
+			bytes.Equal(selected.SpecDigest, spec[:]) &&
+			revision.GetImage().GetRepository() == proof.Placed.Repository &&
+			len(revision.GetPorts()) == 1 && revision.GetPorts()[0].GetPort() == proof.Placed.Port {
 			return true
 		}
 	}

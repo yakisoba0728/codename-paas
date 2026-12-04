@@ -30,6 +30,22 @@ func (s *State) AdoptConnector(operation, placement, target, agent work.ID, serv
 	default:
 		return errcode.RES002
 	}
+	return s.setAdoptedServing(placement, target, agent, serving, 0)
+}
+
+func (s *State) AdoptDockerRoute(operation, placement, target work.ID, serving Revision, ordinal uint64) error {
+	run := s.Run
+	if run == nil || run.Plan.OperationID != operation || !serving.valid() || run.Current == nil ||
+		(run.Status != EffectUnknown && run.Status != Pending) || run.Current.Token.Phase != Shift ||
+		run.Current.PlacementID != placement || run.Current.Token.Target.Kind != work.RuntimeDocker ||
+		run.Current.Token.Target.TargetID != target {
+		return errcode.RES002
+	}
+	return s.setAdoptedServing(placement, target, run.Current.Token.Target.AgentID, serving, ordinal)
+}
+
+func (s *State) setAdoptedServing(placement, target, agent work.ID, serving Revision, ordinal uint64) error {
+	run := s.Run
 	if run.PlacementIndex < 0 || run.PlacementIndex >= len(run.Plan.Deployments) {
 		return errcode.RES002
 	}
@@ -50,8 +66,8 @@ func (s *State) AdoptConnector(operation, placement, target, agent work.ID, serv
 	if selected.Serving.valid() && selected.Serving != serving && !slices.Contains(selected.Retained, selected.Serving) {
 		selected.Retained = append(selected.Retained, selected.Serving)
 	}
-	if selected.Serving != serving {
-		selected.AppliedOrdinal = 0
+	if spec.Ref.Kind == work.RuntimeDocker || selected.Serving != serving {
+		selected.AppliedOrdinal = ordinal
 	}
 	selected.Target, selected.Serving = spec, serving
 	basis.Targets[target] = selected
