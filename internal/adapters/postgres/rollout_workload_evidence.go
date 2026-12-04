@@ -21,10 +21,10 @@ import (
 )
 
 const rolloutWorkloadAuthority = `
-SELECT i.target_id, o.subject_id, o.project_id, o.environment_id, c.certificate_chain_der, a.public_key_fingerprint::bytea
+SELECT i.target_id, ` + approvedRolloutApplication + `, o.project_id, o.environment_id, c.certificate_chain_der, a.public_key_fingerprint::bytea
 FROM step_signing_intents i
 JOIN signed_envelopes signed USING (org_id,operation_id,step_no,sequence_no)
-JOIN operations o ON (o.org_id, o.id) = (i.org_id, i.operation_id)
+JOIN operations o ON (o.org_id, o.id) = (i.org_id, i.operation_id)` + approvedRolloutReleaseJoin + `
 JOIN organizations org ON org.id = o.org_id
 JOIN installations install ON install.id = org.installation_id
 JOIN work_receipts r ON (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (i.org_id, i.operation_id, i.step_no, i.sequence_no)
@@ -44,7 +44,7 @@ WHERE i.org_id=$1 AND i.operation_id=$2 AND i.step_no=$3 AND i.agent_id=$4 AND i
     AND (p.enrollment_generation,p.trust_generation) = (i.enrollment_generation,i.trust_generation)
     AND (a.enrollment_generation,a.trust_generation) = (i.enrollment_generation,i.trust_generation)
     AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL AND i.role=ANY(a.approved_roles)
-    AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind='environment'
+    AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback','planResolveHeldOperation') AND o.scope_kind='environment'
     AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL AND o.phase IN ('Prepare','Verify','Shift')
     AND c.activated_at IS NOT NULL AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp()
     AND c.expires_at > statement_timestamp() AND install.id=$10 AND install.trust_generation=i.trust_generation

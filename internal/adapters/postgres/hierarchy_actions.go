@@ -205,11 +205,14 @@ func reviewCancellation(ctx context.Context, tx *tenantTx, target work.ID, evalu
 	if err != nil {
 		return err
 	}
+	if row.Phase == sqlgen.OperationPhaseHeld {
+		return errcode.HeldCancellationConflict()
+	}
 	fingerprint.Generation = 1
 	if row.Phase != sqlgen.OperationPhaseQueued || row.Started.Bool {
 		fingerprint.CancelPhase, fingerprint.CancelStarted = model.OperationPhase(row.Phase), row.Started.Bool
 	}
-	fingerprint.Blocked = row.FinishedAt.Valid || row.Phase == sqlgen.OperationPhaseHeld || row.CancelRequestedAt.Valid
+	fingerprint.Blocked = row.FinishedAt.Valid || row.CancelRequestedAt.Valid
 	if row.ReleaseCommand || row.DataStage {
 		evaluation.Risk = model.RiskChange
 	}

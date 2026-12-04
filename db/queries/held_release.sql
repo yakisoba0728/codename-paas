@@ -8,6 +8,7 @@ SELECT op.id, op.plan_id, op.subject_id, op.project_id, op.environment_id,
         s.revoked_at IS NOT NULL OR token.revoked_at IS NOT NULL OR
         coalesce(s.credential_generation, token.credential_generation, u.credential_generation) <> u.credential_generation
     ))::boolean AS principal_revoked,
+    ((op.authority = 'managed' AND coalesce(s.expires_at,token.expires_at) <= statement_timestamp()) IS TRUE)::boolean AS retry_credential_expired,
     EXISTS (SELECT FROM approvals a WHERE (a.org_id, a.plan_id, a.plan_digest) = (plan.org_id, plan.id, plan.plan_digest)
         AND a.phase = 'Consumed') AS approval_consumed,
     (plan.phase = 'Applied' AND plan.plan_digest = op.plan_digest)::boolean AS applied_review
@@ -22,8 +23,9 @@ LEFT JOIN users u ON u.id = CASE WHEN plan.actor_kind = 'human' THEN op.actor_id
 LEFT JOIN memberships m ON (m.org_id, m.user_id) = (op.org_id, u.id)
 WHERE op.org_id = $1 AND op.id = $2 AND org.installation_id = $3
   AND op.project_id = $4 AND op.environment_id = $5 AND
-    (op.action IN ('planResolveHeldOperation', 'planAppDeploy', 'planAppRestart') OR
-        (op.action IN ('planAppScale', 'planReleaseRollback') AND op.release_id IS NOT NULL));
+    (op.action = 'planResolveHeldOperation' OR
+     (op.subject_kind = 'Application' AND op.action IN ('planAppDeploy','planAppRestart','planAppScale',
+        'planReleaseRollback','planAppDelete','planSecretBind','planSpecApply')));
 
 -- name: AppendDeploymentHold :exec
 INSERT INTO domain_events (org_id,project_id,environment_id,id,event_type,source,occurred_at,payload)
@@ -51,19 +53,20 @@ WHERE op.org_id = $1 AND op.id = $2 AND op.action = 'planResolveHeldOperation';
 
 -- name: HeldStepEffects :one
 SELECT EXISTS (
-    SELECT FROM step_signing_intents i
-    WHERE i.org_id = sqlc.arg(org_id) AND i.operation_id = sqlc.arg(operation_id)
-        AND i.step_no >= sqlc.arg(held_step)
+    SELECT FROM signed_envelopes e JOIN operation_steps s USING (org_id, operation_id, step_no)
+    WHERE e.org_id = sqlc.arg(org_id) AND e.operation_id = sqlc.arg(operation_id)
+        AND s.completed_at IS NULL
 )::boolean AS unconfirmed,
 EXISTS (
     SELECT FROM operation_steps s
     WHERE s.org_id = sqlc.arg(org_id) AND s.operation_id = sqlc.arg(operation_id)
-        AND s.step_no < sqlc.arg(held_step) AND s.completed_at IS NOT NULL
+        AND s.completed_at IS NOT NULL
 )::boolean AS earlier;
 
 -- name: ReadHeldParentApplication :one
 SELECT subject_id FROM operations
-WHERE org_id = $1 AND id = $2 AND action = 'planAppDeploy' AND release_id IS NOT NULL;
+WHERE org_id = $1 AND id = $2 AND subject_kind = 'Application'
+  AND action IN ('planAppDeploy','planAppRestart','planAppScale','planReleaseRollback','planAppDelete','planSecretBind','planSpecApply');
 
 -- name: ReadDeploymentPrincipal :one
 SELECT CASE WHEN op.authority <> 'managed' THEN NULL
@@ -79,3 +82,19 @@ WHERE op.org_id = $1 AND op.id = $2 AND op.project_id = $3 AND op.environment_id
 UPDATE operations SET phase='Held',reason=sqlc.arg(reason),retry_at=NULL
 WHERE org_id=sqlc.arg(org_id) AND id=sqlc.arg(id) AND finished_at IS NULL AND cancel_requested_at IS NULL
     AND phase IN ('Queued','Resolve','Build','Publish','Prepare','Verify','Shift','Drain','RetryWait');
+
+
+-- name: HeldUnsignedBoundary :one
+SELECT coalesce(min(step_no) FILTER (WHERE completed_at IS NULL),
+         max(step_no)+1, sqlc.arg(first_step)::integer)::integer AS step_no
+FROM operation_steps
+WHERE (org_id, operation_id) = (sqlc.arg(org_id), sqlc.arg(operation_id));
+
+-- name: HasAppliedHeldResolution :one
+SELECT EXISTS (
+    SELECT FROM operations o JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+    WHERE (o.org_id,o.subject_id)=(sqlc.arg(org_id),sqlc.arg(parent_id))
+      AND o.subject_kind='Operation' AND o.action='planResolveHeldOperation'
+      AND p.phase='Applied' AND p.actor_kind='human'
+      AND p.id IS DISTINCT FROM sqlc.narg(exclude_plan)::uuid
+);

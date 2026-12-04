@@ -155,7 +155,9 @@ func (e SignerEnvelope) wire() *agentv1.SignedEnvelope {
 
 type SignedWork struct {
 	WorkAuthorization
-	Evidence SignatureEvidence
+	OrganizationID, ResourceID work.ID
+	Action                     work.ActionKind
+	Evidence                   SignatureEvidence
 }
 
 func DecodeSignedWork(raw []byte) (SignedWork, error) {
@@ -173,7 +175,12 @@ func DecodeSignedWork(raw []byte) (SignedWork, error) {
 	if err != nil {
 		return SignedWork{}, err
 	}
+	action, err := InputAction(message.Input)
+	if err != nil {
+		return SignedWork{}, err
+	}
 	return SignedWork{
+		OrganizationID: signerID(message.OrgId), ResourceID: signerID(message.ResourceId), Action: action,
 		WorkAuthorization: WorkAuthorization{
 			WorkAttempt: WorkAttempt{
 				OperationID: signerID(message.OperationId), AgentID: signerID(message.AgentId),

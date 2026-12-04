@@ -9,6 +9,7 @@ import (
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/jackc/pgx/v5"
@@ -225,8 +226,8 @@ func signFixtureStepAction(t *testing.T, ctx context.Context, worker *Store, fen
 			agent_id,role,resource_id,resource_generation,resource_fence,work_digest,nonce,authorized_action,
 			canonical_input,issued_at,expires_at,policy_generation,enrollment_generation,trust_generation,lease_fence)
 			VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8,1,1,$9,sha256($2::uuid::text::bytea),
-			$10,'{}',now(),now()+interval '30 seconds',1,1,1,$11)`,
-			org, op, int32(fence.Key.Step), int32(fence.Attempt), target, agent, role, resource, fence.WorkDigest[:], action, int64(fence.Token))
+			$10,'{}',$12::timestamptz,$12::timestamptz+interval '30 seconds',1,1,1,$11)`,
+			org, op, int32(fence.Key.Step), int32(fence.Attempt), target, agent, role, resource, fence.WorkDigest[:], action, int64(fence.Token), signedAt)
 		return err
 	}))
 	_, signer := openFixture(t, Signer)
@@ -462,4 +463,52 @@ func TestWorkStoreUnknownEffect(t *testing.T) {
 	requireOK(t, store.Complete(ctx, fence, receipt))
 	_, err = store.Acquire(ctx, key)
 	wantError(t, err, errcode.WORK002)
+}
+
+func TestCancelledNodeStepWaitsOnlyForUnconfirmedEffect(t *testing.T) {
+	ctx, worker := openWorkFixture(t)
+	_, api := openFixture(t, API)
+	for i, tc := range []struct {
+		name     string
+		age      time.Duration
+		report   string
+		want     sqlgen.OperationPhase
+		finished bool
+	}{
+		{"unsigned", 0, "", sqlgen.OperationPhaseCancelled, true},
+		{"before quiescence", time.Second, "ResultUnknown", sqlgen.OperationPhaseCancelling, false},
+		{"after quiescence", 66 * time.Second, "ResultUnknown", sqlgen.OperationPhaseHeld, false},
+		{"completed", time.Second, "Completed", sqlgen.OperationPhasePartiallyApplied, true},
+		{"rejected", time.Second, "Rejected", sqlgen.OperationPhaseCancelled, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := createOperationFixture(t, ctx, api, byte(171+i), false, false)
+			insertFixtureStep(t, ctx, worker, n, true)
+			fence, err := worker.Acquire(ctx, fixtureStepKey(n))
+			requireOK(t, err)
+			if tc.age != 0 {
+				signFixtureStep(t, ctx, worker, fence, time.Now().Add(-tc.age))
+			}
+			op := postgresID(work.ID(n.OperationID))
+			requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+				return tx.(*tenantTx).requestCancellation(ctx, work.ID(n.OperationID))
+			}))
+			if tc.report != "" {
+				requireOK(t, worker.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+					return fixtureNodeReceipt(ctx, tx, fence, tc.report, []byte(tc.name))
+				}))
+			}
+			requireOK(t, worker.HoldUnacknowledged(ctx, n.OrganizationID))
+			requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
+				var phase sqlgen.OperationPhase
+				var finished bool
+				err := tx.(*tenantTx).raw.QueryRow(ctx, "SELECT phase,finished_at IS NOT NULL FROM operations WHERE (org_id,id)=($1,$2)",
+					postgresID(n.OrganizationID), op).Scan(&phase, &finished)
+				if err == nil && (phase != tc.want || finished != tc.finished) {
+					t.Errorf("phase = %s, finished = %t, want %s/%t", phase, finished, tc.want, tc.finished)
+				}
+				return err
+			}))
+		})
+	}
 }

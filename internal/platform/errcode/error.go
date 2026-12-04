@@ -66,15 +66,43 @@ func New(code Code, cause error) *Error {
 // RegistryCollectionInProgress is a resource conflict with a safe recovery hint.
 var RegistryCollectionInProgress = &Error{code: RES002, detail: "수집이 끝난 뒤 다시 게시하고 이미지를 제출하세요."}
 
-func ApplicationOperationInProgress(operation work.ID, action, phase string, adopted bool) *Error {
+// WithDetail attaches operator guidance for a registered problem code.
+func WithDetail(code Code, detail string) *Error {
+	err := New(code, nil)
+	err.detail = detail
+	return err
+}
+
+func ApplicationOperationInProgress(operation work.ID, action, phase, reason string, adopted, transition bool) *Error {
 	detail := fmt.Sprintf("앱 작업 %s가 %s 단계입니다. 완료를 기다리거나 codename operation cancel로 취소하세요.", action, phase)
 	if phase == "Held" {
-		detail = fmt.Sprintf("앱 작업 %s가 %s 단계입니다. codename operation resolve-held로 보류를 해제하세요.", action, phase)
-	}
-	if adopted {
-		detail = fmt.Sprintf("앱 작업 %s가 %s 단계입니다. 남은 전환은 codename operation adopt-transition으로 채택한 뒤 배포·롤백·재시작으로 인수하세요.", action, phase)
+		detail = fmt.Sprintf("앱 작업 %s가 %s(%s)입니다. %s", action, phase, reason, heldOperationGuidance(reason, adopted, transition))
 	}
 	return &Error{code: RES002, detail: detail + " 여러 배치는 한 배포 계획에 넣으세요.", blockingOperation: operation}
+}
+
+func HeldCancellationConflict() *Error {
+	return WithDetail(PLAN003, "보류 중인 작업은 codename operation resolve-held로 해제하세요. cp-history-regressed는 로컬 잠금 해제가 필요합니다.")
+}
+
+func heldOperationGuidance(reason string, adopted, transition bool) string {
+	if adopted {
+		return "남은 전환은 codename operation adopt-transition으로 채택한 뒤 배포·롤백·재시작으로 인수하세요."
+	}
+	switch reason {
+	case "cp-history-regressed":
+		return "제어 평면에서 로컬 잠금을 해제한 뒤 작업 상태를 확인하세요."
+	case "result-unknown":
+		detail := "노드를 재연결해 늦은 영수증을 기다리거나 codename operation resolve-held에서 가능한 선택지를 확인하세요."
+		if transition {
+			detail += " 전환 의도는 codename operation adopt-transition으로 채택할 수 있습니다."
+		}
+		return detail
+	case "policy-changed":
+		return "codename operation resolve-held로 건너뛰거나 되돌린 뒤 현재 정책으로 새 계획을 만드세요."
+	default:
+		return "codename operation resolve-held에서 재시도·건너뛰기·되돌리기 전제를 확인하세요."
+	}
 }
 
 func BlockingOperation(err error) work.ID {

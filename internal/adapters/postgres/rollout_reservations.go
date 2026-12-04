@@ -76,7 +76,7 @@ func (db *tenantTx) missingDockerPlacements(ctx context.Context, app work.ID, op
 	if !row.ReleaseID.Valid || !model.OperationPhase(row.Phase).AllowsNewEffect() {
 		return nil, nil
 	}
-	if !row.AppliedReview || row.SubjectID.Bytes != app || row.PrincipalRevoked || row.AcceptedPolicy != row.CurrentPolicy ||
+	if !row.AppliedReview || !rolloutApplicationMatches(row, app) || row.PrincipalRevoked || row.AcceptedPolicy != row.CurrentPolicy ||
 		(row.ActorKind == "ai" && row.AiWriteDisabled) {
 		return nil, errcode.PLAN003
 	}

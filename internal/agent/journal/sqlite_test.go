@@ -120,7 +120,6 @@ func TestRetryAndLocalFences(t *testing.T) {
 		func(w *workcodec.SignedEnvelope) { w.LeaseFence -= 1 },
 		func(w *workcodec.SignedEnvelope) { w.ResourceFence -= 1 },
 		func(w *workcodec.SignedEnvelope) { w.ResourceGeneration -= 1 },
-		func(w *workcodec.SignedEnvelope) { w.OperationId = secondID; w.ResourceFence += 1 },
 	} {
 		stale := workcodec.Clone(newer)
 		change(stale)
@@ -269,5 +268,51 @@ func TestEnvelopeEvidenceFollowsResourceAndEnrollment(t *testing.T) {
 	check(t, err)
 	if proof != nil {
 		t.Fatal("a past enrollment supplied evidence for the current identity")
+	}
+}
+
+func TestJournalAcceptsAuthorizedHeldRetry(t *testing.T) {
+	for _, prior := range []string{"missing", "accepted", "unknown"} {
+		t.Run(prior, func(t *testing.T) { acceptsHeldRetry(t, prior) })
+	}
+}
+
+func acceptsHeldRetry(t *testing.T, prior string) {
+	t.Helper()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "journal.sqlite")
+	j, err := Open(ctx, path, agentID)
+	check(t, err)
+	t.Cleanup(func() { check(t, j.Close()) })
+	w := envelope()
+	next := workcodec.Clone(w)
+	next.Attempt, next.Sequence, next.LeaseFence = 2, 2, 2
+	if prior != "missing" {
+		receipt, _, err := j.Accept(ctx, w, "key")
+		check(t, err)
+		if _, _, err := j.Accept(ctx, next, "key"); !errors.Is(err, workcodec.ErrWorkFenced) {
+			t.Fatalf("retry while the predecessor is executing: %v", err)
+		}
+		if prior == "unknown" {
+			receipt.ReceiptPhase = workcodec.ResultUnknown
+			receipt.Code = workcodec.ResultUnknownCode
+			check(t, j.Finish(ctx, w, receipt, "key"))
+		} else {
+			check(t, j.Close())
+			j, err = Open(ctx, path, agentID)
+			check(t, err)
+		}
+	}
+	receipt, fresh, err := j.Accept(ctx, next, "key")
+	check(t, err)
+	if !fresh || receipt.Attempt != 2 || receipt.ReceiptPhase != workcodec.Accepted {
+		t.Fatalf("retry = %v, fresh = %v", receipt, fresh)
+	}
+	if prior == "accepted" {
+		predecessor, err := receiptAt(ctx, j.db, 2)
+		check(t, err)
+		if predecessor.Attempt != 1 || predecessor.ReceiptPhase != workcodec.ResultUnknown {
+			t.Fatalf("predecessor = %v", predecessor)
+		}
 	}
 }

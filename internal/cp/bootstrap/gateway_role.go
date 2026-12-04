@@ -79,7 +79,7 @@ func readGatewayConfig() (GatewayConfig, error) {
 func gatewayCompatibility() agentwire.Compatibility {
 	version := os.Getenv("CODENAME_GATEWAY_AGENT_VERSION")
 	if version == "" {
-		version = agentwire.EdgeRouteRequirement().Version
+		version = agentwire.HeldRetryEdgeVersion
 	}
 	return agentwire.Compatibility{Version: version, MinProtocol: 1, Protocol: 1, JournalSchema: 1,
 		Capabilities: []string{agentwire.EdgeRouteCapability, agentwire.EdgeRouteBindingCapability}}

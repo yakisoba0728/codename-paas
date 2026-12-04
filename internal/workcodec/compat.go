@@ -75,3 +75,24 @@ func (r ActionRequirement) Allows(version string, capabilities []string) bool {
 	return ok && valid && major == minMajor && minor >= minMinor &&
 		(r.Capability == "" || slices.Contains(capabilities, r.Capability))
 }
+
+// HeldRetryRequirement registers the product minor that supports replaying an
+// unresolved stage. Ordinary dispatch retains its existing requirements.
+func HeldRetryRequirement(action work.ActionKind) (ActionRequirement, bool) {
+	switch action {
+	case work.ActionEnsureRevision, work.ActionSetReplicas, work.ActionRetireRevision:
+		return ActionRequirement{Version: HeldRetryWorkloadVersion}, true
+	case work.ActionApplyRoute:
+		return ActionRequirement{Version: HeldRetryEdgeVersion, Capability: EdgeRouteCapability}, true
+	case work.ActionEnsureVolume, work.ActionRunBuild, work.ActionDeliverSecret, work.ActionApplyAgentUpgrade,
+		work.ActionEnsureTunnelConnector, work.ActionRetireTunnelConnector:
+		return ActionRequirement{}, false
+	default:
+		return ActionRequirement{}, false
+	}
+}
+
+const (
+	HeldRetryWorkloadVersion = "0.2.0"
+	HeldRetryEdgeVersion     = "0.4.0"
+)

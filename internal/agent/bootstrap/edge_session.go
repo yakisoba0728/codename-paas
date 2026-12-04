@@ -264,7 +264,7 @@ func (c edgeSessionRegistration) session(client *agentwire.Client, key ed25519.P
 	runner := session.Session{
 		Client: client, Journal: components.Journal, Executor: engine,
 		Identity: workcodec.EdgeHello(c.Installation, c.Organization, c.Agent, c.Target, c.Enrollment, c.Trust),
-		Compatibility: agentwire.Compatibility{Version: c.Version, MinProtocol: 1, Protocol: 1, JournalSchema: 1,
+		Compatibility: agentwire.Compatibility{Version: workcodec.HeldRetryEdgeVersion, MinProtocol: 1, Protocol: 1, JournalSchema: 1,
 			Capabilities: []string{workcodec.EdgeRouteCapability, workcodec.EdgeRouteBindingCapability}},
 		Actions: map[work.ActionKind]agentwire.ActionRequirement{work.ActionApplyRoute: workcodec.EdgeRouteRequirement()},
 		KeyID:   c.NodeKeyID,

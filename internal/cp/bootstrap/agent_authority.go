@@ -222,7 +222,7 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 	compatibility := agentwire.DockerCompatibility()
 	switch {
 	case a.isEdge():
-		compatibility.Version = agentwire.EdgeRouteRequirement().Version
+		compatibility.Version = agentwire.HeldRetryEdgeVersion
 		compatibility.Capabilities = edgeCapabilities(nil)
 	case a.isConnector():
 		compatibility = agentwire.KubernetesCompatibility(compatibility)

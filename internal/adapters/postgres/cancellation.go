@@ -2,8 +2,10 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
+	"github.com/codename-dev/codename/internal/domain/releases"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -36,11 +38,12 @@ func (store *Store) settleCancellations(ctx context.Context, org work.ID) error 
 		return err
 	}
 	for _, candidate := range due {
-		if err := store.inWorkerTx(ctx, org, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		if err := store.inWorkerTx(ctx, org, func(raw pgx.Tx, q *sqlgen.Queries) error {
 			if err := q.ShareTrustLock(ctx, installation); err != nil {
 				return lookupError(err)
 			}
-			return settleCancellation(ctx, q, sqlgen.LockCancellationParams{
+			db := &tenantTx{store: store, raw: raw, queries: q}
+			return db.settleCancellation(ctx, sqlgen.LockCancellationParams{
 				OrgID: orgID, ID: candidate.ID, TrustGeneration: candidate.TrustGeneration, InstallationID: installation,
 			})
 		}); err != nil {
@@ -50,7 +53,14 @@ func (store *Store) settleCancellations(ctx context.Context, org work.ID) error 
 	return nil
 }
 
-func settleCancellation(ctx context.Context, q *sqlgen.Queries, key sqlgen.LockCancellationParams) error {
+func (db *tenantTx) settleCancellation(ctx context.Context, key sqlgen.LockCancellationParams) error {
+	q := db.queries
+	step := ports.StepKey{OrganizationID: key.OrgID.Bytes, OperationID: key.ID.Bytes,
+		TrustGeneration: work.Generation(unsignedCounter(key.TrustGeneration))}
+	rollout, err := db.lockOperationRollout(ctx, step, key.InstallationID.Bytes)
+	if err != nil {
+		return err
+	}
 	if _, err := q.LockCancellation(ctx, key); err != nil {
 		return lookupError(err)
 	}
@@ -65,21 +75,44 @@ func settleCancellation(ctx context.Context, q *sqlgen.Queries, key sqlgen.LockC
 	if err != nil {
 		return lookupError(err)
 	}
-	phase, reason := sqlgen.OperationPhaseCancelled, evidence.Reason
+	phase, reason := sqlgen.OperationPhaseCancelled, pgtype.Text{}
 	switch {
+	case evidence.Unresolved:
+		phase, reason = sqlgen.OperationPhaseHeld, pgtype.Text{String: "result-unknown", Valid: true}
 	case evidence.Succeeded:
-		phase, reason = sqlgen.OperationPhaseSucceeded, ""
-	case evidence.Started:
-		// A completed step only proves its own effect. It cannot establish that
-		// a rollback or cleanup of the whole operation is safe.
-		phase, reason = sqlgen.OperationPhaseHeld, "result-unknown"
+		phase = sqlgen.OperationPhaseSucceeded
+	case evidence.Applied:
+		phase = sqlgen.OperationPhasePartiallyApplied
+	}
+	if heldParentFinished(phase) && rollout != nil {
+		if err := db.finishStoppedRollout(ctx, rollout.position, rollout.app, &rollout.state, step.OperationID, evidence.Applied); err != nil {
+			return err
+		}
 	}
 	if err := requireWrite(q.SettleCancellation(ctx, sqlgen.SettleCancellationParams{
-		OrgID: key.OrgID, ID: key.ID, NextPhase: phase, Reason: pgtype.Text{String: reason, Valid: reason != ""},
+		OrgID: key.OrgID, ID: key.ID, NextPhase: phase, Reason: reason,
 	})); err != nil {
 		return err
 	}
 	return lookupError(q.AuditCancellation(ctx, sqlgen.AuditCancellationParams{OrgID: key.OrgID, ID: key.ID}))
+}
+
+func (db *tenantTx) finishStoppedRollout(ctx context.Context, position sqlgen.ReadRolloutCheckpointParams, app work.ID,
+	state *releases.State, operation ports.OperationID, applied bool) error {
+	if state.Run.Status != releases.Pending && state.Run.Status != releases.EffectUnknown {
+		return nil
+	}
+	if err := state.StopSettled(work.ID(operation), applied); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	if state.Run.Plan.Restart {
+		return db.saveRolloutCheckpoint(ctx, position, payload)
+	}
+	return db.writeRollout(ctx, position, app, *state, payload)
 }
 
 func (tx *tenantTx) requestCancellation(ctx context.Context, id work.ID) error {

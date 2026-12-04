@@ -63,7 +63,7 @@ JOIN organizations AS org ON org.id = o.org_id
 JOIN installations AS i ON i.id = $4
 JOIN environments AS env ON (env.org_id, env.id) = (o.org_id, o.environment_id)
 ` + signingPrincipalJoins + `JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
-  = (o.org_id, o.project_id, o.environment_id, o.subject_id)
+  = (o.org_id, o.project_id, o.environment_id, ` + approvedRolloutApplication + `)
 JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, intent.step_no, intent.attempt)
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
 JOIN services AS service ON (service.org_id, service.application_id, service.id)

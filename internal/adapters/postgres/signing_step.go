@@ -143,13 +143,13 @@ JOIN organizations AS org ON org.id = o.org_id
 JOIN installations AS i ON i.id = $4
 JOIN environments AS env ON (env.org_id, env.id) = (o.org_id, o.environment_id)
 ` + signingPrincipalJoins + `JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
-  = (o.org_id, o.project_id, o.environment_id, o.subject_id)
+  = (o.org_id, o.project_id, o.environment_id, ` + approvedRolloutApplication + `)
 JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
   AND (revision.id = restart.revision_id
        OR (o.action = 'planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
            OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')
            OR (` + approvedGitRevision + `)))
-       OR (o.action = 'planReleaseRollback' AND revision.id = release.revision_id))
+       OR (o.action IN ('planReleaseRollback','planResolveHeldOperation') AND revision.id = release.revision_id))
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
@@ -194,7 +194,7 @@ LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, sig
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
   AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND ((stage.phase = 0 AND o.phase IN ('Queued', 'Prepare', 'Drain')) OR (stage.phase = 2 AND o.phase IN ('Verify', 'Shift')) OR (stage.phase = 3 AND o.phase IN ('Shift', 'Drain')))
   AND o.cancel_requested_at IS NULL AND step.lease_expires_at > statement_timestamp() AND step.completed_at IS NULL
-  AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment'
+  AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback','planResolveHeldOperation') AND o.scope_kind = 'environment'
   AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_id = o.actor_id
   AND (p.project_id,p.environment_id) = (o.project_id,o.environment_id)
   AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
@@ -213,6 +213,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
     (o.action = 'planReleaseRollback' AND o.release_id IS NOT NULL
       AND p.typed_input->>'placementRef' = placement.id::text
       AND coalesce(p.typed_input->>'revisionRef', revision.id::text) = revision.id::text)
+    OR ` + heldRollbackRuntimeApproval + `
     OR (o.action = 'planAppRestart' AND o.release_id IS NULL AND placement.issued_restart_ordinal > 0
       AND restart.issued_ordinal = placement.issued_restart_ordinal
       AND NOT restart.interrupts AND service.availability = 'replicated')

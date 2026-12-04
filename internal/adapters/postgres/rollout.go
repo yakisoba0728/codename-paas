@@ -78,8 +78,7 @@ func rolloutPosition(ref model.ScopeRef, app work.ID) sqlgen.ReadRolloutCheckpoi
 
 func (db *tenantTx) readRollout(ctx context.Context, params sqlgen.ReadRolloutCheckpointParams) (releases.State, error) {
 	var state releases.State
-	ref := db.session.scope.Ref()
-	if err := db.queries.LockReleaseApplication(ctx, ref.OrganizationID.String()+"/"+params.Source); err != nil {
+	if err := db.queries.LockReleaseApplication(ctx, work.ID(params.OrgID.Bytes).String()+"/"+params.Source); err != nil {
 		return state, databaseError("could not lock application rollout", err)
 	}
 	payload, err := db.queries.ReadRolloutCheckpoint(ctx, params)

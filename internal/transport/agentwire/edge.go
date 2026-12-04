@@ -13,6 +13,8 @@ const (
 	EdgeRole            = workcodec.EdgeRole
 )
 
+const HeldRetryEdgeVersion = workcodec.HeldRetryEdgeVersion
+
 func EdgeRouteRequirement() ActionRequirement { return workcodec.EdgeRouteRequirement() }
 func BindEdgeRoute(w *SignedEnvelope) (runtime.VerifiedEnvelope, error) {
 	return workcodec.BindEdgeRoute(w)

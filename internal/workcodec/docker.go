@@ -16,7 +16,7 @@ const (
 )
 
 func DockerCompatibility() Compatibility {
-	return Compatibility{Version: "0.1.0", Protocol: 1, MinProtocol: 1, JournalSchema: 1, Capabilities: []string{dockerRevision, work.CapabilityRestart, DockerServingCapability}}
+	return Compatibility{Version: HeldRetryWorkloadVersion, Protocol: 1, MinProtocol: 1, JournalSchema: 1, Capabilities: []string{dockerRevision, work.CapabilityRestart, DockerServingCapability}}
 }
 
 func DockerActions() map[work.ActionKind]ActionRequirement {

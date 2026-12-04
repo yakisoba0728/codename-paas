@@ -82,7 +82,7 @@ func (r *runtimeRegistration) loadEnrollment() error {
 	}
 	version := workcodec.DockerCompatibility().Version
 	if r.Role == "edge" {
-		version = workcodec.EdgeRouteRequirement().Version
+		version = workcodec.HeldRetryEdgeVersion
 	}
 	r.AgentID, r.JournalPath = c.AgentID, c.Journal
 	r.Session = &runtimeSessionConfig{

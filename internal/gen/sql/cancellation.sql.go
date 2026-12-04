@@ -14,7 +14,7 @@ import (
 const auditCancellation = `-- name: AuditCancellation :exec
 INSERT INTO audit_events (org_id, public_id, subject_actor, operation_id, request_id, action, result, safe_fields)
 SELECT o.org_id, gen_random_uuid(), o.actor_id, o.id, o.id, 'operation.cancel',
-       CASE WHEN o.phase = 'Cancelled' THEN 'completed' ELSE 'allowed' END,
+       CASE WHEN o.phase IN ('Cancelled', 'PartiallyApplied', 'Succeeded') THEN 'completed' ELSE 'allowed' END,
        jsonb_build_object('phase', o.phase::text, 'reason', o.reason)
 FROM operations o WHERE o.org_id = $1 AND o.id = $2
 `
@@ -30,10 +30,34 @@ func (q *Queries) AuditCancellation(ctx context.Context, arg AuditCancellationPa
 }
 
 const cancellationEvidence = `-- name: CancellationEvidence :one
-SELECT coalesce(o.cancellation_reason, '')::text AS reason,
-    (EXISTS (SELECT FROM operation_steps s WHERE s.org_id = o.org_id AND s.operation_id = o.id AND s.attempt > 0)
-     OR EXISTS (SELECT FROM release_command_runs c WHERE c.org_id = o.org_id AND c.operation_id = o.id)
-     OR EXISTS (SELECT FROM release_target_states t WHERE t.org_id = o.org_id AND t.release_id = o.release_id))::boolean AS started,
+SELECT (EXISTS (
+        SELECT FROM signed_envelopes e
+        WHERE (e.org_id, e.operation_id) = (o.org_id, o.id)
+          AND NOT EXISTS (
+              SELECT FROM work_receipts r
+              WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no)
+                AND r.phase IN ('Completed', 'Rejected')
+          )
+    ) OR EXISTS (
+        SELECT FROM release_command_runs c WHERE (c.org_id, c.operation_id) = (o.org_id, o.id)
+          AND c.phase IN ('Pending', 'ResultUnknown')
+    ) OR EXISTS (
+        SELECT FROM operation_steps s WHERE (s.org_id, s.operation_id) = (o.org_id, o.id)
+          AND s.provider_attempt_started_at IS NOT NULL AND s.completed_at IS NULL
+    ))::boolean AS unresolved,
+    (EXISTS (
+        SELECT FROM operation_steps s WHERE (s.org_id, s.operation_id) = (o.org_id, o.id)
+          AND s.agent_id IS NULL AND s.completed_at IS NOT NULL
+    ) OR EXISTS (
+        SELECT FROM work_receipts r WHERE (r.org_id, r.operation_id) = (o.org_id, o.id)
+          AND r.phase = 'Completed' AND r.result_code IS NULL
+    ) OR EXISTS (
+        SELECT FROM release_command_runs c WHERE (c.org_id, c.operation_id) = (o.org_id, o.id)
+          AND c.phase = 'Succeeded'
+    ) OR EXISTS (
+        SELECT FROM release_target_states t WHERE (t.org_id, t.release_id) = (o.org_id, o.release_id)
+          AND t.phase IN ('Prepare','Verify','Shift','Drain','Ready')
+    ))::boolean AS applied,
     (EXISTS (SELECT FROM releases r WHERE r.org_id = o.org_id AND r.id = o.release_id
              AND r.phase = 'Ready' AND r.generation = r.observed_generation AND r.revision_id = r.active_revision_id)
      AND EXISTS (SELECT FROM operation_steps s WHERE s.org_id = o.org_id AND s.operation_id = o.id
@@ -43,7 +67,7 @@ SELECT coalesce(o.cancellation_reason, '')::text AS reason,
            AND (s.completed_at IS NULL OR (s.agent_id IS NOT NULL AND NOT EXISTS (
                SELECT FROM work_receipts r WHERE r.org_id = s.org_id AND r.operation_id = s.operation_id
                  AND r.step_no = s.step_no AND r.attempt = s.attempt AND r.work_digest = s.work_digest
-                 AND r.agent_id = s.agent_id AND r.target_id = s.target_id AND r.phase = 'Completed'
+                 AND r.agent_id = s.agent_id AND r.target_id = s.target_id AND r.phase = 'Completed' AND r.result_code IS NULL
            )))
      ))::boolean AS succeeded
 FROM operations o
@@ -56,15 +80,15 @@ type CancellationEvidenceParams struct {
 }
 
 type CancellationEvidenceRow struct {
-	Reason    string
-	Started   bool
-	Succeeded bool
+	Unresolved bool
+	Applied    bool
+	Succeeded  bool
 }
 
 func (q *Queries) CancellationEvidence(ctx context.Context, arg CancellationEvidenceParams) (CancellationEvidenceRow, error) {
 	row := q.db.QueryRow(ctx, cancellationEvidence, arg.OrgID, arg.ID)
 	var i CancellationEvidenceRow
-	err := row.Scan(&i.Reason, &i.Started, &i.Succeeded)
+	err := row.Scan(&i.Unresolved, &i.Applied, &i.Succeeded)
 	return i, err
 }
 
@@ -79,14 +103,16 @@ WHERE o.org_id = $1 AND o.phase = 'Cancelling' AND o.finished_at IS NULL
   AND ($3::uuid IS NULL OR o.id = $3)
   AND NOT EXISTS (
       SELECT FROM operation_steps s WHERE s.org_id = o.org_id AND s.operation_id = o.id
-      AND s.completed_at IS NULL AND s.lease_expires_at > clock_timestamp()
+      AND s.agent_id IS NULL AND s.completed_at IS NULL AND s.lease_expires_at > clock_timestamp()
   )
   AND NOT EXISTS (
-      SELECT FROM signed_envelopes e WHERE e.org_id = o.org_id AND e.operation_id = o.id
-      AND e.signed_at > clock_timestamp() - interval '60 seconds'
+      SELECT FROM signed_envelopes e JOIN step_signing_intents intent USING (org_id, operation_id, step_no, sequence_no)
+      WHERE e.org_id = o.org_id AND e.operation_id = o.id
+      AND intent.expires_at + CASE WHEN intent.authorized_action = 'RunBuild' THEN interval '20 minutes 5 seconds'
+                              ELSE interval '35 seconds' END > clock_timestamp()
       AND NOT EXISTS (
           SELECT FROM work_receipts r WHERE r.org_id = e.org_id AND r.operation_id = e.operation_id
-            AND r.step_no = e.step_no AND r.sequence_no = e.sequence_no AND r.phase IN ('Completed', 'Rejected', 'ResultUnknown')
+            AND r.step_no = e.step_no AND r.sequence_no = e.sequence_no AND r.phase IN ('Completed', 'Rejected')
       )
   )
 ORDER BY o.cancel_requested_at, o.id LIMIT 16
@@ -182,7 +208,7 @@ func (q *Queries) OperationCancellationRequested(ctx context.Context, arg Operat
 const settleCancellation = `-- name: SettleCancellation :execrows
 UPDATE operations o
 SET phase = $1::operation_phase, reason = $2,
-    finished_at = CASE WHEN $1::operation_phase IN ('Cancelled', 'Succeeded') THEN clock_timestamp() ELSE NULL END,
+    finished_at = CASE WHEN $1::operation_phase IN ('Cancelled', 'PartiallyApplied', 'Succeeded') THEN clock_timestamp() ELSE NULL END,
     retry_at = NULL
 WHERE o.org_id = $3 AND o.id = $4 AND o.phase = 'Cancelling' AND o.cancel_requested_at IS NOT NULL
 `

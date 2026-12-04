@@ -60,9 +60,13 @@ func (tx *tenantTx) lockRolloutReceipt(ctx context.Context, key ports.StepKey) (
 	if _, delivery, pull := work.DockerPullStep(key.Step); pull && delivery {
 		return nil, nil
 	}
-	ref := tx.session.Scope().Ref()
+	return tx.lockOperationRollout(ctx, key, tx.session.Scope().Ref().InstallationID)
+}
+
+func (tx *tenantTx) lockOperationRollout(ctx context.Context, key ports.StepKey, installation work.ID) (*rolloutReceipt, error) {
+	ref := model.ScopeRef{InstallationID: installation, OrganizationID: key.OrganizationID}
 	row, err := tx.queries.ReadProductRolloutApplication(ctx, sqlgen.ReadProductRolloutApplicationParams{
-		OrgID: tx.org(), ID: postgresID(work.ID(key.OperationID)), InstallationID: postgresID(ref.InstallationID),
+		OrgID: postgresID(key.OrganizationID), ID: postgresID(work.ID(key.OperationID)), InstallationID: postgresID(installation),
 		TrustGeneration: signedStepGeneration(uint64(key.TrustGeneration)),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

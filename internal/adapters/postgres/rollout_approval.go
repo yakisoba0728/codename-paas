@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -71,14 +72,11 @@ func (db *tenantTx) approvedRollout(ctx context.Context, ref model.ScopeRef, app
 	if err != nil {
 		return releases.Plan{}, lookupError(err)
 	}
-	if !row.AppliedReview || row.SubjectID.Bytes != app || !model.OperationPhase(row.Phase).AllowsNewEffect() {
+	if !row.AppliedReview || !rolloutApplicationMatches(row, app) || !model.OperationPhase(row.Phase).AllowsNewEffect() {
 		return releases.Plan{}, errcode.PLAN003
 	}
-	if reason := rolloutHoldReason(row); reason != "" {
-		if err := holdRevokedRollout(ctx, db.queries, params, reason); err != nil {
-			return releases.Plan{}, err
-		}
-		return releases.Plan{}, errcode.WORK002
+	if err := db.checkRolloutAuthority(ctx, params, row); err != nil {
+		return releases.Plan{}, err
 	}
 	if row.Action == string(deploy.RestartAction) {
 		return db.approvedRestartRollout(ctx, ref, app, work.ID(op))
@@ -107,7 +105,79 @@ func (db *tenantTx) approvedRollout(ctx context.Context, ref model.ScopeRef, app
 		return releases.Plan{}, err
 	}
 	return releases.Plan{OperationID: work.ID(op), Generation: work.Generation(unsignedCounter(release.Generation)), Fence: work.ResourceFence(unsignedCounter(release.Generation)),
-		Rollback: row.Action == string(RollbackAction), Deployments: deployments}, nil
+		Rollback: row.Action == string(RollbackAction) || row.Action == string(deploy.ResolveHeldAction), Deployments: deployments}, nil
+}
+
+func (s *Store) CheckProductRolloutStart(ctx context.Context, scope model.TenantScope, app work.ID, notice ports.DispatchNotice) error {
+	ref := scope.Ref()
+	if s.role != Worker || scope.Kind() != work.ScopeEnvironment || scope.Subject().Kind() != model.SubjectSystem ||
+		ref.InstallationID != s.installation || notice.OrganizationID != ref.OrganizationID {
+		return ErrTenantScope
+	}
+	var denied error
+	err := s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, raw ports.TenantTx) error {
+		db := raw.(*tenantTx)
+		key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, TrustGeneration: notice.TrustGeneration}
+		state, err := s.lockOperation(ctx, db.queries, key)
+		if err != nil {
+			return err
+		}
+		if err := runnableOperation(state); err != nil {
+			return err
+		}
+		params := sqlgen.LoadScopedHeldDeploymentParams{
+			OrgID: db.org(), ID: postgresID(work.ID(notice.OperationID)), InstallationID: postgresID(ref.InstallationID),
+			ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID),
+		}
+		row, err := db.loadScopedDeployment(ctx, params)
+		if err != nil {
+			return lookupError(err)
+		}
+		if !row.AppliedReview || !rolloutApplicationMatches(row, app) {
+			return errcode.PLAN003
+		}
+		err = db.checkRolloutAuthority(ctx, params, row)
+		if errors.Is(err, errcode.WORK002) {
+			denied = err
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return denied
+}
+
+func (db *tenantTx) checkRolloutAuthority(ctx context.Context, params sqlgen.LoadScopedHeldDeploymentParams,
+	row sqlgen.LoadScopedHeldDeploymentRow) error {
+	reason := rolloutHoldReason(row)
+	if reason == "" {
+		return nil
+	}
+	effects, err := db.queries.HeldStepEffects(ctx, sqlgen.HeldStepEffectsParams{OrgID: params.OrgID, OperationID: params.ID})
+	if err != nil {
+		return databaseError("could not check unresolved rollout effects", err)
+	}
+	if effects.Unconfirmed {
+		reason = model.ReasonResultUnknown
+	}
+	if err := holdRevokedRollout(ctx, db.queries, params, reason); err != nil {
+		return err
+	}
+	return errcode.WORK002
+}
+
+func rolloutApplicationMatches(row sqlgen.LoadScopedHeldDeploymentRow, app work.ID) bool {
+	if row.Action != string(deploy.ResolveHeldAction) {
+		return row.SubjectID.Bytes == app
+	}
+	if !approvedHeldResolution(row, deploy.Rollback) || !row.ReleaseID.Valid {
+		return false
+	}
+	var holds []deploymentHold
+	return json.Unmarshal(row.SanitizedDiff, &holds) == nil && len(holds) == 1 &&
+		holds[0].Rollback != nil && holds[0].Rollback.Application == app
 }
 
 func holdRevokedRollout(ctx context.Context, queries *sqlgen.Queries, params sqlgen.LoadScopedHeldDeploymentParams, reason model.OperationReason) error {
@@ -119,10 +189,10 @@ func holdRevokedRollout(ctx context.Context, queries *sqlgen.Queries, params sql
 
 func rolloutHoldReason(row sqlgen.LoadScopedHeldDeploymentRow) model.OperationReason {
 	switch {
-	case row.PrincipalRevoked:
-		return model.ReasonPrincipalRevoked
 	case row.ActorKind == "ai" && row.AiWriteDisabled:
 		return model.ReasonAIDisabled
+	case row.PrincipalRevoked:
+		return model.ReasonPrincipalRevoked
 	case row.AcceptedPolicy != row.CurrentPolicy:
 		return model.ReasonPolicyChanged
 	default:

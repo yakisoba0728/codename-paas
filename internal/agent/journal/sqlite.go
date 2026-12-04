@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
@@ -60,7 +61,16 @@ CREATE TABLE IF NOT EXISTS envelope_evidence (
  generation INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY (trust, enrollment, resource)
 );`
 
-type Journal struct{ db *sql.DB }
+type Journal struct {
+	db        *sql.DB
+	mu        sync.Mutex
+	executing map[stepKey]uint32
+}
+
+type stepKey struct {
+	operation string
+	step      uint32
+}
 
 func Open(ctx context.Context, path, agentID string) (*Journal, error) {
 	if !filepath.IsAbs(path) || agentID == "" {
@@ -72,7 +82,7 @@ func Open(ctx context.Context, path, agentID string) (*Journal, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	j := &Journal{db}
+	j := &Journal{db: db, executing: make(map[stepKey]uint32)}
 	if err := j.initialize(ctx, agentID); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
@@ -189,24 +199,30 @@ func checkResource(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelo
 }
 
 func (j *Journal) Accept(ctx context.Context, work *workcodec.SignedEnvelope, keyID string) (receipt *workcodec.Receipt, fresh bool, err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	key := stepKey{work.OperationId, work.Step}
 	err = j.transaction(ctx, func(tx *sql.Tx) error {
 		var err error
-		receipt, fresh, err = accept(ctx, tx, work, keyID)
+		receipt, fresh, err = accept(ctx, tx, work, keyID, j.executing[key] != 0)
 		if err != nil {
 			return err
 		}
 		return confirmEnvelope(ctx, tx, work)
 	})
+	if fresh && err == nil {
+		j.executing[key] = work.Attempt
+	}
 	return receipt, fresh && err == nil, err
 }
 
-func accept(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, keyID string) (*workcodec.Receipt, bool, error) {
+func accept(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, keyID string, executing bool) (*workcodec.Receipt, bool, error) {
 	if err := checkResource(ctx, tx, work); err != nil {
 		return nil, false, err
 	}
 	e, err := lookupEffect(ctx, tx, work)
 	if err == nil {
-		return existing(ctx, tx, work, keyID, e)
+		return existing(ctx, tx, work, keyID, e, executing)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
@@ -214,7 +230,7 @@ func accept(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, key
 	if err := checkUnresolved(ctx, tx, work); err != nil {
 		return nil, false, err
 	}
-	if work.Attempt != 1 {
+	if work.Attempt == 0 {
 		return nil, false, workcodec.ErrWorkFenced
 	}
 	result := newReceipt(work)
@@ -243,7 +259,7 @@ func checkUnresolved(ctx context.Context, tx *sql.Tx, envelope *workcodec.Signed
 	return nil
 }
 
-func existing(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, keyID string, e effect) (*workcodec.Receipt, bool, error) {
+func existing(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, keyID string, e effect, executing bool) (*workcodec.Receipt, bool, error) {
 	if !bytes.Equal(e.digest, work.WorkDigest) || work.Attempt < e.attempt || work.Attempt-e.attempt > 1 ||
 		work.LeaseFence < e.leaseFence || work.ResourceFence < e.resourceFence {
 		return nil, false, workcodec.ErrWorkFenced
@@ -252,21 +268,31 @@ func existing(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, k
 	if err != nil {
 		return nil, false, err
 	}
-	if work.Attempt > e.attempt && result.ReceiptPhase == workcodec.Rejected {
-		return acceptRetry(ctx, tx, work, keyID)
+	retry := work.Attempt > e.attempt
+	if executing && retry {
+		return nil, false, workcodec.ErrWorkFenced
 	}
 	switch result.ReceiptPhase {
 	case workcodec.Accepted:
-		if !workcodec.IsRunBuild(work) {
-			result.ReceiptPhase, result.Code = workcodec.ResultUnknown, workcodec.ResultUnknownCode
-			err = updateResult(ctx, tx, result, keyID)
+		if executing || workcodec.IsRunBuild(work) {
+			if retry {
+				return nil, false, workcodec.ErrWorkFenced
+			}
+			break
 		}
-	case workcodec.Rejected:
+		result.ReceiptPhase, result.Code = workcodec.ResultUnknown, workcodec.ResultUnknownCode
+		if err := updateResult(ctx, tx, result, keyID); err != nil {
+			return nil, false, err
+		}
+		fallthrough
+	case workcodec.Rejected, workcodec.ResultUnknown:
+		if retry {
+			return acceptRetry(ctx, tx, work, keyID)
+		}
 	case workcodec.Completed:
 		if work.ResourceFence > e.resourceFence || work.LeaseFence > e.leaseFence || work.Attempt > e.attempt {
 			err = storeBinding(ctx, tx, work, e.receipt)
 		}
-	case workcodec.ResultUnknown:
 	case workcodec.UnspecifiedReceipt:
 		return nil, false, workcodec.ErrJournalDiverged
 	}
@@ -356,6 +382,12 @@ func appendReceipt(ctx context.Context, tx *sql.Tx, receipt *workcodec.Receipt, 
 
 // Finish commits a terminal result only for the exact durable acceptance.
 func (j *Journal) Finish(ctx context.Context, work *workcodec.SignedEnvelope, receipt *workcodec.Receipt, keyID string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	key := stepKey{work.OperationId, work.Step}
+	if j.executing[key] == work.Attempt {
+		defer delete(j.executing, key)
+	}
 	return j.transaction(ctx, func(tx *sql.Tx) error {
 		e, err := lookupEffect(ctx, tx, work)
 		if err != nil {

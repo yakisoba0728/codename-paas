@@ -175,6 +175,7 @@ func (h *hierarchyFixture) test(t *testing.T) {
 	t.Run("OperationsAndEvents", h.operations)
 	t.Run("ApplicationUpdates", h.applicationUpdates)
 	t.Run("RunningCancellation", h.runningCancellation)
+	t.Run("HeldReasons", h.heldReasons)
 	t.Run("TokensAndAudit", h.tokensAndAudit)
 	t.Run("OrganizationAI", h.organizationAI)
 	t.Run("LiveScaleAcceptance", h.liveScaleAcceptance)

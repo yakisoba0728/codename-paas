@@ -36,8 +36,17 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 	defer worker.Close()
 	system, err := model.NewSubject(model.SubjectID(newFixtureID(t)), model.SubjectSystem)
 	require(t, err)
-	for i, resolution := range []deploy.Resolution{deploy.Skip, deploy.Rollback} {
-		t.Run(string(resolution), func(t *testing.T) {
+	for i, tc := range []struct {
+		name       string
+		resolution deploy.Resolution
+		reason     model.OperationReason
+	}{
+		{"skip", deploy.Skip, model.ReasonRiskEscalated},
+		{"rollback", deploy.Rollback, model.ReasonRiskEscalated},
+		{"skip after policy change", deploy.Skip, model.ReasonPolicyChanged},
+	} {
+		resolution := tc.resolution
+		t.Run(tc.name, func(t *testing.T) {
 			var generation int64
 			require(t, admin.QueryRow(ctx, "SELECT generation FROM codename.applications WHERE org_id=$1 AND id=$2",
 				ref.OrganizationID.String(), app.String()).Scan(&generation))
@@ -55,7 +64,13 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 				return ports.DispatchNotice{DispatchRef: ports.DispatchRef{OrganizationID: ref.OrganizationID},
 					OperationID: operation, Step: 1, TrustGeneration: 1}
 			}
-			require(t, dispatch(ctx, notice(original)))
+			if tc.reason == model.ReasonRiskEscalated {
+				require(t, dispatch(ctx, notice(original)))
+			} else {
+				_, err := admin.Exec(ctx, "UPDATE codename.operations SET phase='Held',reason=$3 WHERE (org_id,id)=($1,$2)",
+					ref.OrganizationID, work.ID(original), string(tc.reason))
+				require(t, err)
+			}
 			if issued != 0 {
 				t.Fatal("effect ran before held resolution approval")
 			}

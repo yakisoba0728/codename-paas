@@ -3,7 +3,9 @@
 package postgres_test
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,15 +47,27 @@ func (h *hierarchyFixture) runningCancellation(t *testing.T) {
 				WorkDigest: fence.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeObserved},
 			}))
 			require(t, worker.HoldUnacknowledged(h.ctx, h.orgID()))
-			held := h.assertOperationPhase(t, path, "Held")
-			if held.Status.Reason == nil || *held.Status.Reason != "result-unknown" {
-				t.Fatal("completed effect with unverified cleanup was not held")
+			h.assertOperationPhase(t, path, "PartiallyApplied")
+			var finished bool
+			require(t, h.admin.QueryRow(h.ctx, "SELECT finished_at IS NOT NULL FROM codename.operations WHERE id=$1", id).Scan(&finished))
+			if !finished {
+				t.Fatal("partial cancellation did not set finished_at")
 			}
 		} else {
 			require(t, worker.HoldUnacknowledged(h.ctx, h.orgID()))
 			h.assertOperationPhase(t, path, "Cancelled")
 		}
 	}
+	id := h.seedCancellableOperation(t)
+	_, err = h.admin.Exec(h.ctx, "UPDATE codename.operations SET phase='Held',reason='result-unknown' WHERE id=$1", id)
+	require(t, err)
+	var problem server.Problem
+	h.callHeaders(t, false, "POST", "/api/v1/operations/"+id.String()+"/cancel/plan", h.token,
+		server.BaseGeneration{BaseGeneration: 1}, map[string]string{"Idempotency-Key": rand.Text()}, 409, &problem)
+	if !strings.Contains(problem.Detail, "codename operation resolve-held") {
+		t.Fatalf("held cancellation detail = %q", problem.Detail)
+	}
+
 }
 
 func (h *hierarchyFixture) assertOperationPhase(t *testing.T, path string, phase server.OperationPhase) server.Operation {
