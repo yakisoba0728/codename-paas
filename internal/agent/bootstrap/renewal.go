@@ -72,14 +72,15 @@ func (c sessionConfig) renewals(ctx context.Context, current tls.Certificate, ne
 type renewalRun func(ctx context.Context, cert tls.Certificate, replacement bool, ready func(context.Context) error, next chan<- tls.Certificate) error
 
 type renewalConnection struct {
-	cancel                context.CancelFunc
-	ready, activate, done chan struct{}
-	next                  chan tls.Certificate
-	err                   error
+	cancel         context.CancelFunc
+	ready          chan context.Context
+	activate, done chan struct{}
+	next           chan tls.Certificate
+	err            error
 }
 
 // runRenewingSession keeps the previous transport open until the replacement
-// completes the session handshake. The replacement starts reporting only after handoff.
+// receives its first work lease. The replacement starts reporting only after handoff.
 func runRenewingSession(ctx context.Context, cert tls.Certificate, run renewalRun) error {
 	active := startRenewalConnection(ctx, cert, false, run)
 	close(active.activate)
@@ -89,11 +90,10 @@ func runRenewingSession(ctx context.Context, cert tls.Certificate, run renewalRu
 		if err != nil || cert.Leaf == nil {
 			return err
 		}
-		candidate, err := replacementConnection(ctx, cert, run)
+		candidate, err := replacementConnection(ctx, cert, run, active)
 		if err != nil {
 			return err
 		}
-		active.stop()
 		active = candidate
 		close(active.activate)
 	}
@@ -116,27 +116,30 @@ func (c *renewalConnection) nextCertificate(ctx context.Context) (tls.Certificat
 	}
 }
 
-func replacementConnection(ctx context.Context, cert tls.Certificate, run renewalRun) (*renewalConnection, error) {
+func replacementConnection(ctx context.Context, cert tls.Certificate, run renewalRun, previous *renewalConnection) (*renewalConnection, error) {
 	for {
 		candidate := startRenewalConnection(ctx, cert, true, run)
 		select {
 		case <-ctx.Done():
 			candidate.stop()
 			return nil, ctx.Err()
-		case <-candidate.ready:
-			return candidate, nil
+		case ready := <-candidate.ready:
+			if ready.Err() == nil {
+				previous.stop()
+				return candidate, nil
+			}
 		case <-candidate.done:
-			candidate.stop()
-			if errors.Is(candidate.err, session.ErrDiverged) {
-				return nil, candidate.err
-			}
-			timer := time.NewTimer(time.Second)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, ctx.Err()
-			case <-timer.C:
-			}
+		}
+		candidate.stop()
+		if errors.Is(candidate.err, session.ErrDiverged) {
+			return nil, candidate.err
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
 		}
 	}
 }
@@ -144,14 +147,23 @@ func replacementConnection(ctx context.Context, cert tls.Certificate, run renewa
 func startRenewalConnection(ctx context.Context, cert tls.Certificate, replacement bool, run renewalRun) *renewalConnection {
 	ctx, cancel := context.WithCancel(ctx)
 	connection := &renewalConnection{cancel: cancel, next: make(chan tls.Certificate, 1),
-		ready: make(chan struct{}), activate: make(chan struct{}), done: make(chan struct{})}
+		ready: make(chan context.Context), activate: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(connection.done)
 		connection.err = run(ctx, cert, replacement, func(ctx context.Context) error {
-			close(connection.ready)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			select {
 			case <-connection.activate:
-				return nil
+				return ctx.Err()
+			case <-ctx.Done():
+				return ctx.Err()
+			case connection.ready <- ctx:
+			}
+			select {
+			case <-connection.activate:
+				return ctx.Err()
 			case <-ctx.Done():
 				return ctx.Err()
 			}

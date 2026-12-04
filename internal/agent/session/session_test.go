@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -229,6 +230,35 @@ func TestReplacementSignalsReadyOnlyWithAWorkLease(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReplacementStopsIfLeaseExpiresDuringReadiness(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p, j, _, reports := fakeSession()
+		j.counter = 0
+		s.RequireWorkLease = true
+		s.Ready = func(context.Context) error {
+			time.Sleep(31 * time.Second)
+			return nil
+		}
+		cp, result, cancel := startTest(t, s, p)
+		defer cancel()
+		p.recv <- cp
+		receiveTest(t, p.out)
+		h := receiveTest(t, p.out).(*workcodec.Heartbeat)
+		p.recv <- testLease(cp, h)
+		reports <- &workcodec.Observation{}
+		select {
+		case out := <-p.out:
+			t.Fatalf("replacement sent %T after its work lease expired", out)
+		case err := <-result:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("session returned %v, want the lease deadline error", err)
+			}
+		case <-time.After(32 * time.Second):
+			t.Fatal("replacement did not stop after the lease expired")
+		}
+	})
 }
 
 func TestCheckpointRejectsAuthorityAndReportsRegression(t *testing.T) {

@@ -7,7 +7,10 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 func TestRenewalKeepsPreviousStreamUntilSuccessorReady(t *testing.T) {
@@ -65,6 +68,63 @@ func TestRenewalKeepsPreviousStreamUntilSuccessorReady(t *testing.T) {
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatalf("unexpected session return: %v", err)
 	}
+}
+
+func TestClosedRenewalConnectionKeepsPreviousPullCache(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cert := tls.Certificate{Leaf: &x509.Certificate{}}
+		pulls := &imagePullRuntime{secrets: make(map[pullCredentialKey]*pullCredential)}
+		defer pulls.clear()
+		slot, version := pullCredentialKey{}, work.ID{1}
+		if err := pulls.hold(slot, version, []byte("fixture-token")); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		candidateReturned := make(chan error, 1)
+		result := make(chan error, 1)
+		go func() {
+			result <- runRenewingSession(ctx, cert, func(ctx context.Context, _ tls.Certificate, replacement bool,
+				ready func(context.Context) error, next chan<- tls.Certificate) error {
+				ready, release := pulls.sessionScope(ready)
+				defer release()
+				if replacement {
+					closed, closeStream := context.WithCancel(ctx)
+					closeStream()
+					err := ready(closed)
+					candidateReturned <- err
+					<-ctx.Done()
+					return err
+				}
+				if err := ready(ctx); err != nil {
+					return err
+				}
+				next <- cert
+				<-ctx.Done()
+				return ctx.Err()
+			})
+		}()
+		defer func() {
+			cancel()
+			if err := <-result; !errors.Is(err, context.Canceled) {
+				t.Errorf("session shutdown returned %v", err)
+			}
+		}()
+
+		synctest.Wait()
+		select {
+		case err := <-candidateReturned:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("closed candidate readiness returned %v", err)
+			}
+		default:
+			t.Fatal("closed candidate did not return from readiness")
+		}
+		entry := pulls.take(slot, version)
+		if entry == nil {
+			t.Fatal("closed candidate removed the previous session's pull credential")
+		}
+		entry.value.Destroy()
+	})
 }
 
 func awaitRenewalEvent(t *testing.T, ctx context.Context, event <-chan struct{}) {

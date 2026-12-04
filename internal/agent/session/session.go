@@ -95,13 +95,8 @@ func (s Session) Run(parent context.Context) error {
 			return err
 		}
 	}
-	if s.RequireWorkLease && (!l.writable || !time.Now().Before(l.leaseUntil)) {
-		return ErrAuthority
-	}
-	if s.Ready != nil {
-		if err := s.Ready(ctx); err != nil {
-			return err
-		}
+	if err := l.signalReady(ctx); err != nil {
+		return err
 	}
 	if err := l.reportCluster(ctx); err != nil {
 		return err
@@ -110,6 +105,26 @@ func (s Session) Run(parent context.Context) error {
 		return err
 	}
 	return l.run(ctx)
+}
+
+func (l *live) signalReady(ctx context.Context) error {
+	if l.RequireWorkLease {
+		if !l.writable || !time.Now().Before(l.leaseUntil) {
+			return ErrAuthority
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, l.leaseUntil)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if l.Ready != nil {
+		if err := l.Ready(ctx); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 type live struct {
