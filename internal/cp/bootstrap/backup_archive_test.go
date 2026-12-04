@@ -14,7 +14,6 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -112,8 +111,8 @@ func TestBackupClassifiesLocalToolConfigurationIO(t *testing.T) {
 		err  error
 		want errcode.Code
 	}{
-		{execargv.ErrPolicy, errcode.REQ006},
-		{errors.Join(execargv.ErrPolicy, execargv.ErrPolicyIO), errcode.PLATFORM001},
+		{backup.ErrPostgresConfiguration, errcode.REQ006},
+		{backup.ErrPostgresInputIO, errcode.PLATFORM001},
 		{&os.PathError{Op: "lstat", Path: "passfile", Err: syscall.EIO}, errcode.PLATFORM001},
 		{&os.PathError{Op: "lstat", Path: "passfile", Err: syscall.ENOTDIR}, errcode.REQ006},
 	} {

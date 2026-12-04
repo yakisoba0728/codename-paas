@@ -20,7 +20,6 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -177,7 +176,7 @@ func verificationFailure(err error) error {
 }
 
 func backupLocalInputFailure(err error) error {
-	if errors.Is(err, execargv.ErrPolicyIO) {
+	if errors.Is(err, backup.ErrPostgresInputIO) {
 		return errcode.New(errcode.PLATFORM001, err)
 	}
 	var path *os.PathError

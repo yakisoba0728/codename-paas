@@ -17,3 +17,6 @@ func OwnedByUID(os.FileInfo, int) bool { return false }
 func OwnerIs(os.FileInfo, int64) bool { return false }
 
 func OwnedByRoot(os.FileInfo) bool { return false }
+
+// IsPathShapeError reports invalid directory traversal or symlink resolution.
+func IsPathShapeError(error) bool { return false }

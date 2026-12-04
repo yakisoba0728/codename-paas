@@ -13,7 +13,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"syscall"
 
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	secretpolicy "github.com/codename-dev/codename/internal/domain/secrets"
@@ -104,7 +103,7 @@ func secretKeyFileError(err error) error {
 	switch {
 	case errors.Is(err, os.ErrPermission):
 		return errSecretKeyPermissions
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrInvalid), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrInvalid), validate.IsPathShapeError(err):
 		return errSecretKeyConfiguration
 	default:
 		return errSecretKeyIO
