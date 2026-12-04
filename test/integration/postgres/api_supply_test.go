@@ -336,7 +336,7 @@ func (f *supplyFixture) checkSupplyCLI(t *testing.T) {
 func (f *supplyFixture) checkRegistryOriginBoundary(t *testing.T) {
 	before := f.planRows(t)
 	for _, origin := range []string{
-		"https://169.254.169.254", "https://127.0.0.1:5000", "https://[::1]", "https://10.0.0.1",
+		"http://registry.example.test", "https://169.254.169.254", "https://127.0.0.1:5000", "https://[::1]", "https://10.0.0.1",
 		"https://127.0.0.1", "https://0.0.0.0", "https://[::]", "https://172.16.0.1", "https://192.168.1.1",
 		"https://100.64.0.1", "https://100.100.100.200", "https://169.254.1.1", "https://[fe80::1]", "https://[fd00::1]",
 		"https://[::ffff:127.0.0.1]", "https://[::ffff:a9fe:a9fe]", "https://2130706433", "https://0177.0.0.1",
@@ -348,8 +348,9 @@ func (f *supplyFixture) checkRegistryOriginBoundary(t *testing.T) {
 			f.callHeaders(t, false, "POST", f.orgPath+"/registries/plan", f.bearer, server.RegistryPlan{
 				Name: "blocked-origin", Origin: origin, Repository: "fixture/app",
 			}, map[string]string{"Idempotency-Key": rand.Text()}, 422, &failure)
-			if failure.Code != "E-REQ-006" {
-				t.Fatalf("registry origin error = %s, want E-REQ-006", failure.Code)
+			if failure.Code != "E-REQ-006" || failure.Errors == nil || len(*failure.Errors) != 1 ||
+				(*failure.Errors)[0].Path != "/origin" || (*failure.Errors)[0].Code != "E-REQ-006" {
+				t.Fatal("registry validation did not identify the origin as its only rejected field")
 			}
 		})
 	}

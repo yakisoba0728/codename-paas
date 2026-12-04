@@ -2,6 +2,7 @@ package rest
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -78,6 +79,12 @@ func validateRequest(w http.ResponseWriter, r *http.Request, op operation) ([]by
 	schema := requestBody.Value.Content["application/json"].Schema.Value
 	if err := schema.VisitJSON(value, openapi3.EnableJSONSchema2020(), openapi3.VisitAsRequest(), requestStringFormats); err != nil {
 		clear(data)
+		var field *openapi3.SchemaError
+		if op.id == "planRegistrySet" && errors.As(err, &field) {
+			if path := field.JSONPointer(); len(path) == 1 && path[0] == "origin" {
+				return nil, errcode.Invalid("/origin")
+			}
+		}
 		return nil, errcode.REQ006
 	}
 	return data, nil
