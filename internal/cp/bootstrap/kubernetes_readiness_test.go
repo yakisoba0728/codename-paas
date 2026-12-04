@@ -25,14 +25,18 @@ func TestConnectorShiftWaitsForReadinessAfterAnInterruption(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		samples []int
+		floor   uint64
 		allow   bool
 	}{
-		{"nothing reported", nil, false},
-		{"unready broke the previous window", []int{0, 5, -10, 15}, false},
-		{"new uninterrupted window", []int{0, 5, 10, -15, 20}, true},
+		{"nothing reported", nil, 1, false},
+		{"unready broke the previous window", []int{0, 5, -10, 15}, 4, false},
+		{"new uninterrupted window", []int{0, 5, 10, -15, 20}, 5, true},
+		{"a newer report is missing", []int{0, 5, 10}, 4, false},
+		{"heartbeat omitted the candidate", []int{0, 5, 10}, 0, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lab.readiness = nil
+			lab.watermark = test.floor
 			for i, sample := range test.samples {
 				age := time.Duration(sample) * time.Second
 				at := now.Add(-age.Abs())

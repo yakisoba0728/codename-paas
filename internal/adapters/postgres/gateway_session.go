@@ -161,6 +161,8 @@ func (s *GatewaySessionTx) Confirm(ctx context.Context, session, instance work.I
 		journal_instance,counter,journal_digest,active_session_id,observed_at,journal_schema_version)
 		VALUES($1,$2,$3,$4,$5,0,decode(repeat('00',32),'hex'),$6,clock_timestamp(),$7)
 		ON CONFLICT (org_id,agent_id) DO UPDATE SET active_session_id=excluded.active_session_id, observed_at=excluded.observed_at,
+		  observation_heartbeat_sequence=CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+		    THEN agent_progress_checkpoints.observation_heartbeat_sequence ELSE 0 END,
 		  journal_instance=excluded.journal_instance, enrollment_generation=excluded.enrollment_generation,
 		  trust_generation=excluded.trust_generation,journal_schema_version=excluded.journal_schema_version,
 		  counter=CASE WHEN agent_progress_checkpoints.trust_generation=$4 AND agent_progress_checkpoints.enrollment_generation=$3
@@ -172,6 +174,12 @@ func (s *GatewaySessionTx) Confirm(ctx context.Context, session, instance work.I
 		return errors.Join(errcode.AGENT003, gatewaySessionLookup(err))
 	}
 	return nil
+}
+
+func (s *GatewaySessionTx) RecordObservationWatermarks(ctx context.Context, heartbeat uint64, marks []ObservationWatermark) error {
+	n := s.node.Peer
+	tx := AgentTx{tx: s.tx, scope: AgentScope{Installation: n.InstallationID, Org: n.OrganizationID, Agent: n.AgentID}}
+	return tx.RecordObservationWatermarks(ctx, s.State.Active, heartbeat, marks)
 }
 
 // Ack proves a worker-committed receipt and advances the signer-owned journal floor.

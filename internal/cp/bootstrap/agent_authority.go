@@ -360,7 +360,7 @@ func (a agentAuthorityTx) sign(message agentwire.Message, signature *[]byte) ([]
 
 func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
 	h := new(agentwire.Heartbeat)
-	if agentwire.Decode(req.Frame, h) != nil || !h.Writable || h.Sequence == 0 ||
+	if agentwire.Decode(req.Frame, h) != nil || !h.Writable || h.Sequence == 0 || h.Sequence > math.MaxInt64 ||
 		!a.sameBinding(a.scope.Agent.String(), h.SessionId, h.TrustGeneration, h.EnrollmentGeneration, req.Session) ||
 		!a.verifyReport(h, h.ReportProof, req.Session) || h.ReportProof.ReportSequence != h.Sequence ||
 		h.SentAt.CheckValid() != nil || a.now.Sub(h.SentAt.AsTime()).Abs() > time.Minute {
@@ -372,6 +372,10 @@ func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]
 	}
 	if state.Session != req.Session || state.Counter != h.ReportProof.JournalCounter {
 		return nil, cpipc.ErrDenied
+	}
+	marks, err := heartbeatObservationWatermarks(h)
+	if err != nil {
+		return nil, err
 	}
 	if a.isConnector() {
 		if err := a.checkClusterBinding(ctx, req.Session); err != nil {
@@ -392,7 +396,28 @@ func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]
 			return nil, err
 		}
 	}
+	if err := a.tx.RecordObservationWatermarks(ctx, req.Session, h.Sequence, marks); err != nil {
+		return nil, err
+	}
 	return a.sign(lease, &lease.Signature)
+}
+
+func heartbeatObservationWatermarks(h *agentwire.Heartbeat) ([]postgres.ObservationWatermark, error) {
+	if len(h.ObservationWatermarks) > agentwire.ObservationWatermarkLimit {
+		return nil, cpipc.ErrDenied
+	}
+	marks := make([]postgres.ObservationWatermark, 0, len(h.ObservationWatermarks))
+	var previous string
+	for _, mark := range h.ObservationWatermarks {
+		resource, sequence := mark.GetResourceId(), mark.GetSequence()
+		id, err := work.ParseID(resource)
+		if err != nil || id == (work.ID{}) || resource != id.String() || resource <= previous || sequence == 0 || sequence >= h.Sequence {
+			return nil, cpipc.ErrDenied
+		}
+		marks = append(marks, postgres.ObservationWatermark{Resource: id, Sequence: sequence})
+		previous = resource
+	}
+	return marks, nil
 }
 
 func (a agentAuthorityTx) watermarks(ctx context.Context) ([]*agentwire.Watermark, error) {

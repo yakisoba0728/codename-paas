@@ -104,7 +104,7 @@ func (l *live) lease(ctx context.Context) error {
 	now := time.Now()
 	h := &workcodec.Heartbeat{SessionId: l.cp.SessionId, Sequence: seq, SentAt: workcodec.Timestamp(now),
 		TrustGeneration: l.hello.TrustGeneration, EnrollmentGeneration: l.hello.EnrollmentGeneration,
-		Writable: true, ReportProof: l.reportProof(head.Counter, seq)}
+		Writable: true, ReportProof: l.reportProof(head.Counter, seq), ObservationWatermarks: l.observationWatermarks()}
 	if err := l.sendReport(ctx, h, h.ReportProof); err != nil {
 		return err
 	}

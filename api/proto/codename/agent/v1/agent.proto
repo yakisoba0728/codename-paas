@@ -105,6 +105,12 @@ message ResourceWatermark {
   uint64 max_generation = 2;
 }
 
+// 이 세션에서 자원별로 마지막에 보낸 Observation의 보고 순번이다. signer가 관측의 신선도 하한으로 기록한다.
+message ObservationWatermark {
+  string resource_id = 1;
+  uint64 sequence = 2;
+}
+
 message TrustTransition {
   string installation_id = 1;
   uint64 previous_generation = 2;
@@ -136,6 +142,8 @@ message Heartbeat {
   uint64 enrollment_generation = 5;
   bool writable = 6;
   ReportProof report_proof = 7;
+  // 이 세션에서 관측을 보낸 자원마다 하나, resource_id 오름차순이고 순번은 0보다 크고 sequence보다 작다.
+  repeated ObservationWatermark observation_watermarks = 8;
 }
 
 message Observation {

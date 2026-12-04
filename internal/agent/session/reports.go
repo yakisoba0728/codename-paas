@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"io"
+	"maps"
 	"slices"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -163,5 +165,44 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 		frame.ObservedGeneration = frame.Sequence
 	}
 	frame.ReportProof = l.reportProof(head.Counter, frame.Sequence)
-	return l.sendReport(ctx, frame, frame.ReportProof)
+	if err := l.sendReport(ctx, frame, frame.ReportProof); err != nil {
+		return err
+	}
+	for _, resource := range frame.GetResources() {
+		l.recordObservation(resource.GetResourceId(), frame.Sequence)
+	}
+	return nil
+}
+
+func (l *live) recordObservation(resource string, sequence uint64) {
+	id, err := work.ParseID(resource)
+	if err != nil || id == (work.ID{}) {
+		return
+	}
+	if l.observations == nil {
+		l.observations = make(map[string]uint64)
+	}
+	resource = id.String()
+	if _, seen := l.observations[resource]; !seen && len(l.observations) == workcodec.ObservationWatermarkLimit {
+		var oldest string
+		for candidate, previous := range l.observations {
+			if oldest == "" || previous < l.observations[oldest] || previous == l.observations[oldest] && candidate > oldest {
+				oldest = candidate
+			}
+		}
+		delete(l.observations, oldest)
+	}
+	l.observations[resource] = sequence
+}
+
+func (l *live) observationWatermarks() []*workcodec.ObservationWatermark {
+	if len(l.observations) == 0 {
+		return nil
+	}
+	resources := slices.Sorted(maps.Keys(l.observations))
+	marks := make([]*workcodec.ObservationWatermark, 0, len(resources))
+	for _, resource := range resources {
+		marks = append(marks, &workcodec.ObservationWatermark{ResourceId: resource, Sequence: l.observations[resource]})
+	}
+	return marks
 }

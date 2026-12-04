@@ -25,6 +25,7 @@ type readyCandidate struct {
 	WorkDigest, ImageDigest              work.Digest
 	Generation                           work.Generation
 	RestartOrdinal                       uint64
+	ObservationFloor                     uint64
 	Connector                            bool
 	Session                              work.ID
 }
@@ -34,6 +35,7 @@ type readyCandidate struct {
 func sustainedReadiness(reports []postgres.ReadinessReport, key [32]byte, want readyCandidate, window time.Duration, now time.Time) (netip.AddrPort, bool) {
 	var uplink netip.AddrPort
 	var session work.ID
+	var previous uint64
 	seen := make([]time.Time, 0, len(reports))
 	for _, stored := range reports {
 		report, err := agentwire.DecodeWorkloadEvidence(stored.SigningBytes, stored.Signature, ed25519.PublicKey(key[:]))
@@ -43,6 +45,15 @@ func sustainedReadiness(reports []postgres.ReadinessReport, key [32]byte, want r
 			report.ImageDigest != want.ImageDigest || report.Generation != want.Generation ||
 			report.RestartOrdinal != want.RestartOrdinal || (len(seen) != 0 && (report.Uplink != uplink || report.Session != session)) {
 			break
+		}
+		if want.ObservationFloor != 0 {
+			if len(seen) == 0 && report.Sequence < want.ObservationFloor {
+				return netip.AddrPort{}, false
+			}
+			if len(seen) != 0 && report.Sequence >= previous {
+				break
+			}
+			previous = report.Sequence
 		}
 		uplink, session = report.Uplink, report.Session
 		seen = append(seen, report.ObservedAt)

@@ -7,32 +7,34 @@ import (
 )
 
 type (
-	TrustTransition    = agentv1.TrustTransition
-	ProtocolProblem    = workcodec.ProtocolProblem
-	Hello              = workcodec.Hello
-	HelloResult        = workcodec.HelloResult
-	JournalProof       = workcodec.JournalProof
-	SessionLease       = workcodec.SessionLease
-	Heartbeat          = workcodec.Heartbeat
-	Receipt            = workcodec.Receipt
-	ReceiptAck         = workcodec.ReceiptAck
-	Observation        = workcodec.Observation
-	SignedEnvelope     = workcodec.SignedEnvelope
-	CertificateRenewal = workcodec.CertificateRenewal
-	CertificateResult  = workcodec.CertificateResult
-	Message            = workcodec.Message
-	Compatibility      = workcodec.Compatibility
-	ActionRequirement  = workcodec.ActionRequirement
-	ObservationMode    = workcodec.ObservationMode
+	TrustTransition      = agentv1.TrustTransition
+	ProtocolProblem      = workcodec.ProtocolProblem
+	Hello                = workcodec.Hello
+	HelloResult          = workcodec.HelloResult
+	JournalProof         = workcodec.JournalProof
+	SessionLease         = workcodec.SessionLease
+	Heartbeat            = workcodec.Heartbeat
+	ObservationWatermark = workcodec.ObservationWatermark
+	Receipt              = workcodec.Receipt
+	ReceiptAck           = workcodec.ReceiptAck
+	Observation          = workcodec.Observation
+	SignedEnvelope       = workcodec.SignedEnvelope
+	CertificateRenewal   = workcodec.CertificateRenewal
+	CertificateResult    = workcodec.CertificateResult
+	Message              = workcodec.Message
+	Compatibility        = workcodec.Compatibility
+	ActionRequirement    = workcodec.ActionRequirement
+	ObservationMode      = workcodec.ObservationMode
 )
 
 const (
-	ClusterTarget    = workcodec.ClusterTarget
-	ClusterConnector = workcodec.ClusterConnector
-	UnspecifiedMode  = workcodec.UnspecifiedMode
-	Normal           = workcodec.Normal
-	Diverged         = workcodec.Diverged
-	ObserveOnly      = workcodec.ObserveOnly
+	ClusterTarget             = workcodec.ClusterTarget
+	ClusterConnector          = workcodec.ClusterConnector
+	UnspecifiedMode           = workcodec.UnspecifiedMode
+	Normal                    = workcodec.Normal
+	Diverged                  = workcodec.Diverged
+	ObserveOnly               = workcodec.ObserveOnly
+	ObservationWatermarkLimit = workcodec.ObservationWatermarkLimit
 )
 
 func Encode(m Message) ([]byte, error)    { return workcodec.Canonical(m) }

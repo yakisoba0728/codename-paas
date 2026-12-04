@@ -72,6 +72,7 @@ func TestAgentVectors(t *testing.T) {
 		"journal-proof-regression":          &agentv1.JournalProof{},
 		"journal-proof-regression-envelope": &agentv1.JournalProof{},
 		"heartbeat":                         &agentv1.Heartbeat{},
+		"heartbeat-observation-watermarks":  &agentv1.Heartbeat{},
 		"log-batch":                         &agentv1.LogBatch{},
 		"log-gap":                           &agentv1.LogGap{},
 		"schedule-lease":                    &agentv1.ScheduleLease{},
@@ -147,6 +148,12 @@ func encodeVector(t *testing.T, name string, vector agentVector, message proto.M
 			msg.Capabilities[0], msg.Capabilities[1] = msg.Capabilities[1], msg.Capabilities[0]
 			msg.Resources[0].Conditions[0], msg.Resources[0].Conditions[1] = msg.Resources[0].Conditions[1], msg.Resources[0].Conditions[0]
 			msg.Resources[0], msg.Resources[1] = msg.Resources[1], msg.Resources[0]
+		}
+		msg.ReportProof.Signature = unhex(t, vector.Ed25519)
+	case *agentv1.Heartbeat:
+		if name == "heartbeat-observation-watermarks" {
+			watermarks := msg.ObservationWatermarks
+			watermarks[0], watermarks[1] = watermarks[1], watermarks[0]
 		}
 		msg.ReportProof.Signature = unhex(t, vector.Ed25519)
 	case *agentv1.ReceiptAck:
