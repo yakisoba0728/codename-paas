@@ -59,13 +59,13 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile, reader string,
 		_ = conn.Close(cleanup)
 	}()
 	if err := preflightBackupTarget(ctx, conn, prepare); err != nil {
-		return backupTargetFailure(err)
+		return backupTargetFailure(backupPreflightError{err})
 	}
 	var checkLogins func(context.Context) error
 	if loginPlan == nil {
 		checkLogins, err = rehearsalLoginCheck(ctx, conn, reader)
 		if err != nil {
-			return backupTargetFailure(err)
+			return backupTargetFailure(backupPreflightError{err})
 		}
 	} else {
 		checkLogins = func(ctx context.Context) error {
@@ -73,7 +73,7 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile, reader string,
 		}
 	}
 	if err := checkLogins(ctx); err != nil {
-		return backupTargetFailure(err)
+		return backupTargetFailure(backupPreflightError{err})
 	}
 	if loginPlan != nil && loginPlan.Evidence == nil {
 		return restoreEvidenceMismatch("backup manifest has no database evidence")
@@ -151,10 +151,50 @@ func backupTargetFailure(err error) error {
 	case errors.Is(err, errcode.BACKUP001):
 		return err
 	case errors.Is(err, ErrRestoreACL), errors.Is(err, ErrRestoreRole), errors.Is(err, ErrRestorePreparation),
-		errors.Is(err, ErrExternalPrimary), errors.Is(err, errLoginMembership), errors.Is(err, errLoginIsolation):
+		errors.Is(err, ErrExternalPrimary), errors.Is(err, errLoginMembership), errors.Is(err, errLoginIsolation), errors.Is(err, errLoginAuthority):
 		return errcode.New(errcode.BACKUP001, err)
 	default:
 		return errcode.New(errcode.WORK002, err)
+	}
+}
+
+type backupPreflightError struct{ error }
+
+func (err backupPreflightError) Unwrap() error { return err.error }
+
+// RestorePreflightAdvice returns fixed operator guidance for known preflight failures.
+func RestorePreflightAdvice(err error) string {
+	var preflight backupPreflightError
+	if !errors.As(err, &preflight) {
+		return ""
+	}
+	switch {
+	case errors.Is(preflight, ErrExternalPrimary):
+		return "대상 DB가 쓰기 가능한 PostgreSQL 18 기본 서버가 아닙니다. DBA가 복원 연결을 확인하세요."
+	case errors.Is(preflight, ErrRestorePreparation):
+		return "현재 로그인에 대상 DB 권한을 준비할 자격이 없습니다. DB 소유자 또는 DBA가 권한을 준비하세요."
+	case errors.Is(preflight, ErrRestoreRole):
+		return "복원 로그인에 codename_migrator SET 멤버십이 없습니다. DBA가 멤버십을 부여하세요."
+	case errors.Is(preflight, restoreMigratorCreate):
+		return "codename_migrator에 대상 DB의 CREATE 권한이 없습니다. DB 소유자 또는 DBA가 권한을 부여하세요."
+	case errors.Is(preflight, restorePublicTemporary):
+		return "PUBLIC에 대상 DB의 TEMP 권한이 남아 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."
+	case errors.Is(preflight, restorePublicConnect):
+		return "PUBLIC에 대상 DB의 CONNECT 권한이 남아 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."
+	case errors.Is(preflight, restorePublicCreate):
+		return "public 스키마에 허용 범위 밖의 CREATE 권한이 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."
+	case errors.Is(preflight, restoreRuntimeDDL):
+		return "실행 역할 또는 로그인에 대상 DB의 CREATE 또는 TEMP 권한이 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."
+	case errors.Is(preflight, restoreBackupScope):
+		return "codename_backup에 백업 스키마 밖의 권한이 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."
+	case errors.Is(preflight, errLoginMembership):
+		return "기대 로그인 또는 SET 멤버십 옵션이 다릅니다. DBA가 역할과 멤버십을 확인하세요."
+	case errors.Is(preflight, errLoginIsolation):
+		return "대상 DB의 CONNECT 허용 목록 또는 기존 로그인 세션이 맞지 않습니다. DB 소유자 또는 DBA가 권한과 세션을 확인하세요."
+	case errors.Is(preflight, errLoginAuthority):
+		return "기존 로그인 격리 확인에 DBA 자격이 필요합니다. DBA가 관리 연결을 준비하세요."
+	default:
+		return ""
 	}
 }
 

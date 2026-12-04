@@ -105,6 +105,8 @@ func TestPrivilegedRestoreProcess(t *testing.T) {
 	root, err := hex.DecodeString(fixture.Kit.CheckpointVerifyKey)
 	requireKeyTest(t, err)
 
+	t.Run("database-preflight-advice", func(t *testing.T) { assertRestorePreflightAdvice(t, fixture) })
+
 	t.Run("checkpoint-private-scratch", func(t *testing.T) {
 		var scratch string
 		err := withCheckpointKeyFiles(func(files checkpointKeyFiles) error {
@@ -187,6 +189,43 @@ func TestPrivilegedRestoreProcess(t *testing.T) {
 	} {
 		t.Run(item.name, func(t *testing.T) {
 			checkRestoreKeyFailure(t, fixture, verify, item.master, item.keyDir, item.digest, item.want, item.exit)
+		})
+	}
+}
+
+func assertRestorePreflightAdvice(t *testing.T, fixture privilegedRestoreFixture) {
+	t.Helper()
+	ctx := t.Context()
+	admin, err := url.Parse(fixture.Admin)
+	requireKeyTest(t, err)
+	writer, err := url.Parse(fixture.Writer)
+	requireKeyTest(t, err)
+	dsn, passfile := checkpointFixtureConnection(t, writer)
+	doNotRun := func(context.Context) error {
+		t.Error("preflight failure reached dump application or login rotation")
+		return nil
+	}
+	logins := checkpointRestoreLogins(map[string]string{
+		"backup": "rehearsal_backup", "migrator": "rehearsal_migrator", "recovery": "rehearsal_recovery",
+	})
+	plan := postgres.RestoreLoginPlan{AdminDSN: fixture.Admin, Logins: logins, Evidence: &ports.BackupDatabaseEvidence{}}
+	for _, tc := range []struct{ name, apply, undo, advice string }{
+		{"missing SET role", "REVOKE codename_migrator FROM rehearsal_migrator",
+			"GRANT codename_migrator TO rehearsal_migrator WITH INHERIT FALSE, SET TRUE",
+			"복원 로그인에 codename_migrator SET 멤버십이 없습니다. DBA가 멤버십을 부여하세요."},
+		{"public TEMP", "GRANT TEMP ON DATABASE checkpoint_privileged_restore TO PUBLIC",
+			"REVOKE TEMP ON DATABASE checkpoint_privileged_restore FROM PUBLIC",
+			"PUBLIC에 대상 DB의 TEMP 권한이 남아 있습니다. DB 소유자 또는 DBA가 권한을 회수하세요."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkpointFixtureSQL(t, ctx, admin, tc.apply)
+			t.Cleanup(func() { checkpointFixtureSQL(t, ctx, admin, tc.undo) })
+			err := postgres.OnImportedBackupTarget(ctx, dsn, passfile, doNotRun, doNotRun, plan, true)
+			var output bytes.Buffer
+			want := errcode.BACKUP001.Error() + "\n" + tc.advice + "\n"
+			if status := reportCheckpointError(&output, err); status != 1 || output.String() != want {
+				t.Fatalf("preflight output = %q, exit = %d, want %q, exit 1", output.String(), status, want)
+			}
 		})
 	}
 }

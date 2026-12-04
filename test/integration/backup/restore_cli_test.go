@@ -59,8 +59,13 @@ func (c restoreCLI) file(t *testing.T, ctx context.Context, path string, value [
 
 func (c restoreCLI) run(t *testing.T, ctx context.Context, want int, args ...string) []byte {
 	t.Helper()
+	return c.runForInstallation(t, ctx, installation.String(), want, args...)
+}
+
+func (c restoreCLI) runForInstallation(t *testing.T, ctx context.Context, installationID string, want int, args ...string) []byte {
+	t.Helper()
 	command := append([]string{"/tmp/restore.test", "-test.run=^TestRestoreCLIProcess$", "--", "restore"}, args...)
-	env := []string{"CODENAME_RESTORE_CLI_CHILD=1", "CODENAME_INSTALLATION_ID=" + installation.String(),
+	env := []string{"CODENAME_RESTORE_CLI_CHILD=1", "CODENAME_INSTALLATION_ID=" + installationID,
 		"CODENAME_RECOVERY_DATABASE_DSN_FILE=/tmp/recovery-dsn",
 		"CODENAME_DATABASE_DSN_FILE=/tmp/api-dsn", "CODENAME_IDENTITY_KEY_FILE=/tmp/identity-key"}
 	if c.coverdir != "" {

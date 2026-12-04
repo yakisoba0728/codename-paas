@@ -160,6 +160,8 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		{"missing-default-select", valid, root, errcode.BACKUP001},
 		{"global-function-default-acl", withGlobalFunctionACL, root, nil},
 		{"backup-role-temp", valid, root, errcode.BACKUP001},
+		{"outside-schema-usage", valid, root, errcode.BACKUP001},
+		{"outside-table-select", valid, root, errcode.BACKUP001},
 		{"backup-login-create", valid, root, errcode.BACKUP001},
 		{"unexpected-connect", valid, root, errcode.BACKUP001},
 		{"unexpected-membership", valid, root, errcode.BACKUP001},
@@ -188,6 +190,8 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 				"missing-default-select": "ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator IN SCHEMA codename REVOKE SELECT ON TABLES FROM codename_backup",
 				"database-default-acl":   "ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator GRANT INSERT ON TABLES TO codename_backup",
 				"backup-role-temp":       "GRANT TEMP ON DATABASE " + database + " TO codename_backup",
+				"outside-schema-usage":   "CREATE SCHEMA outside_backup; GRANT USAGE ON SCHEMA outside_backup TO codename_backup",
+				"outside-table-select":   "CREATE SCHEMA outside_backup; CREATE TABLE outside_backup.sample(id int); GRANT SELECT ON outside_backup.sample TO codename_backup",
 				"backup-login-create":    "GRANT CREATE ON DATABASE " + database + " TO rehearsal_backup",
 				"unexpected-connect":     "CREATE ROLE stray_fixture; GRANT CONNECT ON DATABASE " + database + " TO stray_fixture",
 				"unexpected-membership":  "CREATE ROLE stray_fixture LOGIN NOINHERIT; GRANT codename_api TO stray_fixture WITH INHERIT FALSE, SET TRUE",
@@ -231,6 +235,9 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			if !errors.Is(err, tc.want) || (tc.want == nil && result.Artifact != tc.manifest.Digest) ||
 				(tc.want != nil && result.Artifact != (work.Digest{})) {
 				t.Fatalf("rehearsal result = %+v, %v, want %v", result, err, tc.want)
+			}
+			if tc.name == "outside-schema-usage" || tc.name == "outside-table-select" {
+				assertBackupCLIError(t, err, errcode.BACKUP001, 1)
 			}
 			if copiedKeys != (tc.want == nil && tc.manifest.KeyFiles != nil) {
 				t.Fatal("rehearsal copied storage keys without valid checkpoint evidence or omitted verified keys")

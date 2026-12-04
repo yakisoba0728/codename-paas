@@ -6,16 +6,21 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 )
 
 func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
-	ctx, dsn := testkit.Postgres(t)
+	ctx, dsn, node := testkit.PostgresContainer(t)
+	t.Run("InitialSettingsCLI", func(t *testing.T) {
+		checkRestoreInitialSettings(t, ctx, newRestoreCLI(t, ctx, node, dsn), dsn)
+	})
 	admin, err := pgx.Connect(ctx, dsn)
 	must(t, err)
 	defer func() { _ = admin.Close(ctx) }()
@@ -78,4 +83,26 @@ func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
 		must(t, err)
 	}
 	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, reached, doNotRun, plan, true), stop)
+}
+
+func checkRestoreInitialSettings(t *testing.T, ctx context.Context, cli restoreCLI, dsn string) {
+	t.Helper()
+	cli.database(t, ctx, "/tmp/restore-initial-dsn", dsn)
+	const kit = "/tmp/restore-initial-kit"
+	cli.file(t, ctx, kit, []byte(`{"backup_identity":"fixture","backup_verify_key":"`+strings.Repeat("12", 32)+`"}`))
+	for _, tc := range []struct{ name, installationID, kitPath string }{
+		{"missing installation ID", "", kit},
+		{"missing database login configuration", installation.String(), kit},
+		{"missing recovery kit", installation.String(), "/tmp/absent-recovery-kit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := cli.runForInstallation(t, ctx, tc.installationID, 1,
+				"--from", strings.Repeat("ab", 32), "--recovery-kit", tc.kitPath, "--dsn-file", "/tmp/restore-initial-dsn",
+				"--storage-file", "/tmp/absent-storage", "--postgres-tool", "/usr/lib/postgresql/18/bin/pg_restore",
+				"--scratch", "/tmp/absent-scratch", "--db-logins-file", "/tmp/absent-db-logins")
+			if string(output) != errcode.REQ006.Error()+"\n" {
+				t.Fatalf("restore output = %q, want only %s", output, errcode.REQ006)
+			}
+		})
+	}
 }

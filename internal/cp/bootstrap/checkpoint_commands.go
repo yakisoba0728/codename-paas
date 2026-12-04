@@ -120,6 +120,9 @@ func checkpointWorkerUID() (int, error) {
 func reportCheckpointError(output io.Writer, err error) int {
 	if code := errcode.Of(err); errors.Is(err, code) {
 		_, _ = fmt.Fprintln(output, code)
+		if advice := postgres.RestorePreflightAdvice(err); advice != "" {
+			_, _ = fmt.Fprintln(output, advice)
+		}
 		entry, _ := errcode.Lookup(code)
 		return entry.CLIExit
 	}

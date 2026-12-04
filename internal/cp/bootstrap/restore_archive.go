@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,19 +47,19 @@ func runRestoreStart(ctx context.Context, args []string, output io.Writer) int {
 	}
 	input, err := start.inputs()
 	if err != nil {
-		return reportCheckpointError(output, err)
+		return reportRestoreError(output, err)
 	}
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil || installation == (work.ID{}) {
-		return reportCheckpointError(output, errAPIConfiguration)
+		return reportCheckpointError(output, errcode.REQ006)
 	}
 	files, err := prepareRecoveryDatabaseFiles(start.databaseLogins)
 	if err != nil {
-		return reportCheckpointError(output, err)
+		return reportCheckpointError(output, errcode.New(errcode.REQ006, err))
 	}
 	if !postgres.SameRestoreDatabase(input.dsn, files.admin) {
 		_ = os.RemoveAll(files.directory)
-		return reportCheckpointError(output, errcode.BACKUP001)
+		return reportCheckpointError(output, errcode.REQ006)
 	}
 	startedRotation := false
 	err = start.restore(ctx, installation, input, files, &startedRotation)
@@ -69,7 +70,7 @@ func runRestoreStart(ctx context.Context, args []string, output io.Writer) int {
 		if startedRotation {
 			_, _ = fmt.Fprintln(output, "staged database credentials:", files.directory)
 		}
-		return reportCheckpointError(output, err)
+		return reportRestoreError(output, err)
 	}
 	return restoreDatabaseStatus(ctx, output, installation, files, start.drill)
 }
@@ -78,7 +79,7 @@ func restoreDatabaseStatus(ctx context.Context, output io.Writer, installation w
 	status, err := rotatedRecoveryStatus(ctx, installation, files)
 	if err != nil {
 		_, _ = fmt.Fprintln(output, "staged database credentials:", files.directory)
-		return reportCheckpointError(output, err)
+		return reportRestoreError(output, err)
 	}
 	err = json.NewEncoder(output).Encode(struct {
 		recovery.Status
@@ -86,7 +87,7 @@ func restoreDatabaseStatus(ctx context.Context, output io.Writer, installation w
 		Drill               bool   `json:"drill"`
 	}{status, files.directory, drill})
 	if err != nil {
-		return reportCheckpointError(output, err)
+		return reportRestoreError(output, err)
 	}
 	return 0
 }
@@ -96,27 +97,34 @@ func (s restoreStart) inputs() (restoreArchiveInputs, error) {
 	digest := strings.TrimPrefix(s.from, "sha256:")
 	n, err := hex.Decode(input.artifact[:], []byte(digest))
 	if err != nil || n != len(input.artifact) || input.artifact.String() != digest {
-		return input, errUsage
+		return input, errcode.REQ006
 	}
 	raw, err := readSecretKeyFile(s.kit, 0, protectedFileLimit)
 	if err != nil {
-		return input, errcode.BACKUP001
+		return input, localKeyRestoreFailure(err)
 	}
 	defer clear(raw)
 	if json.Unmarshal(raw, &input.kit) != nil || input.kit.BackupIdentity == "" {
-		return input, errcode.BACKUP001
+		return input, errcode.REQ006
 	}
 	input.public, err = hex.DecodeString(input.kit.BackupVerifyKey)
 	if err != nil || len(input.public) != ed25519.PublicKeySize {
-		return input, errcode.BACKUP001
+		return input, errcode.REQ006
 	}
 	dsn, err := readAPISecret(s.dsn, 4096)
 	if err != nil {
-		return input, errcode.BACKUP001
+		return input, errcode.REQ006
 	}
 	defer clear(dsn)
 	input.dsn = strings.TrimSpace(string(dsn))
 	return input, nil
+}
+
+func reportRestoreError(output io.Writer, err error) int {
+	if !errors.Is(err, errcode.Of(err)) {
+		err = errcode.New(errcode.PLATFORM001, err)
+	}
+	return reportCheckpointError(output, err)
 }
 
 func (s restoreStart) restore(ctx context.Context, installation work.ID, input restoreArchiveInputs,
