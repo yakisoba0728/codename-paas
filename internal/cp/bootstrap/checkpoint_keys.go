@@ -289,10 +289,9 @@ func archiveCheckpointRef(ref postgres.CheckpointKeyRef) ports.BackupCheckpointK
 
 func (files checkpointKeyFiles) backup(ref *ports.BackupCheckpointKey, recipient string) ([]byte, error) {
 	key := postgres.CheckpointKeyRef{Installation: ref.Installation, Generation: ref.Generation, Public: ref.Public}
-	private, err := files.read(key)
-	clear(private)
-	if err != nil {
-		return nil, err
+	seed, err := os.Lstat(filepath.Join(files.path, key.ID()+".seed"))
+	if err != nil || !validSecretKeyFile(seed, files.signerUID) || seed.Mode().Perm() != 0o400 || seed.Size() != ed25519.SeedSize {
+		return nil, recovery.ErrCheckpoint
 	}
 	wrapped, stored, err := files.readWrapped(key)
 	if err != nil || stored != recipient {

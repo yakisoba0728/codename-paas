@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"io"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -21,7 +22,10 @@ func lockKeyDirectory(lock *os.File) error {
 
 // The signer can traverse the key directory and open its seed by ID.
 func readCheckpointSignerSeed(path string, uid int) ([]byte, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errSecretKeyConfiguration
+	}
+	file, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, secretKeyFileError(err)
 	}
