@@ -307,35 +307,42 @@ func restoreLocalCheckpointKey(ctx context.Context, args []string) error {
 	digest := flags.String("from", "", "verified backup artifact digest")
 	kitPath := flags.String("recovery-kit", "", "offline recovery kit")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *digest == "" || *kitPath == "" {
-		return errUsage
+		return errcode.CLI001
 	}
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil || installation == (work.ID{}) {
-		return recovery.ErrCheckpoint
+		return errcode.REQ006
 	}
 	encoded := strings.TrimPrefix(*digest, "sha256:")
 	var artifact work.Digest
 	size, err := hex.Decode(artifact[:], []byte(encoded))
 	if err != nil || size != len(artifact) || artifact.String() != encoded {
-		return recovery.ErrCheckpoint
+		return errcode.REQ006
 	}
 	rawKit, err := readSecretKeyFile(*kitPath, 0, protectedFileLimit)
 	defer clear(rawKit)
 	var kit restoreKit
-	if err != nil || json.Unmarshal(rawKit, &kit) != nil {
-		return recovery.ErrCheckpoint
+	if err != nil {
+		return localKeyRestoreFailure(err)
+	}
+	if json.Unmarshal(rawKit, &kit) != nil {
+		return errcode.REQ006
 	}
 	verify, err := hex.DecodeString(kit.BackupVerifyKey)
 	if err != nil || len(verify) != ed25519.PublicKeySize {
-		return recovery.ErrCheckpoint
+		return errcode.REQ006
 	}
 	root, err := hex.DecodeString(kit.CheckpointVerifyKey)
 	if err != nil || len(root) != ed25519.PublicKeySize {
-		return recovery.ErrCheckpoint
+		return errcode.REQ006
 	}
-	return withCheckpointKeyFiles(func(files checkpointKeyFiles) error {
+	err = withCheckpointKeyFiles(func(files checkpointKeyFiles) error {
 		return files.restore(ctx, installation, artifact, kit, verify, root, restoreStart.openArchive)
 	})
+	if err != nil {
+		return localKeyRestoreFailure(err)
+	}
+	return nil
 }
 
 func (files checkpointKeyFiles) restore(ctx context.Context, installation work.ID, artifact work.Digest,
@@ -344,7 +351,7 @@ func (files checkpointKeyFiles) restore(ctx context.Context, installation work.I
 ) error {
 	scratch, err := os.MkdirTemp("", "codename-checkpoint-restore-")
 	if err != nil {
-		return errcode.New(errcode.WORK002, err)
+		return localKeyRestoreFailure(err)
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	archive, organization, release, err := openArchive(restoreStart{
@@ -357,12 +364,15 @@ func (files checkpointKeyFiles) restore(ctx context.Context, installation work.I
 	secret := secretvalue.New([]byte(kit.BackupIdentity))
 	defer secret.Destroy()
 	manifest, err := archive.LoadManifest(ctx, artifact, installation, verify, secret)
-	if err != nil || manifest.Organization == nil || *manifest.Organization != organization {
-		return recovery.ErrCheckpoint
+	if err != nil {
+		return verificationFailure(err)
+	}
+	if manifest.Organization == nil || *manifest.Organization != organization {
+		return errcode.BACKUP001
 	}
 	member, err := archive.VerifiedKeyFiles(ctx, manifest, installation, verify, secret)
 	if err != nil {
-		return err
+		return verificationFailure(err)
 	}
 	store, err := openCheckpointDB(ctx, os.Getenv("CODENAME_RECOVERY_DATABASE_DSN_FILE"), postgres.Recovery)
 	if err != nil {
@@ -371,18 +381,21 @@ func (files checkpointKeyFiles) restore(ctx context.Context, installation work.I
 	defer store.Close()
 	ref, err := store.ActiveCheckpointKey(ctx, installation, root)
 	if err != nil {
-		return err
+		return verificationFailure(err)
 	}
 	seed, err := backup.OpenCheckpointKey(member.CheckpointSigning, secret, archiveCheckpointRef(ref))
 	defer clear(seed)
 	if err != nil {
-		return err
+		return verificationFailure(err)
 	}
 	files.recipient, err = backup.CheckpointRecipient(secret)
 	if err != nil {
-		return err
+		return verificationFailure(err)
 	}
-	return files.restoreMissingSeed(ref, seed, member.CheckpointSigning)
+	if err := files.restoreMissingSeed(ref, seed, member.CheckpointSigning); err != nil {
+		return localKeyRestoreFailure(err)
+	}
+	return nil
 }
 
 func (files checkpointKeyFiles) restoreMissingSeed(ref postgres.CheckpointKeyRef, seed, wrapped []byte) error {
@@ -390,7 +403,10 @@ func (files checkpointKeyFiles) restoreMissingSeed(ref postgres.CheckpointKeyRef
 		return nil
 	}
 	if _, err := os.Lstat(filepath.Join(files.path, ref.ID()+".seed")); !errors.Is(err, os.ErrNotExist) {
-		return recovery.ErrCheckpoint
+		if err != nil {
+			return err
+		}
+		return errSecretKeyConfiguration
 	}
 	for _, file := range []struct {
 		ext  string

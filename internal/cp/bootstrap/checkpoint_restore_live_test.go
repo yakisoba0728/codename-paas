@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
@@ -29,28 +30,33 @@ type privilegedRestoreFixture struct {
 	Objects checkpointArchiveObjects
 	Ref     postgres.CheckpointKeyRef
 	Org     work.ID
-	Digest  work.Digest
+	Digests privilegedRestoreDigests
 	Kit     restoreKit
 	Admin   string
 	Writer  string
+	Reader  string
+}
+
+type privilegedRestoreDigests struct {
+	Valid, MismatchedRecipients, WrongCheckpoint work.Digest
 }
 
 const privilegedRestoreInput = "/tmp/checkpoint-restore-input"
 
-func runPrivilegedRestoreFixture(t *testing.T, ctx context.Context, node testkit.PostgresRootProcess, source, migrator *url.URL,
+func runPrivilegedRestoreFixture(t *testing.T, ctx context.Context, node testkit.PostgresRootProcess, source, migrator, reader *url.URL,
 	objects checkpointArchiveObjects, identity secretvalue.Value, public, root ed25519.PublicKey,
-	ref postgres.CheckpointKeyRef, org work.ID, digest work.Digest, master []byte,
+	ref postgres.CheckpointKeyRef, org work.ID, digests privilegedRestoreDigests, master []byte,
 ) {
 	t.Helper()
 	recovery := checkpointFixtureLogin(t, ctx, source, "recovery")
 	checkpointFixtureSQL(t, ctx, source, "GRANT CONNECT ON DATABASE codename_test TO rehearsal_recovery;")
 	const target = "checkpoint_privileged_restore"
 	checkpointFixtureSQL(t, ctx, source, "CREATE DATABASE "+target+" TEMPLATE template0;")
-	admin, writer := *source, *migrator
-	admin.Path, writer.Path = "/"+target, "/"+target
+	admin, writer, backupLogin := *source, *migrator, *reader
+	admin.Path, writer.Path, backupLogin.Path = "/"+target, "/"+target, "/"+target
 	checkpointFixtureSQL(t, ctx, &admin, testkit.PostgresRoleSQL(t, "../../../db", target, false))
 	checkpointFixtureSQL(t, ctx, &admin, "GRANT CONNECT ON DATABASE "+target+" TO rehearsal_migrator;")
-	for _, address := range []*url.URL{&admin, &writer, recovery} {
+	for _, address := range []*url.URL{&admin, &writer, &backupLogin, recovery} {
 		address.Host = "127.0.0.1:5432"
 	}
 	const masterPath = "/tmp/checkpoint-restore-master"
@@ -59,10 +65,10 @@ func runPrivilegedRestoreFixture(t *testing.T, ctx context.Context, node testkit
 	requireKeyTest(t, node.InstallInput(ctx, []byte(recovery.String()), "/tmp/checkpoint-recovery-dsn"))
 	requireKeyTest(t, node.InstallInput(ctx, master, masterPath))
 	requireKeyTest(t, identity.Reveal(func(raw []byte) error {
-		fixture := privilegedRestoreFixture{objects, ref, org, digest, restoreKit{
+		fixture := privilegedRestoreFixture{objects, ref, org, digests, restoreKit{
 			BackupIdentity: string(raw), BackupVerifyKey: hex.EncodeToString(public),
 			CheckpointVerifyKey: hex.EncodeToString(root), MasterKeyFile: masterPath,
-		}, admin.String(), writer.String()}
+		}, admin.String(), writer.String(), backupLogin.String()}
 		data, err := json.Marshal(fixture)
 		if err != nil {
 			return err
@@ -102,7 +108,7 @@ func TestPrivilegedRestoreProcess(t *testing.T) {
 	t.Run("checkpoint-private-scratch", func(t *testing.T) {
 		var scratch string
 		err := withCheckpointKeyFiles(func(files checkpointKeyFiles) error {
-			err := files.restore(t.Context(), fixture.Ref.Installation, fixture.Digest, fixture.Kit, verify, root,
+			err := files.restore(t.Context(), fixture.Ref.Installation, fixture.Digests.Valid, fixture.Kit, verify, root,
 				func(input restoreStart, _ work.ID) (*backup.Archive, work.ID, func(), error) {
 					scratch = input.scratch
 					archive, err := backup.NewArchive(fixture.Objects, scratch, 16<<20)
@@ -141,50 +147,152 @@ func TestPrivilegedRestoreProcess(t *testing.T) {
 		path := filepath.Join(dir, "archive-credential")
 		requireKeyTest(t, os.WriteFile(path, raw, 0o400))
 		_, _, _, err = (restoreStart{storage: path, scratch: dir}).openArchive(fixture.Ref.Installation)
-		assertBackupCLIError(t, err, errcode.WORK002)
-		if !errors.Is(err, backup.ErrManifest) {
-			t.Fatalf("restore did not reach archive initialization: %v", err)
-		}
+		assertBackupCLIError(t, err, errcode.REQ006, 1)
 	})
 
-	t.Run("restore-key-files-output", func(t *testing.T) {
-		dir := t.TempDir()
-		requireKeyTest(t, os.Chmod(dir, 0o700))
-		archive, err := backup.NewArchive(fixture.Objects, dir, 16<<20)
-		requireKeyTest(t, err)
-		writer, err := url.Parse(fixture.Writer)
-		requireKeyTest(t, err)
-		dsn, passfile := checkpointFixtureConnection(t, writer)
-		start := restoreStart{scratch: dir, passfile: passfile, keyDir: filepath.Join(dir, "keys"),
-			tool: "/usr/lib/postgresql/18/bin/pg_restore", apiUID: 21002, workerUID: 21001, dbaPrepared: true}
-		requireKeyTest(t, os.Mkdir(start.keyDir, 0o700))
-		input := restoreArchiveInputs{artifact: fixture.Digest, public: verify, kit: fixture.Kit, dsn: dsn}
-		previous := map[string]string{"backup": "rehearsal_backup", "migrator": "rehearsal_migrator", "recovery": "rehearsal_recovery"}
-		files := recoveryDatabaseFiles{admin: fixture.Admin, logins: checkpointRestoreLogins(previous)}
-		var startedRotation bool
-		err = start.importArchive(t.Context(), fixture.Ref.Installation, input, files, &startedRotation, archive, fixture.Org)
-		assertBackupCLIError(t, err, errcode.WORK002)
-		if !errors.Is(err, errSecretKeyConfiguration) {
-			t.Fatalf("restore did not reach the storage key comparison: %v", err)
+	t.Run("checkpoint-invalid-key-files", func(t *testing.T) {
+		corrupted := false
+		prefix := "archives/" + fixture.Digests.Valid.String() + "/key-files"
+		for path, part := range fixture.Objects {
+			if strings.HasPrefix(path, prefix) {
+				part[0] ^= 1
+				corrupted = true
+				t.Cleanup(func() { part[0] ^= 1 })
+			}
 		}
-		copied, err := os.ReadDir(start.keyDir)
-		requireKeyTest(t, err)
-		if startedRotation || len(copied) != 0 {
-			t.Fatal("restore published mismatched key files or began rotating database logins")
+		if !corrupted {
+			t.Fatal("fixture did not contain the encrypted key files")
 		}
-		admin, err := url.Parse(fixture.Admin)
-		requireKeyTest(t, err)
-		if checkpointFixtureSQL(t, t.Context(), admin, "SELECT to_regnamespace('codename') IS NOT NULL;") != "t" {
-			t.Fatal("key file mismatch was not reached after applying the dump")
-		}
+		assertBackupCLIError(t, restoreCheckpointFixture(t.Context(), fixture, fixture.Digests.Valid, verify, root), errcode.BACKUP001, 1)
+	})
+	t.Run("checkpoint-wrong-wrapped-key", func(t *testing.T) {
+		assertBackupCLIError(t, restoreCheckpointFixture(t.Context(), fixture, fixture.Digests.WrongCheckpoint, verify, root), errcode.BACKUP001, 1)
+	})
+	t.Run("checkpoint-archive-unavailable", func(t *testing.T) {
+		assertBackupCLIError(t, restoreCheckpointFixture(t.Context(), fixture, work.Digest{1}, verify, root), errcode.WORK002, 8)
+	})
+	t.Run("rehearsal-key-files-output", func(t *testing.T) {
+		assertRehearsalKeyMismatch(t, fixture, verify, root)
+	})
+
+	for _, item := range []struct {
+		name, master, keyDir string
+		digest               work.Digest
+		want                 errcode.Code
+		exit                 int
+	}{
+		{"restore-key-files-output", fixture.Kit.MasterKeyFile, "", fixture.Digests.MismatchedRecipients, errcode.BACKUP001, 1},
+		{"restore-master-file-missing", "/tmp/nonexistent-recovery-master", "", fixture.Digests.Valid, errcode.REQ006, 1},
+		{"restore-key-file-write", fixture.Kit.MasterKeyFile, "/sys", fixture.Digests.Valid, errcode.PLATFORM001, 9},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			checkRestoreKeyFailure(t, fixture, verify, item.master, item.keyDir, item.digest, item.want, item.exit)
+		})
+	}
+}
+
+func restoreCheckpointFixture(ctx context.Context, fixture privilegedRestoreFixture, digest work.Digest, verify, root ed25519.PublicKey) error {
+	return withCheckpointKeyFiles(func(files checkpointKeyFiles) error {
+		return files.restore(ctx, fixture.Ref.Installation, digest, fixture.Kit, verify, root,
+			func(input restoreStart, _ work.ID) (*backup.Archive, work.ID, func(), error) {
+				archive, err := backup.NewArchive(fixture.Objects, input.scratch, 16<<20)
+				return archive, fixture.Org, func() {}, err
+			})
 	})
 }
 
-func assertBackupCLIError(t *testing.T, err error, want errcode.Code) {
+func checkRestoreKeyFailure(t *testing.T, fixture privilegedRestoreFixture, verify ed25519.PublicKey,
+	master, keyDir string, digest work.Digest, want errcode.Code, exit int,
+) {
+	t.Helper()
+	dir := t.TempDir()
+	requireKeyTest(t, os.Chmod(dir, 0o700))
+	archive, err := backup.NewArchive(fixture.Objects, dir, 16<<20)
+	requireKeyTest(t, err)
+	writer, err := url.Parse(fixture.Writer)
+	requireKeyTest(t, err)
+	dsn, passfile := checkpointFixtureConnection(t, writer)
+	if keyDir == "" {
+		keyDir = filepath.Join(dir, "keys")
+		requireKeyTest(t, os.Mkdir(keyDir, 0o700))
+	}
+	start := restoreStart{scratch: dir, passfile: passfile, keyDir: keyDir,
+		tool: "/usr/lib/postgresql/18/bin/pg_restore", apiUID: 21002, workerUID: 21001, dbaPrepared: true}
+	input := restoreArchiveInputs{artifact: digest, public: verify, kit: fixture.Kit, dsn: dsn}
+	input.kit.MasterKeyFile = master
+	previous := map[string]string{"backup": "rehearsal_backup", "migrator": "rehearsal_migrator", "recovery": "rehearsal_recovery"}
+	files := recoveryDatabaseFiles{admin: fixture.Admin, logins: checkpointRestoreLogins(previous)}
+	admin := isolatedKeyRestoreDatabase(t, fixture.Admin)
+	var startedRotation bool
+	err = start.importArchive(t.Context(), fixture.Ref.Installation, input, files, &startedRotation, archive, fixture.Org)
+	assertBackupCLIError(t, err, want, exit)
+	if startedRotation {
+		t.Fatal("restore began rotating logins after the key file failure")
+	}
+	keyFiles := secretKeyFilesIn(keyDir, start.apiUID, start.workerUID)
+	if !absent(keyFiles.Master, keyFiles.Manifest, keyFiles.Recipients) {
+		t.Fatal("restore left key files after the reported failure")
+	}
+	if checkpointFixtureSQL(t, t.Context(), admin, "SELECT to_regnamespace('codename') IS NOT NULL;") != "t" {
+		t.Fatal("key file failure was not reached after applying the dump")
+	}
+}
+
+func isolatedKeyRestoreDatabase(t *testing.T, dsn string) *url.URL {
+	t.Helper()
+	admin, err := url.Parse(dsn)
+	requireKeyTest(t, err)
+	t.Cleanup(func() {
+		checkpointFixtureSQL(t, context.WithoutCancel(t.Context()), admin, "DROP SCHEMA codename, codename_queue, codename_migrations CASCADE;")
+	})
+	return admin
+}
+
+func assertRehearsalKeyMismatch(t *testing.T, fixture privilegedRestoreFixture, verify, root ed25519.PublicKey) {
+	t.Helper()
+	admin := isolatedKeyRestoreDatabase(t, fixture.Admin)
+	checkpointFixtureSQL(t, t.Context(), admin, "GRANT CONNECT ON DATABASE checkpoint_privileged_restore TO rehearsal_backup;")
+	t.Cleanup(func() {
+		checkpointFixtureSQL(t, context.WithoutCancel(t.Context()), admin, "REVOKE CONNECT ON DATABASE checkpoint_privileged_restore FROM rehearsal_backup;")
+	})
+	writer, err := url.Parse(fixture.Writer)
+	requireKeyTest(t, err)
+	reader, err := url.Parse(fixture.Reader)
+	requireKeyTest(t, err)
+	dsn, passfile := checkpointFixtureConnection(t, writer, reader)
+	readerDSN := *reader
+	readerDSN.User = url.User(reader.User.Username())
+	dir := t.TempDir()
+	requireKeyTest(t, os.Chmod(dir, 0o700))
+	archive, err := backup.NewArchive(fixture.Objects, dir, 16<<20)
+	requireKeyTest(t, err)
+	identity := secretvalue.New([]byte(fixture.Kit.BackupIdentity))
+	defer identity.Destroy()
+	digest := fixture.Digests.MismatchedRecipients
+	manifest, err := archive.LoadManifest(t.Context(), digest, fixture.Ref.Installation, verify, identity)
+	requireKeyTest(t, err)
+	executor := archiveVerification{archive: archive, public: verify, recovery: identity, restore: checkpointBackupTool(t, dsn, passfile),
+		rehearse: func(ctx context.Context, apply, check func(context.Context) error) error {
+			return postgres.OnEmptyBackupTarget(ctx, dsn, passfile, readerDSN.String(), apply, check)
+		},
+		checkpoint: func(ctx context.Context, installation work.ID, expected ports.BackupDatabaseEvidence) (postgres.CheckpointKeyRef, error) {
+			return postgres.VerifyRehearsedBackup(ctx, dsn, readerDSN.String(), passfile, installation, root, expected)
+		},
+		keys: func(ctx context.Context, keys backup.KeyFiles) error {
+			return secretKeyFilesIn(dir, 21002, 21001).restoreKeys(ctx, fixture.Kit.MasterKeyFile, keys)
+		},
+	}
+	_, err = executor.execute(t.Context(), ports.BackupArchiveRequest{
+		Installation: fixture.Ref.Installation, Organization: fixture.Org, Artifact: digest, Manifest: manifest.EncryptedDigest,
+	})
+	assertBackupCLIError(t, err, errcode.BACKUP001, 1)
+}
+
+func assertBackupCLIError(t *testing.T, err error, want errcode.Code, exit int) {
 	t.Helper()
 	var output bytes.Buffer
-	if status := reportCheckpointError(&output, err); status != 1 || output.String() != want.Error()+"\n" || !errors.Is(err, want) {
-		t.Errorf("restore error = %v, CLI status = %d, output = %q, want %v with no internal error", err, status, output.String(), want)
+	if status := reportCheckpointError(&output, err); status != exit || output.String() != want.Error()+"\n" || !errors.Is(err, want) {
+		t.Errorf("restore error = %v, CLI status = %d, output = %q, want %v and exit %d", err, status, output.String(), want, exit)
 	}
 }
 
@@ -205,7 +313,7 @@ func checkpointRestoreLogins(previous map[string]string) []postgres.LoginReplace
 	return logins
 }
 
-func mismatchedRestoreKeys(t *testing.T) (backup.KeyFiles, []byte) {
+func mismatchedRestoreKeys(t *testing.T) (backup.KeyFiles, backup.KeyFiles, []byte) {
 	t.Helper()
 	public, master, err := secrets.GenerateMasterKey()
 	requireKeyTest(t, err)
@@ -225,6 +333,7 @@ func mismatchedRestoreKeys(t *testing.T) (backup.KeyFiles, []byte) {
 	}
 	wrapped, err := MarshalSecretKeyManifest(entries)
 	requireKeyTest(t, err)
+	good := backup.KeyFiles{Wrapped: wrapped, Recipients: marshalKeyTest(t, recipients)}
 	recipients["runtime"], recipients["build"] = recipients["build"], recipients["runtime"]
-	return backup.KeyFiles{Wrapped: wrapped, Recipients: marshalKeyTest(t, recipients)}, rawMaster
+	return good, backup.KeyFiles{Wrapped: wrapped, Recipients: marshalKeyTest(t, recipients)}, rawMaster
 }

@@ -121,7 +121,7 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 			return nil
 		}
 		if r.keys == nil {
-			return backup.ErrManifest
+			return errcode.REQ006
 		}
 		return r.keys(ctx, staged)
 	})
@@ -155,8 +155,11 @@ func applyBackupArchive(ctx context.Context, archive *backup.Archive, manifest b
 }
 
 func verificationFailure(err error) error {
+	if code := errcode.Of(err); errors.Is(err, code) {
+		return err
+	}
 	if errors.Is(err, backup.ErrManifest) || errors.Is(err, backup.ErrIntegrity) ||
-		errors.Is(err, errcode.BACKUP001) || errors.Is(err, recovery.ErrCheckpoint) {
+		errors.Is(err, recovery.ErrCheckpoint) {
 		return errcode.BACKUP001
 	}
 	return errcode.WORK002
@@ -224,6 +227,9 @@ func runArchiveCommand(ctx context.Context, args []string, output io.Writer) int
 		return 2
 	}
 	if err := command.serve(ctx); err != nil {
+		if errors.Is(err, errcode.Of(err)) {
+			return reportCheckpointError(output, err)
+		}
 		_, _ = io.WriteString(output, "local backup operation could not be completed\n")
 		return 1
 	}
@@ -289,7 +295,7 @@ func (c archiveCommand) storageCredential(writer backupStorageCredential) (backu
 func (c archiveCommand) executor(objects backup.Objects) (ports.BackupArchiveExecutor, func(), error) {
 	archive, err := backup.NewArchive(objects, c.dir, c.maxBytes)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errcode.New(errcode.REQ006, err)
 	}
 	raw, err := readAPISecret(c.dsn, 4096)
 	if err != nil {

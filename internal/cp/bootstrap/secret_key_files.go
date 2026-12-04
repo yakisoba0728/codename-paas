@@ -15,6 +15,8 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
+	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
@@ -233,24 +235,33 @@ func (f SecretKeyFiles) backupKeys(context.Context) (backup.KeyFiles, error) {
 // restoreKeys installs a backup's files with the recovery kit's master key
 // after checking that they open and agree. It never replaces existing files.
 func (f SecretKeyFiles) restoreKeys(_ context.Context, kit string, files backup.KeyFiles) error {
-	master, err := readSecretKeyFile(kit, 0, masterKeyLimit)
+	rawMaster, err := readSecretKeyFile(kit, 0, masterKeyLimit)
 	if err != nil {
-		return err
+		return localKeyRestoreFailure(err)
 	}
-	defer clear(master)
-	keys, _, _, err := unlockWorkerManifest(master, files.Wrapped)
+	defer clear(rawMaster)
+	master := secretvalue.New(bytes.TrimSpace(rawMaster))
+	defer master.Destroy()
+	if _, err := secrets.MasterRecipient(master); err != nil {
+		return errcode.New(errcode.REQ006, err)
+	}
+	entries, err := ParseSecretKeyManifest(files.Wrapped)
 	if err != nil {
-		return err
+		return errcode.New(errcode.BACKUP001, err)
+	}
+	keys, err := secrets.UnlockStorageManifest(master, entries)
+	if err != nil {
+		return errcode.New(errcode.BACKUP001, err)
 	}
 	recipients, err := ParseSecretRecipients(files.Recipients)
 	if err != nil || !recipientsMatch(keys, recipients, "") {
-		return errSecretKeyConfiguration
+		return errcode.New(errcode.BACKUP001, errSecretKeyConfiguration)
 	}
-	return f.WithLock(func() error {
+	err = f.WithLock(func() error {
 		if !absent(f.Master, f.Manifest, f.Recipients) {
 			return errSecretKeyConfiguration
 		}
-		if err := publishSecretKeyFile(f.Master, f.WorkerUID, master, masterKeyLimit); err != nil {
+		if err := publishSecretKeyFile(f.Master, f.WorkerUID, rawMaster, masterKeyLimit); err != nil {
 			return err
 		}
 		if err := publishSecretKeyFile(f.Manifest, f.WorkerUID, files.Wrapped, manifestKeyLimit); err != nil {
@@ -258,6 +269,22 @@ func (f SecretKeyFiles) restoreKeys(_ context.Context, kit string, files backup.
 		}
 		return publishSecretKeyFile(f.Recipients, f.APIUID, files.Recipients, recipientKeyLimit)
 	})
+	if err != nil {
+		return localKeyRestoreFailure(err)
+	}
+	return nil
+}
+
+func localKeyRestoreFailure(err error) error {
+	if code := errcode.Of(err); errors.Is(err, code) {
+		return err
+	}
+	if errors.Is(err, errSecretKeyConfiguration) || errors.Is(err, errSecretKeyPermissions) ||
+		errors.Is(err, errAPIConfiguration) || errors.Is(err, recovery.ErrCheckpoint) ||
+		errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+		return errcode.New(errcode.REQ006, err)
+	}
+	return errcode.New(errcode.PLATFORM001, err)
 }
 
 func absent(paths ...string) bool {

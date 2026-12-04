@@ -109,10 +109,12 @@ func archiveCall(parent context.Context, conn *net.UnixConn, workerUID uint32, e
 		_ = writeFrame(conn, reply{Status: "denied"})
 		return false, err
 	}
-	if errors.Is(err, errcode.WORK002) {
-		return true, errors.Join(errcode.WORK002, writeFrame(conn, reply{Status: "backup-unverified"}))
-	}
 	if err != nil {
+		if errors.Is(err, errcode.WORK002) || errors.Is(err, errcode.REQ006) ||
+			errors.Is(err, errcode.PLATFORM001) || errors.Is(err, errcode.PLATFORM002) {
+			// Local setup and I/O failures leave the backup's integrity unverified.
+			return true, errors.Join(err, writeFrame(conn, reply{Status: "backup-unverified"}))
+		}
 		return true, errors.Join(errcode.BACKUP001, writeFrame(conn, reply{Status: "backup-failed"}))
 	}
 	return true, writeFrame(conn, reply{Body: value})

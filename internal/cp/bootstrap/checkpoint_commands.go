@@ -118,6 +118,11 @@ func checkpointWorkerUID() (int, error) {
 }
 
 func reportCheckpointError(output io.Writer, err error) int {
+	if code := errcode.Of(err); errors.Is(err, code) {
+		_, _ = fmt.Fprintln(output, code)
+		entry, _ := errcode.Lookup(code)
+		return entry.CLIExit
+	}
 	_, _ = fmt.Fprintln(output, err)
 	return 1
 }

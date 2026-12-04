@@ -28,6 +28,7 @@ const wrappedKeysFile = "CODENAME_SECRET_KEYS_FILE"
 var (
 	errSecretKeyConfiguration = errors.New("secret key configuration is missing or invalid")
 	errSecretKeyPermissions   = errors.New("secret key file ownership or mode is invalid")
+	errSecretKeyIO            = errors.New("secret key file I/O failed")
 )
 
 const (
@@ -62,7 +63,7 @@ func readSecretKeyFile(path string, uid int, limit int64) ([]byte, error) {
 	defer func() { _ = file.Close() }()
 	opened, err := file.Stat()
 	if err != nil {
-		return nil, errSecretKeyConfiguration
+		return nil, secretKeyFileError(err)
 	}
 	if !validSecretKeyFile(opened, uid) {
 		return nil, errSecretKeyPermissions
@@ -71,7 +72,11 @@ func readSecretKeyFile(path string, uid int, limit int64) ([]byte, error) {
 		return nil, errSecretKeyConfiguration
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil || len(data) == 0 || int64(len(data)) > limit {
+	if err != nil {
+		clear(data)
+		return nil, secretKeyFileError(err)
+	}
+	if len(data) == 0 || int64(len(data)) > limit {
 		clear(data)
 		return nil, errSecretKeyConfiguration
 	}
@@ -83,10 +88,14 @@ func sameSecretKeyFile(before, opened os.FileInfo, limit int64) bool {
 }
 
 func secretKeyFileError(err error) error {
-	if errors.Is(err, os.ErrPermission) {
+	switch {
+	case errors.Is(err, os.ErrPermission):
 		return errSecretKeyPermissions
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrInvalid):
+		return errSecretKeyConfiguration
+	default:
+		return errSecretKeyIO
 	}
-	return errSecretKeyConfiguration
 }
 
 func validSecretKeyFile(info os.FileInfo, uid int) bool {

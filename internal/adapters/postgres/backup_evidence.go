@@ -128,10 +128,10 @@ const archiveCatalog = `
 			ARRAY(SELECT a::text FROM unnest(typacl) a ORDER BY a::text COLLATE "C"))::text
 			FROM pg_type t JOIN schemas ON schemas.oid=typnamespace WHERE typacl IS NOT NULL
 		UNION ALL
+		-- A schema-scoped pg_dump carries only default ACLs attached to those schemas.
 		SELECT json_build_array('default ACL', nspname, pg_get_userbyid(defaclrole), defaclobjtype,
 			ARRAY(SELECT a::text FROM unnest(defaclacl) a ORDER BY a::text COLLATE "C"))::text
-			FROM pg_default_acl LEFT JOIN schemas ON schemas.oid=defaclnamespace
-			WHERE defaclnamespace=0 OR schemas.oid IS NOT NULL
+			FROM pg_default_acl JOIN schemas ON schemas.oid=defaclnamespace
 		UNION ALL
 		-- pg_restore can nest an equivalent predicate differently. The pretty form prints both trees alike.
 		SELECT json_build_array('policy', nspname, relname, polname, polcmd, polpermissive, ARRAY(
@@ -169,19 +169,21 @@ func archivedCatalogDigest(ctx context.Context, tx pgx.Tx) (work.Digest, error) 
 }
 
 func checkBackupDefaultPrivileges(ctx context.Context, tx pgx.Tx) error {
-	var unauthorized bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (
-		SELECT FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
+	var allowed bool
+	// Each of the three schemas needs one table and one sequence grant.
+	err := tx.QueryRow(ctx, `SELECT count(*)=6
+			AND count(DISTINCT (d.defaclnamespace,d.defaclobjtype))=6
+			AND bool_and(d.defaclrole='codename_migrator'::regrole
+				AND coalesce(n.nspname IN ('codename','codename_queue','codename_migrations'),false)
+				AND d.defaclobjtype IN ('r','S') AND a.privilege_type='SELECT' AND NOT a.is_grantable)
+		FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
 		CROSS JOIN LATERAL aclexplode(d.defaclacl) a
-		WHERE a.grantee='codename_backup'::regrole AND NOT (
-			d.defaclrole='codename_migrator'::regrole
-			AND coalesce(n.nspname IN ('codename','codename_queue','codename_migrations'),false)
-			AND d.defaclobjtype IN ('r','S') AND a.privilege_type='SELECT' AND NOT a.is_grantable))`).Scan(&unauthorized)
+		WHERE a.grantee='codename_backup'::regrole`).Scan(&allowed)
 	if err != nil {
 		return databaseError("could not verify archived default privileges", err)
 	}
-	if unauthorized {
-		return restoreEvidenceMismatch("schema or object ACLs: unexpected backup default privileges")
+	if !allowed {
+		return restoreEvidenceMismatch("schema or object ACLs: unexpected backup default privileges or missing required grants")
 	}
 	return nil
 }

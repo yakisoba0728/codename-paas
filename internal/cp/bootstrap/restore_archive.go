@@ -144,7 +144,7 @@ func (s restoreStart) importArchive(ctx context.Context, installation work.ID, i
 	}
 	tool, err := backup.NewPostgres(s.tool, s.tool, s.scratch, input.dsn, s.passfile, 20*time.Minute)
 	if err != nil {
-		return errcode.New(errcode.WORK002, err)
+		return errcode.New(errcode.REQ006, err)
 	}
 	var staged backup.KeyFiles
 	defer func() {
@@ -153,7 +153,7 @@ func (s restoreStart) importArchive(ctx context.Context, installation work.ID, i
 	}()
 	keyFiles, err := s.prepareArchivedKeys(manifest, input.kit)
 	if err != nil {
-		return errcode.New(errcode.WORK002, err)
+		return errcode.New(errcode.REQ006, err)
 	}
 	return postgres.OnImportedBackupTarget(ctx, input.dsn, s.passfile, func(ctx context.Context) error {
 		return applyBackupArchive(ctx, archive, manifest, installation, input.public, recoveryKey, tool, &staged)
@@ -163,7 +163,7 @@ func (s restoreStart) importArchive(ctx context.Context, installation work.ID, i
 		}
 		if manifest.KeyFiles != nil {
 			if err := keyFiles.restoreKeys(ctx, input.kit.MasterKeyFile, staged); err != nil {
-				return errcode.New(errcode.WORK002, err)
+				return err
 			}
 		}
 		*startedRotation = true
@@ -193,12 +193,12 @@ func (s restoreStart) openArchive(installation work.ID) (*backup.Archive, work.I
 	}
 	objects, release, err := openBackupStorage(egress.New(), credential.Endpoint, credential.Bucket, credential.Prefix, credential.backupStorageCredential)
 	if err != nil {
-		return nil, work.ID{}, nil, errcode.New(errcode.WORK002, err)
+		return nil, work.ID{}, nil, errcode.New(errcode.REQ006, err)
 	}
 	archive, err := backup.NewArchive(objects, s.scratch, 32<<30)
 	if err != nil {
 		release()
-		return nil, work.ID{}, nil, errcode.New(errcode.WORK002, err)
+		return nil, work.ID{}, nil, errcode.New(errcode.REQ006, err)
 	}
 	return archive, credential.Organization, release, nil
 }
@@ -221,9 +221,13 @@ func validateRestoredCheckpointKey(ctx context.Context, dsn string, installation
 	if err != nil {
 		return err
 	}
-	return withCheckpointKeyFiles(func(_ checkpointKeyFiles) error {
+	err = withCheckpointKeyFiles(func(_ checkpointKeyFiles) error {
 		return publishSecretKeyFile(verifiedCheckpointRecipient, 0, []byte(recipient), recipientKeyLimit)
 	})
+	if err != nil {
+		return localKeyRestoreFailure(err)
+	}
+	return nil
 }
 
 func verifyArchivedCheckpointWrap(key postgres.CheckpointKeyRef, identity secretvalue.Value, wrapped []byte) error {

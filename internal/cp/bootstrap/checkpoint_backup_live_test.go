@@ -120,6 +120,22 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 	wrongWrap, err := backup.WrapCheckpointKey(archiveCheckpointRef(wrongRef), seed, recipient)
 	requireKeyTest(t, err)
 	mismatched := create(withEvidence, wrongWrap)
+	const globalFunctionACL = "ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator "
+	checkpointFixtureSQL(t, ctx, source, globalFunctionACL+"REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;")
+	withGlobalFunctionACL := create(withEvidence, wrapped)
+	checkpointFixtureSQL(t, ctx, source, globalFunctionACL+"GRANT EXECUTE ON FUNCTIONS TO PUBLIC;")
+	t.Run("capture-missing-default-select", func(t *testing.T) {
+		const defaults = "ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator IN SCHEMA codename_queue "
+		checkpointFixtureSQL(t, ctx, source, defaults+"REVOKE SELECT ON SEQUENCES FROM codename_backup;")
+		t.Cleanup(func() { checkpointFixtureSQL(t, ctx, source, defaults+"GRANT SELECT ON SEQUENCES TO codename_backup;") })
+		_, err := archive.CreateForOrganizationWithKeyFiles(ctx, withEvidence, installation, org, now, recipient, sign,
+			func(context.Context) (backup.KeyFiles, error) {
+				return backup.KeyFiles{Wrapped: []byte("{}"), Recipients: []byte("{}"), CheckpointSigning: wrapped}, nil
+			})
+		if !errors.Is(err, errcode.BACKUP001) {
+			t.Fatalf("archive creation returned %v, want %v", err, errcode.BACKUP001)
+		}
+	})
 	migrator := checkpointFixtureLogin(t, ctx, source, "migrator")
 	reader := backupLogin
 
@@ -141,6 +157,8 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		{"revoked-read-acl", valid, root, errcode.BACKUP001},
 		{"target-database-acl", valid, root, errcode.BACKUP001},
 		{"database-default-acl", valid, root, errcode.BACKUP001},
+		{"missing-default-select", valid, root, errcode.BACKUP001},
+		{"global-function-default-acl", withGlobalFunctionACL, root, nil},
 		{"backup-role-temp", valid, root, errcode.BACKUP001},
 		{"backup-login-create", valid, root, errcode.BACKUP001},
 		{"unexpected-connect", valid, root, errcode.BACKUP001},
@@ -166,12 +184,13 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			copiedKeys := false
 			var restore backup.RestoreTarget = checkpointBackupTool(t, dsn, passfile)
 			changes := map[string]string{
-				"target-database-acl":   "GRANT TEMP ON DATABASE " + database + " TO PUBLIC",
-				"database-default-acl":  "ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator GRANT INSERT ON TABLES TO codename_backup",
-				"backup-role-temp":      "GRANT TEMP ON DATABASE " + database + " TO codename_backup",
-				"backup-login-create":   "GRANT CREATE ON DATABASE " + database + " TO rehearsal_backup",
-				"unexpected-connect":    "CREATE ROLE stray_fixture; GRANT CONNECT ON DATABASE " + database + " TO stray_fixture",
-				"unexpected-membership": "CREATE ROLE stray_fixture LOGIN NOINHERIT; GRANT codename_api TO stray_fixture WITH INHERIT FALSE, SET TRUE",
+				"target-database-acl":    "GRANT TEMP ON DATABASE " + database + " TO PUBLIC",
+				"missing-default-select": "ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator IN SCHEMA codename REVOKE SELECT ON TABLES FROM codename_backup",
+				"database-default-acl":   "ALTER DEFAULT PRIVILEGES FOR ROLE codename_migrator GRANT INSERT ON TABLES TO codename_backup",
+				"backup-role-temp":       "GRANT TEMP ON DATABASE " + database + " TO codename_backup",
+				"backup-login-create":    "GRANT CREATE ON DATABASE " + database + " TO rehearsal_backup",
+				"unexpected-connect":     "CREATE ROLE stray_fixture; GRANT CONNECT ON DATABASE " + database + " TO stray_fixture",
+				"unexpected-membership":  "CREATE ROLE stray_fixture LOGIN NOINHERIT; GRANT codename_api TO stray_fixture WITH INHERIT FALSE, SET TRUE",
 			}
 			if change := changes[tc.name]; change != "" {
 				if strings.HasPrefix(change, "CREATE ROLE") {
@@ -235,13 +254,17 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		})
 	}
 	t.Run("privileged-restore", func(t *testing.T) {
-		badKeys, master := mismatchedRestoreKeys(t)
+		goodKeys, badKeys, master := mismatchedRestoreKeys(t)
 		defer clear(master)
-		badKeys.CheckpointSigning = wrapped
+		goodKeys.CheckpointSigning, badKeys.CheckpointSigning = wrapped, wrapped
 		badArchive, err := archive.CreateForOrganizationWithKeyFiles(ctx, withEvidence, installation, org, now, recipient, sign,
 			func(context.Context) (backup.KeyFiles, error) { return badKeys, nil })
 		requireKeyTest(t, err)
-		runPrivilegedRestoreFixture(t, ctx, node, source, migrator, objects, identity, public, root, ref, org, badArchive.Digest, master)
+		goodArchive, err := archive.CreateForOrganizationWithKeyFiles(ctx, withEvidence, installation, org, now, recipient, sign,
+			func(context.Context) (backup.KeyFiles, error) { return goodKeys, nil })
+		requireKeyTest(t, err)
+		digests := privilegedRestoreDigests{Valid: goodArchive.Digest, MismatchedRecipients: badArchive.Digest, WrongCheckpoint: mismatched.Digest}
+		runPrivilegedRestoreFixture(t, ctx, node, source, migrator, reader, objects, identity, public, root, ref, org, digests, master)
 	})
 }
 
@@ -318,13 +341,16 @@ func checkpointFixtureLogin(t *testing.T, ctx context.Context, source *url.URL, 
 	return &target
 }
 
-func checkpointFixtureConnection(t *testing.T, access *url.URL) (string, string) {
+func checkpointFixtureConnection(t *testing.T, access *url.URL, additional ...*url.URL) (string, string) {
 	t.Helper()
 	target := *access
-	password, _ := target.User.Password()
 	passfile := filepath.Join(t.TempDir(), "pgpass")
-	line := strings.Join([]string{target.Hostname(), target.Port(), target.Path[1:], target.User.Username(), password}, ":")
-	requireKeyTest(t, os.WriteFile(passfile, []byte(line+"\n"), 0600))
+	var lines []string
+	for _, db := range append([]*url.URL{access}, additional...) {
+		password, _ := db.User.Password()
+		lines = append(lines, strings.Join([]string{db.Hostname(), db.Port(), db.Path[1:], db.User.Username(), password}, ":"))
+	}
+	requireKeyTest(t, os.WriteFile(passfile, []byte(strings.Join(lines, "\n")+"\n"), 0600))
 	target.User = url.User(target.User.Username())
 	return target.String(), passfile
 }
