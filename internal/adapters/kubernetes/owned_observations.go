@@ -82,13 +82,27 @@ func (e *Executor) ObserveOwnedResource(ctx context.Context, target runtime.Targ
 		return runtime.Observation{}, ErrForeignResource
 	}
 	seen, err := e.Observe(ctx, target, ref)
-	if err != nil || !slices.Contains(seen.Conditions, work.ResourceServing) ||
+	if err != nil || seen.Kubernetes == nil || len(seen.Kubernetes.Capabilities.Diagnostics) != 0 ||
 		before.Spec.Selector[revisionKey] != seen.RevisionID.String() {
 		return runtime.Observation{}, ErrBackend
+	}
+	if !slices.Contains(seen.Conditions, work.ResourceServing) {
+		deployment, err := e.revisionDeployment(ctx, stamp, seen.RevisionID)
+		if err != nil || deployment == nil || !deploymentReady(deployment) {
+			return runtime.Observation{}, ErrBackend
+		}
+		ready, err := e.serving(ctx, before, deploymentTarget(deployment, *deployment.Spec.Replicas), "",
+			runtime.ExpectedService{Resource: ref, Revision: seen.RevisionID})
+		if err != nil || !ready {
+			return runtime.Observation{}, ErrBackend
+		}
+		seen.Ready = true
+		seen.Conditions = append(seen.Conditions, work.ResourceServing)
 	}
 	after, err := services.Get(ctx, stamp.Name, meta.GetOptions{})
 	if err != nil || before.UID != after.UID || before.ResourceVersion != after.ResourceVersion {
 		return runtime.Observation{}, ErrStaleResource
 	}
+	seen.Resource = ref
 	return seen, nil
 }
