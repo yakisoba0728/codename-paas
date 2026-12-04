@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/codename-dev/codename/internal/adapters/buildkit"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -36,6 +37,10 @@ func startR6Installation(t *testing.T, release bool) *r6Installation {
 		r.peers = startR6PeersWithPull(s.ctx, s.lab, release)
 		if release {
 			r.peers.startBuilder(s.ctx, true)
+			s.docker("exec", r.peers.builderContainer, "/usr/local/bin/docker", "--host=unix://"+r.peers.builderSocket,
+				"container", "run", "--rm", "-i", "--pull=never", "--network=host", "--cap-drop=ALL", "--cap-add=NET_ADMIN",
+				"--security-opt=no-new-privileges", "--read-only", "--pids-limit=16", "--entrypoint=/usr/sbin/iptables",
+				buildkit.NetworkImage, "-w", "-S")
 		}
 		dir := filepath.Join(s.dir, "run", "r6-supply")
 		require(t, os.Mkdir(dir, 0o750))

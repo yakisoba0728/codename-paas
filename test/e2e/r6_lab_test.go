@@ -126,15 +126,17 @@ func (r *r6Lab) startBuilder(ctx context.Context, release bool) {
 	host := &container.HostConfig{Privileged: true, CgroupnsMode: container.CgroupnsModePrivate,
 		Mounts: []mount.Mount{r6Bind(r.builderDir, r.builderDir, false)}}
 	var address netip.Addr
+	driver := "native"
 	if release {
 		address = r.hostAddress(echoHost).Next()
 		// Frequent managed-isolation probes start the pinned firewall helper on this disposable daemon.
 		host.Tmpfs = map[string]string{"/var/lib/docker": "size=3g,exec"}
+		driver = "overlayfs"
 		host.ExtraHosts = []string{r6GitHubHost + ":" + r.githubIP.String(), r.host("registry") + ":" + r.hostAddress("registry").String()}
 	}
 	r.builderContainer = r.startContainer(ctx, "builder", address, &container.Config{
 		Image: buildkit.NetworkImage, Cmd: []string{"dockerd", "--host=unix://" + r.builderSocket, "--group=" +
-			strconv.Itoa(os.Getgid()), "--storage-driver=native"},
+			strconv.Itoa(os.Getgid()), "--storage-driver=" + driver},
 		Env: []string{"DOCKER_TLS_CERTDIR="},
 	}, host)
 	inner, err := client.New(client.WithHost("unix://" + r.builderSocket))
