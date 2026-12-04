@@ -402,8 +402,8 @@ func enrollmentRuntimeCases() []runtimeCase {
 			func(t *testing.T, h *runtimeHarness) {
 				allowed(t, h.get(t, h.ownPath("/servers/"+h.own.server.String())), http.StatusOK)
 				allowed(t, h.post(t, h.ownPath("/servers/"+h.own.server.String()+"/edit/plan"), serverPlan(h.own.name), idempotent()), http.StatusCreated)
-				registered, _ := h.s.addServer(t, fresh("rc-spare"))
-				grant := h.s.grantEnrollment(t, registered)
+				registered, _ := h.s.addServer(t, fresh("rc-spare"), "workload")
+				grant := h.s.grantEnrollment(t, registered, "workload")
 				h.memo["spare-token"], h.memo["spare-enrollment"] = string(grant.token), grant.enrollment.String()
 			},
 			func(t *testing.T, h *runtimeHarness) {

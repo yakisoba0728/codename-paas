@@ -203,7 +203,7 @@ func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
 		return RuntimeComponents{}, errcode.AGENT001
 	}
 	if registration.EnrollmentFile != "" {
-		if err := registration.loadConnectorEnrollment(); err != nil {
+		if err := registration.loadEnrollment(); err != nil {
 			return RuntimeComponents{}, err
 		}
 	}

@@ -152,8 +152,10 @@ func (e enrollment) enrolled() error {
 	return nil
 }
 
+const enrollmentStateFile = "enrollment.json"
+
 func (e enrollment) statePath() string {
-	return filepath.Join(e.config.ReturnDirectory, "enrollment.json")
+	return filepath.Join(e.config.ReturnDirectory, enrollmentStateFile)
 }
 
 // stage persists the CSR and the sealing key before either leaves the node.
@@ -284,8 +286,13 @@ func (e enrollment) request(ctx context.Context, intake *agentwire.EnrollmentCli
 		return nil, errcode.New(errcode.AGENT001, err)
 	}
 	kind, role := agentwire.ServerTarget, agentwire.WorkloadRole
-	if c.Role == clusterConnector {
+	switch c.Role {
+	case clusterConnector:
 		kind, role = agentwire.ClusterTarget, agentwire.ClusterConnector
+	case "builder":
+		role = agentwire.BuilderRole
+	case "edge":
+		role = agentwire.EdgeRole
 	}
 	accepted, err := intake.Enroll(ctx, &agentwire.EnrollRequest{Input: &agentwire.EnrollRequestEnrollment{Enrollment: &agentwire.EnrollmentRequest{
 		EnrollmentToken: token, InstallationId: installation, OrgId: organization, TargetId: target,

@@ -126,8 +126,6 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	return components, nil
 }
 
-// withReturn applies the newest committed return to the session: its enrollment generation, its
-// certificate and the sealing key that it registered, which is nil before any return.
 func (s runtimeSessionConfig) withReturn(returning *sessionConfig) (runtimeSessionConfig, []byte, error) {
 	if returning == nil {
 		return s, nil, nil
@@ -140,18 +138,16 @@ func (s runtimeSessionConfig) withReturn(returning *sessionConfig) (runtimeSessi
 	return s, seal, nil
 }
 
-// bindSealing opens sealed deliveries, build material and tunnel tokens, with the key that the CP
-// seals them to: the provisioned key until a return registers the next one (D-069).
 func (s runtimeSessionConfig) bindSealing(config RuntimeConfig, components *RuntimeComponents, seal []byte) error {
 	if config.Role == work.RoleBuilder {
 		if err := bindBuilderMaterial(s, config, components, seal); err != nil {
 			return err
 		}
 	}
-	if seal == nil || components.connector == nil {
+	if components.connector == nil {
 		return nil
 	}
-	connector, err := components.connector.withReturnedKey(seal)
+	connector, err := components.connector.withSealingKey(seal)
 	if err != nil {
 		return err
 	}
