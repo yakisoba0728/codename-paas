@@ -166,6 +166,7 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		{"unexpected-connect", valid, root, errcode.BACKUP001},
 		{"unexpected-membership", valid, root, errcode.BACKUP001},
 		{"archive-object-digest", valid, root, errcode.BACKUP001},
+		{"key-object-unavailable", valid, root, errcode.WORK002},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database := "checkpoint_" + strings.ReplaceAll(tc.name, "-", "_")
@@ -214,6 +215,15 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 				part[len(part)-1] ^= 1
 				t.Cleanup(func() { part[len(part)-1] ^= 1 })
 			}
+			if tc.name == "key-object-unavailable" {
+				failedKey := "archives/" + tc.manifest.Digest.String() + "/key-files/0"
+				part := objects[failedKey]
+				if len(part) == 0 {
+					t.Fatal("fixture has no key object to withhold")
+				}
+				delete(objects, failedKey)
+				t.Cleanup(func() { objects[failedKey] = part })
+			}
 			executor := archiveVerification{archive: archive, public: public, recovery: identity,
 				restore: restore,
 				rehearse: func(ctx context.Context, restore, verify func(context.Context) error) error {
@@ -242,11 +252,14 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 			if copiedKeys != (tc.want == nil && tc.manifest.KeyFiles != nil) {
 				t.Fatal("rehearsal copied storage keys without valid checkpoint evidence or omitted verified keys")
 			}
-			if tc.name == "archive-object-digest" || tc.name == "missing-organization" {
-				checkpointFixtureSQL(t, ctx, &target, "REVOKE CONNECT ON DATABASE "+database+" FROM rehearsal_backup;")
-				assertRestoreArchiveError(t, ctx, archive, tc.manifest, public, executor.recovery, installation, org, &target, dsn, passfile)
+			if tc.name == "key-object-unavailable" {
+				assertBackupCLIError(t, err, errcode.WORK002, 8)
 			}
-			if tc.name == "legacy" || tc.name == "archive-object-digest" || tc.name == "missing-organization" {
+			if tc.name == "archive-object-digest" || tc.name == "missing-organization" || tc.name == "key-object-unavailable" {
+				checkpointFixtureSQL(t, ctx, &target, "REVOKE CONNECT ON DATABASE "+database+" FROM rehearsal_backup;")
+				assertRestoreArchiveError(t, ctx, archive, tc.manifest, public, executor.recovery, installation, org, &target, dsn, passfile, errcode.Of(tc.want))
+			}
+			if tc.name == "legacy" || tc.name == "archive-object-digest" || tc.name == "missing-organization" || tc.name == "key-object-unavailable" {
 				empty := checkpointFixtureSQL(t, ctx, &target, "SELECT to_regnamespace('codename') IS NULL;")
 				if empty != "t" {
 					t.Fatal("a rejected archive populated the target database")
@@ -270,13 +283,18 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		goodArchive, err := archive.CreateForOrganizationWithKeyFiles(ctx, withEvidence, installation, org, now, recipient, sign,
 			func(context.Context) (backup.KeyFiles, error) { return goodKeys, nil })
 		requireKeyTest(t, err)
-		digests := privilegedRestoreDigests{Valid: goodArchive.Digest, MismatchedRecipients: badArchive.Digest, WrongCheckpoint: mismatched.Digest}
+		keyRecovery := create(dump, nil)
+		digests := privilegedRestoreDigests{
+			Valid: goodArchive.Digest, KeyRecovery: keyRecovery.Digest,
+			MismatchedRecipients: badArchive.Digest, WrongCheckpoint: mismatched.Digest,
+		}
 		runPrivilegedRestoreFixture(t, ctx, node, source, migrator, reader, objects, identity, public, root, ref, org, digests, master)
 	})
 }
 
 func assertRestoreArchiveError(t *testing.T, ctx context.Context, archive *backup.Archive, manifest backup.Manifest,
 	public ed25519.PublicKey, identity secretvalue.Value, installation, org work.ID, target *url.URL, dsn, passfile string,
+	want errcode.Code,
 ) {
 	t.Helper()
 	logins := checkpointRestoreLogins(map[string]string{"backup": "rehearsal_backup", "migrator": "rehearsal_migrator"})
@@ -291,12 +309,8 @@ func assertRestoreArchiveError(t *testing.T, ctx context.Context, archive *backu
 		return start.importArchive(ctx, installation, input, recoveryDatabaseFiles{admin: target.String(), logins: logins},
 			&startedRotation, archive, org)
 	})
-	var output bytes.Buffer
-	if status := reportCheckpointError(&output, err); status != 1 || output.String() != errcode.BACKUP001.Error()+"\n" ||
-		strings.Contains(output.String(), backup.ErrIntegrity.Error()) || !errors.Is(err, errcode.BACKUP001) {
-		t.Errorf("restore error = %v, CLI status = %d, output = %q, want %v with no internal error",
-			err, status, output.String(), errcode.BACKUP001)
-	}
+	entry, _ := errcode.Lookup(want)
+	assertBackupCLIError(t, err, want, entry.CLIExit)
 	if startedRotation {
 		t.Fatal("restore started rotating logins for a rejected archive")
 	}

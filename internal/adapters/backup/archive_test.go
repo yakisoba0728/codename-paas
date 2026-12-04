@@ -7,8 +7,11 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"filippo.io/age"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -208,4 +211,32 @@ func TestKeyFilesAreReadAfterDumpAndAuthenticatedBeforeRestore(t *testing.T) {
 	if restored {
 		t.Fatal("a corrupted key member reached the restore transaction")
 	}
+}
+
+type archiveReadError struct{ err error }
+
+func (r archiveReadError) Read([]byte) (int, error) { return 0, r.err }
+
+func TestArchiveLocalReadFailurePreservesCause(t *testing.T) {
+	ioFailure := &os.PathError{Op: "read", Path: "archive", Err: errors.New("fixture disk read failure")}
+	_, err := decryptArchive(archiveReadError{ioFailure}, nil)
+	requireError(t, err, ioFailure)
+	_, err = decryptArchive(strings.NewReader("broken header"), nil)
+	requireError(t, err, ErrIntegrity)
+
+	key, err := age.GenerateHybridIdentity()
+	must(t, err)
+	var cipher bytes.Buffer
+	writer, err := age.Encrypt(&cipher, key.Recipient())
+	must(t, err)
+	_, err = writer.Write(make([]byte, 128<<10))
+	must(t, err)
+	must(t, writer.Close())
+	input := io.MultiReader(bytes.NewReader(cipher.Bytes()[:16<<10]), archiveReadError{ioFailure})
+	plain, err := decryptArchive(input, key)
+	must(t, err)
+	requireError(t, authenticateArchive(plain), ioFailure)
+	plain, err = decryptArchive(bytes.NewReader(cipher.Bytes()[:16<<10]), key)
+	must(t, err)
+	requireError(t, authenticateArchive(plain), ErrIntegrity)
 }

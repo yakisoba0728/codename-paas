@@ -514,8 +514,19 @@ func readPrivateAPISecret(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	file, err := root.Open(filepath.Base(path))
+	name := filepath.Base(path)
+	before, err := root.Lstat(name)
 	if err != nil {
+		return nil, err
+	}
+	if !validPrivateAPISecret(before, limit) {
+		return nil, errAPIConfiguration
+	}
+	file, err := openSecretKeyFile(root, name)
+	if err != nil {
+		if current, statErr := root.Lstat(name); statErr == nil && !os.SameFile(before, current) {
+			return nil, errAPIConfiguration
+		}
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
@@ -523,7 +534,7 @@ func readPrivateAPISecret(path string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() < 1 || info.Size() > limit {
+	if !validPrivateAPISecret(info, limit) || !os.SameFile(before, info) {
 		return nil, errAPIConfiguration
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
@@ -536,6 +547,10 @@ func readPrivateAPISecret(path string, limit int64) ([]byte, error) {
 		return nil, errAPIConfiguration
 	}
 	return data, nil
+}
+
+func validPrivateAPISecret(info os.FileInfo, limit int64) bool {
+	return info.Mode().IsRegular() && info.Mode().Perm()&0o077 == 0 && info.Size() > 0 && info.Size() <= limit
 }
 
 func (config APIConfig) providerMaterial(ctx context.Context) (*cpipc.Server, error) {

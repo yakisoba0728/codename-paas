@@ -56,8 +56,11 @@ func (a *Archive) downloadKeyFiles(ctx context.Context, m Manifest) ([]byte, err
 	}
 	raw := make([]byte, 0, m.KeyFiles.Size)
 	for index := 0; len(raw) < m.KeyFiles.Size; index++ {
-		part, err := a.objects.Get(ctx, keyFilesPath(m.Digest, index))
-		if err != nil || len(part) != min(ObjectSize, m.KeyFiles.Size-len(raw)) {
+		part, err := a.readObject(ctx, keyFilesPath(m.Digest, index))
+		if err != nil {
+			return nil, err
+		}
+		if len(part) != min(ObjectSize, m.KeyFiles.Size-len(raw)) {
 			return nil, ErrIntegrity
 		}
 		raw = append(raw, part...)
@@ -104,7 +107,7 @@ func (a *Archive) openKeyFiles(ctx context.Context, m Manifest, identity age.Ide
 	}
 	raw, err := a.downloadKeyFiles(ctx, m)
 	if err != nil {
-		return files, ErrIntegrity
+		return files, err
 	}
 	reader, err := age.Decrypt(bytes.NewReader(raw), identity)
 	if err != nil {

@@ -3,13 +3,15 @@
 package bootstrap
 
 import (
+	"bytes"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"github.com/codename-dev/codename/internal/adapters/backup"
-	"github.com/codename-dev/codename/internal/platform/errcode"
+	"os"
 	"testing"
 
+	"github.com/codename-dev/codename/internal/adapters/backup"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -57,10 +59,31 @@ func TestBackupVerificationClassifiesIntegritySeparatelyFromTransientFailure(t *
 	}{
 		{backup.ErrManifest, errcode.BACKUP001},
 		{fmt.Errorf("wrapped: %w", backup.ErrIntegrity), errcode.BACKUP001},
-		{fmt.Errorf("temporary storage failure"), errcode.WORK002},
+		{errors.New("temporary storage failure"), errcode.WORK002},
+		{&os.PathError{Op: "read", Path: "archive", Err: errors.New("fixture disk I/O failure")}, errcode.PLATFORM001},
+		{errors.Join(backup.ErrObjectRead, &os.PathError{Op: "read", Path: "remote", Err: errors.New("fixture disk I/O failure")}), errcode.WORK002},
 	} {
-		if got := verificationFailure(tc.err); !errors.Is(got, tc.want) {
+		if got := verificationFailure(tc.err); errcode.Of(got) != tc.want {
 			t.Errorf("%v classified as %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestCheckpointKeyDirectoryErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  errcode.Code
+	}{
+		{os.ErrNotExist, errcode.REQ006},
+		{os.ErrPermission, errcode.REQ006},
+		{errors.New("fixture disk I/O failure"), errcode.PLATFORM001},
+	} {
+		failure := &os.PathError{Op: "lstat", Path: checkpointKeysPath, Err: tc.cause}
+		err := localKeyRestoreFailure(failure)
+		var output bytes.Buffer
+		entry, _ := errcode.Lookup(tc.want)
+		if status := reportCheckpointError(&output, err); status != entry.CLIExit || output.String() != tc.want.Error()+"\n" {
+			t.Errorf("%v returned %d, %q, want %v and exit %d", failure, status, output.String(), tc.want, entry.CLIExit)
 		}
 	}
 }

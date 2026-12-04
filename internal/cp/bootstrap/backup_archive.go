@@ -155,6 +155,9 @@ func applyBackupArchive(ctx context.Context, archive *backup.Archive, manifest b
 }
 
 func verificationFailure(err error) error {
+	if errors.Is(err, backup.ErrObjectRead) {
+		return errcode.New(errcode.WORK002, err)
+	}
 	if code := errcode.Of(err); code != errcode.PLATFORM002 && errors.Is(err, code) {
 		return err
 	}

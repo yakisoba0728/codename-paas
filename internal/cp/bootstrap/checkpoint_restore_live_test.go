@@ -24,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 type privilegedRestoreFixture struct {
@@ -38,7 +39,7 @@ type privilegedRestoreFixture struct {
 }
 
 type privilegedRestoreDigests struct {
-	Valid, MismatchedRecipients, WrongCheckpoint work.Digest
+	Valid, KeyRecovery, MismatchedRecipients, WrongCheckpoint work.Digest
 }
 
 const privilegedRestoreInput = "/tmp/checkpoint-restore-input"
@@ -79,7 +80,9 @@ func runPrivilegedRestoreFixture(t *testing.T, ctx context.Context, node testkit
 	for _, args := range [][]string{
 		{"mkdir", "-m", "0755", "/etc/codename"},
 		{"useradd", "--no-create-home", "codename-signer"},
-		{process, "-test.v", "-test.run=^TestPrivilegedRestoreProcess$"},
+		{"mkfifo", "-m", "400", "/tmp/checkpoint-dsn-fifo"},
+		{"ln", "-s", "/tmp/checkpoint-recovery-dsn", "/tmp/checkpoint-dsn-link"},
+		{"timeout", "--signal=KILL", "120s", process, "-test.v", "-test.run=^TestPrivilegedRestoreProcess$"},
 	} {
 		status, output, err := node.Run(ctx, args,
 			[]string{"CODENAME_TEST_PRIVILEGED_RESTORE=1", "CODENAME_RECOVERY_DATABASE_DSN_FILE=/tmp/checkpoint-recovery-dsn"})
@@ -105,6 +108,7 @@ func TestPrivilegedRestoreProcess(t *testing.T) {
 	root, err := hex.DecodeString(fixture.Kit.CheckpointVerifyKey)
 	requireKeyTest(t, err)
 
+	t.Run("archive-setup", testPrivilegedArchiveSetup)
 	t.Run("database-preflight-advice", func(t *testing.T) { assertRestorePreflightAdvice(t, fixture) })
 
 	t.Run("checkpoint-private-scratch", func(t *testing.T) {
@@ -173,6 +177,24 @@ func TestPrivilegedRestoreProcess(t *testing.T) {
 	t.Run("checkpoint-archive-unavailable", func(t *testing.T) {
 		assertBackupCLIError(t, restoreCheckpointFixture(t.Context(), fixture, work.Digest{1}, verify, root), errcode.WORK002, 8)
 	})
+	t.Run("checkpoint-key-object-unavailable", func(t *testing.T) {
+		path := "archives/" + fixture.Digests.Valid.String() + "/key-files/0"
+		part := fixture.Objects[path]
+		if len(part) == 0 {
+			t.Fatal("fixture has no key object to withhold")
+		}
+		delete(fixture.Objects, path)
+		t.Cleanup(func() { fixture.Objects[path] = part })
+		assertBackupCLIError(t, restoreCheckpointFixture(t.Context(), fixture, fixture.Digests.Valid, verify, root), errcode.WORK002, 8)
+	})
+	t.Run("checkpoint-recovery-dsn-input-without-database-evidence", func(t *testing.T) {
+		for _, path := range []string{"/tmp/checkpoint-dsn-fifo", "/tmp/checkpoint-dsn-link"} {
+			t.Run(filepath.Base(path), func(t *testing.T) {
+				t.Setenv("CODENAME_RECOVERY_DATABASE_DSN_FILE", path)
+				assertBackupCLIError(t, restoreCheckpointFixture(t.Context(), fixture, fixture.Digests.KeyRecovery, verify, root), errcode.REQ006, 1)
+			})
+		}
+	})
 	t.Run("rehearsal-key-files-output", func(t *testing.T) {
 		assertRehearsalKeyMismatch(t, fixture, verify, root)
 	})
@@ -191,6 +213,29 @@ func TestPrivilegedRestoreProcess(t *testing.T) {
 			checkRestoreKeyFailure(t, fixture, verify, item.master, item.keyDir, item.digest, item.want, item.exit)
 		})
 	}
+}
+
+func testPrivilegedArchiveSetup(t *testing.T) {
+	for _, args := range [][]string{
+		{"restore", "--from"},
+		{"backup", "verify"},
+		{"checkpoint", "key", "restore"},
+	} {
+		var output bytes.Buffer
+		if status := Run(t.Context(), args, &output); status != 2 || !strings.HasSuffix(output.String(), errcode.CLI001.Error()+"\n") {
+			t.Errorf("%v returned %d, %q, want %s and exit 2", args, status, output.String(), errcode.CLI001)
+		}
+	}
+	execute := func(context.Context, ports.BackupArchiveRequest) (ports.BackupArchiveResult, error) {
+		t.Error("invalid socket setup reached the archive executor")
+		return ports.BackupArchiveResult{}, nil
+	}
+	assertBackupCLIError(t, verificationFailure(cpipc.ServeBackupArchive(t.Context(), "relative.sock", 1001, execute)), errcode.REQ006, 1)
+	dir := t.TempDir()
+	requireKeyTest(t, os.Chmod(dir, 0o700))
+	path := filepath.Join(dir, "occupied.sock")
+	requireKeyTest(t, os.WriteFile(path, nil, 0o600))
+	assertBackupCLIError(t, verificationFailure(cpipc.ServeBackupArchive(t.Context(), path, 1001, execute)), errcode.PLATFORM001, 9)
 }
 
 func assertRestorePreflightAdvice(t *testing.T, fixture privilegedRestoreFixture) {

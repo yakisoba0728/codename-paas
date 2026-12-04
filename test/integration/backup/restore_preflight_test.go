@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,12 +17,15 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
 
 func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
 	ctx, dsn, node := testkit.PostgresContainer(t)
 	t.Run("InitialSettingsCLI", func(t *testing.T) {
-		checkRestoreInitialSettings(t, ctx, newRestoreCLI(t, ctx, node, dsn), dsn)
+		cli := newRestoreCLI(t, ctx, node, dsn)
+		checkRestoreInitialSettings(t, ctx, cli, dsn)
+		t.Run("nonregular inputs", func(t *testing.T) { checkNonregularRestoreInputs(t, ctx, cli) })
 	})
 	admin, err := pgx.Connect(ctx, dsn)
 	must(t, err)
@@ -164,5 +168,39 @@ func checkRestoreInitialSettings(t *testing.T, ctx context.Context, cli restoreC
 				t.Fatalf("output = %q, want only %s", output, errcode.REQ006)
 			}
 		})
+	}
+}
+
+func checkNonregularRestoreInputs(t *testing.T, ctx context.Context, cli restoreCLI) {
+	t.Helper()
+	const fifo = "/tmp/archive-input-fifo"
+	const link = "/tmp/archive-input-link"
+	const kit = "/tmp/restore-initial-kit"
+	for _, command := range [][]string{
+		{"mkfifo", "-m", "400", fifo}, {"ln", "-s", "/tmp/restore-initial-dsn", link},
+	} {
+		status, _, err := cli.container.Exec(ctx, command, tcexec.WithUser("0:0"))
+		must(t, err)
+		if status != 0 {
+			t.Fatalf("%s exited %d", command[0], status)
+		}
+	}
+	for _, path := range []string{fifo, link} {
+		for _, command := range [][]string{
+			{"backup", "verify", "--socket", "/tmp/backup", "--worker-uid", "1001",
+				"--backup-credential-file", path, "--scratch", "/tmp", "--dsn-file", "/tmp/restore-initial-dsn",
+				"--postgres-tool", "/usr/lib/postgresql/18/bin/pg_restore", "--recovery-key-file", kit,
+				"--verification-key-file", kit, "--read-credential-file", "/tmp/absent-reader"},
+			{"restore", "--from", strings.Repeat("ab", 32), "--recovery-kit", kit, "--dsn-file", path,
+				"--storage-file", "/tmp/absent-storage", "--postgres-tool", "/usr/lib/postgresql/18/bin/pg_restore",
+				"--scratch", "/tmp/absent-scratch", "--db-logins-file", "/tmp/absent-db-logins"},
+		} {
+			t.Run(filepath.Base(path)+"/"+command[0], func(t *testing.T) {
+				output := cli.runCommand(t, ctx, installation.String(), 1, command...)
+				if string(output) != errcode.REQ006.Error()+"\n" {
+					t.Fatalf("output = %q, want only %s", output, errcode.REQ006)
+				}
+			})
+		}
 	}
 }

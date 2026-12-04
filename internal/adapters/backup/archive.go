@@ -22,6 +22,7 @@ import (
 var (
 	ErrManifest    = errors.New("invalid backup manifest")
 	ErrIntegrity   = errors.New("backup integrity check failed")
+	ErrObjectRead  = errors.New("backup object could not be read")
 	ErrArchiveSize = errors.New("backup archive exceeded configured size")
 )
 
@@ -225,7 +226,7 @@ func (a *Archive) LoadManifest(ctx context.Context, digest work.Digest, installa
 	if err != nil {
 		return Manifest{}, err
 	}
-	encoded, err := a.objects.Get(ctx, manifestKey(digest))
+	encoded, err := a.readObject(ctx, manifestKey(digest))
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -318,8 +319,8 @@ func (a *Archive) open(ctx context.Context, m Manifest, installation work.ID, ke
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(io.Discard, plain); err != nil {
-		return ErrIntegrity
+	if err := authenticateArchive(plain); err != nil {
+		return err
 	}
 	keyFiles, err := a.openKeyFiles(ctx, m, identity)
 	if err != nil {
@@ -355,7 +356,7 @@ func (a *Archive) download(ctx context.Context, m Manifest, file io.Writer) erro
 	digest := sha256.New()
 	out := io.MultiWriter(file, digest)
 	err := a.transfer(ctx, m, func(key string, size int) error {
-		part, err := a.objects.Get(ctx, key)
+		part, err := a.readObject(ctx, key)
 		if err != nil {
 			return err
 		}
@@ -395,11 +396,33 @@ func decryptFile(file *os.File, identity age.Identity) (io.Reader, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	reader, err := age.Decrypt(file, identity)
-	if err != nil {
-		return nil, ErrIntegrity
+	return decryptArchive(file, identity)
+}
+
+func decryptArchive(source io.Reader, identity age.Identity) (io.Reader, error) {
+	reader, err := age.Decrypt(source, identity)
+	return reader, archiveReadFailure(err)
+}
+
+func authenticateArchive(plain io.Reader) error {
+	_, err := io.Copy(io.Discard, plain)
+	return archiveReadFailure(err)
+}
+
+func archiveReadFailure(err error) error {
+	var file *os.PathError
+	if err == nil || errors.As(err, &file) {
+		return err
 	}
-	return reader, nil
+	return ErrIntegrity
+}
+
+func (a *Archive) readObject(ctx context.Context, key string) ([]byte, error) {
+	body, err := a.objects.Get(ctx, key)
+	if err != nil {
+		return nil, errors.Join(ErrObjectRead, err)
+	}
+	return body, nil
 }
 
 func validTime(at time.Time) bool { return !at.IsZero() && at.Year() > 0 && at.Year() <= 9999 }

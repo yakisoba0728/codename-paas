@@ -311,8 +311,9 @@ func recordBackupVerification(ctx context.Context, q *sqlgen.Queries, org, insta
 	params := sqlgen.RecordBackupVerificationParams{OrgID: org, BackupID: id, OperationID: postgresID(work.ID(job.key.OperationID))}
 	phase := "Verified"
 	if failure != nil {
-		params.ResultCode = pgtype.Text{String: string(backupFailureCode(failure)), Valid: true}
-		if errors.Is(failure, errcode.BACKUP001) {
+		code := backupFailureCode(failure)
+		params.ResultCode = pgtype.Text{String: string(code), Valid: true}
+		if code == errcode.BACKUP001 {
 			phase = "VerifyFailed"
 		} else {
 			phase = ""
@@ -363,7 +364,7 @@ func backupJobAudit(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, r
 }
 
 func backupFailureCode(err error) errcode.Code {
-	if errors.Is(err, errcode.BACKUP001) {
+	if errcode.Of(err) == errcode.BACKUP001 {
 		return errcode.BACKUP001
 	}
 	return errcode.WORK002

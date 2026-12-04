@@ -59,10 +59,10 @@ func withCheckpointKeyFiles(run func(checkpointKeyFiles) error) error {
 		return err
 	}
 	info, err := os.Lstat(checkpointKeysPath)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o710 {
-		return recovery.ErrCheckpoint
+	if err != nil {
+		return err
 	}
-	if !validate.OwnerAndGroupAre(info, 0, gid) {
+	if !info.IsDir() || info.Mode().Perm() != 0o710 || !validate.OwnerAndGroupAre(info, 0, gid) {
 		return recovery.ErrCheckpoint
 	}
 	return (SecretKeyFiles{Manifest: filepath.Join(checkpointKeysPath, ".lock")}).WithLock(func() error {
