@@ -57,11 +57,26 @@ func VerifiedReportInput(report *Observation, key ed25519.PublicKey) ([]byte, er
 }
 
 func ResourceObservationFrame(observation *Observation) ([]byte, error) {
-	return runtimeReportFrame(resourceObservationPrefix, observation, resourceObservationMax)
+	limit := runtimeReportMax
+	if hasRouteTransition(observation) {
+		limit = resourceObservationMax
+	}
+	return runtimeReportFrame(resourceObservationPrefix, observation, limit)
 }
 
 func ReadResourceObservationFrame(frame []byte) ([]byte, bool) {
-	return readRuntimeReportFrame(resourceObservationPrefix, frame, resourceObservationMax)
+	body, found := readRuntimeReportFrame(resourceObservationPrefix, frame, resourceObservationMax)
+	if len(body) > runtimeReportMax {
+		decoded := new(Observation)
+		if Decode(body, decoded) != nil || !hasRouteTransition(decoded) {
+			return nil, found
+		}
+	}
+	return body, found
+}
+
+func hasRouteTransition(observation *Observation) bool {
+	return len(observation.GetResources()) == 1 && observation.GetResources()[0].GetRouteTransitionEvidence() != nil
 }
 
 // ErrReportTime marks a well-formed report that waited too long or carries a future time.

@@ -125,10 +125,10 @@ func TestResourceObservationFrameIsDistinctAndBounded(t *testing.T) {
 	if serial, _, inventory := ReadInventoryInboxFrame(frame); !inventory || serial != nil {
 		t.Fatal("an unhandled resource observation must stay a rejected inventory frame")
 	}
-	if payload, ok := ReadResourceObservationFrame(append(frame, make([]byte, resourceObservationMax)...)); !ok || payload != nil {
+	if payload, ok := ReadResourceObservationFrame(append(frame, make([]byte, runtimeReportMax)...)); !ok || payload != nil {
 		t.Fatal("oversized frame returned a payload")
 	}
-	report.Resources[0].PrivateUplink = string(make([]byte, resourceObservationMax))
+	report.Resources[0].PrivateUplink = string(make([]byte, runtimeReportMax))
 	if _, err := ResourceObservationFrame(report); err == nil {
 		t.Fatal("framed an oversized report")
 	}
