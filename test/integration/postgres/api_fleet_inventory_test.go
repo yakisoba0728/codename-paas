@@ -30,7 +30,7 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
-func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, path string, input server.PlacementExplain) {
+func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, path string, input server.PlacementExplain) func(*testing.T) {
 	t.Helper()
 	private, hello, serial := f.seedFleetConnector(t, cluster)
 	org := f.org.String()
@@ -183,26 +183,7 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 		wrongTrust.KubernetesInventory.TrustGeneration++
 		resign(t, wrongTrust)
 		process(t, fleetInventoryFrame(t, serial, wrongTrust), errcode.AGENT003)
-
-		_, err := f.admin.Exec(f.ctx, `UPDATE codename.agent_certificates SET revoked_at=now()
-			WHERE org_id=$1 AND agent_id=$2`, org, hello.AgentId)
-		require(t, err)
-		resign(t, fresh)
-		process(t, fleetInventoryFrame(t, serial, fresh), errcode.AGENT003)
-		var revoked server.PlacementExplanation
-		f.call(t, false, "POST", path, f.human, input, 200, &revoked)
-		assertInventoryUnverified(t, revoked)
-		_, err = f.admin.Exec(f.ctx, `UPDATE codename.agent_certificates SET revoked_at=NULL
-			WHERE org_id=$1 AND agent_id=$2`, org, hello.AgentId)
-		require(t, err)
-
-		_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET revoked_at=now() WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
-		require(t, err)
-		revoked = server.PlacementExplanation{}
-		f.call(t, false, "POST", path, f.human, input, 200, &revoked)
-		assertInventoryUnverified(t, revoked)
-		_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET revoked_at=NULL WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
-		require(t, err)
+		process(t, fleetInventoryFrame(t, []byte{99}, fresh), errcode.AGENT003)
 	})
 	t.Run("InventoryAuditSeparatesReasons", func(t *testing.T) {
 		f.checkInventoryAuditReasons(t, org, hello.AgentId)
@@ -219,6 +200,40 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	assertInventoryUnverified(t, result)
 	if len(result.Candidates) != 1 || !result.Candidates[0].Eligible {
 		t.Fatal("stale node inventory must be informational")
+	}
+
+	return func(t *testing.T) {
+		fresh := workcodec.Clone(report)
+		explain := func() server.PlacementExplanation {
+			var explanation server.PlacementExplanation
+			f.call(t, false, "POST", path, f.human, input, 200, &explanation)
+			return explanation
+		}
+		storeFresh := func(serial []byte) {
+			var at time.Time
+			require(t, f.admin.QueryRow(f.ctx, `SELECT greatest(clock_timestamp(), observed_at + interval '1 microsecond')
+				FROM codename.kubernetes_node_inventory WHERE org_id=$1 AND target_id=$2`, org, hello.TargetId).Scan(&at))
+			fresh.ObservedAt = workcodec.Timestamp(at)
+			resign(t, fresh)
+			process(t, fleetInventoryFrame(t, serial, fresh), nil)
+			if explanation := explain(); explanation.Available != 1 {
+				t.Fatalf("valid inventory from the current certificate: %+v", explanation)
+			}
+		}
+		storeFresh(serial)
+
+		_, err := f.admin.Exec(f.ctx, `UPDATE codename.agent_certificates SET revoked_at=now()
+			WHERE org_id=$1 AND agent_id=$2 AND serial=$3`, org, hello.AgentId, serial)
+		require(t, err)
+		process(t, fleetInventoryFrame(t, serial, fresh), errcode.AGENT003)
+		assertInventoryUnverified(t, explain())
+
+		replacement := f.seedFleetInventoryCertificate(t, hello.AgentId, private, 24)
+		storeFresh(replacement)
+		_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET revoked_at=now() WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
+		require(t, err)
+		process(t, fleetInventoryFrame(t, replacement, fresh), errcode.AGENT003)
+		assertInventoryUnverified(t, explain())
 	}
 }
 
@@ -277,11 +292,7 @@ func (f fleetFixture) seedFleetConnector(t *testing.T, cluster work.ID) (ed25519
 	t.Helper()
 	agent := newFixtureID(t).String()
 	org := f.org.String()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	require(t, err)
-	clock := time.Now().UTC()
-	template := &x509.Certificate{SerialNumber: big.NewInt(23), NotBefore: clock.Add(-time.Minute), NotAfter: clock.Add(time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, public, private)
+	_, private, err := ed25519.GenerateKey(rand.Reader)
 	require(t, err)
 	var target string
 	require(t, f.admin.QueryRow(f.ctx, `UPDATE codename.targets SET capabilities='{"Runtime":2,"Version":"1.35","RoutingProfile":"gateway"}'
@@ -292,11 +303,22 @@ func (f fleetFixture) seedFleetConnector(t *testing.T, cluster work.ID) (ed25519
 		delivery_public_key,enrollment_generation,trust_generation,approved_at,last_seen_at)
 		VALUES($1,$2,$3,'{cluster-connector}',sha256('inventory-agent'),sha256('inventory-delivery'),1,1,now(),NULL)`, org, agent, target)
 	require(t, err)
+	serial := f.seedFleetInventoryCertificate(t, agent, private, 23)
+	return private, &agentwire.Hello{AgentId: agent, TargetId: target, EnrollmentGeneration: 1, TrustGeneration: 1}, serial
+}
+
+func (f fleetFixture) seedFleetInventoryCertificate(t *testing.T, agent string, private ed25519.PrivateKey, number int64) []byte {
+	t.Helper()
+	clock := time.Now().UTC()
+	template := &x509.Certificate{SerialNumber: big.NewInt(number), NotBefore: clock.Add(-time.Minute), NotAfter: clock.Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, private.Public(), private)
+	require(t, err)
 	serial := template.SerialNumber.Bytes()
 	_, err = f.admin.Exec(f.ctx, `INSERT INTO codename.agent_certificates(org_id,agent_id,serial,trust_generation,enrollment_generation,
-		certificate_chain_der,issued_at,expires_at) VALUES($1,$2,$3,1,1,$4,$5,$6)`, org, agent, serial, der, template.NotBefore, template.NotAfter)
+		certificate_chain_der,issued_at,expires_at) VALUES($1,$2,$3,1,1,$4,$5,$6)`,
+		f.org.String(), agent, serial, der, template.NotBefore, template.NotAfter)
 	require(t, err)
-	return private, &agentwire.Hello{AgentId: agent, TargetId: target, EnrollmentGeneration: 1, TrustGeneration: 1}, serial
+	return serial
 }
 
 func fleetInventoryFrame(t *testing.T, serial []byte, report *agentwire.Observation) []byte {

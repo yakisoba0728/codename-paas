@@ -25,7 +25,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
-const authenticatedRegistryImage = "docker.io/library/registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+const AuthenticatedRegistryImage = "docker.io/library/registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
 const registryFixturePassword = "cn-fixture-password"
 const registryFixtureHTPasswd = "fixture:$2b$04$abcdefghijklmnopqrstuu8cc6.cIpL7w8u570L2R7OaLzt3l/9Dm\n"
 
@@ -43,7 +43,7 @@ func AuthenticatedRegistry(t testing.TB) (baseURL, password string) {
 		t.Fatal(err)
 	}
 	node, err := lab.start(testcontainers.ContainerRequest{
-		Name: lab.name + "-registry", Image: authenticatedRegistryImage,
+		Name: lab.name + "-registry", Image: AuthenticatedRegistryImage,
 		Env: map[string]string{"REGISTRY_AUTH": "htpasswd", "REGISTRY_AUTH_HTPASSWD_PATH": "/auth/htpasswd",
 			"REGISTRY_AUTH_HTPASSWD_REALM": "fixture", "REGISTRY_LOG_ACCESSLOG_DISABLED": "true"},
 		Files:        []testcontainers.ContainerFile{{Reader: bytes.NewBufferString(registryFixtureHTPasswd), ContainerFilePath: "/auth/htpasswd", FileMode: 0o400}},
@@ -78,7 +78,7 @@ type TLSRegistryFixture struct {
 func (node DinDNode) TLSRegistry(t testing.TB, ctx context.Context) TLSRegistryFixture {
 	t.Helper()
 	const inside = "127.0.0.1:5050"
-	pinned := strings.Replace(authenticatedRegistryImage, ":3@", "@", 1)
+	pinned := strings.Replace(AuthenticatedRegistryImage, ":3@", "@", 1)
 	if err := node.LoadPinnedImage(ctx, pinned); err != nil {
 		t.Fatal(err)
 	}

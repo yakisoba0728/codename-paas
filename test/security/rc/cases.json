@@ -134,6 +134,17 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-fcgq-jjfg-hrhj/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-r73h-qr3p-hf7f": [
@@ -246,6 +257,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-2xjq-p4xx-5x2p/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-478p-cx3j-hghc": [
@@ -317,6 +338,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-56qv-89fq-3h2q/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-5vjv-73wr-rf79": [
@@ -354,6 +385,16 @@
       "test": "TestCriticalAdvisories/E2E-13/GHSA-5vjv-73wr-rf79/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-5vjv-73wr-rf79/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }
@@ -515,6 +556,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-f6x8-vfwh-8hjr/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-f7mp-9jfp-mjrr": [
@@ -552,6 +603,16 @@
       "test": "TestCriticalAdvisories/E2E-13/GHSA-f7mp-9jfp-mjrr/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-f7mp-9jfp-mjrr/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }
@@ -622,6 +683,17 @@
       "test": "TestCriticalAdvisories/E2E-25/GHSA-jj6h-388v-9rwm/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.6 S",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-jj6h-388v-9rwm/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }
@@ -787,6 +859,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-w223-vw9m-4f9c/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-w6r4-f26v-8g36": [
@@ -852,6 +934,17 @@
       "test": "TestCriticalAdvisories/E2E-25/GHSA-wx75-vxph-2m2f/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-wx75-vxph-2m2f/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }
@@ -960,6 +1053,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-2gq3-9q77-8hgv/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-2w53-7ppr-3xpp": [
@@ -997,6 +1100,16 @@
       "test": "TestCriticalAdvisories/E2E-13/GHSA-2w53-7ppr-3xpp/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-2w53-7ppr-3xpp/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }
@@ -1231,6 +1344,17 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-9889-w3j8-rm22/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-98j8-6vjr-c3xw": [
@@ -1416,6 +1540,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-j329-jw7j-rxjm/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-jrg5-2gj5-h827": [
@@ -1516,6 +1650,16 @@
       "test": "TestCriticalAdvisories/E2E-13/GHSA-qh9m-682j-9fqr/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-qh9m-682j-9fqr/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }
@@ -2067,6 +2211,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-q33h-22xm-4cgh/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-q7rg-2j7p-83gp": [
@@ -2116,6 +2270,17 @@
       "test": "TestCriticalAdvisories/E2E-25/GHSA-qwxj-qch7-whpc/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-qwxj-qch7-whpc/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }
@@ -2196,6 +2361,16 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-13",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.2 앱",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestRuntimeAdvisories/E2E-13/GHSA-vm5p-43qh-7pmq/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-725v-f5gh-22q9": [
@@ -2270,6 +2445,17 @@
       "test": "TestCriticalAdvisories/E2E-25/GHSA-ggrr-wrvr-x83v/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-ggrr-wrvr-x83v/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }
@@ -2364,6 +2550,17 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-j395-3pqh-9r5g/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-gjqq-6r35-w3r8": [
@@ -2406,6 +2603,17 @@
       "test": "TestCriticalAdvisories/E2E-25/GHSA-2jv8-39rp-cqqr/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-25",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/E2E-25/GHSA-2jv8-39rp-cqqr/v0.1_런타임",
+      "tags": [
+        "deploy",
         "integration"
       ]
     }

@@ -31,9 +31,6 @@ func TestConnectorNamespaceRBACOnK3s(t *testing.T) {
 	fixture := openConnector(t)
 	config := runtimeConfig(t, fixture.admin, fixture.namespace)
 	config.Evidence = nil
-	if config.Profile != runtime.ProfileGateway {
-		t.Skip("requires an approved Gateway in another namespace")
-	}
 	third := createNamespaceForRBAC(t, fixture)
 	var writes atomic.Int32
 	limited := rest.CopyConfig(fixture.restricted)
@@ -57,7 +54,7 @@ func TestConnectorNamespaceRBACOnK3s(t *testing.T) {
 	if !slices.ContainsFunc(caps.Diagnostics, func(d runtime.Diagnostic) bool { return d.Field == "rbac_permissions" }) {
 		t.Fatalf("third namespace permission was not detected: %v", caps.Diagnostics)
 	}
-	if caps.GatewayHostname != hostname {
+	if config.Profile == runtime.ProfileGateway && caps.GatewayHostname != hostname {
 		t.Fatalf("approved Gateway did not stay readable: %v", caps.Diagnostics)
 	}
 	assertNamespaceWriteRejected(t, view, config)

@@ -54,27 +54,64 @@ AI 쓰기 중지(`disableAI`·`enableAI`)는 사람 세션의 REST 요청이고,
 
 `stack_test.go`의 `startFullStack(t)`는 설치 하나를 출시 바이너리로 띄운다. 런타임 셀을 다루는 시험은 이 픽스처 위에서 제품 REST로 요청한다. 통합 시험 패키지끼리는 서로 가져올 수 없으므로 픽스처와 그것을 쓰는 시험은 이 패키지에 둔다.
 
-- `codename-server`, `codename-agent`, `codename`을 빌드하고, `codename-server`를 signer·worker·gateway·api 네 역할의 컨테이너로 실행한다(호스트 네트워크, 권한 없음). signer·worker·gateway는 서로 다른 UID로 돌고 `/etc/codename/<역할>/server.json`을 기본 경로에서 읽는다. API는 시험을 실행한 사용자의 UID로 돌아, 시험이 로컬 운영자처럼 API 전용 디렉터리의 초기화 소켓에 접근한다.
+- `codename-server`, `codename-agent`, `codename`을 빌드하고, `codename-server`를 signer·worker·gateway·api 네 역할의 컨테이너로 실행한다(권한 없음). signer·worker·gateway는 서로 다른 UID로 돌고 `/etc/codename/<역할>/server.json`을 기본 경로에서 읽는다. API는 시험을 실행한 사용자의 UID로 돌아, 시험이 로컬 운영자처럼 API 전용 디렉터리의 초기화 소켓에 접근한다.
 - 설치마다 루프백 주소 하나를 골라 관리 `:8443`, 노드 세션 `:7443`, 등록 `:7444` 리스너를 연다. 등록 주소의 포트가 고정이라 주소로 설치를 구분한다.
+- 네 역할은 호스트 네트워크가 아니라 역할 네트워크에 있다(`rolenet_test.go`). 보유 컨테이너 `<접두사>-net`이 랩 네트워크에만 붙고, 역할은 `--network container:<접두사>-net`으로 그 네임스페이스를 함께 쓴다. 위 리스너는 그 네임스페이스 안의 루프백 주소다.
+  - 시험 프로세스는 `run/net`의 Unix 소켓 중계로 API와 게이트웨이에 닿고, 역할은 같은 중계로 호스트의 PostgreSQL에 닿는다. 중계는 연결 전에 상태 바이트 하나(대상에 닿았는지)를 보낸다.
+  - 중계의 네임스페이스 쪽은 시험 바이너리 자신(`TestStackNetworkPeer`)이다. CI의 `-race` 바이너리가 glibc를 쓰므로 고정 PostgreSQL 이미지에서 돌린다.
+- 랩 네트워크(`lab_test.go`)는 공개 대역 192.52.193.0/24의 /29 하나를 쓰는 internal 브리지이고, 게이트웨이를 격리 모드(`com.docker.network.bridge.gateway_mode_ipv4=isolated`)로 둔다. 호스트에서 랩 IP로는 접속되지 않는다. 역할은 `--add-host`로 랩 이름을 받고 `SSL_CERT_FILE`로 랩 CA를 신뢰한다.
+  - 스택마다 `checkLabEgress`가 역할 네트워크 안의 probe 컨테이너에서 확인한다: 랩 서비스와 TLS 검증 접속이 되고 랩 이름이 풀린다. 공개 주소, 랩 블록의 다른 /29, 호스트의 IPv4 주소로는 경로가 없고 공개 이름은 풀리지 않는다. 네 역할이 모두 그 네임스페이스에 있다.
 - 설치 프로그램 몫은 설치 문서(`deploy/roles/README.md`)의 출시 명령으로 한다. 둘 다 설치 호스트의 root처럼 root 컨테이너에서 돌리고, 입력은 root 소유 파일로 둔다.
   - DB 준비: `codename-server install database`가 기반 역할, 역할별 로그인(`cn_<역할>_…`), River 스키마와 설치별 접근 정책, 이관을 만든다. 이관에는 고정 goose를 쓴다. 시험은 `CN_TEST_GOOSE`가 가리키는 goose(`scripts/ci/install-tool goose`)를 컨테이너의 기본 경로 `/usr/local/libexec/codename/goose`에 root 소유로 복사한다. 이 변수가 없으면 픽스처는 바로 실패한다. CI의 `make test-e2e`는 이 변수를 넘긴다. `run.py`나 `evidence.py`를 직접 돌릴 때는 `CODENAME_TEST_POSTGRES` 등과 함께 직접 넘긴다.
   - 자격 디렉터리: 각 역할은 명령이 만든 `/etc/codename/db/initial/<역할>.dsn`을 읽는다. 스택의 `db/`를 모든 역할 컨테이너의 같은 경로에 읽기 전용으로 붙인다.
   - 설치 행, 작업 서명 신뢰 키, 설정 토큰: `codename-server init --access local`을 실행한다. 복구 DSN은 `db/initial/recovery.dsn`을 쓴다.
   - 그 뒤의 변경은 소유자 세션의 계획·적용 요청(`plan`, `apply`)으로만 한다. `admin` 연결은 관측에만 쓴다.
-- 준비는 조건을 기다린다. signer는 두 소켓, worker는 DB 준비가 만든 자기 로그인의 세션, gateway는 두 리스너, API는 초기화 소켓과 관리 리스너다. 기다리는 동안 역할 프로세스가 끝나면 그 로그와 함께 바로 실패한다.
+- 준비는 조건을 기다린다. signer는 두 소켓, worker는 DB 준비가 만든 자기 로그인의 세션, gateway는 두 리스너, API는 초기화 소켓과 관리 리스너다. 리스너는 중계를 거쳐 확인한다. 기다리는 동안 역할 프로세스가 끝나면 그 로그와 함께 바로 실패한다.
 - `stopRole`·`restartRole`로 역할을 내렸다 올리고, `logs`로 역할 로그를 읽어 자격 노출을 확인한다. 끝나면 컨테이너와 임시 디렉터리를 지운다.
+  - 스택의 컨테이너와 네트워크는 스택 라벨(`codename.example/e2e-stack`)과 러너의 실행 라벨(`codename.example/ir0-gate`, `CODENAME_IR0_GATE_ID`)을 단다. CI의 잔여 검사는 실행 라벨로 찾는다.
+  - 제거는 Engine API로 한다. 엔진에 이미 없는 것은 제거된 것으로 보고, 그 밖의 제거 실패는 시험 실패다. 마지막에 `leftovers`가 스택 라벨로 남은 자원을 찾아 실패로 올리고 지운다.
 - 노드는 DinD 데몬이다(`daemons`). `node_test.go`의 `enrollNode`는 제품 경로만 쓴다:
   1. 서버를 REST로 등록하고, 1회용 등록 토큰을 소유자 step-up으로 발급한다.
   2. 출시 `codename-agent enroll`이 토큰을 표준 입력으로 받아 등록하고, 지문을 출력한 뒤 기다린다.
   3. 소유자가 그 지문을 API가 보여 주는 지문과 대조한 뒤 승인한다. step-up의 `targetRef`는 등록 ID, `requestDigest`는 `trust.EnrollmentApprovalDigest`다.
   4. 에이전트는 인증서를 받은 뒤 노드의 Docker 엔진에서 게이트웨이와 세션을 맺는다. 픽스처는 첫 진행 체크포인트가 저장될 때까지 기다린다.
 - 등록 명령의 형식은 `stackNode.enroll` 한 곳에만 둔다.
-- 픽스처가 다룬 자격(설정 토큰, 등록 토큰, step-up 증명)은 `canary`로 모은다. `leakedCanaries`가 역할 로그, 에이전트 출력, 저장 행에서 이 자격을 찾는다.
+- 픽스처가 다룬 자격(설정 토큰, 등록 토큰, step-up 증명)은 `canary`로 모은다. `leakedCanaries`가 역할 로그, 에이전트 출력, 저장 행에서 이 자격을 찾는다. 관리 API의 모든 응답(거부 포함)은 `scanReply`가 본문과 헤더에서 이 자격과 소유자 자격을 찾는다. 자격을 발급하는 응답은 자기가 발급한 자격만 담을 수 있다.
+- 밖에서 읽은 출력(응답 본문·경로, 역할 로그, 에이전트·명령 출력, 오류)은 `redact_test.go`의 `redacted`·`showOutput`을 거쳐서만 실패 메시지·로그·증거에 남는다.
+  - 실행이 다룬 자격(`runSecrets`)은 `[종류 #번호]`로 바뀐다. 목록에 없는 출시 토큰, PEM 개인 키, age 식별자, DSN 암호는 꼴 이름으로 바뀐다.
+  - root 명령의 출력은 크기만 남긴다(`withheld`).
+  - 검출은 가리지 않은 원문으로 한다.
+- 하위 시험이 픽스처 단계를 쓸 때는 `s.in(t)` 보기를 쓴다. 보기에서 난 실패는 그 하위 시험만 끝내고, 보기가 띄운 것은 그 하위 시험이 끝날 때 지운다. 카나리와 에이전트 실행 기록(`stackRecord`)은 스택과 보기가 함께 쓴다.
+- 랩 객체 저장소(`labstorage_test.go`)는 고정 MinIO 이미지를 랩의 `s3` 주소에 TLS로 띄운다. 역할과 설치 호스트 root 명령은 역할 네트워크 네임스페이스에서 `https://s3.lab.example.test`로 닿고 랩 CA로 신뢰한다.
+  - 버킷(`rc-bucket`, `rc-checkpoints`)과 사용자 준비, 객체 관측은 저장소 컨테이너 안의 `mc`로 한다.
+  - 사용자 비밀 키는 파일에서 표준 입력으로만 넘긴다. 인자, 환경 변수, 엔진의 컨테이너 기록에 남지 않는다.
+  - 데이터는 tmpfs에 두어 볼륨을 남기지 않는다.
+- 백업 여정(`backupstack_test.go`의 `backupJourney`)은 백업 문서의 순서를 제품 경로로 따른다.
+  1. 소유자가 REST로 프로젝트·환경을 만든다. 백업 자격(쓰기용·예비)과 런타임 비밀은 `secret-refs/value/plan`으로 봉인한다.
+  2. 소유자가 목적지(접두사 `own`)를 만든다. 계획 적용은 CLI와 같다: 계획에 `ApplyStepUpRequired` 조건이 있으면 `applyChangePlan` step-up을 붙인다. `requestDigest`는 `ApplyDigest(계획 digest)`, `targetRef`는 계획 주체, 범위는 계획 메타데이터의 조직·프로젝트·환경이다.
+  3. 설치 호스트 root가 명령 입력을 `/etc/codename/backup`에 둔다(디렉터리 root 0700, 파일 0400, passfile 0600). `codename-server checkpoint destination set`이 체크포인트 자격을 표준 입력으로 받는다. `verify`가 `checkpoint database=N remote=N`(두 값 같음)을 출력해야 한다. 워커가 그사이 체크포인트를 복제하면 2초 간격으로 세 번까지 다시 확인한다.
+  4. 소유자가 목적지를 검증하고(`StorageAccess` True, `ReadWriteVerified`) 설치를 대상으로 하는 정책을 만든다.
+  5. root가 `codename-server backup run`을 한 번 띄우고(소켓 `executor.create`) 소유자가 백업 계획을 적용한다. 실행기는 종료 0, 백업은 Succeeded여야 한다. 버킷의 객체는 모두 `own/` 아래에 있고 카나리와 평문 덤프 표지(`PGDMP`, `CREATE TABLE`, `CREATE SCHEMA`)가 없어야 한다. 체크포인트 객체는 `codename/<설치>/` 아래에 있어야 한다.
+  6. root가 `codename-server backup verify`를 한 번 띄운다. 독립 읽기 자격, 오프라인 복구 식별자, 검증 공개 키, 리허설 DB, 빈 키 복원 디렉터리, 복구 키트를 준다. 소유자가 검증 계획을 적용하면 백업은 Verified이고 리허설 DB에 이 설치가 복원돼 있어야 한다.
+  7. AI 토큰(여정 프로젝트 범위)과 인벤토리 PAT를 step-up으로 발급한다.
+  - 리허설 DB는 같은 PostgreSQL 서버의 별도 DB(`cn_rehearsal_…`)다. PUBLIC 권한을 거두고 `codename_migrator`에 CREATE를 준다. 세션 로그인은 서버 관리자다. 설치의 `codename_migrator`에는 로그인이 이미 하나 있고, 제품의 사전 점검(`checkDatabaseMemberships`)은 기반 역할마다 로그인 하나만 허용한다. 리허설 전용 로그인을 만들면 그 점검에 걸린다. 시험이 끝나면 DB를 지운다.
+  - 실행기는 고정 PostgreSQL 이미지에서 root(기본 권한, `no-new-privileges`)로 돌고, 작업 디렉터리 `/scratch`는 0700 tmpfs다.
 
 `run.py`의 `full-stack` 점검은 두 시험을 실행한다.
 
 - `TestStackServesTheOwner`: 네 역할이 DB 준비가 각자에게 만든 로그인으로 도는지, 소유자가 REST로 프로젝트를 만들 수 있는지, 역할 로그에 소유자 자격이 없는지 확인한다.
 - `TestStackEnrollsANode`: 노드 하나가 제품 경로로 등록·승인되는지 확인한다. 인증서와 세션 설정, 에이전트 1·인증서 1인 발급 수, 세션 유지, 자격 비노출을 본다.
+
+CI(`scripts/ci/jobs.json`의 `product-runtime-e2e`)는 이 두 시험과 런타임 셀에 더해 하네스 자체의 단언 두 개를 필수로 돌린다.
+
+- `TestHarnessWithholdsCredentials`: 모조 자격을 심은 자식 시험을 네트워크 없는 별도 컨테이너에서 돌린다.
+  - 보고 경로 9개는 실패해야 한다.
+  - 자식의 출력과 관측 기록에 심은 값이 원문·hex·base64 어느 꼴로도 남지 않아야 한다.
+  - 허용된 발급 응답은 통과해야 한다.
+- `TestStackCleanupKeepsToItsRun`: 스택처럼 라벨을 단 컨테이너로 정리를 확인한다.
+  - 정리는 자기 스택의 자원만 본다.
+  - 실행 라벨이 어긋난 자원은 보고한다.
+  - 실패한 제거와 이미 제거된 것을 구분한다.
 
 ## RC 권고 바인딩
 
@@ -121,6 +158,12 @@ AI 쓰기 중지(`disableAI`·`enableAI`)는 사람 세션의 REST 요청이고,
   - 거부 뒤 비교 대상: 세 노드의 엔진 상태, 노드 발급 수(에이전트·인증서·서명 의도·서명 봉투·영수증), 피해 조직 행, 설치 신원, 피해 노드의 등록 상태.
   - 역할 로그, 에이전트 출력, 저장 행에 카나리가 없어야 한다.
 - E2E-25가 E2E-02와 같이 거는 권고(v2pj, 3w2c, wg8x)는 E2E-02 사례를 E2E-25 묶음에서 다시 실행한다. CP 하네스가 두 묶음에 같은 공격을 쓰는 것과 같다.
+- E2E-13(`backup_runtime_test.go`)은 맨 마지막에 돈다. 묶음을 시작할 때 한 번 피해 조직의 백업 자산을 시드하고 백업 여정을 돌린다(`prepareBackups`). 저장소, 실행기, 리허설 DB는 묶음이 끝날 때 지운다.
+  - 피해 조직의 백업 자산: v0.1은 설치 소유 조직만 백업을 설정·실행하므로(`requireBackupOwner`) REST로 만들 수 없다. CP 하네스처럼 SQL로 쓴다. 프로젝트·환경·볼륨 청구, 백업 자격과 봉인 페이로드(카나리), 랩 저장소의 목적지(접두사 `victim`), 정책, 백업을 실행한 계획·작업, Succeeded 백업이다. 공격 대상으로만 쓴다.
+  - v0.1에는 자기 볼륨이나 앱이 없다. 그래서 CP 셀이 자기 볼륨·앱을 대상으로 거는 거부를 자기 노드의 서버(w223)와 여정의 환경(vm5p)으로 건다.
+  - AI의 작업 스트림 거부는 프로젝트 밖 환경을 만든 작업과 조직 수준의 백업 작업으로 본다.
+  - 거부 뒤 비교에 랩 저장소가 더해진다. `rc-bucket`은 객체가 etag까지 그대로이고 새 객체가 없어야 한다. `rc-checkpoints`는 기존 객체의 etag가 그대로여야 한다. 워커가 체크포인트를 더할 수 있으므로 추가는 허용한다.
+  - 시간: 여정의 step-up은 9번(비밀 3, 목적지, 정책, 백업, 검증, 토큰 2)이다. TOTP 창은 30초마다 하나씩 열리므로 여정에 몇 분이 든다. 전체 실행은 증거 수집의 10분 제한 안에 들어야 한다.
 
 ## 시나리오 원장
 

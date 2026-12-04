@@ -4,7 +4,6 @@ package testkit
 
 import (
 	"archive/tar"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,7 +61,9 @@ func (node DinDNode) NewClient() (*client.Client, error) {
 // LoadPinnedImage transfers the OCI archive without granting the nested daemon egress.
 func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) error {
 	limit := int64(maxArchive)
+	var prepared string
 	if reference == dindImage {
+		prepared = os.Getenv("CN_TEST_DIND_BUILDER_IMAGE_DIR")
 		// The builder firewall helper uses the full DinD image.
 		reference = strings.Replace(reference, ":29.10.1-dind@", "@", 1)
 		limit = 512 << 20
@@ -70,32 +71,85 @@ func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) erro
 	if !pinnedOCI.MatchString(reference) {
 		return errors.New("DinD fixture image must be pinned by digest")
 	}
-	if _, err := node.host.client.ImageInspect(ctx, reference); err != nil {
-		if err := node.host.provider.PullImage(ctx, reference); err != nil {
-			return err
-		}
-	}
-	archive, err := node.host.client.ImageSave(ctx, []string{reference})
-	if err != nil {
-		return err
-	}
-	data, err := io.ReadAll(io.LimitReader(archive, limit+1))
-	if err = errors.Join(err, archive.Close()); err != nil {
-		return err
-	}
-	if int64(len(data)) > limit {
-		return errors.New("OCI fixture exceeded archive budget")
-	}
-	data, err = nameArchiveImage(data, reference)
-	if err != nil {
-		return err
-	}
 	nested, err := node.NewClient()
 	if err != nil {
 		return err
 	}
 	defer nested.Close()
-	loaded, err := nested.ImageLoad(ctx, bytes.NewReader(data))
+	if prepared != "" {
+		return loadPreparedBuilderImage(ctx, nested, prepared, reference, limit)
+	}
+	if _, err := node.host.client.ImageInspect(ctx, reference); err != nil {
+		if err := node.host.provider.PullImage(ctx, reference); err != nil {
+			return err
+		}
+	}
+	return loadPinnedImage(ctx, node.host.client, nested, reference, limit)
+}
+
+func loadPreparedBuilderImage(ctx context.Context, nested *client.Client, directory, reference string, maxSize int64) error {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	archive, err := root.Open("docker.tar")
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	info, err := archive.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSize {
+		return errors.New("prepared Docker fixture exceeds its archive bounds")
+	}
+	return loadImageArchive(ctx, nested, io.LimitReader(archive, maxSize), reference)
+}
+
+// LoadLocalPinnedImage stages a preloaded digest in an isolated Docker daemon without pulling images.
+func LoadLocalPinnedImage(ctx context.Context, source, nested *client.Client, reference string) error {
+	repository, digest, hasDigest := strings.Cut(reference, "@")
+	name, tag, hasTag := strings.Cut(repository, ":")
+	if !hasDigest || !pinnedOCI.MatchString(name+"@"+digest) || (hasTag && !pinnedTag.MatchString(tag)) {
+		return errors.New("Docker fixture image must be pinned by digest")
+	}
+	if _, err := source.ImageInspect(ctx, reference); err != nil {
+		return err
+	}
+	return loadPinnedImage(ctx, source, nested, reference, 512<<20)
+}
+
+func loadPinnedImage(ctx context.Context, source, nested *client.Client, reference string, maxSize int64) (resultErr error) {
+	archive, err := source.ImageSave(ctx, []string{reference})
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	file, err := os.CreateTemp("", "cn-dind-image-*.tar")
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, file.Close(), os.Remove(file.Name())) }()
+	bounded := &io.LimitedReader{R: archive, N: maxSize + 1}
+	if err := nameArchiveImage(file, bounded, reference); err != nil {
+		return err
+	}
+	if _, err := io.Copy(io.Discard, bounded); err != nil {
+		return err
+	}
+	if bounded.N == 0 {
+		return errors.New("OCI fixture exceeded archive budget")
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return loadImageArchive(ctx, nested, io.LimitReader(file, maxSize), reference)
+}
+
+func loadImageArchive(ctx context.Context, nested *client.Client, archive io.Reader, reference string) error {
+	loaded, err := nested.ImageLoad(ctx, archive)
 	if err != nil {
 		return err
 	}
@@ -107,44 +161,43 @@ func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) erro
 	return err
 }
 
-func nameArchiveImage(data []byte, reference string) ([]byte, error) {
-	archive := tar.NewReader(bytes.NewReader(data))
-	var result bytes.Buffer
-	out := tar.NewWriter(&result)
+func nameArchiveImage(destination io.Writer, source io.Reader, reference string) error {
+	archive := tar.NewReader(source)
+	out := tar.NewWriter(destination)
 	for {
 		header, err := archive.Next()
 		if errors.Is(err, io.EOF) {
-			err := out.Close()
-			return result.Bytes(), err
+			return out.Close()
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if header.Name != "index.json" {
 			if err := out.WriteHeader(header); err != nil {
-				return nil, err
+				return err
 			}
 			if _, err := io.Copy(out, archive); err != nil {
-				return nil, err
+				return err
 			}
 			continue
 		}
-		imageIndex, err := nameImageIndex(archive, reference)
+		imageIndex, err := nameImageIndex(io.LimitReader(archive, 1<<20), reference)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		header.Size = int64(len(imageIndex))
 		if err := out.WriteHeader(header); err != nil {
-			return nil, err
+			return err
 		}
 		if _, err := out.Write(imageIndex); err != nil {
-			return nil, err
+			return err
 		}
 	}
 }
 
 func nameImageIndex(archive io.Reader, reference string) ([]byte, error) {
 	repo, digest, _ := strings.Cut(reference, "@")
+	repo, _, _ = strings.Cut(repo, ":")
 	const tag = "cn-dind-fixture"
 	var index struct {
 		SchemaVersion int    `json:"schemaVersion"`
@@ -156,9 +209,19 @@ func nameImageIndex(archive io.Reader, reference string) ([]byte, error) {
 			Annotations map[string]string `json:"annotations"`
 		} `json:"manifests"`
 	}
-	if err := json.NewDecoder(archive).Decode(&index); err != nil || len(index.Manifests) != 1 || index.Manifests[0].Digest != digest {
-		return nil, errors.New("OCI archive index does not name the requested digest")
+	if err := json.NewDecoder(archive).Decode(&index); err != nil {
+		return nil, err
 	}
+	matches := index.Manifests[:0]
+	for _, entry := range index.Manifests {
+		if entry.Digest == digest {
+			matches = append(matches, entry)
+		}
+	}
+	if len(matches) != 1 {
+		return nil, errors.New("OCI archive index does not name exactly one requested digest")
+	}
+	index.Manifests = matches
 	manifest := &index.Manifests[0]
 	if manifest.Annotations == nil {
 		manifest.Annotations = make(map[string]string)
@@ -168,7 +231,10 @@ func nameImageIndex(archive io.Reader, reference string) ([]byte, error) {
 	return json.Marshal(index)
 }
 
-var pinnedOCI = regexp.MustCompile(`^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$`)
+var (
+	pinnedOCI = regexp.MustCompile(`^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$`)
+	pinnedTag = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$`)
+)
 
 // Docker runs Docker argv inside this node, using its Unix socket.
 func (node DinDNode) Docker(ctx context.Context, args ...string) (string, error) {

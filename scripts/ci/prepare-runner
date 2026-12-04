@@ -156,7 +156,7 @@ case "${1:-}" in
         ;;
     k3s-go) prepare_k3s_go "${2:?일회용 k3s 프로필을 지정하세요.}" "${3:-}" ;;
     k3s-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
-    dind-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" whoami ;;
+    dind-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" "${3:-whoami}" ;;
     verify-k3s-images) verify_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
     images)
         shift

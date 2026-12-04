@@ -350,8 +350,18 @@ def product_e2e(evidence, name, suite, scratch):
     source = scratch / "goose"
     shutil.copyfile(goose, source)
     source.chmod(0o700)
-    return product_advisories(evidence, name, suite["path"], "integration", suite["required"], suite["labs"],
-                              env={"CN_TEST_GOOSE": str(source)})
+    env = {"CN_TEST_GOOSE": str(source)}
+    if "TestStackEnrollsABuilder" in suite["required"]:
+        images = scratch / "images"
+        subprocess.run(["./scripts/ci/prepare-runner", "dind-images", images, "docker"], check=True, timeout=180)
+        env["CN_TEST_DIND_BUILDER_IMAGE_DIR"] = str(images)
+    runtime = product_advisories(evidence, name, suite["path"], "integration", suite["required"], suite["labs"],
+                                 env=env)
+    deploy = True
+    if required := suite.get("deploy_required"):
+        deploy = product_advisories(evidence, f"{name}-deploy", suite["path"], "deploy,integration",
+                                    required, [*suite["labs"], "registry"], env=env)
+    return runtime and deploy
 
 
 def run_product(evidence, name):

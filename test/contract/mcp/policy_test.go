@@ -272,7 +272,8 @@ func TestStdioWriteToolsDisabled(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	names := writeToolNames(readCatalog(t))
-	if len(names) != 35 || !slices.Contains(names, "plan_apply") {
+	if len(names) != 36 || !slices.Contains(names, "plan_apply") ||
+		!slices.Contains(names, "cluster_remove") || slices.Contains(names, "agent_revoke") {
 		t.Fatalf("쓰기 도구 목록: %d", len(names))
 	}
 	for _, sets := range [][]string{nil, {"deploy"}, {"config"}, allSets} {

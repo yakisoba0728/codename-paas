@@ -58,6 +58,27 @@ class ParallelTest(unittest.TestCase):
         self.assertEqual(CI["shard_packages"](packages, history), expected)
         self.assertEqual(CI["shard_packages"](reversed(packages), history), expected)
 
+    def test_deploy_advisories_run_separately_from_runtime_and_cp(self):
+        product = runpy.run_path("scripts/ci/round-suites.py")["product_e2e"]
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        goose = root / "pinned-goose"
+        goose.touch()
+        suite = {"path": "test/e2e", "required": ["TestRuntimeAdvisories"],
+                 "deploy_required": ["TestDeployAdvisories"], "labs": ["postgres", "dind"]}
+        execute = mock.Mock(side_effect=[True, False])
+        with mock.patch.dict(product.__globals__, {"product_advisories": execute}), \
+             mock.patch("os.geteuid", return_value=1000), \
+             mock.patch("subprocess.check_output", return_value=str(goose)):
+            self.assertFalse(product(root, "product-runtime-e2e", suite, root))
+
+        env = {"CN_TEST_GOOSE": str(root / "goose")}
+        self.assertEqual(execute.call_args_list, [
+            mock.call(root, "product-runtime-e2e", "test/e2e", "integration",
+                      ["TestRuntimeAdvisories"], ["postgres", "dind"], env=env),
+            mock.call(root, "product-runtime-e2e-deploy", "test/e2e", "deploy,integration",
+                      ["TestDeployAdvisories"], ["postgres", "dind", "registry"], env=env),
+        ])
+
     def test_required_jobs_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

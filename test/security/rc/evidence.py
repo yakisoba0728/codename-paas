@@ -19,7 +19,7 @@ REPO = DIRECTORY.parents[2]
 LEDGER = "test/security/rc"
 INVENTORY_SHA = "36ed680320d0fc1916f703340f3af52378b72d8f6c2d9da396bdf8da56f4694f"
 MODULE = "github.com/codename-dev/codename"
-BUILD_TAGS = {"e2e", "integration"}
+BUILD_TAGS = {"deploy", "e2e", "integration"}
 # Public releases of final/06-quality-release.md §1.5; the ledger starts at Alpha v0.1 (06:723).
 RELEASES = ("v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "v0.8", "1.0")
 # The candidate declares its release in this file; the test-change gate protects it.
