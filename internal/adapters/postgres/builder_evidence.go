@@ -2,9 +2,12 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -56,13 +59,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, postgresID(tx.scope.Org), postgresID(recei
 }
 
 func (tx *AgentTx) PendingBuilderWork(ctx context.Context, identity AgentIdentityRow) (CommittedNodeReceipt, SignedBuildIntent, error) {
-	var receipt CommittedNodeReceipt
-	var intent SignedBuildIntent
-	var operation, resource, project, environment pgtype.UUID
-	var step, attempt int32
-	var sequence, generation, leaseFence, resourceFence, policy int64
-	var digest, nonce []byte
-	err := tx.tx.QueryRow(ctx, `
+	rows, err := tx.tx.Query(ctx, `
 SELECT i.operation_id, i.step_no, i.sequence_no::bigint, i.resource_id, i.resource_generation::bigint,
        i.attempt, i.lease_fence::bigint, i.resource_fence::bigint, i.work_digest::bytea,
        o.project_id, o.environment_id, i.nonce, i.canonical_input, i.issued_at, i.expires_at,
@@ -73,7 +70,6 @@ JOIN operation_steps AS step USING (org_id, operation_id, step_no)
 JOIN operations AS o ON (o.org_id,o.id)=(i.org_id,i.operation_id)
 JOIN environments AS env ON (env.org_id,env.project_id,env.id)=(o.org_id,o.project_id,o.environment_id)
 JOIN organizations AS org ON org.id=env.org_id
-JOIN operation_authorizations AS a ON (a.org_id,a.operation_id)=(o.org_id,o.id)
 JOIN change_plans AS p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
 WHERE i.org_id=$1 AND i.agent_id=$2 AND i.target_id=$3 AND i.trust_generation=$4 AND i.enrollment_generation=$5
   AND i.role='builder' AND i.authorized_action IN ('DeliverSecret','RunBuild')
@@ -83,28 +79,47 @@ WHERE i.org_id=$1 AND i.agent_id=$2 AND i.target_id=$3 AND i.trust_generation=$4
   AND o.trust_generation=i.trust_generation AND step.completed_at IS NULL
   AND step.attempt=i.attempt AND step.lease_fence=i.lease_fence AND step.lease_expires_at>statement_timestamp()
   AND i.expires_at>statement_timestamp()
-  AND (o.authority='github-trigger' OR (o.authority='managed' AND EXISTS (
-    SELECT FROM human_sessions AS h
-    JOIN users AS u ON u.id=h.user_id
-    JOIN memberships AS m ON (m.org_id,m.user_id)=(o.org_id,u.id)
-    WHERE h.id=a.principal_session_id AND h.user_id=a.principal_user_id
-      AND h.trust_generation=i.trust_generation AND h.credential_generation=u.credential_generation
-      AND h.revoked_at IS NULL AND h.expires_at>statement_timestamp() AND u.disabled_at IS NULL
-      AND m.role='admin' AND m.revoked_at IS NULL
-  )))
   AND NOT EXISTS (
     SELECT FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no,r.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no)
   )
-ORDER BY s.signed_at, i.operation_id, i.step_no LIMIT 1`,
+ORDER BY s.signed_at, i.operation_id, i.step_no`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(identity.Target), signedStepGeneration(identity.Trust),
-		signedStepGeneration(identity.Enrollment)).Scan(&operation, &step, &sequence, &resource, &generation,
-		&attempt, &leaseFence, &resourceFence, &digest, &project, &environment, &nonce, &intent.Input,
-		&intent.Issued, &intent.Expires, &policy, &intent.KeyID, &intent.Signature)
+		signedStepGeneration(identity.Enrollment))
 	if err != nil {
-		return receipt, intent, rowError("could not read pending builder work", err)
+		return CommittedNodeReceipt{}, SignedBuildIntent{}, databaseError("could not read pending builder work", err)
+	}
+	candidates, err := pgx.CollectRows(rows, scanPendingBuilderWork)
+	if err != nil {
+		return CommittedNodeReceipt{}, SignedBuildIntent{}, databaseError("could not read pending builder work", err)
+	}
+	for _, candidate := range candidates {
+		err := tx.currentBuilderApproval(ctx, candidate.Receipt.Operation, work.Generation(identity.Trust))
+		switch {
+		case err == nil:
+			return candidate.Receipt, candidate.Intent, nil
+		case errors.Is(err, ErrNotFound), errors.Is(err, ErrTenantScope):
+			continue
+		default:
+			return CommittedNodeReceipt{}, SignedBuildIntent{}, err
+		}
+	}
+	return CommittedNodeReceipt{}, SignedBuildIntent{}, ErrNotFound
+}
+
+func scanPendingBuilderWork(row pgx.CollectableRow) (PendingBuildEvidence, error) {
+	var receipt CommittedNodeReceipt
+	var intent SignedBuildIntent
+	var operation, resource, project, environment pgtype.UUID
+	var step, attempt int32
+	var sequence, generation, leaseFence, resourceFence, policy int64
+	var digest, nonce []byte
+	err := row.Scan(&operation, &step, &sequence, &resource, &generation, &attempt, &leaseFence, &resourceFence, &digest,
+		&project, &environment, &nonce, &intent.Input, &intent.Issued, &intent.Expires, &policy, &intent.KeyID, &intent.Signature)
+	if err != nil {
+		return PendingBuildEvidence{}, err
 	}
 	if len(nonce) != len(intent.Nonce) || len(digest) != len(receipt.WorkDigest) {
-		return receipt, intent, ErrTenantScope
+		return PendingBuildEvidence{}, ErrTenantScope
 	}
 	receipt.Resource, receipt.Operation, receipt.WorkDigest = resource.Bytes, operation.Bytes, work.Digest(digest)
 	receipt.Generation, receipt.Sequence = unsignedCounter(generation), unsignedCounter(sequence)
@@ -113,7 +128,15 @@ ORDER BY s.signed_at, i.operation_id, i.step_no LIMIT 1`,
 	intent.Project, intent.Environment = project.Bytes, environment.Bytes
 	intent.Policy = work.Generation(unsignedCounter(policy))
 	copy(intent.Nonce[:], nonce)
-	return receipt, intent, nil
+	return PendingBuildEvidence{Receipt: receipt, Intent: intent}, nil
+}
+
+func (tx *AgentTx) currentBuilderApproval(ctx context.Context, operation work.ID, trust work.Generation) error {
+	step := SigningStepTx{tx: tx.tx, installation: tx.scope.Installation, key: ports.StepKey{
+		OrganizationID: tx.scope.Org, OperationID: ports.OperationID(operation), TrustGeneration: trust,
+	}}
+	_, err := step.BuildApproval(ctx)
+	return err
 }
 
 type PendingBuildEvidence struct {
@@ -125,8 +148,9 @@ func (tx *SigningStepTx) PendingBuildEvidence() *PendingBuildEvidence { return t
 
 func (tx *AgentTx) BuilderExecutionExpiry(ctx context.Context, receipt CommittedNodeReceipt) (time.Time, error) {
 	var expiry time.Time
+	var trust int64
 	err := tx.tx.QueryRow(ctx, `
-SELECT step.lease_expires_at
+SELECT step.lease_expires_at,intent.trust_generation::bigint
 FROM step_signing_intents intent
 JOIN operation_steps step USING (org_id,operation_id,step_no,attempt,lease_fence)
 JOIN operations op ON (op.org_id,op.id)=(intent.org_id,intent.operation_id)
@@ -142,6 +166,9 @@ WHERE intent.org_id=$1 AND intent.operation_id=$2 AND intent.step_no=$3 AND inte
   AND op.phase IN ('Queued','Resolve','Build','Publish')
   AND intent.trust_generation=op.trust_generation AND intent.policy_generation=greatest(org.policy_generation,env.policy_generation)`,
 		postgresID(tx.scope.Org), postgresID(receipt.Operation), signedStepNumber(receipt.Step),
-		signedStepGeneration(receipt.Sequence), postgresID(tx.scope.Agent)).Scan(&expiry)
-	return expiry, rowError("could not renew verified builder work", err)
+		signedStepGeneration(receipt.Sequence), postgresID(tx.scope.Agent)).Scan(&expiry, &trust)
+	if err != nil {
+		return time.Time{}, rowError("could not renew verified builder work", err)
+	}
+	return expiry, tx.currentBuilderApproval(ctx, receipt.Operation, work.Generation(unsignedCounter(trust)))
 }

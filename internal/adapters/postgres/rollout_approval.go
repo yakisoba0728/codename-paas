@@ -75,11 +75,8 @@ func (db *tenantTx) approvedRollout(ctx context.Context, ref model.ScopeRef, app
 		return releases.Plan{}, errcode.PLAN003
 	}
 	if reason := rolloutHoldReason(row); reason != "" {
-		err := db.queries.HoldRevokedRollout(ctx, sqlgen.HoldRevokedRolloutParams{
-			OrgID: params.OrgID, ID: params.ID, Reason: pgtype.Text{String: string(reason), Valid: true},
-		})
-		if err != nil {
-			return releases.Plan{}, databaseError("could not hold unauthorized rollout", err)
+		if err := holdRevokedRollout(ctx, db.queries, params, reason); err != nil {
+			return releases.Plan{}, err
 		}
 		return releases.Plan{}, errcode.WORK002
 	}
@@ -111,6 +108,13 @@ func (db *tenantTx) approvedRollout(ctx context.Context, ref model.ScopeRef, app
 	}
 	return releases.Plan{OperationID: work.ID(op), Generation: work.Generation(unsignedCounter(release.Generation)), Fence: work.ResourceFence(unsignedCounter(release.Generation)),
 		Rollback: row.Action == string(RollbackAction), Deployments: deployments}, nil
+}
+
+func holdRevokedRollout(ctx context.Context, queries *sqlgen.Queries, params sqlgen.LoadScopedHeldDeploymentParams, reason model.OperationReason) error {
+	err := queries.HoldRevokedRollout(ctx, sqlgen.HoldRevokedRolloutParams{
+		OrgID: params.OrgID, ID: params.ID, Reason: pgtype.Text{String: string(reason), Valid: true},
+	})
+	return databaseError("could not hold unauthorized rollout", err)
 }
 
 func rolloutHoldReason(row sqlgen.LoadScopedHeldDeploymentRow) model.OperationReason {

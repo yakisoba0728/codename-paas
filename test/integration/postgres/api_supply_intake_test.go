@@ -219,6 +219,39 @@ func (f deploymentSupplyFixture) checkGit(t *testing.T, store *postgres.Store, w
 	if sha != head.Revision.Commit || proof != evidence.String() {
 		t.Fatalf("revision recorded commit and proof %q, %q", sha, proof)
 	}
+	t.Run("HoldOnPolicyChange", func(t *testing.T) {
+		f.checkSupplyWorkerPolicyChange(t, workerDSN, deploy.Request{
+			Git: &deploy.GitInput{BuildPoolRef: &pool, SourceSHA: head.Revision.Commit},
+		})
+	})
+}
+
+func (f deploymentSupplyFixture) checkSupplyWorkerPolicyChange(t *testing.T, workerDSN string, input deploy.Request) {
+	t.Helper()
+	ref := f.apply(t, input)
+	worker, err := postgres.OpenWorker(f.ctx, workerDSN, f.scope.Ref().InstallationID, 2, time.Minute)
+	require(t, err)
+	defer worker.Close()
+	notice := ports.DispatchNotice{DispatchRef: ports.DispatchRef{OrganizationID: ref.Organization},
+		OperationID: ref.Operation, Step: 1, TrustGeneration: ref.TrustGeneration}
+	has, err := worker.HasSupplyApproval(f.ctx, notice, f.actor)
+	require(t, err)
+	if !has {
+		t.Fatal("the worker did not recognize the approved source deployment")
+	}
+	org := ref.Organization.String()
+	f.exec(t, "UPDATE codename.organizations SET policy_generation=policy_generation+1 WHERE id=$1", org)
+	t.Cleanup(func() {
+		f.exec(t, "UPDATE codename.organizations SET policy_generation=policy_generation-1 WHERE id=$1", org)
+	})
+	_, err = worker.HasSupplyApproval(f.ctx, notice, f.actor)
+	expectCode(t, err, errcode.WORK002)
+	var phase, reason string
+	require(t, f.admin.QueryRow(f.ctx, "SELECT phase::text,coalesce(reason,'') FROM codename.operations WHERE org_id=$1 AND id=$2",
+		org, work.ID(ref.Operation)).Scan(&phase, &reason))
+	if phase != "Held" || reason != "policy-changed" {
+		t.Fatalf("the source deployment settled as %s (%s)", phase, reason)
+	}
 }
 
 func (f deploymentSupplyFixture) checkPoolLock(t *testing.T, workerDSN string, job ports.SupplyJob) {

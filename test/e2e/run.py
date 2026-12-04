@@ -373,7 +373,7 @@ def journeys(results):
             "blocked_by": {"rest": rest, "units": units},
             # Operations exposed since the ledger was written are candidates for activating the journey.
             "exposed_rest": [operation for operation in item.rest if operation in exposed],
-            "remaining": item.remaining,
+            "remaining": " · ".join(units) if key == "E2E-25" else item.remaining,
             "dependency": " · ".join(rest + units),
             "missing_opt_ins": [toggle for toggle in item.toggles if os.getenv(toggle) != "1"],
         }

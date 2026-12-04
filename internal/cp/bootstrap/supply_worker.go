@@ -11,7 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
-func supplyDispatch(store *postgres.Store, effects supply.Effects, intake supply.Intake, next ports.DispatchHandler) ports.DispatchHandler {
+func supplyDispatch(store *postgres.Store, principal ports.Principal, effects supply.Effects, intake supply.Intake, next ports.DispatchHandler) ports.DispatchHandler {
 	if build := effects.Build; build != nil {
 		effects.Build = func(ctx context.Context, job ports.SupplyJob) (work.ID, error) {
 			var evidence work.ID
@@ -28,7 +28,7 @@ func supplyDispatch(store *postgres.Store, effects supply.Effects, intake supply
 		if notice.Step != 1 || next == nil {
 			return dispatch(ctx, notice)
 		}
-		approved, err := store.HasSupplyApproval(ctx, notice)
+		approved, err := store.HasSupplyApproval(ctx, notice, principal)
 		if err != nil {
 			return err
 		}
@@ -97,7 +97,7 @@ func workerRuntimeDispatch(config WorkerConfig, deps WorkerDependencies, store *
 		if err != nil {
 			return nil, err
 		}
-		dispatch = supplyDispatch(store, *deps.Supply, intake, dispatch)
+		dispatch = supplyDispatch(store, principal, *deps.Supply, intake, dispatch)
 	}
 	if deps.ReleaseWork != nil {
 		releaseWorker, err := RegisterReleaseWorker(store, deps.ReleaseDispatch)

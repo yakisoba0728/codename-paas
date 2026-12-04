@@ -270,15 +270,46 @@ func validOCIPlatforms(platforms []string) bool {
 		(len(platforms) == 1 || platforms[0] != platforms[1])
 }
 
-func (s *Store) HasSupplyApproval(ctx context.Context, notice ports.DispatchNotice) (bool, error) {
-	var approved bool
-	err := s.inWorkerTx(ctx, notice.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
-		return databaseError("could not check source deployment recipe", tx.QueryRow(ctx, `
-SELECT EXISTS (
-  SELECT FROM operations op JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(op.org_id,op.plan_id,op.plan_digest)
-  WHERE op.org_id=$1 AND op.id=$2 AND op.action='planAppDeploy' AND p.phase='Applied'
-    AND p.sanitized_diff->0->'Intent'->'Source' IS NOT NULL
-)`, postgresID(notice.OrganizationID), postgresID(work.ID(notice.OperationID))).Scan(&approved))
+func (s *Store) HasSupplyApproval(ctx context.Context, notice ports.DispatchNotice, worker ports.Principal) (bool, error) {
+	org, op := postgresID(notice.OrganizationID), postgresID(work.ID(notice.OperationID))
+	var approved, held bool
+	err := s.inWorkerTx(ctx, notice.OrganizationID, func(tx pgx.Tx, queries *sqlgen.Queries) error {
+		var project, environment pgtype.UUID
+		err := tx.QueryRow(ctx, `
+SELECT op.project_id,op.environment_id
+FROM operations op JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(op.org_id,op.plan_id,op.plan_digest)
+WHERE op.org_id=$1 AND op.id=$2 AND op.trust_generation=$3 AND op.action='planAppDeploy' AND p.phase='Applied'
+  AND p.sanitized_diff->0->'Intent'->'Source' IS NOT NULL`,
+			org, op, signedStepGeneration(uint64(notice.TrustGeneration))).Scan(&project, &environment)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return databaseError("could not check source deployment recipe", err)
+		}
+		approved = true
+		scope, err := model.NewTenantScope(worker, work.ScopeEnvironment, model.ScopeRef{
+			InstallationID: s.installation, OrganizationID: notice.OrganizationID, ProjectID: project.Bytes, EnvironmentID: environment.Bytes,
+		})
+		if err != nil {
+			return err
+		}
+		db := tenantTx{queries: queries, session: session{scope: scope}}
+		params := sqlgen.LoadScopedHeldDeploymentParams{
+			OrgID: org, ID: op, InstallationID: postgresID(s.installation), ProjectID: project, EnvironmentID: environment,
+		}
+		row, err := db.loadScopedDeployment(ctx, params)
+		if err != nil {
+			return databaseError("could not revalidate source deployment approval", err)
+		}
+		if reason := rolloutHoldReason(row); reason != "" {
+			held = true
+			return holdRevokedRollout(ctx, queries, params, reason)
+		}
+		return nil
 	})
+	if err == nil && held {
+		err = errcode.WORK002
+	}
 	return approved, err
 }

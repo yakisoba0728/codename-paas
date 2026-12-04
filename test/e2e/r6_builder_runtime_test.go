@@ -292,7 +292,12 @@ FROM codename.operations o JOIN codename.api_tokens token ON (token.org_id,token
 WHERE o.org_id=$1 AND o.id=$2 AND o.plan_id=$3 AND token.kind='ai'`,
 			s.org, op.Metadata.Uid, plan.Metadata.Uid).Scan(&phase, &reason, &signed))
 		if !signed && slices.Contains(finishedPhases, phase) {
-			t.Fatalf("the AI release stopped before its RunBuild signature: %s (%s)", phase, reason)
+			var steps, intents, signatures int
+			require(t, s.admin.QueryRow(s.ctx, `
+SELECT (SELECT count(*) FROM codename.operation_steps WHERE org_id=$1 AND operation_id=$2),
+       (SELECT count(*) FROM codename.step_signing_intents WHERE org_id=$1 AND operation_id=$2),
+       (SELECT count(*) FROM codename.signed_envelopes WHERE org_id=$1 AND operation_id=$2)`, s.org, op.Metadata.Uid).Scan(&steps, &intents, &signatures))
+			t.Fatalf("the AI release stopped before its RunBuild signature: %s (%s), %d steps, %d signing intents, %d signed envelopes", phase, reason, steps, intents, signatures)
 		}
 		return signed
 	})
