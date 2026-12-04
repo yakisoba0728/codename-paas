@@ -150,7 +150,14 @@ func serveCallWithRequestLimit(parent context.Context, conn *net.UnixConn, handl
 		_ = writeFrame(conn, reply{Status: "denied"})
 		return
 	}
-	out, err := h(ctx, in.Body)
+	handlerCtx, stopHandler := context.WithCancel(ctx)
+	defer stopHandler()
+	go func() {
+		var extra [1]byte
+		_, _ = conn.Read(extra[:])
+		stopHandler()
+	}()
+	out, err := h(handlerCtx, in.Body)
 	defer clear(out)
 	switch {
 	case errors.Is(err, ErrDenied):
@@ -244,10 +251,10 @@ func call[I, O any](parent context.Context, endpoint Endpoint, method string, in
 }
 
 func callWithBudget[I, O any](parent context.Context, endpoint Endpoint, method string, input I, budget time.Duration) (O, error) {
-	return callWithRequestLimit[I, O](parent, endpoint, method, input, budget, maxBody)
+	return callWithRequestLimit[I, O](parent, endpoint, method, input, budget, maxBody, false)
 }
 
-func callWithRequestLimit[I, O any](parent context.Context, endpoint Endpoint, method string, input I, budget time.Duration, limit uint32) (O, error) {
+func callWithRequestLimit[I, O any](parent context.Context, endpoint Endpoint, method string, input I, budget time.Duration, limit uint32, waitForCancellation bool) (O, error) {
 	var zero O
 	body, err := json.Marshal(input)
 	defer clear(body)
@@ -261,12 +268,25 @@ func callWithRequestLimit[I, O any](parent context.Context, endpoint Endpoint, m
 		return zero, err
 	}
 	defer func() { _ = conn.Close() }()
-	if err := bindDeadline(ctx, conn); err != nil {
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
 		return zero, ErrUnavailable
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	interrupt := conn.Close
+	if waitForCancellation {
+		// Keep reading until the signer has unwound the admission transaction.
+		if err := conn.SetReadDeadline(deadline.Add(callDeadline)); err != nil {
+			return zero, ErrUnavailable
+		}
+		interrupt = conn.(*net.UnixConn).CloseWrite
+	}
+	stop := context.AfterFunc(ctx, func() { _ = interrupt() })
 	defer stop()
-	return exchangeWithRequestLimit[O](conn, request{Method: method, Body: body}, limit)
+	out, err := exchangeWithRequestLimit[O](conn, request{Method: method, Body: body}, limit)
+	if waitForCancellation && ctx.Err() != nil {
+		return zero, ctx.Err()
+	}
+	return out, err
 }
 
 // DialLocalOperator connects to a Unix endpoint owned by the current OS user.

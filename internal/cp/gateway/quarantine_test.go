@@ -2,15 +2,14 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/ports"
 )
 
 type quarantineFixture struct {
 	incident ports.IdentityQuarantine
-	writeErr error
 }
 
 func (q *quarantineFixture) ActiveQuarantine(context.Context, ports.IdentityQuarantineRef) (ports.IdentityQuarantine, bool, error) {
@@ -18,44 +17,19 @@ func (q *quarantineFixture) ActiveQuarantine(context.Context, ports.IdentityQuar
 }
 
 func (q *quarantineFixture) RecordQuarantine(_ context.Context, incident ports.IdentityQuarantine) error {
-	if q.writeErr != nil {
-		return q.writeErr
-	}
 	q.incident = incident
 	return nil
 }
 
 func TestGatewayConsultsQuarantineAuthorityAfterRestart(t *testing.T) {
-	store := &quarantineFixture{writeErr: errors.New("storage unavailable")}
-	g := &Gateway{Quarantine: store}
-	first := testPeer()
-	first.remote = connectionAddress("192.0.2.1:1234")
-	second := testPeer()
-	second.remote = connectionAddress("[2001:db8::1]:5678")
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	conn, err := g.reserve(ctx, first, stop)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.reserve(t.Context(), second, func() {}); err == nil || ctx.Err() == nil {
-		t.Fatal("duplicate session was allowed to remain active")
-	}
-	g.release(conn)
-	store.writeErr = nil
-	if _, err := g.reserve(t.Context(), first, func() {}); err == nil {
-		t.Fatal("duplicate session was allowed before confirmation")
-	}
-	if store.incident.Previous.Address != first.remote || store.incident.New.Address != second.remote {
-		t.Fatalf("authority received wrong connection evidence: %+v", store.incident)
-	}
+	peer := testPeer()
+	store := &quarantineFixture{incident: ports.IdentityQuarantine{Ref: quarantineRef(peer), DetectedAt: time.Now()}}
 	restarted := &Gateway{Quarantine: store}
-	if _, err := restarted.reserve(t.Context(), first, func() {}); err == nil {
+	if err := restarted.checkQuarantine(t.Context(), peer); err == nil {
 		t.Fatal("gateway restart bypassed active quarantine")
 	}
-	// Model the authoritative state after the operator's approval commits.
 	store.incident = ports.IdentityQuarantine{}
-	if _, err := restarted.reserve(t.Context(), first, func() {}); err != nil {
+	if err := restarted.checkQuarantine(t.Context(), peer); err != nil {
 		t.Fatal(err)
 	}
 }

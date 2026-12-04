@@ -130,6 +130,7 @@ func (c *renewalConnection) nextCertificate(ctx context.Context) (tls.Certificat
 }
 
 func replacementConnection(ctx context.Context, cert tls.Certificate, run renewalRun, previous *renewalConnection) (*renewalConnection, error) {
+	firstAttempt := true
 	for {
 		candidate := startRenewalConnection(ctx, cert, true, run)
 		select {
@@ -146,6 +147,10 @@ func replacementConnection(ctx context.Context, cert tls.Certificate, run renewa
 		candidate.stop()
 		if errors.Is(candidate.err, session.ErrDiverged) {
 			return nil, candidate.err
+		}
+		if firstAttempt {
+			firstAttempt = false
+			continue
 		}
 		timer := time.NewTimer(time.Second)
 		select {

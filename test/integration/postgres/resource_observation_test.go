@@ -466,8 +466,17 @@ func (a *observationAuthority) Confirm(context.Context, gateway.Peer, *agentwire
 
 func (a *observationAuthority) Check(context.Context, gateway.Peer, string) error { return nil }
 
+func (a *observationAuthority) CheckActiveSession(context.Context, gateway.Peer, string) error {
+	return nil
+}
+
+func (a *observationAuthority) CloseSession(context.Context, gateway.Peer, string) error {
+	return nil
+}
+
 func (a *observationAuthority) Lease(_ context.Context, _ gateway.Peer, checkpoint *agentwire.HelloResult, heartbeat *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
-	return &agentwire.SessionLease{SessionId: checkpoint.SessionId, Sequence: heartbeat.Sequence}, nil
+	return &agentwire.SessionLease{SessionId: checkpoint.SessionId, Sequence: heartbeat.Sequence,
+		ExpiresAt: agentwire.Timestamp(time.Now().Add(time.Minute))}, nil
 }
 
 func (a *observationAuthority) AwaitAck(context.Context, gateway.Peer, gateway.Scope, uint64) (*agentwire.ReceiptAck, error) {

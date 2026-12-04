@@ -23,7 +23,10 @@ func (tx *AgentTx) RecordObservationWatermarks(ctx context.Context, session work
 	}
 	org, agent, active := postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session)
 	tag, err := tx.tx.Exec(ctx, `
-UPDATE agent_progress_checkpoints SET observation_heartbeat_sequence=$4, observation_lease_until=$5
+UPDATE agent_progress_checkpoints SET observation_heartbeat_sequence=$4, observation_lease_until=$5,
+    session_lease_acknowledged=session_heartbeat_at IS NOT NULL,
+    session_heartbeat_at=CASE WHEN session_live_until IS NOT NULL THEN statement_timestamp() END,
+    session_live_until=CASE WHEN session_live_until IS NOT NULL THEN statement_timestamp()+interval '30 seconds' END
 WHERE (org_id, agent_id, active_session_id)=($1,$2,$3) AND observation_heartbeat_sequence<$4`,
 		org, agent, active, signedStepGeneration(heartbeat), timestamp(expires))
 	if err != nil {

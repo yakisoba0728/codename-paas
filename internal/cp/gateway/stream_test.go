@@ -61,6 +61,12 @@ func (a *gatewayAuthority) Check(context.Context, Peer, string) error {
 	return a.err
 }
 
+func (a *gatewayAuthority) CheckActiveSession(context.Context, Peer, string) error {
+	return a.err
+}
+
+func (a *gatewayAuthority) CloseSession(context.Context, Peer, string) error { return nil }
+
 func (a *gatewayAuthority) AwaitAck(context.Context, Peer, Scope, uint64) (*agentwire.ReceiptAck, error) {
 	return a.ack, nil
 }
@@ -172,8 +178,8 @@ func TestLogsAcknowledgeOnlyCommittedFrames(t *testing.T) {
 	hello := &agentwire.DataStreamHello{SessionId: peer.Identity.AgentId, Cursor: &agentwire.SpoolCursor{}, Grant: []byte{1}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	conn, err := g.reserve(ctx, peer, cancel)
-	if err != nil {
+	conn := &connection{ctx: ctx, cancel: cancel, peer: peer}
+	if err := g.promote(ctx, conn, hello.SessionId); err != nil {
 		t.Fatal(err)
 	}
 	defer g.release(conn)

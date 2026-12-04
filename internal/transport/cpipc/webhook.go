@@ -27,6 +27,6 @@ func NewWebhookVerifier(endpoint Endpoint) (WebhookVerifier, error) {
 		return nil, err
 	}
 	return func(ctx context.Context, input ports.GitHubVerification) (bool, error) {
-		return callWithRequestLimit[ports.GitHubVerification, bool](ctx, endpoint, webhookVerifyCall, input, callDeadline, webhookFrameLimit)
+		return callWithRequestLimit[ports.GitHubVerification, bool](ctx, endpoint, webhookVerifyCall, input, callDeadline, webhookFrameLimit, false)
 	}, nil
 }

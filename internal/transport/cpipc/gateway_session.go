@@ -2,6 +2,8 @@ package cpipc
 
 import (
 	"context"
+	"net/netip"
+	"time"
 
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -10,16 +12,20 @@ const gatewayAuthority = "/v1/gateway/session"
 const gatewayReportSession = "/v1/gateway/report-session"
 
 type GatewaySessionRequest struct {
-	Action      string
-	Leaf, Frame []byte
-	Session     ports.ID
-	Sequence    uint64
+	Action        string
+	Leaf, Frame   []byte
+	Session       ports.ID
+	Sequence      uint64
+	RemoteAddress netip.Addr
 }
 
 type GatewaySessionResult struct {
-	Frame   []byte
-	Mode    int32
-	Pending bool
+	Frame               []byte
+	Mode                int32
+	Pending             bool
+	Replaces            ports.Digest
+	RenewalCommitted    bool
+	RenewalOverlapUntil time.Time
 }
 
 type GatewaySessionCall func(context.Context, GatewaySessionRequest) (GatewaySessionResult, error)

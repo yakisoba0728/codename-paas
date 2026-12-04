@@ -290,8 +290,12 @@ func TestDuplicateIdentityQuarantinesBoth(t *testing.T) {
 	_, first := f.start(t, v)
 	wait(t, f.control.opened)
 	_, second := f.start(t, v)
-	if wait(t, first) == nil || wait(t, second) == nil {
-		t.Fatal("competing identity kept an open writable session")
+	if wait(t, second) == nil {
+		t.Fatal("competing identity opened a writable session")
+	}
+	f.control.work <- envelope(t, f.control, 20, 1, 1)
+	if wait(t, first) == nil {
+		t.Fatal("quarantined identity kept an open writable session")
 	}
 	_, third := f.start(t, v)
 	if wait(t, third) == nil || len(f.control.opened) != 0 {

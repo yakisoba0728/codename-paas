@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/netip"
-	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -47,24 +46,4 @@ func (g *Gateway) checkQuarantine(ctx context.Context, peer Peer) error {
 		return agentwire.Denied()
 	}
 	return nil
-}
-
-func (g *Gateway) recordQuarantine(ctx context.Context, key ports.IdentityQuarantineRef, record ports.IdentityQuarantine) {
-	g.quarantined[key] = record
-	if g.Quarantine == nil {
-		return
-	}
-	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
-	defer cancel()
-	if g.Quarantine.RecordQuarantine(bounded, record) == nil {
-		delete(g.quarantined, key)
-	}
-}
-
-func duplicateIdentity(key ports.IdentityQuarantineRef, old, peer Peer) ports.IdentityQuarantine {
-	return ports.IdentityQuarantine{
-		Ref: key, DetectedAt: time.Now().UTC(),
-		Previous: ports.IdentityConnection{CertificateFingerprint: old.Fingerprint, Address: old.remote},
-		New:      ports.IdentityConnection{CertificateFingerprint: peer.Fingerprint, Address: peer.remote},
-	}
 }
