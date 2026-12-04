@@ -176,13 +176,20 @@ func routeFinalizationRecorded(ctx context.Context, tx pgx.Tx, ref ports.RouteCo
 	return recorded, databaseError("could not read route finalization audit", err)
 }
 
-// The approved route's edge target must have at least one enrolled agent, and
-// every identity on that target must be durably revoked.
-const revokedRouteTarget = `EXISTS (
-	SELECT FROM placement_groups g JOIN targets t ON (t.org_id,t.server_id)=(g.org_id,g.edge_server_id)
-	WHERE (g.org_id,g.id)=(r.org_id,r.selected_group_id)
-	  AND (` + retiredTarget + `)
-)`
+// Signed work can have reached the node even when its receipt was lost.
+const signedEdgeRouteHistory = `
+	FROM step_signing_intents i JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+	WHERE (i.org_id,i.resource_id)=(r.org_id,r.id) AND i.role='edge' AND i.authorized_action='ApplyRoute'
+`
+
+const revokedRouteTarget = `coalesce((SELECT bool_and(EXISTS (
+	SELECT FROM targets t WHERE (t.org_id,t.id)=(i.org_id,i.target_id) AND (` + retiredTarget + `)
+))` + signedEdgeRouteHistory + `AND i.resource_generation<r.route_generation), false)`
+
+const revokedCandidateRouteTarget = `coalesce((SELECT bool_and(EXISTS (
+	SELECT FROM targets t WHERE (t.org_id,t.id)=(i.org_id,i.target_id) AND (` + retiredTarget + `)
+))` + signedEdgeRouteHistory + `
+	AND (i.operation_id,i.resource_generation,i.step_no)=(r.pending_operation_id,r.route_generation,2)), false)`
 
 func deleteApprovedRoute(ctx context.Context, tx pgx.Tx, ref ports.RouteCompletion, direct bool) (bool, error) {
 	org, op, route := postgresID(ref.Organization), postgresID(work.ID(ref.Operation)), postgresID(ref.Route)

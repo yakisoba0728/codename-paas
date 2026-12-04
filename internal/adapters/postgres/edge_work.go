@@ -88,6 +88,12 @@ WHERE o.org_id=$1 AND o.id=$2 AND o.trust_generation=$4 AND i.trust_generation=$
        OR ($5 IN (2,3,4) AND r.pending_operation_id=o.id AND o.action='planRouteSet' AND r.pending_change='exposure-change')
        OR ($5=2 AND r.pending_operation_id=o.id AND o.action='planRouteDelete' AND r.pending_change='delete'
            AND (r.dns_mode='managed' OR r.exposure_mode='tunnel')))
+  AND (o.action<>'planRouteDelete' AND $5<>3
+       OR NOT EXISTS (SELECT ` + signedEdgeRouteHistory + `
+         AND i.resource_generation<r.route_generation AND i.target_id<>t.id))
+  AND (r.pending_change IS DISTINCT FROM 'exposure-change' OR $5<>4
+       OR NOT EXISTS (SELECT ` + signedEdgeRouteHistory + `
+         AND (i.operation_id,i.resource_generation,i.step_no)=(o.id,r.route_generation,2) AND i.target_id<>t.id))
   AND pg.runtime='docker' AND t.runtime='docker' AND v.decommissioned_at IS NULL
   AND 'edge'=ANY(v.roles) AND 'edge'=ANY(a.approved_roles)
   AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL AND a.trust_generation=i.trust_generation

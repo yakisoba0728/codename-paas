@@ -99,7 +99,7 @@ func (store *Store) RetireRevokedRoutePath(ctx context.Context, parent ports.Lea
 			SELECT FROM routes r
 			WHERE (r.org_id,r.id,r.pending_operation_id,r.route_generation)=($1,$2,$3,$4)
 			  AND (r.pending_change='delete' AND $5=2 OR r.pending_change='exposure-change' AND $5 IN (3,4))
-			  AND (`+revokedRouteTarget+`)
+			  AND CASE WHEN $5=4 THEN (`+revokedCandidateRouteTarget+`) ELSE (`+revokedRouteTarget+`) END
 		)`, postgresID(org), postgresID(approved.Completion.Route), postgresID(work.ID(approved.Completion.Operation)),
 			signedStepGeneration(uint64(approved.Completion.Generation)), signedStepNumber(uint32(step))).Scan(&retired)
 		if err != nil || !retired {
