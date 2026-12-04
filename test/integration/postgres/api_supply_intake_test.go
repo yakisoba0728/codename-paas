@@ -146,7 +146,9 @@ func (f deploymentSupplyFixture) checkOCI(t *testing.T) {
 	if notices != 1 || stored != 1 {
 		t.Fatalf("release dispatches=%d and artifacts=%d after replay", notices, stored)
 	}
-	f.apply(t, input)
+	finishFixtureRelease(t, f.ctx, f.admin, ref.Organization, work.ID(ref.Operation), model.OperationSucceeded)
+	reused := f.apply(t, input)
+	finishFixtureRelease(t, f.ctx, f.admin, reused.Organization, work.ID(reused.Operation), model.OperationSucceeded)
 }
 
 func (f deploymentSupplyFixture) checkGit(t *testing.T, store *postgres.Store, workerDSN string) {

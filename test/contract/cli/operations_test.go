@@ -64,6 +64,42 @@ func operationJSON(phase string) string {
 	return `{"metadata":{"uid":"` + appID + `"},"status":{"phase":"` + phase + `"}}`
 }
 
+func TestWaitReturnsRegisteredFailureCode(t *testing.T) {
+	for _, tc := range []struct {
+		code, want string
+		exit       int
+	}{
+		{"E-BUILD-001", "E-BUILD-001", 1},
+		{"E-BUILD-002", "E-BUILD-002", 1},
+		{"E-RUN-002", "E-RUN-002", 1},
+		{"", "E-WORK-002", 8},
+		{"E-UNKNOWN-001", "E-WORK-002", 8},
+	} {
+		t.Run(tc.want+"_"+tc.code, func(t *testing.T) {
+			options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case operationPath + "/stream":
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					_, _ = fmt.Fprintln(w, `{"kind":"end","at":"2026-12-03T00:00:20Z","reason":"complete"}`)
+				case operationPath:
+					body := operationJSON("Failed")
+					if tc.code != "" {
+						body = strings.TrimSuffix(body, "}}") + `,"problem":{"code":` + fmt.Sprintf("%q", tc.code) + `}}}`
+					}
+					respond(w, 200, body)
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+			}, map[string]string{})
+			result := invoke(t, options, "operation", "wait", appID, "-o", "json")
+			requireStatus(t, result, tc.exit)
+			if !strings.Contains(result.errout, tc.want) || !strings.Contains(result.errout, appID) {
+				t.Fatalf("wait result = %+v", result)
+			}
+		})
+	}
+}
+
 func TestWaitTimeoutPreservesOperation(t *testing.T) {
 	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != operationPath+"/stream" || r.Method != "GET" {

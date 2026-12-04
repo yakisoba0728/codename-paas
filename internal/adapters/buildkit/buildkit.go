@@ -31,6 +31,7 @@ const (
 )
 
 var (
+	ErrBuildLimit    = errors.New("isolated build limit exceeded")
 	ErrBuild         = errors.New("isolated BuildKit build failed")
 	ErrBeforeSession = errors.New("build stopped before it created a session")
 	ErrInput         = errors.New("invalid approved build input")
@@ -62,6 +63,9 @@ type Builder struct {
 	artifactDir string
 	prefix      string
 	cacheMaxMB  uint32
+	timeout     time.Duration
+	outputMax   int64
+	memoryLimit string
 	dns, filter string
 	egress      EgressConfig
 	socketPath  string
@@ -128,6 +132,7 @@ func New(config Config) (*Builder, error) {
 	egress.PrivateRegistries = slices.Clone(egress.PrivateRegistries)
 	return &Builder{docker: docker, host: host, artifactDir: dir, dns: egress.DNS.String(), filter: filter,
 		egress: egress, socketPath: config.SocketPath, managed: config.Managed, diskCheck: requireDisk, status: config.IsolationStatus, prefix: config.ResourcePrefix, cacheMaxMB: config.CacheMaxMB, slot: make(chan struct{}, 1),
+		timeout: buildTimeout, outputMax: maxArchive, memoryLimit: "2g",
 		isolation: isolationState{reload: make(chan struct{}, 1)}}, nil
 }
 
@@ -180,7 +185,7 @@ func (builder *Builder) build(ctx context.Context, request Request, contextDir, 
 			resultErr = errors.Join(ErrBeforeSession, resultErr)
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, buildTimeout)
+	ctx, cancel := context.WithTimeout(ctx, builder.timeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return Artifact{}, err
@@ -217,7 +222,7 @@ func (builder *Builder) build(ctx context.Context, request Request, contextDir, 
 		return Artifact{}, builder.holdIsolation(ErrBuildInterrupted)
 	}
 	export := filepath.Join(stage, "export")
-	digest, err := archiveDigest(ctx, export)
+	digest, err := archiveDigest(ctx, export, builder.outputMax)
 	if err != nil {
 		return Artifact{}, err
 	}
@@ -238,6 +243,7 @@ type buildSession struct {
 	builder             *Builder
 	stage, name         string
 	cacheVolume         string
+	oomBaseline         *uint64
 	hostFilterAttempted bool
 	networkCreated      bool
 }
@@ -272,7 +278,7 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 	_, err = session.docker(create, nil, "create",
 		"--name", session.name, "--label", "codename.build="+session.name,
 		"--pull=never", "--network=container:"+session.name+"-net", "--cap-drop=NET_RAW", "--user=1000:1000", "--init", "--log-driver=none",
-		"--memory=2g", "--cpus=2", "--pids-limit=512", fmt.Sprintf("--ulimit=fsize=%d:%d", maxArchive, maxArchive),
+		"--memory="+session.builder.memoryLimit, "--cpus=2", "--pids-limit=512", fmt.Sprintf("--ulimit=fsize=%d:%d", session.builder.outputMax, session.builder.outputMax),
 		"--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined", "--security-opt=systempaths=unconfined",
 		"--mount", "type=bind,src="+contextDir+",dst=/context,readonly,bind-recursive=disabled",
 		"--mount", "type=bind,src="+export+",dst=/output,bind-recursive=disabled",
@@ -313,6 +319,12 @@ func (session buildSession) solve(ctx context.Context, filter networkFilters, se
 	args = append(args, options...)
 	for _, id := range ids {
 		args = append(args, "--secret=id="+id+",src="+mountDir+"/"+id)
+	}
+	if oom, err := session.oomKills(ctx); err == nil {
+		session.oomBaseline = &oom
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := session.export(ctx, filter, args); err != nil {
 		return err

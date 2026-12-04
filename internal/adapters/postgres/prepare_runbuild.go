@@ -7,6 +7,7 @@ import (
 	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -214,12 +215,21 @@ func (tx *tenantTx) finishBuildReceipt(ctx context.Context, key ports.StepKey, f
 	if code == "" || code == string(errcode.RUN002) {
 		return true, nil
 	}
-	failure := "platform_build"
-	if action == "RunBuild" && completed && code == string(errcode.RUN001) {
-		failure = "user_build"
-	}
-	return true, databaseError("could not settle build failure", tx.queries.RecordEdgeExecutionStatus(ctx, sqlgen.RecordEdgeExecutionStatusParams{
-		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(work.ID(key.OperationID)), Phase: sqlgen.OperationPhaseFailed,
-		FailureClass: pgtype.Text{String: failure, Valid: true},
+	failure, eventCode := buildFailureRecord(action, completed, errcode.Code(code))
+	return true, databaseError("could not settle build failure", tx.queries.RecordBuildFailure(ctx, sqlgen.RecordBuildFailureParams{
+		TargetOrgID: postgresID(key.OrganizationID), OperationID: postgresID(work.ID(key.OperationID)),
+		FailureClass: pgtype.Text{String: failure, Valid: true}, Code: eventCode,
 	}))
+}
+
+func buildFailureRecord(action string, completed bool, code errcode.Code) (failure, eventCode string) {
+	if action == "RunBuild" && completed {
+		switch string(code) {
+		case string(errcode.BUILD001):
+			return "user_build", string(code)
+		case string(errcode.BUILD002):
+			return model.FailureResourceUnavailable, string(code)
+		}
+	}
+	return "platform_build", ""
 }

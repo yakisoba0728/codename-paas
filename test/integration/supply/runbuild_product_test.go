@@ -3,26 +3,31 @@
 package supply_test
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,17 +38,57 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	agent "github.com/codename-dev/codename/internal/agent/bootstrap"
 	cp "github.com/codename-dev/codename/internal/cp/bootstrap"
+	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func TestRunBuildProductSignsSealsAndCommitsReceipt(t *testing.T) {
+	runBuildProduct(t, runBuildCase{})
+}
+
+type runBuildCase struct {
+	instruction   string
+	providerFault string
+	daemonOOM     bool
+	limits        buildkit.FixtureLimits
+	code          errcode.Code
+	failure       string
+}
+
+func TestRunBuildProductFailureCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		runBuildCase
+	}{
+		{"checkout", runBuildCase{providerFault: "checkout", code: errcode.PLATFORM001, failure: "platform_build"}},
+		{"push", runBuildCase{providerFault: "push", code: errcode.PLATFORM001, failure: "platform_build"}},
+		{"user build", runBuildCase{instruction: `RUN ["/busybox", "false"]`, code: errcode.BUILD001, failure: "user_build"}},
+		{"deadline", runBuildCase{instruction: `RUN ["/busybox", "sleep", "35"]`, limits: buildkit.FixtureLimits{Timeout: 18 * time.Second}, code: errcode.BUILD002, failure: "resource"}},
+		{"output", runBuildCase{instruction: `RUN ["/busybox", "dd", "if=/dev/urandom", "of=/asset-a", "bs=524288", "count=1"]
+RUN ["/busybox", "dd", "if=/dev/urandom", "of=/asset-b", "bs=524288", "count=1"]
+RUN ["/busybox", "dd", "if=/dev/urandom", "of=/asset-c", "bs=524288", "count=1"]`, limits: buildkit.FixtureLimits{Output: 1 << 20}, code: errcode.BUILD002, failure: "resource"}},
+		{"step OOM", runBuildCase{instruction: `RUN ["/busybox", "sh", "-ec", "echo 1000 >/proc/self/oom_score_adj; exec /busybox awk 'BEGIN { s=\"x\"; for (i=0;i<30;i++) s=s s s }'"]`, limits: buildkit.FixtureLimits{Memory: "192m"}, code: errcode.BUILD002, failure: "resource"}},
+		{"builder daemon OOM", runBuildCase{instruction: `RUN ["/busybox", "sh", "-ec", "/busybox sleep 10; exec /busybox awk 'BEGIN { s=\"x\"; for (i=0;i<30;i++) s=s s s }'"]`, daemonOOM: true,
+			limits: buildkit.FixtureLimits{Memory: "192m"}, code: errcode.BUILD002, failure: "resource"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { runBuildProduct(t, tc.runBuildCase) })
+	}
+}
+
+func runBuildProduct(t *testing.T, tc runBuildCase) {
+	t.Helper()
 	if os.Getenv("CODENAME_TEST_BUILDKIT") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
 		t.Skip("requires isolated DinD, rootless BuildKit, Distribution and PostgreSQL")
 	}
@@ -57,6 +102,11 @@ func TestRunBuildProductSignsSealsAndCommitsReceipt(t *testing.T) {
 	registry := distributionTransport(t, distribution)
 	commit := strings.Repeat("a", 40)
 	git := buildGitHubTransport(t, commit)
+	if tc.instruction != "" {
+		files := fixtureRuntimeArchives(t, ctx, docker)
+		files["Containerfile"] = []byte("FROM scratch AS fixture\nADD busybox.tar.gz /\nADD loader.tar.gz /\n" + tc.instruction + "\n")
+		git = buildGitHubTransport(t, commit, files)
+	}
 	lab := newRunBuildProduct(t, ctx, dsn, distribution.URL, commit, docker)
 	fixture := lab.fixture
 	fixture.GitHub = github.New(git)
@@ -66,7 +116,6 @@ func TestRunBuildProductSignsSealsAndCommitsReceipt(t *testing.T) {
 	t.Cleanup(func() { cancel(); requireNoError(t, gateway.Wait()) })
 	errorsFromRoles := make(chan error, 2)
 	nodeReady := make(chan struct{})
-	var rejectCheckout atomic.Bool
 	go func() { errorsFromRoles <- fixture.ProcessReceipts(ctx, lab.job.Ref.Organization) }()
 	go func() {
 		errorsFromRoles <- agent.ServeBuilderFixture(ctx, lab.runtime, lab.session, "https://"+gateway.Address,
@@ -75,16 +124,19 @@ func TestRunBuildProductSignsSealsAndCommitsReceipt(t *testing.T) {
 					if strings.HasPrefix(address, "https://api.github.com/app/") {
 						return 0, nil, nil, errors.New("agent attempted GitHub App exchange")
 					}
-					if strings.Contains(address, "/git/commits/") && rejectCheckout.CompareAndSwap(false, true) {
-						return 503, nil, nil, nil
+					if tc.providerFault == "checkout" && strings.Contains(address, "/git/commits/") {
+						return http.StatusServiceUnavailable, nil, nil, nil
 					}
 					return git(ctx, scope, method, address, headers, body)
 				}
 				if !slices.Equal(headers["Authorization"], []string{"Bearer fixture-registry-push-canary"}) {
 					return 0, nil, nil, errors.New("fixture registry did not receive the approved push credential")
 				}
+				if tc.providerFault == "push" && method == http.MethodPut && strings.Contains(address, "/manifests/") {
+					return http.StatusServiceUnavailable, nil, nil, nil
+				}
 				return registry(ctx, scope, method, address, headers, body)
-			}, nodeReady)
+			}, nodeReady, tc.limits)
 	}()
 	wrong := lab.job
 	source := *wrong.Source.Git
@@ -107,17 +159,22 @@ func TestRunBuildProductSignsSealsAndCommitsReceipt(t *testing.T) {
 	}
 	buildCtx, stopBuild := context.WithTimeout(ctx, 75*time.Second)
 	defer stopBuild()
-	if _, err := fixture.Build(buildCtx, lab.job); errcode.Of(err) != errcode.RUN002 || !rejectCheckout.Load() {
-		t.Fatalf("transient checkout did not produce E-RUN-002: %v", err)
+	var injection chan error
+	if tc.daemonOOM {
+		injection = make(chan error, 1)
+		go func() { injection <- injectBuilderDaemonOOM(buildCtx, docker, lab.runtime.Builder.ResourcePrefix) }()
 	}
-	var retry interface{ RetryAfter() time.Duration }
-	if _, err := fixture.Build(buildCtx, lab.job); !errors.As(err, &retry) || retry.RetryAfter() < 4*time.Minute || retry.RetryAfter() > 5*time.Minute {
-		t.Fatalf("first attempt did not schedule a five-minute retry: %v", err)
-	}
-	_, err = lab.db.Exec(ctx, `UPDATE codename.builder_terminal_receipts SET verified_at=verified_at-interval '5 minutes'
-WHERE operation_id=$1 AND step_no=$2 AND phase='Rejected'`, work.ID(lab.job.Ref.Operation).String(), work.BuildStepStart)
-	requireNoError(t, err)
 	result, err := fixture.Build(buildCtx, lab.job)
+	if injection != nil {
+		requireNoError(t, <-injection)
+	}
+	if tc.code != "" {
+		if errcode.Of(err) != tc.code {
+			t.Fatalf("build dispatch error = %v, want %v", err, tc.code)
+		}
+		lab.assertBuildFailure(t, ctx, tc)
+		return
+	}
 	if err != nil {
 		select {
 		case roleErr := <-errorsFromRoles:
@@ -139,8 +196,197 @@ FROM codename.step_signing_intents i LEFT JOIN codename.work_receipts r USING(or
 	}
 }
 
+func fixtureRuntimeArchives(t *testing.T, ctx context.Context, docker dockerLab) map[string][]byte {
+	t.Helper()
+	container := docker.must(t, ctx, "container", "create", "--network=none", "--pull=never", "--label", "codename.example/test-run=runbuild-code-fixture", buildkit.Image)
+	t.Cleanup(func() { docker.must(t, context.WithoutCancel(ctx), "container", "rm", "--volumes", container) })
+	dir := t.TempDir()
+	files := make(map[string][]byte)
+	for _, file := range []struct{ key, source, target string }{
+		{"busybox.tar.gz", "/bin/busybox", "busybox"},
+		{"loader.tar.gz", "/lib/ld-musl-x86_64.so.1", "lib/ld-musl-x86_64.so.1"},
+	} {
+		path := filepath.Join(dir, file.key)
+		docker.must(t, ctx, "container", "cp", container+":"+file.source, path)
+		raw, err := os.ReadFile(path)
+		requireNoError(t, err)
+		var content bytes.Buffer
+		gzipWriter := gzip.NewWriter(&content)
+		tarWriter := tar.NewWriter(gzipWriter)
+		requireNoError(t, tarWriter.WriteHeader(&tar.Header{Name: file.target, Mode: 0o755, Size: int64(len(raw))}))
+		_, err = tarWriter.Write(raw)
+		requireNoError(t, err)
+		requireNoError(t, tarWriter.Close())
+		requireNoError(t, gzipWriter.Close())
+		files[file.key] = content.Bytes()
+	}
+	return files
+}
+
+func injectBuilderDaemonOOM(ctx context.Context, docker dockerLab, prefix string) error {
+	// Raise the daemon's OOM score after the build step starts so the
+	// allocating process keeps the score it inherited before the change.
+	const score = `for comm in /proc/[0-9]*/comm; do
+    if [ "$(cat "$comm" 2>/dev/null)" = buildkitd ]; then
+        printf 1000 > "${comm%/comm}/oom_score_adj"
+        exit
+    fi
+done
+exit 1`
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		names, err := docker.run(ctx, "container", "ls", "--filter", "label=codename.build", "--format={{.Names}}")
+		if err != nil {
+			return err
+		}
+		for _, name := range strings.Fields(names) {
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+			top, err := docker.run(ctx, "container", "top", name, "-eo", "pid,args")
+			if err == nil && strings.Contains(top, "/busybox sleep 10") {
+				_, err := docker.executable.Run(ctx, []byte(score), "--host=unix://"+dockerSocket, "--config="+docker.config,
+					"container", "exec", "-i", name, "/bin/sh", "-e")
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func (l buildProductLab) assertBuildFailure(t *testing.T, ctx context.Context, tc runBuildCase) {
+	t.Helper()
+	op := work.ID(l.job.Ref.Operation)
+	var phase, code string
+	var events, stepCount int
+	requireNoError(t, l.db.QueryRow(ctx, `SELECT
+    (SELECT r.phase FROM codename.work_receipts r WHERE operation_id=$1 AND step_no=$2 AND phase='Completed'),
+    (SELECT r.result_code FROM codename.work_receipts r WHERE operation_id=$1 AND step_no=$2 AND phase='Completed'),
+    (SELECT count(*) FROM codename.domain_events WHERE source='/api/v1/operations/' || $1::uuid::text AND event_type='example.codename.operation.failed'),
+    (SELECT count(*) FROM codename.step_signing_intents WHERE operation_id=$1 AND authorized_action='RunBuild')`,
+		op.String(), work.BuildStepStart).Scan(&phase, &code, &events, &stepCount))
+	wantEvents := 1
+	if tc.code == errcode.PLATFORM001 {
+		wantEvents = 0
+	}
+	if phase != "Completed" || code != string(tc.code) || events != wantEvents || stepCount != 1 {
+		t.Fatalf("RunBuild evidence: phase=%s code=%s failed events=%d signed build steps=%d", phase, code, events, stepCount)
+	}
+	body := l.getBuildOperation(t, ctx, op)
+	status := body.Status
+	if status == nil || status.Phase != server.OperationPhaseFailed || status.FailureClass == nil ||
+		*status.FailureClass != tc.failure {
+		t.Fatalf("GET operation status = %+v", status)
+	}
+	if wantEvents == 0 {
+		if status.Problem != nil {
+			t.Fatalf("unexpected GET operation problem = %+v", status.Problem)
+		}
+		return
+	}
+	if status.Problem == nil || status.Problem.Code != string(tc.code) ||
+		status.Problem.Status != 422 || status.Problem.Retryable || status.Problem.Detail != status.Problem.Title {
+		t.Fatalf("GET operation problem = %+v", status.Problem)
+	}
+	l.assertRepeatedFailure(t, ctx, op, tc)
+}
+
+func (l buildProductLab) assertRepeatedFailure(t *testing.T, ctx context.Context, op work.ID, tc runBuildCase) {
+	t.Helper()
+	conn := mustBuild(pgx.Connect(ctx, l.dsns["worker"]))
+	defer conn.Close(ctx)
+	tx := mustBuild(conn.Begin(ctx))
+	defer tx.Rollback(ctx)
+	_, err := tx.Exec(ctx, "SET LOCAL ROLE codename_worker; SET LOCAL search_path=codename,pg_catalog")
+	requireNoError(t, err)
+	_, err = tx.Exec(ctx, "SELECT set_config('app.org_id',$1,true)", l.job.Ref.Organization.String())
+	requireNoError(t, err)
+	requireNoError(t, sqlgen.New(tx).RecordBuildFailure(ctx, sqlgen.RecordBuildFailureParams{
+		Code: string(tc.code), FailureClass: pgtype.Text{String: tc.failure, Valid: true},
+		TargetOrgID: pgtype.UUID{Bytes: l.job.Ref.Organization, Valid: true},
+		OperationID: pgtype.UUID{Bytes: op, Valid: true},
+	}))
+	requireNoError(t, tx.Commit(ctx))
+	var count int
+	requireNoError(t, l.db.QueryRow(ctx, `SELECT count(*) FROM codename.domain_events
+WHERE source='/api/v1/operations/' || $1 AND event_type='example.codename.operation.failed'`, op.String()).Scan(&count))
+	if count != 1 {
+		t.Fatalf("replaying failure recorded %d events", count)
+	}
+}
+
+func (l buildProductLab) getBuildOperation(t *testing.T, ctx context.Context, operation work.ID) server.Operation {
+	t.Helper()
+	installation, org := l.job.Scope.InstallationID, l.job.Ref.Organization
+	user, session := runBuildID(20), runBuildID(21)
+	key, raw := make([]byte, 32), make([]byte, 32)
+	defer clear(key)
+	defer clear(raw)
+	_, err := rand.Read(key)
+	requireNoError(t, err)
+	_, err = rand.Read(raw)
+	requireNoError(t, err)
+	macKey := fixtureIdentityMAC(key, "codename/identity/mac/v1", installation[:])
+	defer clear(macKey)
+	mac := fixtureIdentityMAC(macKey, "codename/identity/v1/cdn_session_", raw)
+	_, err = l.db.Exec(ctx, "INSERT INTO codename.users(id,installation_id,account_name,password_phc,mfa_ciphertext) VALUES($1,$2,'build-reader','$argon2id$fixture',''::bytea)", user, installation)
+	requireNoError(t, err)
+	_, err = l.db.Exec(ctx, "INSERT INTO codename.memberships(org_id,user_id,role) VALUES($1,$2,'admin')", org, user)
+	requireNoError(t, err)
+	_, err = l.db.Exec(ctx, `INSERT INTO codename.human_sessions
+(id,user_id,session_mac,credential_generation,trust_generation,authenticated_at,recent_mfa_at,last_seen_at,expires_at)
+VALUES($1,$2,$3,1,1,now(),now(),now(),now()+interval '1 hour')`, session, user, mac)
+	requireNoError(t, err)
+
+	store := mustBuild(postgres.Open(ctx, l.dsns["api"], postgres.API, 2))
+	defer store.Close()
+	secret := secretvalue.New(key)
+	defer secret.Destroy()
+	backend := mustBuild(postgres.NewIdentityStore(store, installation, secret))
+	auth := mustBuild(identity.New(backend, clock.Real{}, id.Random{}, installation, secret))
+	actor := mustBuild(model.NewSubject(model.SubjectID(user), model.SubjectHuman))
+	operator := mustBuild(model.NewInstallAction(installation, actor, model.InstallBootstrap))
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	listener := mustBuild((&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0"))
+	address := listener.Addr().String()
+	requireNoError(t, listener.Close())
+	api := mustBuild(cp.StartAPI(run, cp.APIConfig{ManagementAddress: address, ManagementOrigin: "http://" + address,
+		BootstrapSocket: filepath.Join(testkit.ShortUnixSocketDir(t), "api.sock"), AccessProfile: "local",
+		IsolationProfile: "standard", TLSTermination: "local"}, cp.IdentityAPIDependencies(auth, backend, operator)))
+	defer func() { cancel(); requireNoError(t, api.Wait()) }()
+	request := mustBuild(http.NewRequestWithContext(ctx, http.MethodGet, "http://"+api.ManagementAddress+"/api/v1/operations/"+operation.String(), nil))
+	request.Header.Set("Authorization", "Bearer cdn_session_"+base64.RawURLEncoding.EncodeToString(raw))
+	client := &http.Client{Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	response := mustBuild(client.Do(request))
+	defer response.Body.Close()
+	var body server.Operation
+	if response.StatusCode != http.StatusOK {
+		var problem server.Problem
+		_ = json.NewDecoder(response.Body).Decode(&problem)
+		t.Fatalf("GET operation status = HTTP %d %s", response.StatusCode, problem.Code)
+	}
+	requireNoError(t, json.NewDecoder(response.Body).Decode(&body))
+	return body
+}
+
+func fixtureIdentityMAC(key []byte, label string, value []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(label))
+	_, _ = mac.Write(binary.BigEndian.AppendUint64(nil, uint64(len(value))))
+	_, _ = mac.Write(value)
+	return mac.Sum(nil)
+}
+
 type buildProductLab struct {
 	db      *pgx.Conn
+	dsns    map[string]string
 	fixture cp.RunBuildFixture
 	job     ports.SupplyJob
 	runtime agent.RuntimeConfig
@@ -176,7 +422,7 @@ func newRunBuildProduct(t *testing.T, ctx context.Context, dsn, registry, commit
 				Platform: "linux/amd64", MaxConcurrent: 1, Builders: []ports.BuildMember{{Server: runBuildID(12), Generation: 1}},
 				Build: ports.DockerfileInput{Context: "service", Dockerfile: "Containerfile", Strategy: "dockerfile", Target: "fixture"}}}}
 	job.Artifact = work.BuildArtifactID(scope.OrganizationID, work.ID(job.Ref.Operation), runBuildID(18))
-	lab := buildProductLab{db: db, job: job}
+	lab := buildProductLab{db: db, dsns: dsns, job: job}
 	lab.seedApproval(t, ctx, registry)
 	lab.fixture.Keys = lab.seedRegistryMaterial(t, ctx)
 	lab.configureNode(t, ctx, docker)
@@ -205,7 +451,7 @@ func buildProductDB(t *testing.T, ctx context.Context, db *pgx.Conn, dsn string)
 		}
 	}
 	result := make(map[string]string)
-	for _, role := range []string{"worker", "signer", "gateway"} {
+	for _, role := range []string{"api", "worker", "signer", "gateway"} {
 		password := rand.Text()
 		login := pgx.Identifier{"runbuild_" + role}.Sanitize()
 		_, err := db.Exec(ctx, "CREATE ROLE "+login+" LOGIN NOINHERIT PASSWORD '"+password+"'; GRANT codename_"+role+" TO "+login+" WITH INHERIT FALSE, SET TRUE; GRANT CONNECT ON DATABASE codename_test TO "+login)
@@ -260,6 +506,7 @@ authority,authority_ref,trigger_ref,trust_generation,policy_generation)
 VALUES($1,$2,$3,$4,$5,sha256('plan'),$6,'Application',$7,'planAppDeploy','environment','github-trigger',$8,$8,1,1)`, org, ids(6), project, env, ids(18), ids(19), ids(5), ids(17))
 	exec(`INSERT INTO codename.operation_authorizations (org_id,operation_id,policy_generation,subject_id,authorized_by,plan_digest,authority)
 VALUES($1,$2,1,$3,$4,sha256('plan'),'github-trigger')`, org, ids(6), ids(5), ids(19))
+	exec("INSERT INTO codename.operation_index(id,org_id) VALUES($1,$2)", ids(6), org)
 }
 
 func (l buildProductLab) seedRegistryMaterial(t *testing.T, ctx context.Context) *secrets.StorageKeyring {
@@ -378,7 +625,7 @@ SELECT count(*) FILTER (WHERE i.authorized_action='RunBuild'), count(*) FILTER (
 FROM codename.builder_terminal_receipts t
 JOIN codename.step_signing_intents i USING(org_id,operation_id,step_no,sequence_no)
 WHERE t.phase='Completed'`).Scan(&builds, &deliveries, &leaked))
-	if builds != 1 || deliveries != 4 || leaked {
+	if builds != 1 || deliveries != 2 || leaked {
 		t.Fatalf("verified build receipts %d, delivery receipts %d, cleartext present %v", builds, deliveries, leaked)
 	}
 }

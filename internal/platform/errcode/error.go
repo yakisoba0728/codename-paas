@@ -140,3 +140,15 @@ func ToProblem(err error, requestID string) (Problem, error) {
 		Instance: "urn:uuid:" + requestID, Code: code, RequestID: requestID, Retryable: entry.Retryable, Errors: fields,
 	}, nil
 }
+
+// BuildProblem projects a terminal build error into an operation's status.
+func BuildProblem(code Code, requestID string) (Problem, error) {
+	if (code != BUILD001 && code != BUILD002) || validate.UUID(requestID) != nil {
+		return Problem{}, REQ006
+	}
+	entry := registry[code]
+	return Problem{
+		Type: "https://docs.codename.example/problems/" + string(code), Title: entry.Title,
+		Status: 422, Detail: entry.Title, Instance: "urn:uuid:" + requestID, Code: code, RequestID: requestID,
+	}, nil
+}

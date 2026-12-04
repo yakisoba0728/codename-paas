@@ -64,6 +64,8 @@ func (f *apiFixture) checkHeldExecution(t *testing.T, admin *pgx.Conn, ctx conte
 			f.assertResolvedHeld(t, token, original, child, resolution, issued, appPath, healthy, placement)
 			if resolution == deploy.Skip {
 				require(t, dispatch(ctx, notice(model.OperationID(child.Metadata.Uid))))
+			} else {
+				finishFixtureRelease(t, ctx, admin, ref.OrganizationID, work.ID(child.Metadata.Uid), model.OperationSucceeded)
 			}
 		})
 	}

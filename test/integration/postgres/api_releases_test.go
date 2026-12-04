@@ -277,6 +277,7 @@ WHERE p.org_id=$1 AND p.application_id=$2 ORDER BY g.runtime`, ref.OrganizationI
 		observed.Status.Targets == nil || len(*observed.Status.Targets) != 2 {
 		t.Fatal("mixed release did not expose both observed target outcomes")
 	}
+	finishFixtureRelease(t, f.ctx, admin, ref.OrganizationID, operation, model.OperationPartiallyApplied)
 }
 
 func (f *apiFixture) checkReleaseRollback(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app, revision work.ID, application, token string) {
@@ -295,10 +296,10 @@ RETURNING placement_id::text`
 	input["revisionRef"] = newFixtureID(t).String()
 	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 422, nil)
 	delete(input, "revisionRef")
-	f.applyReleaseRollback(t, path, input, token, application, revision, placement)
+	f.applyReleaseRollback(t, admin, path, input, token, application, revision, placement)
 }
 
-func (f *apiFixture) applyReleaseRollback(t *testing.T, path string, input map[string]any, token, application string, revision, placement work.ID) time.Duration {
+func (f *apiFixture) applyReleaseRollback(t *testing.T, admin *pgx.Conn, path string, input map[string]any, token, application string, revision, placement work.ID) time.Duration {
 	t.Helper()
 	var plan server.ChangePlan
 	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
@@ -313,7 +314,16 @@ func (f *apiFixture) applyReleaseRollback(t *testing.T, path string, input map[s
 	if work.ID(release.Spec.RevisionRef) != revision || len(release.Spec.PlacementRefs) != 1 || work.ID(release.Spec.PlacementRefs[0]) != placement {
 		t.Fatal("rollback did not select the last healthy revision for the requested placement")
 	}
-	return time.Since(accepted)
+	readback := time.Since(accepted)
+	finishFixtureRelease(t, f.ctx, admin, f.org, work.ID(op.Metadata.Uid), model.OperationSucceeded)
+	return readback
+}
+
+func finishFixtureRelease(t *testing.T, ctx context.Context, admin *pgx.Conn, org, operation work.ID, phase model.OperationPhase) {
+	t.Helper()
+	_, err := admin.Exec(ctx, `UPDATE codename.operations SET phase=$3, finished_at=clock_timestamp()
+WHERE org_id=$1 AND id=$2`, org.String(), operation.String(), string(phase))
+	require(t, err)
 }
 
 // measureRollbackAcceptance times the product HTTP plan, apply and readback.
@@ -330,7 +340,7 @@ func (f *apiFixture) measureRollbackAcceptance(t *testing.T, admin *pgx.Conn, re
 		require(t, admin.QueryRow(f.ctx, "SELECT generation FROM codename.applications WHERE org_id=$1 AND id=$2",
 			ref.OrganizationID.String(), app.String()).Scan(&generation))
 		start := time.Now()
-		readback = append(readback, f.applyReleaseRollback(t, application+"/releases/rollback/plan", map[string]any{
+		readback = append(readback, f.applyReleaseRollback(t, admin, application+"/releases/rollback/plan", map[string]any{
 			"baseGeneration": generation, "placementRef": placement.String(),
 		}, token, application, revision, placement))
 		samples = append(samples, time.Since(start))

@@ -25,6 +25,7 @@ type OperationView struct {
 	Operation                     ports.Operation
 	Subject, Release, Application work.ID
 	SubjectKind, FailureClass     string
+	FailureCode                   errcode.Code
 	CreatedAt, UpdatedAt          time.Time
 }
 
@@ -157,6 +158,16 @@ func operationResponse(view OperationView, requestID model.RequestID) (server.Op
 	case model.FailureProviderUnavailable:
 		status.Conditions = append(status.Conditions, server.Condition{Type: "ProviderAvailable", Status: server.ConditionStatusFalse,
 			Reason: "ProviderUnavailable", LastTransitionTime: view.UpdatedAt})
+	}
+	if op.Status.Phase == model.OperationFailed && (view.FailureCode == errcode.BUILD001 || view.FailureCode == errcode.BUILD002) {
+		problem, err := errcode.BuildProblem(view.FailureCode, work.ID(requestID).String())
+		if err != nil {
+			return server.Operation{}, err
+		}
+		operation := server.UID(op.ID)
+		status.Problem = &server.Problem{Type: problem.Type, Code: string(problem.Code), Status: problem.Status,
+			Title: problem.Title, Detail: problem.Detail, OperationRef: &operation, RequestId: server.UID(requestID),
+			Retryable: problem.Retryable, Instance: problem.Instance, Remedies: &[]server.Remedy{{Action: "fixInput"}}}
 	}
 	if op.Status.Reason == model.ReasonRiskEscalated {
 		problem, err := errcode.ToProblem(errcode.PLAN003, work.ID(requestID).String())

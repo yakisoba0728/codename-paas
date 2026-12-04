@@ -4098,15 +4098,17 @@ type OperationSpec struct {
 
 // OperationStatus defines model for OperationStatus.
 type OperationStatus struct {
-	Attempt            *int                   `json:"attempt,omitempty"`
-	Conditions         []Condition            `json:"conditions"`
-	FailureClass       *string                `json:"failureClass,omitempty"`
-	ObservedGeneration int                    `json:"observedGeneration"`
-	Phase              OperationPhase         `json:"phase"`
-	Problem            *Problem               `json:"problem,omitempty"`
-	Reason             *OperationStatusReason `json:"reason,omitempty"`
-	ReleaseRef         *UID                   `json:"releaseRef,omitempty"`
-	Step               *int                   `json:"step,omitempty"`
+	Attempt            *int           `json:"attempt,omitempty"`
+	Conditions         []Condition    `json:"conditions"`
+	FailureClass       *string        `json:"failureClass,omitempty"`
+	ObservedGeneration int            `json:"observedGeneration"`
+	Phase              OperationPhase `json:"phase"`
+
+	// Problem 실패를 확정한 안정 코드의 문제 본문. 빌드 실패는 E-BUILD-001(failureClass user_build), 빌드 하나의 시간·출력·메모리 상한 초과는 E-BUILD-002(resource)이고 status는 422다. 이 두 코드는 HTTP 응답으로 보내지 않는다.
+	Problem    *Problem               `json:"problem,omitempty"`
+	Reason     *OperationStatusReason `json:"reason,omitempty"`
+	ReleaseRef *UID                   `json:"releaseRef,omitempty"`
+	Step       *int                   `json:"step,omitempty"`
 }
 
 // OperationStatusReason defines model for OperationStatus.Reason.

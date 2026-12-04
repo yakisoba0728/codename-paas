@@ -3388,6 +3388,80 @@ paths:
                       observedGeneration: 0
                       conditions: []
                       reason: cp-history-regressed
+                buildFailed:
+                  value:
+                    apiVersion: codename.example/v1alpha1
+                    kind: Operation
+                    metadata:
+                      uid: 00000000-0000-4000-8000-000000000044
+                      name: deploy-web
+                      generation: 1
+                      resourceVersion: rv-1
+                      createdAt: '2026-12-03T00:00:00Z'
+                      updatedAt: '2026-12-03T00:00:00Z'
+                      org: 00000000-0000-4000-8000-000000000001
+                      project: 00000000-0000-4000-8000-000000000002
+                      environment: 00000000-0000-4000-8000-000000000003
+                    spec:
+                      subjectRef:
+                        kind: Application
+                        uid: 00000000-0000-4000-8000-000000000042
+                      type: deploy
+                      planRef: 00000000-0000-4000-8000-000000000041
+                    status:
+                      phase: Failed
+                      observedGeneration: 0
+                      conditions: []
+                      failureClass: user_build
+                      problem:
+                        type: https://docs.codename.example/problems/E-BUILD-001
+                        title: 빌드 실패
+                        status: 422
+                        retryable: false
+                        detail: 빌드 로그를 확인하고 소스나 Dockerfile을 고친 뒤 다시 배포하세요.
+                        instance: urn:uuid:00000000-0000-4000-8000-000000000045
+                        code: E-BUILD-001
+                        requestId: 00000000-0000-4000-8000-000000000045
+                        operationRef: 00000000-0000-4000-8000-000000000044
+                        remedies:
+                        - action: fixInput
+                buildLimitExceeded:
+                  value:
+                    apiVersion: codename.example/v1alpha1
+                    kind: Operation
+                    metadata:
+                      uid: 00000000-0000-4000-8000-000000000044
+                      name: deploy-web
+                      generation: 1
+                      resourceVersion: rv-1
+                      createdAt: '2026-12-03T00:00:00Z'
+                      updatedAt: '2026-12-03T00:00:00Z'
+                      org: 00000000-0000-4000-8000-000000000001
+                      project: 00000000-0000-4000-8000-000000000002
+                      environment: 00000000-0000-4000-8000-000000000003
+                    spec:
+                      subjectRef:
+                        kind: Application
+                        uid: 00000000-0000-4000-8000-000000000042
+                      type: deploy
+                      planRef: 00000000-0000-4000-8000-000000000041
+                    status:
+                      phase: Failed
+                      observedGeneration: 0
+                      conditions: []
+                      failureClass: resource
+                      problem:
+                        type: https://docs.codename.example/problems/E-BUILD-002
+                        title: 빌드 하나의 상한 초과
+                        status: 422
+                        retryable: false
+                        detail: 빌드가 시간·출력·메모리 상한을 넘었습니다. 빌드를 줄이거나 나눈 뒤 다시 배포하세요.
+                        instance: urn:uuid:00000000-0000-4000-8000-000000000045
+                        code: E-BUILD-002
+                        requestId: 00000000-0000-4000-8000-000000000045
+                        operationRef: 00000000-0000-4000-8000-000000000044
+                        remedies:
+                        - action: fixInput
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -10416,6 +10490,7 @@ components:
           - risk-escalated
         problem:
           $ref: '#/components/schemas/Problem'
+          description: 실패를 확정한 안정 코드의 문제 본문. 빌드 실패는 E-BUILD-001(failureClass user_build), 빌드 하나의 시간·출력·메모리 상한 초과는 E-BUILD-002(resource)이고 status는 422다. 이 두 코드는 HTTP 응답으로 보내지 않는다.
       allOf:
       - if:
           properties:

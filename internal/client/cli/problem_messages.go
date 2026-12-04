@@ -38,6 +38,8 @@ var englishProblems = map[errcode.Code]string{
 	errcode.AGENT002:    "Version, capability, or clock requirements are unmet",
 	errcode.AGENT003:    "Work signature, generation, expiry, fence, or checkpoint was rejected",
 	errcode.RUN001:      "Runtime capability or configuration is unsupported",
+	errcode.BUILD001:    "Build or build output validation failed",
+	errcode.BUILD002:    "Build exceeded its time, output, or memory limit",
 	errcode.RUN002:      "Runtime readiness, isolation, or policy validation failed",
 	errcode.ROUTE001:    "Management origin or hostname ownership conflicts",
 	errcode.ROUTE002:    "Route activation, public verification, or certificate check failed",

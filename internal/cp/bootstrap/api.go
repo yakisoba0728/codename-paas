@@ -508,7 +508,7 @@ func IdentityAPIDependencies(identityService *identity.Service, backend *postgre
 	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
 		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
-			Release: detail.Release, FailureClass: detail.FailureClass, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
+			Release: detail.Release, FailureClass: detail.FailureClass, FailureCode: detail.FailureCode, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
 	return deps
 }

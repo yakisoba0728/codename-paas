@@ -233,10 +233,13 @@ func newBuildGitHub(t *testing.T, commit string) *github.Client {
 	return github.New(buildGitHubTransport(t, commit))
 }
 
-func buildGitHubTransport(t *testing.T, commit string) githubread.Call {
+func buildGitHubTransport(t *testing.T, commit string, fixture ...map[string][]byte) githubread.Call {
 	t.Helper()
 	tree := strings.Repeat("b", 40)
 	files := map[string][]byte{"Containerfile": []byte("FROM scratch AS fixture\nCOPY asset.txt /asset.txt\n"), "asset.txt": []byte("approved build output")}
+	if len(fixture) == 1 {
+		files = fixture[0]
+	}
 	content := make(map[string][]byte, len(files))
 	var entries []map[string]any
 	for name, data := range files {

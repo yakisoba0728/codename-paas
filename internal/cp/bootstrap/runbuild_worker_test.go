@@ -31,10 +31,26 @@ func TestRunBuildRetryPacesVerifiedReceipts(t *testing.T) {
 			if err != nil || next.step != tc.step || next.batch != tc.attempt {
 				t.Fatalf("retry after five minutes = %#v, %v", next, err)
 			}
-			failed.Code = string(errcode.RUN001)
-			if _, _, err := nextBuildRound(failed, now); !errors.Is(err, errcode.RUN001) {
-				t.Fatalf("permanent build failure = %v", err)
-			}
+
 		})
+	}
+}
+
+func TestRunBuildTerminalReturnsClassifiedCode(t *testing.T) {
+	for _, tc := range []struct {
+		phase      string
+		code, want errcode.Code
+	}{
+		{"Completed", errcode.BUILD001, errcode.BUILD001},
+		{"Completed", errcode.BUILD002, errcode.BUILD002},
+		{"Completed", errcode.RUN001, errcode.PLATFORM001},
+		{"Rejected", errcode.RUN001, errcode.RUN001},
+		{"Rejected", errcode.BUILD002, errcode.PLATFORM001},
+		{"Completed", "E-UNKNOWN-001", errcode.PLATFORM001},
+	} {
+		terminal := postgres.BuildTerminal{Phase: tc.phase, Code: string(tc.code)}
+		if _, _, err := nextBuildRound(terminal, time.Now()); !errors.Is(err, tc.want) {
+			t.Fatalf("permanent build %s/%s = %v, want %s", tc.phase, tc.code, err, tc.want)
+		}
 	}
 }

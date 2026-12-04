@@ -18,6 +18,8 @@ func TestRunBuildRetryDelayIsFiveMinutesForTemporaryReceipts(t *testing.T) {
 		{work.ActionRunBuild, "Rejected", errcode.RUN002, true},
 		{work.ActionRunBuild, "Completed", errcode.RUN002, true},
 		{work.ActionRunBuild, "Completed", errcode.RUN001, false},
+		{work.ActionRunBuild, "Completed", errcode.BUILD001, false},
+		{work.ActionRunBuild, "Completed", errcode.BUILD002, false},
 		{work.ActionRunBuild, "ResultUnknown", errcode.RUN002, false},
 		{work.ActionRunBuild, "Accepted", errcode.RUN002, false},
 		{work.ActionEnsureRevision, "Completed", errcode.RUN002, false},

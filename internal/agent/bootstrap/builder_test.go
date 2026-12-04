@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"os"
@@ -70,14 +71,19 @@ func TestBuilderMapsAdmissionAndExecutionReceipts(t *testing.T) {
 		{"disk shortage", buildkit.ErrDiskUnavailable, nil, runtime.OutcomeRejected, errcode.RUN002},
 		{"verification interrupted", nil, errors.Join(buildkit.ErrBuildInterrupted, buildkit.ErrIsolationHeld),
 			runtime.OutcomeObserved, errcode.RUN002},
-		{"buildkitd exited", nil, buildkit.ErrBuild, runtime.OutcomeObserved, errcode.RUN001},
+		{"buildkitd exited", nil, buildkit.ErrBuild, runtime.OutcomeObserved, errcode.BUILD001},
 		{"busy", buildkit.ErrBuilderBusy, nil, runtime.OutcomeRejected, errcode.RUN002},
 		{"input unsupported", nil, buildkit.ErrInput, runtime.OutcomeRejected, errcode.RUN001},
 		{"cleanup failure", nil, errors.Join(buildkit.ErrCleanup, buildkit.ErrBuild), runtime.OutcomeObserved, errcode.RUN002},
-		{"solve timeout", nil, errors.Join(buildkit.ErrBuild, context.DeadlineExceeded), runtime.OutcomeObserved, errcode.RUN001},
+		{"solve timeout", nil, errors.Join(buildkit.ErrBuildLimit, context.DeadlineExceeded), runtime.OutcomeObserved, errcode.BUILD002},
+		{"output limit", nil, fmt.Errorf("%w (output)", buildkit.ErrBuildLimit), runtime.OutcomeObserved, errcode.BUILD002},
+		{"memory limit", nil, fmt.Errorf("%w (memory)", buildkit.ErrBuildLimit), runtime.OutcomeObserved, errcode.BUILD002},
+		{"limit before build failure", nil, errors.Join(buildkit.ErrBuildLimit, buildkit.ErrBuild), runtime.OutcomeObserved, errcode.BUILD002},
+		{"cleanup before limit", nil, errors.Join(buildkit.ErrBuildLimit, buildkit.ErrCleanup), runtime.OutcomeObserved, errcode.RUN002},
+		{"interruption before limit", nil, errors.Join(buildkit.ErrBuildLimit, buildkit.ErrBuildInterrupted), runtime.OutcomeObserved, errcode.RUN002},
 		{"publish timeout", nil, context.DeadlineExceeded, runtime.OutcomeObserved, errcode.RUN002},
-		{"checkout timeout", nil, errors.Join(buildkit.ErrBeforeSession, context.DeadlineExceeded), runtime.OutcomeRejected, errcode.RUN002},
-		{"bad export", nil, buildkit.ErrArchive, runtime.OutcomeObserved, errcode.RUN001},
+		{"checkout timeout", nil, context.DeadlineExceeded, runtime.OutcomeObserved, errcode.RUN002},
+		{"bad export", nil, buildkit.ErrArchive, runtime.OutcomeObserved, errcode.BUILD001},
 		{"unexpected", nil, errors.New("unexpected"), runtime.OutcomeObserved, errcode.PLATFORM001},
 	} {
 		t.Run(test.name, func(t *testing.T) {

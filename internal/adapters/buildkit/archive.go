@@ -25,15 +25,25 @@ type descriptor struct {
 	Size      int64
 }
 
-func archiveDigest(ctx context.Context, dir string) (runtime.Digest, error) {
+func checkArchiveSize(root *os.Root, outputMax int64) error {
+	info, err := root.Lstat(outputName)
+	if err != nil || !info.Mode().IsRegular() {
+		return ErrArchive
+	}
+	if info.Size() > outputMax {
+		return errors.Join(ErrArchive, buildLimit("output"))
+	}
+	return nil
+}
+
+func archiveDigest(ctx context.Context, dir string, outputMax int64) (runtime.Digest, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return runtime.Digest{}, err
 	}
 	defer func() { _ = root.Close() }()
-	info, err := root.Lstat(outputName)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxArchive {
-		return runtime.Digest{}, ErrArchive
+	if err := checkArchiveSize(root, outputMax); err != nil {
+		return runtime.Digest{}, err
 	}
 	file, err := root.Open(outputName)
 	if err != nil {
