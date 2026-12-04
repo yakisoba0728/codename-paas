@@ -255,6 +255,10 @@ test_providers() (
         exit 2
     fi
     local goose work adapter
+    local -a provider_test_output=()
+    if [[ ${CI_PROVIDER_TEST_JSON:-} == 1 ]]; then
+        provider_test_output=(-json)
+    fi
     goose=$("$install_tool" goose)
     work=$(mktemp -d /tmp/cn-providers.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
@@ -263,7 +267,7 @@ test_providers() (
     go test -race -c -o "$adapter" ./internal/adapters/postgres
     chmod 0700 "$adapter"
     install -m 0700 "$goose" "$work/goose"
-    go test -tags integration -race -count=1 -timeout=2m -v ./test/integration/providers
+    go test -tags integration -race -count=1 -timeout=2m -v "${provider_test_output[@]}" ./test/integration/providers
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
         go test -tags integration -race -count=1 -timeout=2m -v -run '^TestProviderMaterialRecovery$' ./test/integration/postgres
     CODENAME_TEST_POSTGRES=1 ./deploy/lab/access/run.sh -run '^Test(PebbleHTTP01Provider|ApprovedRouteNetworkWork)$'

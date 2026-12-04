@@ -44,24 +44,10 @@ func TestRootlessOCI(t *testing.T) {
 	docker := newDockerLab(t)
 	docker.ensureImage(t, ctx, buildkit.Image)
 	docker.ensureImage(t, ctx, buildkit.NetworkImage)
-	artifactDir := t.TempDir()
-	if err := os.Chmod(artifactDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	builder, err := buildkit.New(buildkit.Config{
-		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifactDir, ResourcePrefix: cacheFixturePrefix(t, docker, "cn-r4a"),
-		Egress: buildkit.EgressConfig{
-			DNS: netip.MustParseAddr("1.1.1.1"),
-			Protected: []netip.Prefix{
-				netip.MustParsePrefix("1.0.0.1/32"),
-				netip.MustParsePrefix("8.8.8.8/32"),
-				netip.MustParsePrefix("9.9.9.9/32"),
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	config := rootlessOCIConfig(t, docker)
+	artifactDir := config.ArtifactDir
+	builder, err := buildkit.New(config)
+	requireNoError(t, err)
 	input := docker.fixture(t, ctx)
 	token := secretvalue.New([]byte("test-only"))
 	t.Cleanup(token.Destroy)
@@ -113,22 +99,69 @@ RUN set -eu; if output=$(iptables -N CN_RUN_TEST 2>&1); then iptables -X CN_RUN_
 			t.Fatal(err)
 		}
 	})
-	t.Run("blocks and cancels on anchor rule loss during RUN", func(t *testing.T) {
+	// Each fault holds its builder and persists the hold in its artifact directory.
+	runIsolationFault := func(name string, inject func(*testing.T, context.Context, dockerLab, *buildkit.Builder, buildkit.Request)) {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+			defer cancel()
+			config := rootlessOCIConfig(t, docker)
+			builder, err := buildkit.New(config)
+			requireNoError(t, err)
+			faultRequest := request
+			faultRequest.ContextDir = docker.fixture(t, ctx)
+			inject(t, ctx, docker, builder, faultRequest)
+			assertIsolationHeld(t, ctx, config)
+		})
+	}
+	runIsolationFault("blocks and cancels on anchor rule loss during RUN", func(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request) {
 		testBuildRuleLoss(t, ctx, docker, builder, request, false)
-		assertEmpty(t, artifactDir)
 	})
-	t.Run("blocks and cancels on host rule loss during RUN", func(t *testing.T) {
+	runIsolationFault("blocks and cancels on host rule loss during RUN", func(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request) {
 		testBuildRuleLoss(t, ctx, docker, builder, request, true)
-		assertEmpty(t, artifactDir)
 	})
-	t.Run("cancels an in-progress registry pull when anchor rules disappear", func(t *testing.T) {
-		testPullAnchorLoss(t, ctx, docker, builder, request)
-		assertEmpty(t, artifactDir)
-	})
-	t.Run("cancels the export when the network namespace anchor stops", func(t *testing.T) {
+	runIsolationFault("cancels an in-progress registry pull when anchor rules disappear", testPullAnchorLoss)
+	runIsolationFault("cancels the export when the network namespace anchor stops", func(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request) {
 		testCancelBuild(t, ctx, docker, builder, request, true)
-		assertEmpty(t, artifactDir)
 	})
+}
+
+func rootlessOCIConfig(t *testing.T, docker dockerLab) buildkit.Config {
+	t.Helper()
+	artifactDir := t.TempDir()
+	requireNoError(t, os.Chmod(artifactDir, 0o700))
+	return buildkit.Config{
+		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifactDir,
+		ResourcePrefix: cacheFixturePrefix(t, docker, "cn-r4a"),
+		Egress: buildkit.EgressConfig{
+			DNS: netip.MustParseAddr("1.1.1.1"),
+			Protected: []netip.Prefix{
+				netip.MustParsePrefix("1.0.0.1/32"),
+				netip.MustParsePrefix("8.8.8.8/32"),
+				netip.MustParsePrefix("9.9.9.9/32"),
+			},
+		},
+	}
+}
+
+func assertIsolationHeld(t *testing.T, ctx context.Context, config buildkit.Config) {
+	t.Helper()
+	const marker = ".isolation-held"
+	info, err := os.Lstat(filepath.Join(config.ArtifactDir, marker))
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("expected a persisted isolation hold marker, got %v, err=%v", info, err)
+	}
+	entries, err := os.ReadDir(config.ArtifactDir)
+	requireNoError(t, err)
+	for _, entry := range entries {
+		if entry.Name() != marker {
+			t.Errorf("unexpected build artifact after isolation loss: %s", entry.Name())
+		}
+	}
+	restarted, err := buildkit.New(config)
+	requireNoError(t, err)
+	if err := restarted.CheckAdmission(ctx); !errors.Is(err, buildkit.ErrIsolationHeld) {
+		t.Fatalf("isolation hold did not survive builder recreation: %v", err)
+	}
 }
 
 func testOCIExport(t *testing.T, ctx context.Context, builder *buildkit.Builder, request buildkit.Request, artifactDir string) {

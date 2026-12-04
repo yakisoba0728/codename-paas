@@ -23,6 +23,7 @@ from lab_resources import KUBECONFIG, pins, preflight, residue, sample_docker, t
 
 TOGGLES = {
     "postgres": "CODENAME_TEST_POSTGRES",
+    "s3": "CODENAME_TEST_S3",
     "registry": "CODENAME_TEST_PRIVATE_REGISTRY",
     "dind": "CODENAME_TEST_DIND",
     "k3s": "CODENAME_TEST_K3S",
@@ -30,6 +31,7 @@ TOGGLES = {
 }
 IMAGES = {
     "postgres": ("postgres",),
+    "s3": ("minio",),
     "registry": ("registry",),
     "dind": ("docker", "busybox"),
     "k3s": (),
@@ -40,7 +42,7 @@ IMAGES = {
     "buildkit": ("buildkit", "busybox", "docker", "registry"),
     "runbuild-dind": ("docker", "buildkit", "registry", "postgres", "k3s"),
 }
-GO_TEST = ("go", "test", "-tags=integration", "-race", "-count=1", "-timeout=7m", "-json")
+GO_TEST = ("go", "test", "-tags=integration", "-race", "-count=1", "-json")
 ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError)
 
 
@@ -227,13 +229,17 @@ def postgres_fixture(evidence, name):
         ["./scripts/ci/install-tool", "goose"], text=True).strip()
     with tempfile.TemporaryDirectory(prefix=f"{name}-", dir=evidence) as directory:
         adapter = Path(directory) / "postgres.test"
+        api = Path(directory) / "codename-server"
         local_goose = Path(directory) / "goose"
         shutil.copyfile(goose, local_goose)
         local_goose.chmod(0o700)
         subprocess.run(["go", "test", "-race", "-covermode=atomic", "-c", "-o", adapter,
                         "./internal/adapters/postgres"], check=True)
+        subprocess.run(["go", "build", "-o", api, "./cmd/codename-server"], check=True)
         adapter.chmod(0o700)
+        api.chmod(0o700)
         yield {"CN_TEST_GOOSE": str(local_goose.resolve()), "CN_TEST_PG_ADAPTER_BINARY": str(adapter.resolve()),
+               "CN_TEST_API_BINARY": str(api.resolve()),
                "CN_TEST_PG_COVERPROFILE": str((evidence / f"{name}-coverage.out").resolve())}
 
 
@@ -257,15 +263,25 @@ def run_suite(evidence, name, suite):
     path = suite["path"]
     labs = suite["labs"]
     runner = suite.get("runner", "go")
-    required = suite.get("required", [])
-    command = [*GO_TEST, f"./{path}"]
-    if child := suite.get("child"):
-        # The parent launches this helper with its own arguments and observes the process crash.
-        command.insert(-1, "-skip=^" + re.escape(child) + "$")
+    selection = suite.get("tests", [])
+    required = [*suite.get("required", ()), *selection]
+    timeout = suite.get("timeout", "7m")
+    command = [*GO_TEST, f"-timeout={timeout}", f"./{path}"]
+    if selection:
+        command.insert(-1, "-run=" + product_selection(selection))
+    if children := suite.get("children"):
+        # The parent launches these helpers with its own arguments and observes the process crash.
+        command.insert(-1, "-skip=" + product_selection(children))
     if runner == "postgres":
         with postgres_fixture(evidence, name) as env:
             return execute(evidence, name, command, go_package(path), labs, required,
                            extra_env=env)
+    if runner == "backup":
+        with tempfile.TemporaryDirectory(prefix="cn-backup-tools-") as scratch:
+            checkpoint = Path(scratch) / "checkpoint.test"
+            subprocess.run(["go", "test", "-race", "-c", "-o", checkpoint, "./internal/cp/local/recovery"], check=True)
+            return execute(evidence, name, command, go_package(path), labs, required,
+                           extra_env={"CN_TEST_CHECKPOINT_CREDENTIAL_BINARY": str(checkpoint)})
 
     if path == "test/integration/docker":
         with docker_fixtures() as env:
@@ -284,7 +300,7 @@ def run_suite(evidence, name, suite):
     env = {"GOFLAGS": flags.strip()}
     if runner == "providers":
         return execute(evidence, name, ["make", "test-providers"], go_package(path), labs,
-                       required, extra_env=env)
+                       required, extra_env={"CI_PROVIDER_TEST_JSON": "1"})
     if runner == "mixed":
         return execute(evidence, name, ["./test/integration/kubernetes/run.sh", "host"], go_package(path), labs,
                        required, extra_env=env | {"CODENAME_TEST_MIXED": "1"}, profile_manages_lock=True)
