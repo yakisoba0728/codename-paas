@@ -80,6 +80,8 @@ func (s *Store) InEnrollment(ctx context.Context, installation work.ID, key port
 	})
 }
 
+// Read reads the first enrollment that the token names: one agent role that its target runs now, the
+// workload, edge or builder agent of a Docker server or the connector of a cluster (D-028).
 func (t *EnrollmentTx) Read(ctx context.Context) (AgentEnrollmentRow, error) {
 	var row AgentEnrollmentRow
 	var target, agent pgtype.UUID
@@ -95,7 +97,8 @@ JOIN targets t ON (t.org_id,t.id)=(e.org_id,e.target_id)
 LEFT JOIN servers s ON (s.org_id,s.id)=(t.org_id,t.server_id)
 LEFT JOIN clusters c ON (c.org_id,c.id)=(t.org_id,t.cluster_id)
 WHERE e.org_id=$1 AND e.id=$2 AND (
-    (t.runtime='docker' AND s.decommissioned_at IS NULL AND e.requested_roles=ARRAY['workload']::agent_role[])
+    (t.runtime='docker' AND s.decommissioned_at IS NULL AND e.requested_roles <@ s.roles AND e.requested_roles IN
+        (ARRAY['workload']::agent_role[], ARRAY['edge']::agent_role[], ARRAY['builder']::agent_role[]))
  OR (t.runtime='kubernetes' AND c.id IS NOT NULL AND c.decommissioned_at IS NULL AND e.requested_roles=ARRAY['cluster-connector']::agent_role[]))
 FOR UPDATE OF e`, postgresID(t.agent.scope.Org), postgresID(t.id), postgresID(t.agent.scope.Installation)).
 		Scan(&target, &agent, &row.Roles, &trust, &row.Phase, &row.Runtime, &issued, &row.ExpiresAt, &row.Used, &row.Revoked, &row.CSR, &digest, &row.SealKey)

@@ -3,10 +3,12 @@ package bootstrap
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/agent/secretfiles"
+	"github.com/codename-dev/codename/internal/platform/config"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -29,27 +31,51 @@ type edgeConnector struct {
 	target       runtime.TargetRef
 	installation work.ID
 	group        work.ID
+	provisioned  sealingKeyFile
 	key          secretfiles.ConnectorKey
 	apply        func(context.Context, runtime.VerifiedEnvelope, workcodec.TunnelConnectorAction, secretvalue.Value) ([]runtime.TunnelConnectorObservation, error)
 }
 
-// withReturnedKey opens tunnel tokens with the sealing key that the node's return
-// registered, to which the CP seals them from then on (D-069).
-func (e *edgeConnector) withReturnedKey(raw []byte) (*edgeConnector, error) {
-	identity, public, err := secretfiles.ScalarIdentity(raw)
+func (e *edgeConnector) withSealingKey(scalar []byte) (*edgeConnector, error) {
+	public, identity, err := e.provisioned.current(scalar)
 	if err != nil {
-		return nil, errcode.AGENT001
+		return nil, err
 	}
 	defer identity.Destroy()
-	returned := *e
+	bound := *e
 	if err := identity.Reveal(func(encoded []byte) error {
 		var parseErr error
-		returned.key, parseErr = secretfiles.ParseConnectorKey(public, encoded)
+		bound.key, parseErr = secretfiles.ParseConnectorKey(public, encoded)
 		return parseErr
 	}); err != nil {
 		return nil, errcode.AGENT001
 	}
-	return &returned, nil
+	return &bound, nil
+}
+
+type sealingKeyFile struct {
+	file, public string
+}
+
+// current falls back to the provisioned file for legacy sessions without enrollment state.
+func (p sealingKeyFile) current(scalar []byte) ([32]byte, secretvalue.Value, error) {
+	if scalar != nil {
+		identity, public, err := secretfiles.ScalarIdentity(scalar)
+		if err != nil {
+			return [32]byte{}, secretvalue.Value{}, errcode.AGENT001
+		}
+		return public, identity, nil
+	}
+	public, err := hex.DecodeString(p.public)
+	if err != nil || len(public) != 32 || p.file == "" {
+		return [32]byte{}, secretvalue.Value{}, errcode.AGENT001
+	}
+	raw, err := config.ReadPrivate(p.file)
+	if err != nil {
+		return [32]byte{}, secretvalue.Value{}, errcode.AGENT001
+	}
+	defer clear(raw)
+	return [32]byte(public), secretvalue.New(raw), nil
 }
 
 func (e edgeConnector) bind(ctx context.Context, wire *workcodec.SignedEnvelope, verify func(context.Context, string, []byte, []byte) error) (runtime.VerifiedEnvelope, error) {

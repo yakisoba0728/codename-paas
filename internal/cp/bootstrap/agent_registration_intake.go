@@ -154,11 +154,18 @@ func (a agentAuthority) acceptEnrollment(ctx context.Context, req *agentwire.Enr
 	}, nil
 }
 
+// enrollmentTarget is the target kind and the one agent role that a first enrollment asks for. A server
+// enrolls its workload, edge or builder agent, and a cluster its connector (D-028).
 func enrollmentTarget(req *agentwire.EnrollmentRequest) (trust.TargetKind, work.AgentRole) {
-	switch {
-	case req.GetTargetKind() == agentwire.ServerTarget && slices.Equal(req.GetRoles(), []agentwire.AgentRole{agentwire.WorkloadRole}):
+	server := req.GetTargetKind() == agentwire.ServerTarget
+	switch roles := req.GetRoles(); {
+	case server && slices.Equal(roles, []agentwire.AgentRole{agentwire.WorkloadRole}):
 		return trust.Server, work.RoleWorkload
-	case req.GetTargetKind() == agentwire.ClusterTarget && slices.Equal(req.GetRoles(), []agentwire.AgentRole{agentwire.ClusterConnector}):
+	case server && slices.Equal(roles, []agentwire.AgentRole{agentwire.EdgeRole}):
+		return trust.Server, work.RoleEdge
+	case server && slices.Equal(roles, []agentwire.AgentRole{agentwire.BuilderRole}):
+		return trust.Server, work.RoleBuilder
+	case req.GetTargetKind() == agentwire.ClusterTarget && slices.Equal(roles, []agentwire.AgentRole{agentwire.ClusterConnector}):
 		return trust.Cluster, work.RoleClusterConnector
 	default:
 		return 0, 0

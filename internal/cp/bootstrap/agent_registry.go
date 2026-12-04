@@ -101,10 +101,7 @@ type registryTx struct {
 }
 
 func (r registryTx) scope() trust.EnrollmentScope {
-	kind, role := trust.Server, work.RoleWorkload
-	if r.row.Runtime == "kubernetes" {
-		kind, role = trust.Cluster, work.RoleClusterConnector
-	}
+	kind, role, _ := sessionRole(r.row.Roles)
 	return trust.EnrollmentScope{
 		Target: trust.Target{InstallationID: r.authority.installation, OrganizationID: r.row.Org, TargetID: r.row.Target, Kind: kind},
 		Roles:  []work.AgentRole{role}, TrustGeneration: work.Generation(r.row.Trust),

@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"encoding/hex"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/buildkit"
 	"github.com/codename-dev/codename/internal/agent/secretfiles"
 	buildagent "github.com/codename-dev/codename/internal/builder/agent"
-	"github.com/codename-dev/codename/internal/platform/config"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -21,8 +19,9 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
-func bindBuilderMaterial(s runtimeSessionConfig, cfg RuntimeConfig, components *RuntimeComponents, returned []byte) error {
-	public, key, err := builderSealingKey(cfg.Builder, returned)
+func bindBuilderMaterial(s runtimeSessionConfig, cfg RuntimeConfig, components *RuntimeComponents, seal []byte) error {
+	provisioned := sealingKeyFile{file: cfg.Builder.SealingKeyFile, public: cfg.Builder.SealingPublicKey}
+	public, key, err := provisioned.current(seal)
 	if err != nil {
 		return err
 	}
@@ -40,28 +39,6 @@ func bindBuilderMaterial(s runtimeSessionConfig, cfg RuntimeConfig, components *
 	effect := agentBuildEffect{github: githubread.New(send), host: components.builder, vault: vault, send: send}
 	components.Executor = builderWork{build: effect.execute, admit: func(context.Context) error { return nil }, vault: vault}
 	return nil
-}
-
-// builderSealingKey is the key that the CP seals build material to: the provisioned key
-// until a return registers the next one (D-069).
-func builderSealingKey(settings *BuilderRuntimeConfig, returned []byte) ([32]byte, secretvalue.Value, error) {
-	if returned != nil {
-		key, public, err := secretfiles.ScalarIdentity(returned)
-		if err != nil {
-			return [32]byte{}, secretvalue.Value{}, errcode.AGENT001
-		}
-		return public, key, nil
-	}
-	public, err := hex.DecodeString(settings.SealingPublicKey)
-	if err != nil || len(public) != 32 {
-		return [32]byte{}, secretvalue.Value{}, errcode.AGENT001
-	}
-	raw, err := config.ReadPrivate(settings.SealingKeyFile)
-	if err != nil {
-		return [32]byte{}, secretvalue.Value{}, errcode.AGENT001
-	}
-	defer clear(raw)
-	return [32]byte(public), secretvalue.New(raw), nil
 }
 
 type buildOutbound = func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error)

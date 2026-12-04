@@ -6,7 +6,9 @@
 
 ## 전용 빌더 에이전트
 
-전용 빌더 호스트에서는 `codename-builder.service`가 `/etc/codename/builder.env`의 `CODENAME_GATEWAY`와 `CODENAME_AGENT_RUNTIME_CONFIG_JSON`을 읽는다. 런타임 구성은 `role: "builder"`, `runtime: "docker"`, 전용 Docker의 `dockerSocket`, 등록 ID 및 `session`을 지정한다. `journalPath`는 빌더 상태 디렉터리 아래에 둔다. `builder`에는 `dockerPath`, `artifactDir`과 `egress`가 필요하다. `egress.dns`는 공개 DNS IPv4 주소이며 `egress.protected`에는 관리·CP·노드 수신기의 모든 IPv4 대역을 넣는다. 필요한 경우에만 `egress.privateRegistries`에 승인된 IPv4:포트 목록을 지정한다. 등록 세션에서 빌드 자격을 받으려면 `builder.sealingKeyFile`에 해당 등록의 age X25519 개인 키 파일을, `builder.sealingPublicKey`에 32바이트 공개 키의 hex 값을 지정한다.
+전용 빌더 호스트에서는 `codename-builder.service`가 `/etc/codename/builder.env`의 `CODENAME_GATEWAY`와 `CODENAME_AGENT_RUNTIME_CONFIG_JSON`을 읽는다. 런타임 구성에 `role: "builder"`, `runtime: "docker"`, 설치 및 대상 ID, 전용 Docker의 `dockerSocket`, 등록을 마친 세션 파일의 절대 경로인 `enrollmentFile`을 지정한다. `builder`에는 `dockerPath`, `artifactDir`과 `egress`가 필요하다. `egress.dns`는 공개 DNS IPv4 주소이며 `egress.protected`에는 관리·CP·노드 수신기의 모든 IPv4 대역을 넣는다. 필요한 경우에만 `egress.privateRegistries`에 승인된 IPv4:포트 목록을 지정한다.
+
+등록 구성에는 `Role: "builder"`를 지정한다. `ReturnDirectory`는 서비스 상태 디렉터리인 `/var/lib/codename-builder`로 설정하고, 인증서·신원 키·저널 경로를 그 아래에 둔다. 세션 구성의 `InstallationID`와 `TargetID`는 런타임 구성의 ID와 일치해야 한다. 관리 API에서 해당 대상의 `builder` 역할 등록 토큰을 발급받아 서비스 사용자로 `codename-agent enroll --bootstrap-config /etc/codename/builder-session.json`을 실행한다. 등록 명령에만 `CODENAME_AGENT_SESSION_CONFIG`를 `enrollmentFile`과 같은 경로로 지정하고 토큰은 표준 입력으로 전달한다. `DynamicUser`를 쓰면 동일한 `User=codename-builder`, `DynamicUser=yes`, `StateDirectory=codename-builder`, `StateDirectoryMode=0700` 속성의 일회성 systemd 서비스에서 등록 명령을 실행할 수 있다. 운영자가 명령이 출력한 지문을 승인하면 세션 파일과 봉인 키가 상태 디렉터리에 저장된다. 에이전트가 그 상태에서 현재 봉인 키를 읽으므로 런타임에는 `agentId`, `journalPath`, `session`, `sealingKeyFile`, `sealingPublicKey`를 지정하지 않는다.
 
 `artifactDir`은 서비스 소유의 0700 디렉터리이며, 여유 공간 판정에 출력과 캐시를 모두 반영할 수 있도록 Docker 데이터와 같은 파일시스템에 둔다. 전용 엔진에 고정 BuildKit과 네트워크 보조 이미지를 준비한다. systemd는 빌더 에이전트가 실패하면 재기동한다. 에이전트는 이전 세션을 정리하고 중단된 시도의 저널을 닫은 뒤 두 격리 층을 확인할 때까지 빌드를 보류한다.
 
@@ -21,7 +23,7 @@
 - worker의 `CODENAME_TUNNEL_CONNECTOR_EDGE_FILE`은 `Organization`, `Group`, `Server` UUID와 Cloudflare가 관측하는 에지 공인 IP `Origin`을 담은 전용 JSON이다. `CODENAME_EDGE_SIGNER_SOCKET`과 `CODENAME_EDGE_SIGNER_UID`는 signer IPC를, `CODENAME_EDGE_WORK_SOCKET`과 `CODENAME_EDGE_WORK_GATEWAY_UID`는 gateway IPC를 지정한다.
 - 실행기가 없으면 연산은 `RetryWait`에서 1·2·4·8·15분 간격으로 최대 8회 기다린다. 예산이 소진되면 `platform_executor_unavailable`로 실패하고, 실행 효과가 없는 라우트의 대기 변경을 해제한다. 실행 효과가 있었을 수 있는 라우트는 `Held(result-unknown)`에서 확인을 기다린다.
 - gateway 역할 구성의 `EdgeRelay`에 같은 작업 소켓과 worker UID(`Path`, `PeerUID`)를 지정한다. signer의 worker용 소켓은 커넥터 서명 요청도 처리한다. gateway는 에지의 mTLS 작업 스트림으로 서명 봉투를 보낸다.
-- 에지 에이전트의 런타임 구성에서 `dockerSocket`을 로컬 루트리스 Docker 소켓으로 지정한다. `edge.connector`의 `groupId`, `serverId`, `network`, `tokenDirectory`, `sealingKeyFile`, `sealingPublicKey`는 각각 에지 그룹, 배치 그룹의 에지 서버, Traefik의 로컬 브리지, 에이전트 소유 tmpfs 하위 디렉터리, 해당 등록의 age X25519 키 파일, 등록 공개 키의 32바이트 hex 값이다. 에이전트는 해당 루트리스 Docker 사용자로 실행한다. 소켓과 tmpfs 상위 디렉터리를 서비스에서 사용할 수 있게 하고 버전 고정 cloudflared 이미지를 준비한다.
+- 에지 에이전트의 런타임 구성에서 `dockerSocket`을 로컬 루트리스 Docker 소켓으로 지정한다. `edge.connector`의 `groupId`, `serverId`, `network`, `tokenDirectory`는 각각 에지 그룹, 배치 그룹의 에지 서버, Traefik의 로컬 브리지, 에이전트 소유 tmpfs 하위 디렉터리다. 빌더와 같은 등록 절차에서 역할을 `edge`로 지정한 뒤 런타임의 `enrollmentFile`에 완료된 세션 파일을 지정한다. 기존 설치에서 별도로 배치한 봉인 키는 복귀가 확정된 뒤 설치 경로에서 삭제할 수 있다. 에이전트는 해당 루트리스 Docker 사용자로 실행한다. 소켓과 tmpfs 상위 디렉터리를 서비스에서 사용할 수 있게 하고 버전 고정 cloudflared 이미지를 준비한다.
 - 커넥터 토큰은 등록 키에 봉인해 전달한다. 에이전트는 서명과 터널·노드 결속을 검증한 뒤 같은 사용자로 실행한 에이전트 하위 프로세스의 표준 입력으로 토큰을 전달한다. 하위 프로세스는 `0700` tmpfs 디렉터리에 버전별 파일을 쓰고, 에이전트는 읽기 전용 마운트와 로그 드라이버 `none`으로 커넥터를 시작한다. 에지가 다시 연결되면 worker는 현재 연결된 세대의 토큰을 새 세션에 다시 봉인한다.
 
 
