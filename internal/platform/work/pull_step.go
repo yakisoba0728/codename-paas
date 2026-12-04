@@ -6,13 +6,14 @@ const (
 	DockerPullStepBase   = 1 << 29
 	DockerPullRoundSize  = 800
 	DockerPullLayoutSize = 2 * DockerPullRoundSize
-	DockerPullStepLimit  = DockerPullStepBase + 2*DockerPullLayoutSize
+	DockerPullStepLimit  = DockerPullStepBase + 4*DockerPullLayoutSize
 )
 
 func DockerPullSteps(logical StepNumber, retry bool) (delivery, ensure StepNumber) {
-	// A preceding Kubernetes placement adds six logical steps. Keep the
-	// historical numbers for multiples of four and reserve a second band for 4n+2.
-	base := DockerPullStepBase + logical%4/2*DockerPullLayoutSize + logical/4*2
+	// Keep the existing bands for even deployment steps. A Kubernetes
+	// restart can also put a Docker Prepare at an odd offset.
+	layout := logical%4/2 + logical%2*2
+	base := DockerPullStepBase + layout*DockerPullLayoutSize + logical/4*2
 	if retry {
 		base += DockerPullRoundSize
 	}
@@ -25,7 +26,8 @@ func DockerPullStep(step StepNumber) (logical StepNumber, delivery, ok bool) {
 	}
 	position := step - DockerPullStepBase
 	offset := position % DockerPullRoundSize
-	return offset/2*4 + position/DockerPullLayoutSize*2, offset%2 == 0, true
+	layout := position / DockerPullLayoutSize
+	return offset/2*4 + layout%2*2 + layout/2, offset%2 == 0, true
 }
 
 func DockerPullRetry(step StepNumber) bool {

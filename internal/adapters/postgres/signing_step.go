@@ -94,7 +94,7 @@ SELECT o.project_id, o.environment_id, p.id, o.actor_id, h.id, observed.id, buil
        stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
        routed.count, approved_shift.route_id IS NOT NULL, shift.id, shift.selected_group_id, shift.target,
        shift.agent, shift.route_generation, shift.enrollment_generation, shift.host, approved_shift.profile,
-       coalesce(approved_shift.extra_step_no,approved_shift.logical_step_no,(stage.logical_step / 4) * 4 + 2),stage.logical_step,
+       ` + dockerShiftStep + `,stage.logical_step,
        NOT EXISTS (
            SELECT FROM signed_envelopes AS previous
            JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
@@ -105,7 +105,7 @@ FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id, a.authority) = (o.org_id, o.id, o.authority)
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
-` + dockerStageSQL("$3") + `
+` + dockerStageSQL("$3", approvedRestartTargets) + `
 LEFT JOIN approved_restart_steps AS restart
   ON (restart.org_id, restart.plan_id, restart.plan_digest, restart.step_no)
    = (o.org_id, o.plan_id, o.plan_digest, stage.target_index)

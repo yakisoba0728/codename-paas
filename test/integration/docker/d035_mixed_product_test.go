@@ -94,6 +94,42 @@ func TestD035IndependentApprovalsProduct(t *testing.T) {
 	d035AssertWorkloads(t, lab, engine, revision, image)
 }
 
+func TestD035MixedRestartProduct(t *testing.T) {
+	f, lab, engine, image := d035MixedFixture(t)
+	f.startAgent(strings.TrimPrefix(engine.DaemonHost(), "unix://"))
+	api, intake, key := f.startR4REST(image)
+	app, path := d035MixedApplication(api, image)
+	release := api.apply(api.plan(path+"/releases/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "oci": r2Config{"digest": "sha256:" + image.String()},
+		"placementRefs": []string{d035KPlacement, d035DPlacement},
+	}))
+	revision := api.finalizeOCI(release, intake, key, image)
+	f.waitR4Rollout(release.Metadata.Uid.String())
+	f.waitWithin(30*time.Second, "both workload agents have restart leases", func() bool {
+		var eligible int
+		f.query(`SELECT count(*) FROM release_target_states s JOIN agents a USING (org_id,target_id)
+JOIN agent_progress_checkpoints c ON (c.org_id,c.agent_id,c.trust_generation,c.enrollment_generation)
+    =(a.org_id,a.id,a.trust_generation,a.enrollment_generation)
+WHERE s.release_id=$1 AND (c.restart_capable OR c.docker_workload_capable)
+  AND c.docker_workload_lease_until>statement_timestamp()`, &eligible, release.Metadata.Uid)
+		return eligible == 2
+	})
+	api.call(http.MethodGet, path, nil, "", http.StatusOK, &app)
+	restart := api.apply(api.plan(path+"/restart/plan", r2Config{"baseGeneration": app.Metadata.Generation}))
+	f.waitR4Rollout(restart.Metadata.Uid.String())
+
+	var dockerPrepares, active int
+	f.query(`SELECT count(*) FROM work_receipts
+WHERE operation_id=$1 AND agent_id=$2 AND step_no=1 AND phase='Completed' AND coalesce(result_code,'')=''`,
+		&dockerPrepares, restart.Metadata.Uid, r2Agent)
+	f.query(`SELECT count(*) FROM release_target_states
+WHERE release_id=$1 AND serving_revision_id=$2 AND applied_restart_ordinal=1`, &active, release.Metadata.Uid, revision.String())
+	if dockerPrepares != 1 || active != 2 {
+		t.Fatalf("Docker prepares=%d, targets with applied restart=%d", dockerPrepares, active)
+	}
+	d035AssertWorkloads(t, lab, engine, revision, image)
+}
+
 func d035MixedFixture(t *testing.T) (*r2Fixture, *k3sLab, *client.Client, work.Digest) {
 	t.Helper()
 	namespace, gateway := os.Getenv("R3B_NAMESPACE"), os.Getenv("R3B_GATEWAY_NAMESPACE")

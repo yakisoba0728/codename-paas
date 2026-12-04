@@ -77,7 +77,7 @@ func (db *tenantTx) approveDockerRouteShift(ctx context.Context, app, operation 
 	if len(shifts) == 0 {
 		return nil
 	}
-	logicalSteps, err := db.dockerShiftSteps(ctx, app, placements)
+	logicalSteps, err := db.dockerShiftSteps(ctx, app, operation, placements)
 	if err != nil {
 		return err
 	}
@@ -96,7 +96,10 @@ func (db *tenantTx) approveDockerRouteShift(ctx context.Context, app, operation 
 		if err := lockRouteGeneration(ctx, db.raw, db.session.scope.Ref().OrganizationID, shift.route.Bytes); err != nil {
 			return err
 		}
-		logical := logicalSteps[shift.placement]
+		logical, exists := logicalSteps[shift.placement]
+		if !exists {
+			return errcode.PLAN003
+		}
 		ordinal := ordinals[shift.placement]
 		var step pgtype.Int4
 		if ordinal > 0 || shift.profile == "tunnel" {
@@ -121,12 +124,18 @@ SELECT org_id,$2,$4,id,route_generation,$5,$6,$7,$8,$9 FROM advanced`, db.org(),
 	return nil
 }
 
-func (db *tenantTx) dockerShiftSteps(ctx context.Context, app pgtype.UUID, placements []pgtype.UUID) (map[pgtype.UUID]int32, error) {
+func (db *tenantTx) dockerShiftSteps(ctx context.Context, app, operation pgtype.UUID, placements []pgtype.UUID) (map[pgtype.UUID]int32, error) {
 	rows, err := db.raw.Query(ctx, `
-SELECT id, (first_step + $4)::integer
-FROM (`+rolloutPlacementRanges+`
-    WHERE p.org_id=$1 AND p.application_id=$2 AND p.id=ANY($3::uuid[])
-) selected WHERE width=4`, db.org(), app, placements, int32(StageShift))
+SELECT selected.id, (selected.first_step + $4)::integer
+FROM operations AS o
+JOIN change_plans AS p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+CROSS JOIN LATERAL (`+rolloutPlacementRanges+`
+    WHERE (p.org_id,p.application_id)=(o.org_id,o.subject_id) AND p.id=ANY($3::uuid[])
+      AND o.action<>'planAppRestart'
+    UNION ALL
+    `+restartTargetRanges(plannedRestartTargets)+`
+) selected
+WHERE (o.org_id,o.subject_id,o.id)=($1,$2,$5) AND selected.width=4`, db.org(), app, placements, int32(StageShift), operation)
 	if err != nil {
 		return nil, databaseError("could not number approved Docker route shifts", err)
 	}
