@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
@@ -78,7 +77,7 @@ func TestCheckpointKeyDirectoryErrorClassification(t *testing.T) {
 	}{
 		{os.ErrNotExist, errcode.REQ006},
 		{os.ErrPermission, errcode.REQ006},
-		{syscall.ENOTDIR, errcode.REQ006},
+		{os.ErrInvalid, errcode.REQ006},
 		{errors.New("fixture disk I/O failure"), errcode.PLATFORM001},
 	} {
 		failure := &os.PathError{Op: "lstat", Path: checkpointKeysPath, Err: tc.cause}
@@ -113,8 +112,8 @@ func TestBackupClassifiesLocalToolConfigurationIO(t *testing.T) {
 	}{
 		{backup.ErrPostgresConfiguration, errcode.REQ006},
 		{backup.ErrPostgresInputIO, errcode.PLATFORM001},
-		{&os.PathError{Op: "lstat", Path: "passfile", Err: syscall.EIO}, errcode.PLATFORM001},
-		{&os.PathError{Op: "lstat", Path: "passfile", Err: syscall.ENOTDIR}, errcode.REQ006},
+		{&os.PathError{Op: "lstat", Path: "passfile", Err: errors.New("fixture read error")}, errcode.PLATFORM001},
+		{&os.PathError{Op: "lstat", Path: "passfile", Err: os.ErrInvalid}, errcode.REQ006},
 	} {
 		err := errors.Join(backup.ErrPostgresConfiguration, test.err)
 		if got := errcode.Of(verificationFailure(err)); got != test.want {
