@@ -94,7 +94,7 @@ func (s *surfaces) mcpProviderPlan(t *testing.T) {
 		t.Fatalf("routes 범위가 없는 토큰의 공급자 계획: %s", result)
 	}
 	writer := s.issue(t, identity.TokenSpec{Kind: identity.TokenAI, Scope: s.refAtOrg(),
-		Permissions: []string{"providers:write", "releases:write"}, Toolsets: []string{"routes", "deploy"}, Risk: model.RiskSensitive,
+		Permissions: []string{"providers:write", "releases:write"}, Toolsets: []string{"routes", "deploy", "read"}, Risk: model.RiskSensitive,
 		IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
 	session := s.mcp(t, writer, []string{"routes"})
 	plan := s.compareMCPPlan(t, op, session, writer, string(body))
@@ -103,20 +103,37 @@ func (s *surfaces) mcpProviderPlan(t *testing.T) {
 	}
 	args = map[string]any{"planId": plan.Metadata.Uid.String(), "If-Match": `"` + plan.Status.Digest + `"`,
 		"Idempotency-Key": rand.Text()}
+	show := map[string]any{"planId": plan.Metadata.Uid.String()}
 	t.Run("OriginalToolset", func(t *testing.T) {
 		deploy := s.mcp(t, writer, []string{"deploy"})
-		if !deploy.tools()["plan_apply"] {
-			t.Fatal("deploy 묶음의 공통 적용 도구 누락")
-		}
-		var before, after int
-		count := `SELECT count(*) FROM codename.audit_events WHERE org_id=$1 AND action='applyChangePlan'`
-		require(t, s.admin.QueryRow(s.ctx, count, s.orgID()).Scan(&before))
-		denied := deploy.call("plan_apply", args)
-		require(t, s.admin.QueryRow(s.ctx, count, s.orgID()).Scan(&after))
-		if denied.code() != "E-AI-002" || before != after {
-			t.Errorf("routes 계획을 deploy에서 적용: %s, REST 적용 감사 %d→%d", denied, before, after)
+		for _, tc := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"plan_show", show},
+			{"plan_apply", args},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if !deploy.tools()[tc.name] {
+					t.Fatalf("deploy 묶음에서 %s 누락", tc.name)
+				}
+				before := s.effects(t)
+				denied := deploy.call(tc.name, tc.args)
+				// Only the plan metadata lookup reaches REST.
+				if delta := s.effects(t).minus(before); denied.code() != "E-AI-002" || delta != (effects{Audits: 1}) {
+					t.Errorf("routes 계획의 %s를 deploy에서 호출: %s, 감사·효과 %+v", tc.name, denied, delta)
+				}
+			})
 		}
 	})
+	t.Run("PlanShowReadToolsets", func(t *testing.T) {
+		reader := s.mcp(t, writer, []string{"read"})
+		original, fallback := session.call("plan_show", show), reader.call("plan_show", show)
+		if !original.OK || !reflect.DeepEqual(original, fallback) || reader.tools()["plan_apply"] {
+			t.Fatalf("routes·read 묶음의 계획 조회: %s, %s", original, fallback)
+		}
+	})
+
 	before := s.effects(t)
 	if result := session.call("plan_apply", args); result.code() != "E-APPROVAL-001" {
 		t.Fatalf("사람 승인 전 민감한 계획 적용: %s", result)

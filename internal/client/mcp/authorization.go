@@ -40,9 +40,19 @@ func fetchToolGrant(ctx context.Context, api *openapi.ClientWithResponses) (tool
 	return toolGrant{sets: sets, operations: operations}, nil
 }
 
-func checkPlanOrigin(ctx context.Context, api *openapi.ClientWithResponses, args object,
-	origins map[string]bool, problem *jsonschema.Resolved) (*mcpsdk.CallToolResult, error) {
-	raw, _ := args["planId"].(string)
+type planScope struct {
+	origins map[string]bool
+	read    bool
+}
+
+func (scope planScope) check(ctx context.Context, api *openapi.ClientWithResponses, args object,
+	readOnly bool, problem *jsonschema.Resolved) (*mcpsdk.CallToolResult, error) {
+	value, usesPlan := args["planId"]
+	// The shared read toolset can review plans from any origin the API allows.
+	if !usesPlan || (readOnly && scope.read) {
+		return nil, nil
+	}
+	raw, _ := value.(string)
 	plan, err := work.ParseID(raw)
 	if err != nil {
 		return nil, invalidParams()
@@ -59,7 +69,7 @@ func checkPlanOrigin(ctx context.Context, api *openapi.ClientWithResponses, args
 		return problemResult(decodeObject(failure.body), failure.status, problem)
 	}
 	_ = response.Body.Close()
-	if origins[response.Header.Get("Codename-MCP-Original-Operation")] {
+	if scope.origins[response.Header.Get("Codename-MCP-Original-Operation")] {
 		return nil, nil
 	}
 	denied, err := errcode.ToProblem(errcode.AI002, response.Header.Get(rest.RequestIDHeader))

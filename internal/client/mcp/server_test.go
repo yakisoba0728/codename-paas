@@ -181,7 +181,7 @@ func TestToolResults(t *testing.T) {
 		return apiResponse{status: 200, media: jsonMedia, body: []byte(`{"items":[],"truncated":false}`)}, nil
 	}
 	api := new(openapi.ClientWithResponses)
-	handler := logs.handler(api, problem, nil)
+	handler := logs.handler(api, problem, planScope{})
 	req := &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{}}
 	requireRPC(t, handler, req, jsonrpc.CodeInvalidParams)
 	req.Params.Arguments = []byte(`{"orgId":"00000000-0000-4000-8000-000000000001","projectId":"00000000-0000-4000-8000-000000000001","environmentId":"00000000-0000-4000-8000-000000000001","appId":"00000000-0000-4000-8000-000000000001","limit":1}`)

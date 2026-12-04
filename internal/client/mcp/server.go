@@ -74,6 +74,7 @@ func newServer(ctx context.Context, spec io.Reader, api *openapi.ClientWithRespo
 			}
 		}
 	}
+	scope := planScope{origins: origins, read: slices.Contains(sets, "read")}
 	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "codename", Version: "0.1.0"},
 		&mcpsdk.ServerOptions{SupportedProtocolVersions: []string{protocolVersion}})
 	server.AddReceivingMiddleware(sanitizeToolErrors)
@@ -91,7 +92,7 @@ func newServer(ctx context.Context, spec io.Reader, api *openapi.ClientWithRespo
 				ReadOnlyHint:    t.Risk == "read",
 				DestructiveHint: new(t.Risk != "read"),
 			},
-		}, t.handler(api, problemSchema, origins))
+		}, t.handler(api, problemSchema, scope))
 	}
 	return server, nil
 }
@@ -115,7 +116,7 @@ func internalError() *jsonrpc.Error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: errTransport.Error()}
 }
 
-func (t tool) handler(api *openapi.ClientWithResponses, problem *jsonschema.Resolved, origins map[string]bool) mcpsdk.ToolHandler {
+func (t tool) handler(api *openapi.ClientWithResponses, problem *jsonschema.Resolved, scope planScope) mcpsdk.ToolHandler {
 	return func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		raw := req.Params.Arguments
 		if len(raw) == 0 {
@@ -127,11 +128,8 @@ func (t tool) handler(api *openapi.ClientWithResponses, problem *jsonschema.Reso
 		}
 		ctx, cancel := context.WithTimeout(ctx, restTimeout)
 		defer cancel()
-		if t.ID == "applyChangePlan" {
-			result, err := checkPlanOrigin(ctx, api, args, origins, problem)
-			if result != nil || err != nil {
-				return result, err
-			}
+		if result, err := scope.check(ctx, api, args, t.Risk == "read", problem); result != nil || err != nil {
+			return result, err
 		}
 		response, err := t.call(ctx, api, raw)
 		if errors.Is(err, errInvalidInput) {
