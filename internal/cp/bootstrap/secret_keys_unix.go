@@ -25,7 +25,13 @@ func readCheckpointSignerSeed(path string, uid int) ([]byte, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errSecretKeyConfiguration
 	}
-	file, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	// The signer has search permission on the key directory but cannot open
+	// it for listing, as os.OpenRoot would require.
+	relative, err := filepath.Rel("/", path)
+	if err != nil || !filepath.IsLocal(relative) {
+		return nil, errSecretKeyConfiguration
+	}
+	file, err := os.OpenFile(filepath.Join("/", relative), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, secretKeyFileError(err)
 	}

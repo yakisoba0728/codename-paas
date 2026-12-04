@@ -89,7 +89,12 @@ func openProtectedInputRoot(dir string) (*os.Root, error) {
 		return root, nil
 	}
 	// OpenRoot can report a non-directory leaf without a syscall error.
-	if info, statErr := os.Stat(dir); statErr == nil && !info.IsDir() {
+	parent, parentErr := os.OpenRoot(filepath.Dir(dir))
+	if parentErr != nil {
+		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	if info, statErr := parent.Stat(filepath.Base(dir)); statErr == nil && !info.IsDir() {
 		return nil, os.ErrInvalid
 	}
 	return nil, err
