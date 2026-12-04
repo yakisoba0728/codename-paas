@@ -213,6 +213,13 @@ def registered(row, candidate, bindings):
                 f"실행 경계 분류 오류 {advisory} {key}")
         require("partial" not in case or isinstance(case["partial"], str) and case["partial"].strip(),
                 f"부분 관측 사유 오류 {advisory} {key}")
+        # A cell may record its classification, assertions and anchors (D-066 E 질의 3); each must say something.
+        for note in ("classification", "anchors"):
+            require(note not in case or isinstance(case[note], str) and case[note].strip(),
+                    f"분류 기록 오류 {advisory} {key} {note}")
+        require("assertions" not in case or isinstance(case["assertions"], list) and case["assertions"] and
+                all(isinstance(item, str) and item.strip() for item in case["assertions"]),
+                f"단언 목록 오류 {advisory} {key}")
         indexed[key] = case
     return indexed
 

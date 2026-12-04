@@ -39,7 +39,10 @@ var spoolRedactionAdvisories = []struct{ id, line string }{
 // TestSpoolRedactionAdvisories binds the v0.1 runtime cells of CT-SEC-01 on the shipped edge agent. Defense map: the
 // local collector's line enters the agent's runtime log source (log_sources.go) → spool.OpenEpoch with the agent's
 // redactor (spool.go:152-153) = the first check specific to the advisory → persistent spool → signed log grant →
-// gateway → worker commit into logs.safe_text. The check sits in the common agent core and the line is not runtime
+// gateway → CP ingest redaction (internal/cp/bootstrap/logs.go:200, defense in depth, not the cell's observation) →
+// worker commit into logs.safe_text. Because the CP masks again and the agent trims a line once the CP commits it, the
+// spool is read at the local acknowledgement, where the control line is still present verbatim. The check sits in the
+// common agent core and the line is not runtime
 // state, so the cells are (나) common: one runtime (the Docker edge) with issuance 0 and adapter calls 0. Each cell is a
 // minimal pair on the same local socket: the control line arrives verbatim, the credential line differs only in its
 // credential shape and must reach the control plane with the canary masked, and the canary must appear neither in
@@ -67,18 +70,27 @@ func TestSpoolRedactionAdvisories(t *testing.T) {
 		t.Run("CT-SEC-01/"+tc.id+"/v0.1 런타임", func(t *testing.T) {
 			nonce := strings.ToLower(rand.Text())
 			control := "backup upload to s3.example.test/offsite completed " + nonce
-			if stored := db.spoolLine(t, logs, control); stored != control {
+			stored, spooled := db.spoolLine(t, logs, control)
+			if stored != control {
 				t.Fatalf("control line stored as %q, want it verbatim", stored)
 			}
-			t.Logf("대조군: 평문 줄이 로컬 수집기 → 에이전트 spool → CP logs에 그대로 저장됨")
+			// The spool snapshot taken at the local acknowledgement holds the control verbatim, so the same snapshot
+			// of the attack line observes the spool before the control plane's ACK trims it.
+			if !bytes.Contains(spooled, []byte(control)) {
+				t.Fatal("the spool snapshot at the local acknowledgement does not hold the control line")
+			}
+			t.Logf("대조군: 평문 줄이 로컬 수집기 → 에이전트 spool(로컬 ack 시점 스냅숏에 평문) → CP logs에 그대로 저장됨")
 			issued, edges := db.issuance(t), edgeState(t, storage)
 			canary := "rc" + strings.ToLower(rand.Text()) + "x"
 			line := fmt.Sprintf(tc.line, canary)
-			stored := db.spoolLine(t, logs, line)
+			stored, spooled = db.spoolLine(t, logs, line)
+			if bytes.Contains(spooled, []byte(canary)) {
+				t.Fatal("the agent spool holds the canary at the local acknowledgement")
+			}
 			if strings.Contains(stored, canary) || stored == line {
 				t.Fatalf("credential line stored unmasked: %q", stored)
 			}
-			t.Logf("공격: 자격 증명 줄이 마스킹되어 저장됨 %q", stored)
+			t.Logf("공격: 자격 증명 줄이 에이전트 spool에서부터 마스킹되어 저장됨 %q", stored)
 			db.absent(t, canary)
 			absentFromDirectory(t, logs, canary)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -98,8 +110,10 @@ func TestSpoolRedactionAdvisories(t *testing.T) {
 	}
 }
 
-// spoolLine sends one line as the local collector and returns the text the control plane committed for it.
-func (db *routeDatabase) spoolLine(t *testing.T, directory, text string) string {
+// spoolLine sends one line as the local collector and returns the text the control plane committed for it, with the
+// spool directory's contents read as soon as the agent acknowledged the line locally, before the control plane's
+// commit lets the agent trim it.
+func (db *routeDatabase) spoolLine(t *testing.T, directory, text string) (string, []byte) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
@@ -115,6 +129,7 @@ WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3),0)`, edgeOrg, edgeAgent, edg
 	if string(ack) != "ok\n" {
 		t.Fatalf("local spool acknowledgement %q", ack)
 	}
+	spooled := spoolSnapshot(t, directory)
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -123,7 +138,7 @@ WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3),0)`, edgeOrg, edgeAgent, edg
 AND spool_offset=$4 AND application_id=$5 AND service_id=$6 AND stream_type='runtime'`,
 			edgeOrg, edgeAgent, edgeLogEpoch, next, edgeApp, edgeService).Scan(&stored)
 		if err == nil {
-			return stored
+			return stored, spooled
 		}
 		select {
 		case <-tick.C:
@@ -151,6 +166,21 @@ func (db *routeDatabase) absent(t *testing.T, canary string) {
 	if found != 0 {
 		t.Fatalf("%d stored rows carry the canary", found)
 	}
+}
+
+// spoolSnapshot concatenates the regular files under the spool directory.
+func spoolSnapshot(t *testing.T, directory string) []byte {
+	t.Helper()
+	var all []byte
+	check(t, filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		all = append(all, data...)
+		return err
+	}))
+	return all
 }
 
 func absentFromDirectory(t *testing.T, directory, canary string) {

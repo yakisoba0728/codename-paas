@@ -317,7 +317,11 @@ class LedgerTest(unittest.TestCase):
                                (dict(rows[0], suite="E2E-07"), "잘못된 시험 등록"),
                                (dict(rows[0], required_scope="v0.1 CP"), "설계의 필수 범위 불일치"),
                                (dict(rows[0], partial=None), "부분 관측 사유 오류"),
-                               (dict(rows[0], partial=" "), "부분 관측 사유 오류")):
+                               (dict(rows[0], partial=" "), "부분 관측 사유 오류"),
+                               (dict(rows[0], classification=" "), "분류 기록 오류"),
+                               (dict(rows[0], anchors=None), "분류 기록 오류"),
+                               (dict(rows[0], assertions=[]), "단언 목록 오류"),
+                               (dict(rows[0], assertions=["T1", " "]), "단언 목록 오류")):
             with self.subTest(reason):
                 self.candidate(dict(cases, **{advisory: [change, *rows[1:]]}), names=[])
                 result, _ = self.check()

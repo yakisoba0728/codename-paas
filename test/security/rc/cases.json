@@ -3679,10 +3679,20 @@
       "suite": "UP-F-02",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/platform/update",
-      "test": "TestAgentReleaseVerificationAdvisories/UP-F-02/GHSA-gjqq-6r35-w3r8/v0.1_런타임",
-      "partial": "TUF·시험 서명 검증과 설치 훅만 관측. 실행 중인 출시 에이전트의 설치 파일·상태 확인 필요",
-      "runtime_boundary": "common"
+      "package": "github.com/codename-dev/codename/test/integration/agentupgrade",
+      "test": "TestAgentUpgradeJourney/UP-F-02/GHSA-gjqq-6r35-w3r8/v0.1_런타임",
+      "tags": [
+        "integration"
+      ],
+      "runtime_boundary": "common",
+      "classification": "(나) 공통: 첫 권고 고유 검사는 에이전트 코어의 TUF·keyless 검증(internal/platform/update)이고 공격은 저장소 입력이라 런타임 상태에 기대지 않는다. 관측은 출시 빌드 에이전트를 실행하는 일회용 systemd 호스트 하나(rulings/agent-upgrade-keyless-cell.md).",
+      "assertions": [
+        "T1 성공 대조군: 출시 빌드 N이 codename-agent upgrade로 N+1을 받아 종료 0, 바이너리 N+1·755 root, 제품이 한 번 재시작(InvocationID·ExecMainPID 변경, NRestarts 불변, 시작 1회), 실행 중 exe N+1, current·하한 N+1, verify 잔여 0, 헬스 통과",
+        "T2 거부 10건(변형 포함 12회)은 결함 하나만 다르다: 1 다운로드 손상, 2 다른 바이트 서명, 3 신원 불일치(태그 ref·다른 워크플로), 4 발급자 불일치, 5 trusted root 밖 CA, 6 투명성 로그 항목 없음, 7 번들 대상 없음, 8 플랫폼 불일치, 9 고정값 불일치(binary·targets), 10 출시 기본값(공개 good trusted root·D-058 신원)",
+        "거부마다 종료 1과 기대 단계의 오류, 바이너리·모드·InvocationID·ExecMainPID·NRestarts·current·하한 불변, 시작 0, verify 잔여 0; cosign 단계는 미러가 N+1과 번들을 내준 뒤의 거부이고 고정 cosign이 같은 사유로 거부",
+        "시험 기계의 경로표·리졸버 전후 동일, 미러 주소·이름은 일회용 호스트 안에만 있음"
+      ],
+      "anchors": "실험 앵커(Fulcio root·intermediate, CT, Rekor 공개 키, TUF root)는 실행마다 새로 만들고 그 공개 키 digest를 셀 관측 첫 줄에 남긴다. 키·인증서·저장소·호스트는 실행 뒤 남지 않는다."
     }
   ],
   "GHSA-2jv8-39rp-cqqr": [

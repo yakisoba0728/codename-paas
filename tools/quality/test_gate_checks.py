@@ -1,4 +1,4 @@
-"""Regression cases for image, executable path, test evidence, licenses, and OpenAPI template gates."""
+"""Regression cases for image, executable path, test evidence, licenses, OpenAPI template, and release anchor gates."""
 
 import json
 import os
@@ -95,6 +95,58 @@ class TestDependencies(unittest.TestCase):
             failed = run_gate("dependencies.py", directory)
             self.assertEqual(failed.returncode, 1, failed.stderr)
             self.assertIn(f"{row[1]}: go.mod={row[2]}, tools/versions.lock=v0.0.1", failed.stderr)
+
+
+class TestReleaseAnchors(unittest.TestCase):
+    def test_experimental_anchors_stay_in_the_journey(self):
+        lab = "codename-lab" + ".test"
+        public = "internal/platform/update/testdata/sigstore/trusted_root.json"
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            for filename in ("deploy/systemd/README.md", public):
+                target = Path(directory, filename)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((ROOT / filename).read_bytes())
+            journey = Path(directory, "test/integration/agentupgrade/journey_test.go")
+            journey.parent.mkdir(parents=True)
+            journey.write_text(f'const issuer = "https://oidc.{lab}"\n')
+            Path(directory, "deploy/release").mkdir()
+            shipped_root = Path(directory, "deploy/release/sigstore-trusted-root.json")
+            shipped_root.write_bytes((ROOT / public).read_bytes())
+            healthy = run_gate("release-anchors.py", directory)
+            self.assertEqual(healthy.returncode, 0, healthy.stderr)
+            readme = Path(directory, "deploy/systemd/README.md")
+            original = readme.read_text()
+            mutations = {
+                "issuer": original.replace('"issuer": "https://token.actions.githubusercontent.com"',
+                                           f'"issuer": "https://oidc.{lab}"'),
+                "identity": original.replace("https://github.com/<조직>/<저장소>/.github/workflows/release.yml@refs/heads/<보호 릴리스 브랜치>\",",
+                                             f"https://ci.{lab}/agent/.github/workflows/release.yml@refs/heads/release\","),
+                "test name": original.replace("https://github.com/<조직>/<저장소>/.github/workflows/release.yml@refs/heads/<보호 릴리스 브랜치>\",",
+                                              "https://github.com/release.example.test/agent/.github/workflows/release.yml@refs/heads/main\","),
+            }
+            for name, mutated in mutations.items():
+                with self.subTest(mutation=name):
+                    self.assertNotEqual(mutated, original)
+                    readme.write_text(mutated)
+                    failed = run_gate("release-anchors.py", directory)
+                    self.assertEqual(failed.returncode, 1, failed.stderr)
+                    self.assertIn("deploy/systemd/README.md", failed.stderr)
+                    readme.write_text(original)
+            with self.subTest(mutation="experimental trusted root"):
+                document = json.loads(shipped_root.read_text())
+                document["tlogs"][0]["baseUrl"] = f"https://rekor.{lab}"
+                shipped_root.write_text(json.dumps(document))
+                failed = run_gate("release-anchors.py", directory)
+                self.assertEqual(failed.returncode, 1, failed.stderr)
+                self.assertIn("deploy/release/sigstore-trusted-root.json", failed.stderr)
+                shipped_root.write_bytes((ROOT / public).read_bytes())
+            with self.subTest(mutation="marker outside the journey"):
+                product = Path(directory, "internal/platform/update/anchors.go")
+                product.write_text(f'const issuer = "https://oidc.{lab}"\n')
+                failed = run_gate("release-anchors.py", directory)
+                self.assertEqual(failed.returncode, 1, failed.stderr)
+                self.assertIn("internal/platform/update/anchors.go", failed.stderr)
 
 
 class TestTestCounts(unittest.TestCase):

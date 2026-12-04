@@ -61,7 +61,7 @@ VALUES ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-00000000
 INSERT INTO applications (org_id,project_id,environment_id,id,name,spec_digest,spec,registry_id)
 SELECT '00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a1','00000000-0000-4000-8000-0000000003a2',
     '00000000-0000-4000-8000-0000000003a4','victim-web',sha256(convert_to(seeded.spec::text,'UTF8')),seeded.spec,'00000000-0000-4000-8000-0000000003a3'
-FROM (SELECT '{"source":{"image":"traefik/whoami:v1.11"},"services":{"web":{"type":"web","availability":"replicated","ports":[{"name":"http","port":8080,"protocol":"http"}]}},"placements":[{"name":"kube","service":"web","groupRef":"00000000-0000-4000-8000-0000000001c3","replicas":1}]}'::jsonb AS spec) AS seeded;
+FROM (SELECT '{"source":{"image":"docker.io/traefik/whoami@sha256:200689790a0a0ea48ca45992e0450bc26ccab5307375b41c84dfc4f2475937ab"},"services":{"web":{"type":"web","availability":"replicated","ports":[{"name":"http","port":8080,"protocol":"http"}]}},"placements":[{"name":"kube","service":"web","groupRef":"00000000-0000-4000-8000-0000000001c3","replicas":1}]}'::jsonb AS spec) AS seeded;
 INSERT INTO services (org_id,project_id,environment_id,application_id,id,name,availability,spec)
 VALUES ('00000000-0000-4000-8000-0000000003a0','00000000-0000-4000-8000-0000000003a1','00000000-0000-4000-8000-0000000003a2',
     '00000000-0000-4000-8000-0000000003a4','00000000-0000-4000-8000-0000000003a5','web','replicated',
@@ -427,10 +427,11 @@ func (d *gatewayDocker) refusePlacement(t *testing.T, suite, id string) {
 }
 
 // The host shape of a route is the attack attribute of these cells. On every v0.1 path (D edge route and K
-// placement group alike) the first check specific to it is the CP host check: the OpenAPI Hostname pattern
-// (api/openapi/openapi.yaml Hostname) and then domainrouting.ValidPublicHost (internal/cp/rest/specs.go:204). The host
-// is a request input, not runtime state, so the class is (나) CP.
-const hostDefense = "CP Hostname 패턴(openapi.yaml Hostname) → ValidPublicHost(specs.go:204) → 라우트 계획; 첫 권고 고유 검사 = CP 호스트 형태 검사; (나) CP: 호스트는 요청 입력이고 런타임 상태에 기대지 않음"
+// placement group alike) the first check specific to it is the CP host check: the Hostname pattern of the OpenAPI
+// document embedded in the generated server (server.GetSpec, validated by internal/cp/rest/register.go; generated from
+// api/openapi/openapi.yaml) and then domainrouting.ValidPublicHost (internal/cp/rest/specs.go:204). The host is a
+// request input, not runtime state, so the class is (나) CP.
+const hostDefense = "CP 내장 OpenAPI 명세 Hostname 패턴(server.GetSpec, rest/register.go 검증) → ValidPublicHost(specs.go:204) → 라우트 계획; 첫 권고 고유 검사 = CP 호스트 형태 검사; (나) CP: 호스트는 요청 입력이고 런타임 상태에 기대지 않음"
 
 var gatewayHostAdvisories = []gatewayAdvisory{
 	{"CT-POL-01", "GHSA-478p-cx3j-hghc", hostDefense, func(t *testing.T, d *gatewayDocker) {
@@ -473,7 +474,7 @@ var gatewayHostAdvisories = []gatewayAdvisory{
 
 var gatewayRouteAdvisories = []gatewayAdvisory{
 	{"CT-EDGE-01", "GHSA-478p-cx3j-hghc",
-		"CP 라우트 계획 RoutePlanServicePort(route_plans.sql: (org,project,environment,application) 범위의 서비스·포트·배치 그룹) = 첫 권고 고유 검사(라우팅 소유); (나) CP: 대상 앱은 피해 조직의 실제 앱이고 런타임 상태에 기대지 않음",
+		"CP 라우트 계획 RoutePlanServicePort(route_plans.sql: (org,project,environment,application) 범위의 서비스·포트·배치 그룹) + RLS tenant_scope(0001_init.sql: 조직 경계) = 첫 권고 고유 검사(라우팅 소유); (나) CP: 대상 앱은 피해 조직의 실제 앱이고 런타임 상태에 기대지 않음",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refuseApply(t, func(t *testing.T, _ string, next runtime.RouteIntent) *runtime.VerifiedEnvelope {
 				next.Backends = next.Backends[:1]
@@ -486,7 +487,7 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 			}), http.StatusNotFound, "E-RES-001")
 		}, nil},
 	{"CT-EDGE-01", "GHSA-h8q2-p3w4-m3mr",
-		"CP 라우트 이름 패턴(openapi.yaml RoutePlan.name → Name ^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$) = 첫 권고 고유 검사(경로 탈출 이름); (나) CP: 이름은 요청 입력",
+		"CP 내장 OpenAPI 명세 라우트 이름 패턴(server.GetSpec RoutePlan.name → Name ^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$) = 첫 권고 고유 검사(경로 탈출 이름); (나) CP: 이름은 요청 입력",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, runtime.LastKnownRoute{}, func(intent *runtime.RouteIntent) {
 				intent.Resource = runtime.ResourceRef{ID: work.ID{0x41}, Generation: 1, Fence: 1}
@@ -496,7 +497,7 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 				http.StatusUnprocessableEntity, "E-REQ-006")
 		}, nil},
 	{"CT-EDGE-01", "GHSA-xmmr-fhf3-cwwj",
-		"CP 라우트 서비스 이름 패턴(openapi.yaml RouteSpec.service → Name) → RoutePlanServicePort(선언된 서비스만) = 첫 권고 고유 검사(백엔드는 선언된 서비스); (나) CP",
+		"CP 내장 OpenAPI 명세 라우트 서비스 이름 패턴(server.GetSpec RouteSpec.service → Name) → RoutePlanServicePort(선언된 서비스만) = 첫 권고 고유 검사(백엔드는 선언된 서비스); (나) CP",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, d.edge.last, func(intent *runtime.RouteIntent) { intent.Backends[0].Host = "web.default.svc" })
 		}, func(t *testing.T, g *gatewayLab) string {
@@ -504,7 +505,7 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 				http.StatusUnprocessableEntity, "E-REQ-006")
 		}, nil},
 	{"CT-POL-01", "GHSA-xmmr-fhf3-cwwj",
-		"CP 라우트 서비스 이름 패턴(openapi.yaml RouteSpec.service → Name) → RoutePlanServicePort(선언된 서비스만) = 첫 권고 고유 검사(백엔드는 선언된 서비스); (나) CP",
+		"CP 내장 OpenAPI 명세 라우트 서비스 이름 패턴(server.GetSpec RouteSpec.service → Name) → RoutePlanServicePort(선언된 서비스만) = 첫 권고 고유 검사(백엔드는 선언된 서비스); (나) CP",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, d.edge.last, func(intent *runtime.RouteIntent) { intent.Backends[0].Host = "127.0.0.1" })
 		}, func(t *testing.T, g *gatewayLab) string {
@@ -512,7 +513,7 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 				http.StatusUnprocessableEntity, "E-REQ-006")
 		}, nil},
 	{"CT-EDGE-01", "GHSA-q7rg-2j7p-83gp",
-		"CP RoutePlanServicePort의 그룹 조건(route_plans.sql: 요청 그룹마다 서비스 배치 존재) = 첫 권고 고유 검사(승인된 그룹); (나) CP: 그룹은 피해 조직의 실제 그룹",
+		"CP RoutePlanServicePort의 그룹 조건(route_plans.sql: 요청 그룹마다 서비스 배치 존재) + RLS tenant_scope(0001_init.sql: 조직 경계) = 첫 권고 고유 검사(승인된 그룹); (나) CP: 그룹은 피해 조직의 실제 그룹",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, runtime.LastKnownRoute{}, func(*runtime.RouteIntent) {})
 		}, func(t *testing.T, g *gatewayLab) string {
@@ -535,7 +536,7 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 
 var gatewayReleaseAdvisories = []gatewayAdvisory{
 	{"CT-POL-01", "GHSA-jxxj-gmpx-h5rj",
-		"CP OCI digest 패턴(openapi.yaml Digest ^sha256:[0-9a-f]{64}$) = 첫 권고 고유 검사(가변 태그 대신 digest 고정); (나) CP: 참조는 요청 입력",
+		"CP 내장 OpenAPI 명세 Digest 패턴(server.GetSpec Digest ^sha256:[0-9a-f]{64}$) → deploy.Request.valid(plans/deploy/store.go:253-254) → 저장소 어댑터 digest 해석(postgres/deploy.go:138, deployment_source.go:88-91) → 앱 고정 digest 일치(postgres/deploy.go:60·63) → 해석된 이미지 digest 필수(plans/deploy/store.go:139-141) = 첫 권고 고유 검사(가변 태그 대신 digest 고정); (나) CP: 참조는 요청 입력",
 		func(t *testing.T, d *gatewayDocker) {
 			d.refusePlacement(t, "CT-POL-01", "GHSA-jxxj-gmpx-h5rj")
 		}, func(t *testing.T, g *gatewayLab) string {
@@ -544,7 +545,7 @@ var gatewayReleaseAdvisories = []gatewayAdvisory{
 			}, http.StatusUnprocessableEntity, "E-REQ-006")
 		}, nil},
 	{"CT-POL-01", "GHSA-j395-3pqh-9r5g",
-		"CP ReadDeployPlacements(deploy.sql: p.application_id 범위) → reviewRolloutPlacements 개수 대조 = 첫 권고 고유 검사(배치는 그 앱의 것); (나) CP: 대상은 같은 조직 다른 앱의 실제 배치",
+		"CP ReadDeployPlacements(deploy.sql: p.application_id 범위) → applyScaleReview 개수 대조 → ReadKubernetesPlanPlacements(deploy.sql: application_id 범위)·개수 대조(kubernetes_placement_plan.go:108) = 첫 권고 고유 검사(배치는 그 앱의 것); (나) CP: 대상은 같은 조직 다른 앱의 실제 배치",
 		func(t *testing.T, d *gatewayDocker) {
 			d.refusePlacement(t, "CT-POL-01", "GHSA-j395-3pqh-9r5g")
 		}, func(t *testing.T, g *gatewayLab) string {

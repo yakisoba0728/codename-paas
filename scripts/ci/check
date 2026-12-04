@@ -28,6 +28,7 @@ preflight() {
     command -v python3 flock git gcc >/dev/null
     python3 -I "$quality/dependencies.py"
     python3 -I "$quality/image-pins.py"
+    python3 -I "$quality/release-anchors.py"
     printf '커밋 %s, Go %s\n' "$(git rev-parse HEAD)" "$required"
 }
 
