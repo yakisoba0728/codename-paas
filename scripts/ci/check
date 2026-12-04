@@ -200,30 +200,34 @@ test_migrations_backup() {
     test -s "$backup_process"
 }
 
-test_migrations_routing() {
-    local profile="$evidence/routing-coverage.out"
-    local postgres="$evidence/postgres-routing-coverage.out"
-    local core="$evidence/routing-core-coverage.out"
-    local packages=./internal/adapters/postgres,./internal/cp/gateway,./internal/cp/signer
-    packages+=,./internal/adapters/cloudflare,./internal/adapters/pki,./internal/adapters/traefik
-    packages+=,./internal/transport/agentwire,./internal/transport/egress,./internal/transport/egress/probe
-    CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 phase_time test-migrations.routing deploy/lab/access/run.sh \
-        -covermode=atomic -coverpkg="$packages" -coverprofile="$profile" | tee "$evidence/postgres-routing.test.log"
-    require_no_skips "$evidence/postgres-routing.test.log"
-    awk -v postgres="$postgres" -v core="$core" '
+split_postgres_coverage() {
+    local part=$1 profile="$evidence/$1-coverage.out"
+    awk -v postgres="$evidence/postgres-$part-coverage.out" -v core="$evidence/$part-core-coverage.out" '
         NR == 1 { print > postgres; print > core; next }
         $1 ~ /\/internal\/(adapters\/postgres|cp\/gateway|cp\/signer)\// { print > postgres; next }
         { print > core }' "$profile"
     rm -- "$profile"
 }
 
+test_migrations_routing() {
+    local packages=./internal/adapters/postgres,./internal/cp/gateway,./internal/cp/signer
+    packages+=,./internal/adapters/cloudflare,./internal/adapters/pki,./internal/adapters/traefik
+    packages+=,./internal/transport/agentwire,./internal/transport/egress,./internal/transport/egress/probe
+    CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 phase_time test-migrations.routing deploy/lab/access/run.sh \
+        -covermode=atomic -coverpkg="$packages" -coverprofile="$evidence/routing-coverage.out" | tee "$evidence/postgres-routing.test.log"
+    require_no_skips "$evidence/postgres-routing.test.log"
+    split_postgres_coverage routing
+}
+
 test_migrations_queue() {
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 \
-        phase_time test-migrations.queue go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
+        phase_time test-migrations.queue go test -tags integration -race -count=1 -covermode=atomic \
+            -coverpkg=./internal/adapters/postgres,./internal/adapters/queue \
             -skip '^Test(CrashedConsumerChild|UpgradeCrashDriver)$' \
-            -coverprofile="$evidence/postgres-queue-coverage.out" -v ./test/integration/queue |
+            -coverprofile="$evidence/queue-coverage.out" -v ./test/integration/queue |
         tee "$evidence/postgres-queue.test.log"
     require_no_skips "$evidence/postgres-queue.test.log"
+    split_postgres_coverage queue
 }
 
 test_providers() (
@@ -278,7 +282,7 @@ test_parity() (
 coverage() {
     local profile="$evidence/coverage.out"
     if [[ ! -s "$evidence/postgres-coverage.out" || ! -s "$evidence/product-runbuild-coverage.out" ||
-          ! -s "$evidence/routing-core-coverage.out" ]]; then
+          ! -s "$evidence/routing-core-coverage.out" || ! -s "$evidence/queue-core-coverage.out" ]]; then
         run test-migrations
     fi
     if [[ ! -s "$evidence/k3s-runtime-gateway-coverage.out" || ! -s "$evidence/k3s-runtime-ingress-coverage.out" ]]; then
@@ -303,7 +307,7 @@ coverage() {
     awk 'BEGIN { print "mode: atomic" }
          FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
          END { for (region in statements) print region, statements[region], hits[region] }' \
-        "$profile.complete" "$evidence/product-runbuild-coverage.out" "$evidence/routing-core-coverage.out" \
+        "$profile.complete" "$evidence/product-runbuild-coverage.out" "$evidence/routing-core-coverage.out" "$evidence/queue-core-coverage.out" \
         "$evidence/docker-conformance-coverage.out" "$evidence/docker-rollout-coverage.out" \
         "$evidence/k3s-runtime-gateway-coverage.out" "$evidence/k3s-runtime-ingress-coverage.out" > "$profile"
     rm -- "$profile.complete"

@@ -272,7 +272,8 @@ def verify_units(reference, results, destination):
     units = [results[f"unit-race-{index}"] / "unit-coverage.out" for index in range(len(reference["shards"]))]
     live = [verify_postgres_coverage(reference, results, destination),
             results["product-runbuild"] / "product-runbuild-coverage.out",
-            results["postgres-routing"] / "routing-core-coverage.out"]
+            results["postgres-routing"] / "routing-core-coverage.out",
+            results["postgres-queue"] / "queue-core-coverage.out"]
     live.extend(results[job] / f"{job}-coverage.out" for job in ("docker-conformance", "docker-rollout"))
     live.extend(results[f"k3s-{profile}"] / f"k3s-runtime-{profile}-coverage.out"
                 for profile in ("gateway", "ingress"))
