@@ -3229,6 +3229,16 @@
       "tags": [
         "integration"
       ]
+    },
+    {
+      "suite": "E2E-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-03/GHSA-7h26-hg47-p9hx/v0.1_런타임",
+      "tags": [
+        "integration"
+      ]
     }
   ],
   "GHSA-9x85-7gxq-fcr3": [
@@ -3258,6 +3268,16 @@
       "test": "TestCriticalAdvisories/E2E-03/GHSA-9x85-7gxq-fcr3/v0.1_CP",
       "tags": [
         "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "E2E-03",
+      "cell": "v0.1 런타임",
+      "required_scope": "v0.1 CP·런타임",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestBuilderAdvisories/E2E-03/GHSA-9x85-7gxq-fcr3/v0.1_런타임",
+      "tags": [
         "integration"
       ]
     }
