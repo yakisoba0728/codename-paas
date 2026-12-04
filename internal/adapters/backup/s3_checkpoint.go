@@ -98,14 +98,14 @@ func (s *S3) visitCheckpointObjects(ctx context.Context, collection string, visi
 				return err
 			}
 		}
-		if !page.IsTruncated {
+		if !*page.IsTruncated {
 			return nil
 		}
 		if ctx.Err() != nil {
 			return ErrStorage
 		}
 		token = page.NextContinuationToken
-		if _, seen := continuations[token]; token == "" || seen {
+		if _, seen := continuations[token]; seen {
 			return errCheckpointListing
 		}
 		continuations[token] = struct{}{}
@@ -114,7 +114,8 @@ func (s *S3) visitCheckpointObjects(ctx context.Context, collection string, visi
 
 type checkpointListing struct {
 	XMLName               xml.Name `xml:"ListBucketResult"`
-	IsTruncated           bool
+	IsTruncated           *bool
+	KeyCount              *int
 	NextContinuationToken string
 	Contents              []struct{ Key string }
 }
@@ -132,7 +133,10 @@ func (s *S3) listCheckpoints(ctx context.Context, scope ports.ApprovedDestinatio
 		return page, ErrStorage
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(response.Body))
-	if decoder.Decode(&page) != nil || !checkpointListingEnded(decoder) {
+	// Neither a malformed page nor inconsistent pagination proves absence.
+	if decoder.Decode(&page) != nil || !checkpointListingEnded(decoder) || page.IsTruncated == nil ||
+		*page.IsTruncated != (page.NextContinuationToken != "") ||
+		(page.KeyCount != nil && *page.KeyCount != len(page.Contents)) {
 		return page, errCheckpointListing
 	}
 	return page, nil
