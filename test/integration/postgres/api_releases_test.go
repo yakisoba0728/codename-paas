@@ -209,9 +209,13 @@ WHERE (change_plans.org_id,change_plans.id)=(o.org_id,o.plan_id) AND (o.org_id,o
 	if conflict.Code != "E-RES-002" || conflict.OperationRef == nil || work.ID(*conflict.OperationRef) != blocker {
 		t.Fatalf("Docker restart did not identify the Kubernetes deployment %s: %+v", blocker, conflict)
 	}
-	finishFixtureRelease(t, f.ctx, admin, ref.OrganizationID, blocker, model.OperationSucceeded)
+	seedAdoptedTransition(t, f.ctx, admin, ref.OrganizationID, blocker, newFixtureID(t), 2, true)
 	var accepted server.Operation
 	f.callHeaders(t, false, "POST", applyPath, token, map[string]string{}, applyTag(rolling), 202, &accepted)
+	requireAdoptionHold(t, f.ctx, admin, ref.OrganizationID, blocker)
+	_, err = admin.Exec(f.ctx, `UPDATE codename.operations SET phase='PartiallyApplied',reason=NULL,finished_at=clock_timestamp()
+WHERE (org_id,id)=($1,$2)`, ref.OrganizationID, blocker)
+	require(t, err)
 	var ordinal int64
 	var releaseCreated, approvalBound bool
 	require(t, admin.QueryRow(f.ctx, `SELECT issued_restart_ordinal,

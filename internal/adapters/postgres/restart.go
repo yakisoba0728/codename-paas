@@ -25,7 +25,7 @@ func (s *Store) IssueRestartOrdinal(ctx context.Context, transaction ports.Tenan
 	if _, err := tx.lockApplicationGeneration(ctx, app); err != nil {
 		return 0, err
 	}
-	if err := tx.checkApplicationIdle(ctx, app); err != nil {
+	if err := tx.checkApplicationIdle(ctx, app, true); err != nil {
 		return 0, err
 	}
 	return s.issueRestartOrdinal(ctx, transaction, app, placement, generation, issued)
@@ -150,7 +150,7 @@ func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.Tena
 	if err != nil || len(review.Changes) == 0 || len(review.Changes) > 500 {
 		return errcode.PLAN003
 	}
-	if err := tx.checkApplicationPlanIdle(ctx, resource.Resource.ID, plan.ID); err != nil {
+	if err := tx.checkApplicationPlanIdle(ctx, resource.Resource.ID, plan.ID, true); err != nil {
 		return err
 	}
 	issued := make(map[work.ID]uint64)

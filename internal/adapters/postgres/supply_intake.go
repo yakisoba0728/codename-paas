@@ -71,7 +71,7 @@ func (s SupplyIntake) Finalize(ctx context.Context, result ports.SupplyResult) (
 		if _, err := db.lockApplicationGeneration(ctx, approved.job.Application); err != nil {
 			return err
 		}
-		if err := db.checkApplicationIdle(ctx, approved.job.Application, work.ID(approved.job.Ref.Operation)); err != nil {
+		if err := db.checkApplicationIdle(ctx, approved.job.Application, true, work.ID(approved.job.Ref.Operation)); err != nil {
 			return err
 		}
 		if err := db.verifyApprovedSupply(ctx, approved); err != nil {

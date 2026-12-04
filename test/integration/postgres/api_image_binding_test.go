@@ -520,8 +520,13 @@ RETURNING placement_id::text`, b.org.String(), b.web.String(), b.revision.String
 	}), "E-RES-002")
 	b.exec(t, "UPDATE codename.operations SET phase='Held', reason='result-unknown' WHERE org_id=$1 AND id=$2", b.org, pending.Metadata.Uid)
 	b.conflicted(t, plan, "E-RES-002")
+	b.checkAdoptedAppAdmission(t, path, generation, placement, work.ID(pending.Metadata.Uid), secret, plan)
 	b.exec(t, "UPDATE codename.operations SET reason=NULL, phase='PartiallyApplied', finished_at=clock_timestamp() WHERE org_id=$1 AND id=$2",
 		b.org, pending.Metadata.Uid)
+	_, generation = b.application(t, "web")
+	plan = b.planned(t, path+"/releases/rollback/plan", map[string]any{"baseGeneration": generation, "placementRef": placement.String()})
+	otherDigest = b.planned(t, path+"/releases/plan", map[string]any{"baseGeneration": generation,
+		"oci": map[string]any{"digest": "sha256:" + work.Digest{3}.String()}})
 	// Finish the reviewed rollback even when another queued deployment had to be cancelled first.
 	queued := b.accepted(t, otherDigest)
 	b.conflicted(t, plan, "E-RES-002")
@@ -532,6 +537,8 @@ RETURNING placement_id::text`, b.org.String(), b.web.String(), b.revision.String
 	if cancelled.Status == nil || cancelled.Status.Phase != server.OperationPhaseCancelled {
 		t.Fatalf("queued deployment %s did not cancel", queued.Metadata.Uid)
 	}
+	_, generation = b.application(t, "web")
+	plan = b.planned(t, path+"/releases/rollback/plan", map[string]any{"baseGeneration": generation, "placementRef": placement.String()})
 	rollback := b.accepted(t, plan)
 	var release server.Release
 	b.call(t, false, "GET", path+"/releases/"+work.ID(rollback.Metadata.Uid).String(), b.bearer, nil, 200, &release)

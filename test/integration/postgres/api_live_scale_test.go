@@ -31,6 +31,15 @@ import (
 
 func (h *hierarchyFixture) liveScaleAcceptance(t *testing.T) {
 	placement, revision, base := h.seedLiveScale(t)
+	var incident work.ID
+	require(t, h.admin.QueryRow(h.ctx, `SELECT origin_operation_id::text FROM codename.revisions WHERE (org_id,id)=($1,$2)`,
+		h.orgID(), revision).Scan((*stringID)(&incident)))
+	seedAdoptedTransition(t, h.ctx, h.admin, h.orgID(), incident, newFixtureID(t), 2, true)
+	t.Cleanup(func() {
+		_, err := h.admin.Exec(h.ctx, `UPDATE codename.operations SET phase='PartiallyApplied',reason=NULL,finished_at=clock_timestamp()
+WHERE (org_id,id)=($1,$2) AND phase='Held'`, h.orgID(), incident)
+		require(t, err)
+	})
 	request := server.ScalePlan{BaseGeneration: base, PlacementRef: server.UID(placement), Replicas: 2}
 	scale := h.plan(t, h.application+"/scale/plan", h.token, request, 201)
 	if len(scale.Status.Diff) == 0 || scale.Status.Diff[0].Before == nil || scale.Status.Diff[0].After == nil ||
@@ -38,6 +47,7 @@ func (h *hierarchyFixture) liveScaleAcceptance(t *testing.T) {
 		t.Fatalf("승인된 스케일 차이가 없습니다: %+v", scale.Status.Diff)
 	}
 	operation := h.apply(t, scale, h.token, "", nil, 202)
+	requireAdoptionHold(t, h.ctx, h.admin, h.orgID(), incident)
 	if operation.Status == nil || operation.Status.Phase != "Queued" || operation.Status.ReleaseRef == nil {
 		t.Fatalf("스케일 릴리스가 큐에 접수되지 않았습니다: %+v", operation.Status)
 	}

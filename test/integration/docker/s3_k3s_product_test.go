@@ -175,6 +175,7 @@ JOIN mfa_consumptions m ON (m.challenge_id,m.session_id)=(a.mfa_challenge_id,a.a
 JOIN transition_adoption_verifications v ON (v.org_id,v.plan_id,v.plan_digest,v.evidence_digest)=(a.org_id,a.plan_id,a.plan_digest,a.evidence_digest)
 WHERE old.phase='Held' AND a.previous_operation_id=$1 AND a.adoption_operation_id=$2 AND a.evidence->>'Revision'=$3`,
 		&fence, held.operation, applied.Metadata.Uid.String(), first.revision)
+	history := lab.r2Fixture.s3TakeoverHistory(held.operation)
 	path := r4RESTEnv + "/applications/" + k3sApp
 	var app server.Application
 	api.call(http.MethodGet, path, nil, "", 200, &app)
@@ -183,6 +184,7 @@ WHERE old.phase='Held' AND a.previous_operation_id=$1 AND a.adoption_operation_i
 	}))
 	operation := next.Metadata.Uid.String()
 	lab.waitSucceeded(k3sRelease{operation: operation})
+	lab.r2Fixture.assertS3Takeover(held.operation, operation, applied.Metadata.Uid.String(), history)
 	var raw []byte
 	var nextFence uint64
 	var signed int

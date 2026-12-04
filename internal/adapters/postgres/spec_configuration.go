@@ -653,7 +653,7 @@ func writeSpecApplication(ctx context.Context, db *tenantTx, change specChange, 
 		if _, err := db.lockApplicationGeneration(ctx, target); err != nil {
 			return err
 		}
-		if err := db.checkApplicationIdle(ctx, target); err != nil {
+		if err := db.checkApplicationIdle(ctx, target, false); err != nil {
 			return err
 		}
 	}

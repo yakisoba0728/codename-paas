@@ -43,6 +43,13 @@ func (DeploymentHolds) ResolveHeld(ctx context.Context, tx ports.TenantTx, resou
 	if err != nil {
 		return deploy.HeldSnapshot{}, err
 	}
+	adopted, err := db.hasTransitionAdoption(ctx, work.ID(op.ID))
+	if err != nil {
+		return deploy.HeldSnapshot{}, err
+	}
+	if adopted {
+		return deploy.HeldSnapshot{}, errcode.RES002
+	}
 	if op.Status.Reason != model.ReasonRiskEscalated || op.Status.Phase != model.OperationHeld {
 		return deploy.HeldSnapshot{}, errcode.PLAN003
 	}
@@ -95,7 +102,7 @@ func (DeploymentHolds) AcceptResolution(ctx context.Context, tx ports.TenantTx, 
 	if kind != "Application" {
 		return nil
 	}
-	return db.checkApplicationPlanIdle(ctx, subject.Bytes, plan.ID, parent)
+	return db.checkApplicationPlanIdle(ctx, subject.Bytes, plan.ID, false, parent)
 }
 
 type DeploymentStepEvaluation func(context.Context, ports.TenantTx, deploy.RatedStep) (deploy.Step, deploy.Vector, deploy.Vector, error)

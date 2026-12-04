@@ -142,6 +142,7 @@ func (store *Store) StartAdoptableRollout(ctx context.Context, scope model.Tenan
 			state.Run.Plan.OperationID == plan.OperationID || (state.Run.Status != releases.EffectUnknown && state.Run.Status != releases.Pending) {
 			return err
 		}
+		previous := state.Run.Plan.OperationID
 		switch state.Run.Current.Token.Target.Kind {
 		case work.RuntimeKubernetes:
 			err = db.useAdoptedConnector(ctx, scope.Ref(), application, state)
@@ -155,8 +156,48 @@ func (store *Store) StartAdoptableRollout(ctx context.Context, scope model.Tenan
 		if err != nil {
 			return err
 		}
-		return state.Start(plan)
+		if err := state.Start(plan); err != nil {
+			return err
+		}
+		return db.finishAdoptedRollout(ctx, application, previous, plan.OperationID)
 	})
+}
+
+func (db *tenantTx) finishAdoptedRollout(ctx context.Context, application, previous, successor work.ID) error {
+	ref := db.session.scope.Ref()
+	// Keep the historical evidence and close only the incident whose complete
+	// adoption this successor has just taken over.
+	result, err := db.raw.Exec(ctx, `
+WITH incident AS (
+  SELECT o.org_id,o.id,coverage.ids,
+    CASE WHEN EXISTS (
+      SELECT FROM operation_steps earlier
+      WHERE (earlier.org_id,earlier.operation_id)=(o.org_id,o.id)
+        AND earlier.completed_at IS NOT NULL
+        AND earlier.step_no < (SELECT min(s.step_no) FROM operation_steps s
+          WHERE (s.org_id,s.operation_id)=(o.org_id,o.id) AND s.completed_at IS NULL)
+    ) THEN 'PartiallyApplied' ELSE 'Cancelled' END AS phase
+  FROM operations o CROSS JOIN LATERAL (`+adoptionCoverage+`) coverage
+  WHERE (o.org_id,o.project_id,o.environment_id,o.subject_id,o.id)=($1,$2,$3,$4,$5)
+    AND `+adoptableApplicationHold+` AND coverage.complete
+  FOR UPDATE OF o
+), finished AS (
+  UPDATE operations o SET phase=incident.phase::operation_phase,reason=NULL,finished_at=clock_timestamp()
+  FROM incident WHERE (o.org_id,o.id)=(incident.org_id,incident.id)
+  RETURNING o.org_id,o.id,incident.phase,incident.ids
+)
+INSERT INTO audit_events (org_id,public_id,subject_actor,operation_id,request_id,action,result,safe_fields)
+SELECT org_id,gen_random_uuid(),$7,id,$6,'operation.adoption-takeover','completed',
+  jsonb_build_object('parent',id,'successor',$6::uuid,'adoptions',ids,'previousReason','result-unknown','phase',phase)
+FROM finished`, db.org(), postgresID(ref.ProjectID), postgresID(ref.EnvironmentID), postgresID(application),
+		postgresID(previous), postgresID(successor), postgresID(work.ID(db.session.PrincipalID())))
+	if err != nil {
+		return databaseError("could not settle adopted rollout", err)
+	}
+	if result.RowsAffected() != 1 {
+		return errcode.RES002
+	}
+	return nil
 }
 
 func (db *tenantTx) useAdoptedConnector(ctx context.Context, scope model.ScopeRef, application work.ID, state *releases.State) error {

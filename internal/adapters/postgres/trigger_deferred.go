@@ -115,7 +115,7 @@ func (tx *tenantTx) retryDeferredGitHubBuild(ctx context.Context, ids ports.IDSo
 	if err != nil {
 		return err
 	}
-	if err := tx.checkApplicationIdle(ctx, app.ID.Bytes); err != nil {
+	if err := tx.checkApplicationIdle(ctx, app.ID.Bytes, true); err != nil {
 		if errcode.BlockingOperation(err) != (work.ID{}) {
 			return nil
 		}

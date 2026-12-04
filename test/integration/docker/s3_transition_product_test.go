@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,7 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/releases"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
@@ -222,12 +228,18 @@ JOIN mfa_consumptions m ON (m.challenge_id,m.session_id)=(a.mfa_challenge_id,a.a
 JOIN transition_adoption_verifications v ON (v.org_id,v.plan_id,v.plan_digest,v.evidence_digest)=(a.org_id,a.plan_id,a.plan_digest,a.evidence_digest)
 WHERE old.phase='Held' AND a.previous_operation_id=$1 AND a.adoption_operation_id=$2`, &routeDigest, incident, accepted.Metadata.Uid.String())
 
+	history := f.s3TakeoverHistory(incident)
 	if direct {
 		f.assertS3ProfileChangeHeld(production, appID, edge, "")
+	} else {
+		f.assertS3FailedTakeover(appID, incident, accepted.Metadata.Uid.String())
 	}
 	next := f.s3EdgeSuccessor(production, app, nextRevision, direct)
 	nextID := next.Metadata.Uid.String()
 	f.waitR4Rollout(nextID)
+	if !direct {
+		f.assertS3Takeover(incident, nextID, accepted.Metadata.Uid.String(), history)
+	}
 	var count int
 	f.query(`SELECT count(*) FROM signed_envelopes signed JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
 JOIN transition_adoption_uses used USING (org_id,operation_id,step_no,sequence_no)
@@ -250,6 +262,75 @@ WHERE i.operation_id=$1 AND i.role='edge' AND i.authorized_action='ApplyRoute' A
 		f.assertS3ProfileChangeAfterAdoption(production, appID, nextID, accepted.Metadata.Uid.String())
 	} else {
 		f.assertS3RolloutWaitsForRouteSigner(production, appPath, nextID, oldRevision)
+	}
+}
+
+func (f *r2Fixture) s3TakeoverHistory(operation string) string {
+	f.t.Helper()
+	var history string
+	f.query(`SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(i) ORDER BY step_no,sequence_no) FROM step_signing_intents i WHERE operation_id=$1),
+ (SELECT jsonb_agg(to_jsonb(e) ORDER BY step_no,sequence_no) FROM signed_envelopes e WHERE operation_id=$1),
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY step_no,sequence_no,phase) FROM work_receipts r WHERE operation_id=$1),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY adoption_operation_id) FROM transition_adoptions a WHERE previous_operation_id=$1)
+)::text`, &history, operation)
+	return history
+}
+
+func (f *r2Fixture) assertS3Takeover(previous, successor, adoption, history string) {
+	f.t.Helper()
+	var settled bool
+	f.query(`SELECT phase='PartiallyApplied' AND reason IS NULL AND finished_at IS NOT NULL FROM operations WHERE id=$1`, &settled, previous)
+	if !settled {
+		f.t.Fatal("the successor did not close the adopted deployment as partially applied")
+	}
+	var audits int
+	f.query(`SELECT CASE WHEN count(*)=1 THEN count(*) FILTER (WHERE
+  safe_fields=jsonb_build_object('parent',$1::uuid,'successor',$2::uuid,'adoptions',jsonb_build_array($3::uuid),
+  'previousReason','result-unknown','phase','PartiallyApplied')) ELSE 0 END
+FROM audit_events WHERE operation_id=$1 AND action='operation.adoption-takeover'`, &audits, previous, successor, adoption)
+	if audits != 1 || f.s3TakeoverHistory(previous) != history {
+		f.t.Fatal("takeover did not record exactly one audit or changed the incident evidence")
+	}
+}
+
+func (f *r2Fixture) assertS3FailedTakeover(application, previous, adoption string) {
+	f.t.Helper()
+	var project, environment string
+	check(f.t, f.admin.QueryRow(f.ctx, `SELECT project_id::text,environment_id::text FROM applications WHERE id=$1`, application).Scan(&project, &environment))
+	installation := r2ID(r2Installation)
+	principal := must(model.NewSubject(model.SubjectID(installation), model.SubjectSystem))
+	scope := must(model.NewTenantScope(principal, work.ScopeEnvironment, model.ScopeRef{
+		InstallationID: installation, OrganizationID: r2ID(r2Org), ProjectID: r2ID(project), EnvironmentID: r2ID(environment),
+	}))
+	worker := must(postgres.OpenWorker(f.ctx, f.dsns["worker"], installation, 1, postgres.DefaultLeaseTTL))
+	defer worker.Close()
+	const checkpoint = `SELECT payload FROM domain_events WHERE source='application/'||$1
+AND event_type='example.codename.release.checkpoint' ORDER BY occurred_at DESC,id DESC LIMIT 1`
+	var raw, after []byte
+	f.query(checkpoint, &raw, application)
+	var state releases.State
+	check(f.t, json.Unmarshal(raw, &state))
+	next := state.Run.Plan
+	next.OperationID = must((id.Random{}).New())
+	next.Generation++
+	next.Fence++
+	var evidence []byte
+	f.query(`SELECT evidence FROM transition_adoptions WHERE adoption_operation_id=$1`, &evidence, adoption)
+	f.sql(`UPDATE transition_adoptions SET evidence=jsonb_set(evidence,'{Placement}',to_jsonb($2::text))
+WHERE adoption_operation_id=$1`, adoption, next.OperationID.String())
+	err := worker.StartAdoptableRollout(f.ctx, scope, r2ID(application), next)
+	f.sql(`UPDATE transition_adoptions SET evidence=$2 WHERE adoption_operation_id=$1`, adoption, evidence)
+	if !errors.Is(err, errcode.RES002) {
+		f.t.Fatalf("takeover with an unrelated placement returned %v (%v)", err, errors.Unwrap(err))
+	}
+	var held bool
+	f.query(`SELECT phase='Held' AND reason='result-unknown' AND finished_at IS NULL
+AND NOT EXISTS (SELECT FROM audit_events WHERE operation_id=$1 AND action='operation.adoption-takeover')
+FROM operations WHERE id=$1`, &held, previous)
+	f.query(checkpoint, &after, application)
+	if !held || string(raw) != string(after) {
+		f.t.Fatal("rejected takeover settled the incident or started a successor")
 	}
 }
 

@@ -306,7 +306,7 @@ func applyHierarchy(ctx context.Context, transaction ports.TenantTx, plan model.
 			ConfirmationRisks: append([]string{}, input.Policy.ConfirmationRisks...),
 		}))
 	case "planAppDelete":
-		if err := tx.checkApplicationPlanIdle(ctx, target.Bytes, plan.ID); err != nil {
+		if err := tx.checkApplicationPlanIdle(ctx, target.Bytes, plan.ID, false); err != nil {
 			return err
 		}
 		if err := hierarchyWrite(tx.queries.ArchiveHierarchyApplication(ctx, sqlgen.ArchiveHierarchyApplicationParams{
@@ -337,7 +337,7 @@ func hierarchyWrite(count int64, err error) error {
 }
 
 func scaleHierarchyApplication(ctx context.Context, tx *tenantTx, id work.ID, plan model.ChangePlan, input hierarchyInput) error {
-	if err := tx.checkApplicationPlanIdle(ctx, id, plan.ID); err != nil {
+	if err := tx.checkApplicationPlanIdle(ctx, id, plan.ID, tx.hierarchyReview != nil && tx.hierarchyReview.liveScale); err != nil {
 		return err
 	}
 	row, err := readHierarchyPlanApplication(ctx, tx, id)

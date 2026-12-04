@@ -1,7 +1,7 @@
 INSERT INTO codename.change_plans
 (org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,plan_digest,
 typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
-SELECT p.org_id,'RELEASE_PLAN',p.project_id,p.environment_id,p.actor_id,p.actor_kind,'planAppDeploy',p.subject_kind,'00000000-0000-4000-8000-0000000001d0',
+SELECT p.org_id,'RELEASE_PLAN',p.project_id,p.environment_id,p.actor_id,p.actor_kind,'planAppDeploy','Application','00000000-0000-4000-8000-0000000001d0',
 p.input_digest,p.diff_digest,sha256('RELEASE_PLAN'::bytea),
 jsonb_build_object('baseGeneration',1,'placementRefs',jsonb_build_array('00000000-0000-4000-8000-0000000001c5'),
     'oci',jsonb_build_object('digest','sha256:IMG_HEX','registryRef','00000000-0000-4000-8000-0000000001c6')),

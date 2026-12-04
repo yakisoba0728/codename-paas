@@ -164,7 +164,7 @@ func (tx *tenantTx) planSecretBind(ctx context.Context, appID pgtype.UUID, input
 		return nil, err
 	}
 	return func(plan model.PlanID) error {
-		if err := tx.checkApplicationPlanIdle(ctx, appID.Bytes, plan); err != nil {
+		if err := tx.checkApplicationPlanIdle(ctx, appID.Bytes, plan, false); err != nil {
 			return err
 		}
 		return tx.writeSupplyBinding(ctx, appID, app.Generation, input, service.ID, secretID, version.ID)

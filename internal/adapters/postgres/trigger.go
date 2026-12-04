@@ -69,7 +69,7 @@ func (tx *tenantTx) enqueueTriggeredBuild(ctx context.Context, ids ports.IDSourc
 	if err != nil {
 		return err
 	}
-	if err := tx.checkApplicationIdle(ctx, app.ID.Bytes); err != nil {
+	if err := tx.checkApplicationIdle(ctx, app.ID.Bytes, true); err != nil {
 		if blocker := errcode.BlockingOperation(err); blocker != (work.ID{}) {
 			return tx.deferGitHubBuild(ctx, observationID, app.ID.Bytes, blocker)
 		}

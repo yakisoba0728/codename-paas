@@ -123,9 +123,21 @@ VALUES ($1,$2,$3,$4,now()+interval '1 minute') ON CONFLICT DO NOTHING`,
 		t.Fatalf("a second adoption apply did not return PLAN005: %v", err)
 	}
 	checkAdoptionRows(t, ctx, admin, parent, stepUp.id)
+	seedAdoptionIntent(t, ctx, admin, evidence, parent, 2, evidence.Fence)
+	signAdoptionIntent(t, ctx, admin, ref.OrganizationID, parent, 2)
+	t.Run("ApplicationSerialization", func(t *testing.T) {
+		checkAdoptionSerialization(t, ctx, api, admin, scope, session, evidence, work.ID(result.Operation.ID))
+	})
 	t.Run("SuccessorSignature", func(t *testing.T) {
 		checkAdoptionUse(t, ctx, admin, scope, session, evidence, work.ID(result.Operation.ID))
 	})
+}
+
+func signAdoptionIntent(t *testing.T, ctx context.Context, admin *pgx.Conn, org, operation work.ID, step int) {
+	t.Helper()
+	_, err := admin.Exec(ctx, `INSERT INTO codename.signed_envelopes(org_id,operation_id,step_no,sequence_no,key_id,signature)
+VALUES ($1,$2,$3,1,'transition-test',decode(repeat('ab',64),'hex'))`, org, operation, step)
+	requireOK(t, err)
 }
 
 func fixtureTransitionEvidence(ref model.ScopeRef, parent work.ID) ports.TransitionAdoptionEvidence {
@@ -187,10 +199,6 @@ func checkAdoptionUse(t *testing.T, ctx context.Context, admin *pgx.Conn, scope 
 	const step = 2
 	const sequence = 1
 	signature := make([]byte, 64)
-	seedAdoptionIntent(t, ctx, admin, evidence, evidence.Operation, step, evidence.Fence)
-	_, err = admin.Exec(ctx, `INSERT INTO codename.signed_envelopes(org_id,operation_id,step_no,sequence_no,key_id,signature)
-VALUES ($1,$2,$3,$4,'transition-test',$5)`, ref.OrganizationID, evidence.Operation, step, sequence, signature)
-	requireOK(t, err)
 	var operations [3]work.ID
 	for i := range operations {
 		operations[i], err = (id.Random{}).New()
@@ -309,15 +317,17 @@ func seedAdoptionIntent(t *testing.T, ctx context.Context, admin *pgx.Conn, evid
 	operation work.ID, step int, fence uint64,
 ) {
 	t.Helper()
-	const agent = "00000000-0000-4000-8000-0000000000a6"
-	_, err := admin.Exec(ctx, `INSERT INTO codename.operation_steps(org_id,operation_id,step_no,attempt,work_digest,target_id,agent_id)
+	var agent work.ID
+	err := admin.QueryRow(ctx, `SELECT id FROM codename.agents WHERE (org_id,target_id)=($1,$2)`, evidence.Scope.OrganizationID, evidence.Target).Scan(&agent)
+	requireOK(t, err)
+	_, err = admin.Exec(ctx, `INSERT INTO codename.operation_steps(org_id,operation_id,step_no,attempt,work_digest,target_id,agent_id)
 VALUES ($1,$2,$3,1,sha256('fixture'),$4,$5)`, evidence.Scope.OrganizationID, operation, step, evidence.Target, agent)
 	requireOK(t, err)
 	_, err = admin.Exec(ctx, `
 INSERT INTO codename.step_signing_intents(org_id,operation_id,step_no,sequence_no,attempt,target_id,agent_id,role,resource_id,
  resource_generation,resource_fence,work_digest,nonce,authorized_action,canonical_input,issued_at,expires_at,
  policy_generation,enrollment_generation,trust_generation,lease_fence)
-VALUES ($1,$2,$3,1,1,$4,$5,'cluster-connector',$6,1,$7,sha256('fixture'),sha256(uuid_send($2)),
+VALUES ($1,$2,$3,1,1,$4,$5,'cluster-connector',$6,1,$7,sha256('fixture'),sha256(uuid_send($2)||int4send($3)),
  'EnsureRevision','fixture',now()-interval '100 seconds',now()-interval '90 seconds',1,1,1,1)`,
 		evidence.Scope.OrganizationID, operation, step, evidence.Target, agent, evidence.Resource, fence)
 	requireOK(t, err)
