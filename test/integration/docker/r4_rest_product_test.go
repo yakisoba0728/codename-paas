@@ -221,8 +221,7 @@ func (f *r2Fixture) startR4RESTAt(origin string, images ...work.Digest) (r4REST,
 	intake := must(store.NewSupplyIntake(installation, system, id.Random{}, verifier))
 	run, cancel := context.WithCancel(f.ctx)
 	address := r2Address(f.t)
-	directory := f.t.TempDir()
-	check(f.t, os.Chmod(directory, 0700))
+	directory := testkit.ShortUnixSocketDir(f.t)
 	api, err := bootstrap.StartReleaseAPI(run, bootstrap.APIConfig{
 		ManagementAddress: address, ManagementOrigin: "http://" + address, BootstrapSocket: filepath.Join(directory, "bootstrap.sock"),
 		AccessProfile: "local", IsolationProfile: "standard", TLSTermination: "local",

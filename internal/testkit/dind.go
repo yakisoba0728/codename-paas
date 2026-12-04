@@ -133,14 +133,15 @@ func loadPinnedImage(ctx context.Context, source, nested *client.Client, referen
 	}
 	defer func() { resultErr = errors.Join(resultErr, file.Close(), os.Remove(file.Name())) }()
 	bounded := &io.LimitedReader{R: archive, N: maxSize + 1}
-	if err := nameArchiveImage(file, bounded, reference); err != nil {
-		return err
-	}
-	if _, err := io.Copy(io.Discard, bounded); err != nil {
-		return err
+	archiveErr := nameArchiveImage(file, bounded, reference)
+	if archiveErr == nil {
+		_, archiveErr = io.Copy(io.Discard, bounded)
 	}
 	if bounded.N == 0 {
-		return errors.New("OCI fixture exceeded archive budget")
+		return fmt.Errorf("OCI fixture %s exceeded the %d-byte archive budget", reference, maxSize)
+	}
+	if archiveErr != nil {
+		return fmt.Errorf("stage OCI fixture archive for %s: %w", reference, archiveErr)
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -303,6 +304,21 @@ func DinDRunPrefix(t testing.TB, name string) string {
 	return "cdn-it-" + id + "-" + name + "-"
 }
 
+// ShortUnixSocketDir keeps test fixtures within sun_path even when TMPDIR or the test name is long.
+func ShortUnixSocketDir(t testing.TB) string {
+	t.Helper()
+	directory, err := os.MkdirTemp("/tmp", "cn-sock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(directory); err != nil {
+			t.Errorf("clean up Unix socket directory: %v", err)
+		}
+	})
+	return directory
+}
+
 // DinDWithOptions provisions the shared lab with an optional name prefix and per-node socket.
 func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinDNode) {
 	t.Helper()
@@ -313,8 +329,11 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 		}
 		run.name = options.Prefix + strings.TrimPrefix(run.name, runPrefix)
 	}
-	root := t.TempDir()
-	archive := filepath.Join(root, "busybox.tar")
+	archive := filepath.Join(t.TempDir(), "busybox.tar")
+	var socketRoot string
+	if options.UnixSocket {
+		socketRoot = ShortUnixSocketDir(t)
+	}
 	lab, err := newDockerRun(run)
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +349,7 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 	for i := range count {
 		var socketDir string
 		if options.UnixSocket {
-			socketDir = filepath.Join(root, strconv.Itoa(i))
+			socketDir = filepath.Join(socketRoot, strconv.Itoa(i))
 			if err := os.Mkdir(socketDir, 0o700); err != nil {
 				t.Fatal(err)
 			}

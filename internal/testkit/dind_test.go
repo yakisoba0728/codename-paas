@@ -3,6 +3,8 @@
 package testkit
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,6 +15,11 @@ func TestDinDOptions(t *testing.T) {
 	if _, err := (DinDNode{}).NewClient(); err == nil {
 		t.Fatal("SDK client opened without an enabled socket")
 	}
+	temp := filepath.Join(t.TempDir(), strings.Repeat("x", 108))
+	if err := os.Mkdir(temp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", temp)
 	ctx, nodes := DinDWithOptions(t, DinDOptions{Prefix: "cn-r0b2-api-", UnixSocket: true})
 	if len(nodes) != 3 {
 		t.Fatalf("expected three Docker nodes, got %d", len(nodes))
