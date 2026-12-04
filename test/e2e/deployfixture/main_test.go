@@ -1,4 +1,4 @@
-//go:build linux && deploy && integration
+//go:build linux && integration
 
 // deployfixture serves an HTTP workload and checks its own readiness for Docker.
 package deployfixture
