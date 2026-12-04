@@ -10,6 +10,22 @@ import (
 	"time"
 )
 
+func TestRunDeniesUnapprovedUplinkConfiguration(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, args := range [][]string{
+		{"10.0.0.2:8080"},
+		{"192.0.2.1:8080", "10.0.0.3"},
+		{"10.0.0.2:0", "10.0.0.3"},
+		{"10.0.0.2:8080", "127.0.0.1"},
+		{"10.0.0.2:8080", "10.0.0.3", "10.0.0.3"},
+	} {
+		if err := Run(ctx, args); !errors.Is(err, errConfiguration) {
+			t.Fatalf("uplink args=%v error=%v, want configuration denial", args, err)
+		}
+	}
+}
+
 func TestRelayAllowsDeniesCapsAndCancels(t *testing.T) {
 	t.Run("peer denied", func(t *testing.T) {
 		relay, _ := testRelay(t, nil, 0)

@@ -44,3 +44,33 @@ func TestScopedRejectsInvalidApprovalBeforeResolving(t *testing.T) {
 		t.Fatalf("scoped request result: status=%d header=%v body=%q error=%v", status, header, body, err)
 	}
 }
+
+func TestAuthoritativeTXTRequiresAnAbsoluteVerificationName(t *testing.T) {
+	resolver := &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		t.Error("invalid verification name attempted a DNS query")
+		return nil, ErrDestination
+	}}
+	for _, name := range []string{"app.example.test.", "_codename-verify.app.example.test", "_codename-verify.test."} {
+		if records, err := (AuthoritativeTXT{Recursive: resolver}).LookupTXT(t.Context(), name); !errors.Is(err, errcode.ROUTE002) || records != nil {
+			t.Fatalf("verification %s: records=%v error=%v", name, records, err)
+		}
+	}
+	if _, err := (AuthoritativeTXT{}).LookupTXT(t.Context(), "_codename-verify.app.example.test."); !errors.Is(err, errcode.ROUTE002) {
+		t.Fatalf("absent resolver error=%v", err)
+	}
+}
+
+func TestLoopbackDialRequiresBothAddressesToBeLocal(t *testing.T) {
+	local := netip.MustParseAddr("127.0.0.1")
+	remote := netip.MustParseAddr("192.0.2.10")
+	for _, pair := range [][2]netip.Addr{{local, remote}, {remote, local}} {
+		conn, err := DialLoopback(t.Context(), pair[0], netip.AddrPortFrom(pair[1], 8080))
+		if conn != nil {
+			_ = conn.Close()
+		}
+		var denied *net.AddrError
+		if conn != nil || !errors.As(err, &denied) {
+			t.Fatalf("loopback dial source=%s target=%s error=%v", pair[0], pair[1], err)
+		}
+	}
+}
