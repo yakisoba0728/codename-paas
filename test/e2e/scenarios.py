@@ -28,9 +28,7 @@ BACKUP_JOB = ("백업 작업 경로 하네스 미구성: 부분 업로드·복�
               " internal/cp/bootstrap/backup_archive.go:113)를 함께 띄워야 함")
 AGENT = "e2e 하네스에 에이전트 세션 없음(제품 진입점 internal/agent/bootstrap/bootstrap.go:23 Run의 gateway 세션 경로를 띄우지 않음)"
 VM = "참조 VM 하네스"
-CLI_HUMAN = "CLI approval approve·deny, token create·revoke, ai disable·enable 미연결(CLI001, internal/client/cli/command.go:220-223)"
-MCP_READ_ONLY = ("MCP 쓰기 도구 비활성: D-063 4 대체 게이트로 SEC-REQ-030 통과 전 알파는 읽기 도구만 등록하고 "
-                 "P-9(AI plan → apply)는 미통과(읽기 전용)로 기록(internal/client/mcp/catalog.go:159, docs/mcp.md)")
+MCP_READ_ONLY = ("P-9 MCP 쓰기 계획·승인 적용 또는 D-063 알파 출시 설정의 쓰기 도구 비노출·기존 AI 쓰기 비활성 검증")
 
 Scenario = namedtuple("Scenario", "name first checks journey rest units remaining toggles")
 
@@ -107,9 +105,9 @@ SCENARIOS = {
                        toggles=("CODENAME_E2E_VM", "CODENAME_E2E_CLOUDFLARE", "CODENAME_E2E_TAILSCALE")),
     "E2E-25": scenario("REST·CLI·MCP 패리티", checks=("management", "identity", "api-process", "plans", "mcp-contract", "e2e-25"),
                        journey="e2e-25", rest=("disableAI", "enableAI", "listAudit", "listTokens", "listOperations"),
-                       units=(CLI_HUMAN, MCP_READ_ONLY, ROLES),
-                       remaining="CLI의 사람 승인·토큰·킬 스위치 명령, MCP 쓰기 도구의 계획·승인 적용(베타), 킬 스위치 60초 뒤 worker·signer 새 효과 0, "
-                                 "시작된 AI 작업의 Cancelling 정리(worker), 보류 해소 계획의 비신뢰 출력 재표기"),
+                       units=(MCP_READ_ONLY, "중지 60초 뒤 조직 전체 AI 봉투 서명·공급자 쓰기 호출 관측",
+                              "보류 해소 계획의 비신뢰 출력", "같은 새 설치에서 첫 관리자의 시크릿·백업 목적지 step-up"),
+                       remaining="실제 알파 설정 또는 MCP 쓰기 여정, 조직 전체의 중지 효과, 보류 해소 출력과 첫 관리자 단계적 인증"),
     "E2E-26": scenario("named volume 정지 백업·복원", first="v0.2"),
     "E2E-27": scenario("릴리스 명령 실행 ID", first="v0.3"),
     "E2E-28": scenario("로컬 이미지 digest 배포", first="v0.2"),

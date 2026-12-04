@@ -1050,6 +1050,10 @@ class Journey:
               f"CLI 문제 {cli.get('status')}/{cli.get('code')}, 예상 {status}/{code}")
         ids = [rest.request_id, cli["requestId"]]
         check(len({uuid.UUID(value) for value in ids}) == 2, "REST·CLI 요청 추적 ID 재사용")
+        for surface, request_id in zip(("rest", "cli"), ids, strict=True):
+            matching = [row["requestId"] for table, row in self.last_rows[surface]
+                        if table == "events" and row["result"] == "denied"]
+            check(matching == [request_id], f"{surface}: 문제 응답의 요청 ID와 조직 거부 감사 행 불일치")
         return {"code": code, "status": status, "requestIds": ids}
 
     def audit_parity(self, ai_token, ai_mcp, switched, tokens):

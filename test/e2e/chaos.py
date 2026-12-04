@@ -105,10 +105,16 @@ class PostgresFaults:
     def replayed(self, idempotency, before, what):
         """The same request with the same key is accepted once the fault is gone, exactly once."""
         plan = self.run.expect(self.plan(idempotency, self.current), 201, f"{what} 뒤 재요청").body
+        recovered = self.state()
+        replay = self.run.expect(self.plan(idempotency, self.current), 201, f"{what} 뒤 재생").body
         after = self.state()
-        check(after["plans"] == before["plans"] + 1 and after["lastPlan"] == plan["metadata"]["uid"],
-              f"{what}: 재요청이 계획 하나를 만들지 않음")
-        return plan
+        plan_id = plan["metadata"]["uid"]
+        check(replay["metadata"]["uid"] == plan_id and replay["status"]["digest"] == plan["status"]["digest"],
+              f"{what}: 동일한 키가 다른 계획을 반환")
+        expected = {"plans": before["plans"] + 1, "operations": before["operations"], "generation": before["generation"],
+                    "lastPlan": plan_id, "lastOperation": before["lastOperation"]}
+        check(all(recovered[field] == after[field] == value for field, value in expected.items()),
+              f"{what}: 재요청과 멱등 재생이 계획 한 건 외에 업무 상태를 변경함")
 
     def outage(self, label, inject, heal):
         """Inject a fault, require side-effect-free failures, heal it and require the same request to succeed.
