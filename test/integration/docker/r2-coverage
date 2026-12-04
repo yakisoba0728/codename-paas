@@ -5,7 +5,28 @@ source scripts/ci/phase-time
 evidence=$(realpath -e -- "$1")
 coverage="$evidence/r2-process"
 work=$(mktemp -d /tmp/cn-r2-coverage.XXXXXXXX)
-trap 'rm -rf -- "$work"' EXIT
+export CODENAME_IR0_GATE_ID="cn-r2-$(openssl rand -hex 12)"
+cleanup() {
+    local status=$? label="codename.example/ir0-gate=$CODENAME_IR0_GATE_ID" records
+    local -a resources
+    trap - EXIT
+    set +e
+    records=$(timeout 8s docker container ls --all --quiet --filter "label=$label") || status=1
+    if [[ -n $records ]]; then
+        mapfile -t resources <<<"$records"
+        timeout 25s docker container rm -fv "${resources[@]}" || status=1
+    fi
+    records=$(timeout 8s docker network ls --quiet --filter "label=$label") || status=1
+    if [[ -n $records ]]; then
+        mapfile -t resources <<<"$records"
+        timeout 15s docker network rm "${resources[@]}" || status=1
+    fi
+    rm -rf -- "$work" || status=1
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 binary="$work/docker.test"
 mkdir -p "$coverage"
 chmod 0770 "$coverage"

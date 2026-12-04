@@ -58,9 +58,7 @@ func (lab dockerRun) removeResources(ctx context.Context) error {
 	filters = filters.Add("label", runLabel+"="+lab.name)
 	var err error
 	for range 3 {
-		attempt, cancel := context.WithTimeout(ctx, 25*time.Second)
-		err = lab.removeResourcesOnce(attempt, filters)
-		cancel()
+		err = lab.removeResourcesOnce(ctx, filters)
 		if err == nil || ctx.Err() != nil {
 			break
 		}
@@ -69,10 +67,12 @@ func (lab dockerRun) removeResources(ctx context.Context) error {
 }
 
 func (lab dockerRun) removeResourcesOnce(ctx context.Context, filters client.Filters) error {
-	if err := lab.removeContainers(ctx, filters); err != nil {
-		return err
-	}
-	return errors.Join(lab.removeNetworks(ctx, filters), lab.removeVolumes(ctx, filters))
+	containers, stopContainers := context.WithTimeout(ctx, 20*time.Second)
+	containerErr := lab.removeContainers(containers, filters)
+	stopContainers()
+	remaining, stopRemaining := context.WithTimeout(ctx, 8*time.Second)
+	defer stopRemaining()
+	return errors.Join(containerErr, lab.removeNetworks(remaining, filters), lab.removeVolumes(remaining, filters))
 }
 
 func (lab dockerRun) owns(name string, labels map[string]string) bool {
