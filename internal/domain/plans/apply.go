@@ -91,21 +91,12 @@ func (s *Service) prepareApply(ctx context.Context, request ApplyRequest) (conte
 	var confirm ports.TransitionAdoptionConfirmation
 	err := s.transact(ctx, request.Scope, request.RequestID, applyAction, func(ctx context.Context, tx ports.TenantTx, rows Rows) error {
 		plan, err := tx.Plans().GetForApply(ctx, request.PlanID)
-		if err != nil || (plan.Phase != model.PlanReady && plan.Phase != model.PlanAwaitingApproval) ||
-			!(routeOK && plan.Action == "planRouteSet" && plan.BaseGeneration == 0 ||
-				adoptionOK && plan.Action == model.PlanTransitionAdoption) {
+		if err != nil || !eligibleApplyPreparation(plan, routeOK, adoptionOK) {
 			return nil
 		}
-		input, err := parseApply(s.key, request)
-		if err != nil {
+		input, ready, err := s.reviewApplyPreparation(ctx, tx, rows, request)
+		if !ready || err != nil {
 			return err
-		}
-		if err := s.loadApplication(ctx, tx, rows, &input); err != nil {
-			return err
-		}
-		input.now = s.clock.Now()
-		if input.checkCurrent() != nil {
-			return nil
 		}
 		if plan.Action == model.PlanTransitionAdoption {
 			confirm = ports.TransitionAdoptionConfirmation{PlanID: plan.ID, Digest: plan.Digest}
@@ -124,6 +115,26 @@ func (s *Service) prepareApply(ctx context.Context, request ApplyRequest) (conte
 		ctx = observe(ctx)
 	}
 	return ctx, nil
+}
+
+func eligibleApplyPreparation(plan model.ChangePlan, route, adoption bool) bool {
+	if plan.Phase != model.PlanReady && plan.Phase != model.PlanAwaitingApproval {
+		return false
+	}
+	return route && plan.Action == "planRouteSet" && plan.BaseGeneration == 0 ||
+		adoption && plan.Action == model.PlanTransitionAdoption
+}
+
+func (s *Service) reviewApplyPreparation(ctx context.Context, tx ports.TenantTx, rows Rows, request ApplyRequest) (application, bool, error) {
+	input, err := parseApply(s.key, request)
+	if err == nil {
+		err = s.loadApplication(ctx, tx, rows, &input)
+	}
+	if err != nil {
+		return input, false, err
+	}
+	input.now = s.clock.Now()
+	return input, input.checkCurrent() == nil, nil
 }
 
 type application struct {

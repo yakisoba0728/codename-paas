@@ -4,11 +4,11 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -55,7 +55,9 @@ func TestTransitionReviewRequiresCurrentServingProof(t *testing.T) {
 	}{
 		{name: "empty journal with serving proof"},
 		{name: "ready deployment only", change: func(_ *postgres.TransitionReview, m *agentwire.Observation) {
-			m.Resources[0].Conditions = []agentv1.ResourceCondition{agentv1.ResourceCondition_RESOURCE_CONDITION_READY}
+			ready := agentwire.RuntimeObservation(runtime.ResourceRef{ID: resource, Generation: 1},
+				runtime.Observation{Conditions: []work.ResourceCondition{work.ResourceReady}}, runtime.AppliedResource{})
+			m.Resources[0].Conditions = ready.Resources[0].Conditions
 		}},
 		{name: "unapproved revision", change: func(_ *postgres.TransitionReview, m *agentwire.Observation) {
 			m.Resources[0].RevisionId = (work.ID{8}).String()
@@ -85,4 +87,73 @@ func TestTransitionReviewRequiresCurrentServingProof(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRouteTransitionRejectsMissingOrUnboundWorkloadEvidence(t *testing.T) {
+	ref := work.ResourceRef{ID: work.ID{18}, Generation: 2, Fence: 3}
+	approved := work.RouteIntent{Resource: ref, Group: work.ID{19}, Hostname: "app.example.test",
+		Backends: []work.ApprovedEndpoint{{Host: "10.2.0.1", Port: 33000,
+			Binding: work.RouteBackendBinding{ID: work.ID{20}, Revision: work.ID{21}, Placement: work.ID{22}, Target: work.ID{23}},
+		}}}
+	digest, err := agentwire.RouteTransitionDigestForIntent(approved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	proof := routeWorkloadFixture(t, approved.Backends[0], now)
+	report := &runtime.RouteTransitionReport{Group: approved.Group, Hostname: string(approved.Hostname), Digest: digest}
+	for _, scenario := range []struct {
+		name   string
+		change func(*postgres.RouteBackendReview, *runtime.RouteTransitionReport)
+	}{
+		{name: "matching current workload proof"},
+		{name: "missing backend evidence", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Reports = nil }},
+		{name: "newer workload watermark", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Floor++ }},
+		{name: "different workload target", change: func(p *postgres.RouteBackendReview, _ *runtime.RouteTransitionReport) { p.Node.Target = work.ID{99} }},
+		{name: "different route configuration", change: func(_ *postgres.RouteBackendReview, r *runtime.RouteTransitionReport) { r.Digest[0]++ }},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			p, current := proof, *report
+			if scenario.change != nil {
+				scenario.change(&p, &current)
+			}
+			result, err := validateEdgeTransition(postgres.TransitionReview{
+				CheckBackend: func(work.ApprovedEndpoint) (postgres.RouteBackendReview, error) { return p, nil },
+			}, approved, &current, now)
+			if (scenario.change == nil) != (err == nil && result == digest) {
+				t.Fatalf("route verification = %v, error %v", result, err)
+			}
+		})
+	}
+}
+
+func routeWorkloadFixture(t *testing.T, endpoint work.ApprovedEndpoint, now time.Time) postgres.RouteBackendReview {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := postgres.RouteBackendReview{Agent: work.ID{24}, Session: work.ID{25}, Operation: work.ID{26}, Service: work.ID{27},
+		Step: 0, Floor: 4, Journal: 3, Generation: 2, Work: work.Digest{1},
+		Node: postgres.AgentIdentityRow{Target: endpoint.Binding.Target, PublicKey: [32]byte(public),
+			KeyFingerprint: sha256.Sum256(public), ExpiresAt: now.Add(time.Minute)}}
+	resource := runtime.ResourceRef{ID: proof.Service, Generation: 2}
+	applied := runtime.AppliedResource{Generation: resource.Generation, RevisionID: endpoint.Binding.Revision,
+		WorkDigest: proof.Work, OperationID: proof.Operation}
+	observation := agentwire.RuntimeObservation(resource, runtime.Observation{
+		Ready: true, RevisionID: endpoint.Binding.Revision, ObservedAt: now, Conditions: []work.ResourceCondition{work.ResourceReady},
+		Docker: []runtime.DockerReplica{{Resource: resource, RevisionID: endpoint.Binding.Revision, Running: true,
+			Uplink: netip.AddrPortFrom(netip.MustParseAddr(endpoint.Host), endpoint.Port), ImageDigest: work.Digest{2}}},
+	}, applied)
+	observation.Sequence = proof.Floor
+	challenge := work.SessionChallenge(proof.Session)
+	observation.ReportProof = &agentwire.ReportProof{AgentId: proof.Agent.String(), SessionId: proof.Session.String(),
+		KeyId: hex.EncodeToString(proof.Node.KeyFingerprint[:]), SessionChallenge: challenge[:],
+		ReportSequence: proof.Floor, JournalCounter: proof.Journal}
+	body, err := agentwire.SigningInput(observation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof.Reports = []postgres.ReadinessReport{{SigningBytes: body, Signature: ed25519.Sign(private, body)}}
+	return proof
 }

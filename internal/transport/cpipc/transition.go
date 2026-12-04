@@ -13,6 +13,9 @@ const (
 
 func StartTransitionReview(ctx context.Context, endpoint Endpoint, review ports.TransitionAdoptionReviewer,
 	confirm ports.TransitionAdoptionConfirmer) (*Server, error) {
+	if review == nil || confirm == nil {
+		return nil, ErrConfig
+	}
 	return serve(ctx, endpoint, map[string]handler{
 		transitionReviewPath: procedure(review),
 		transitionConfirmPath: procedure(func(ctx context.Context, req ports.TransitionAdoptionConfirmation) (struct{}, error) {

@@ -11,7 +11,6 @@ import (
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -377,6 +376,20 @@ func (o *operationWork) recordServingCheck(fence uint64, report connectorReport)
 // another does not know what the other answered, so an open attempt above a
 // report of the former identity holds whatever that report says.
 func (h connectorHistory) activeRevision() (work.ID, error) {
+	active, unresolved, err := h.scanActiveRevision()
+	if unresolved != nil && (errors.Is(err, errSelectionPending) || errors.Is(err, errSelectionUnknown)) {
+		adopted, found, verifyErr := h.adoptedConnectorBaseline(*unresolved)
+		if verifyErr != nil {
+			return work.ID{}, verifyErr
+		}
+		if found {
+			return adopted, nil
+		}
+	}
+	return active, err
+}
+
+func (h connectorHistory) scanActiveRevision() (work.ID, *postgres.ConnectorIntent, error) {
 	var active work.ID
 	var open *connectorStep
 	var unresolved *postgres.ConnectorIntent
@@ -424,16 +437,7 @@ func (h connectorHistory) activeRevision() (work.ID, error) {
 	if err == nil && open != nil {
 		err = errSelectionPending
 	}
-	if unresolved != nil && (errors.Is(err, errSelectionPending) || errors.Is(err, errSelectionUnknown)) {
-		adopted, found, verifyErr := h.adoptedConnectorBaseline(*unresolved)
-		if verifyErr != nil {
-			return work.ID{}, verifyErr
-		}
-		if found {
-			return adopted, nil
-		}
-	}
-	return active, err
+	return active, unresolved, err
 }
 
 func (h connectorHistory) adoptedConnectorBaseline(prior postgres.ConnectorIntent) (work.ID, bool, error) {
@@ -453,8 +457,7 @@ func (h connectorHistory) adoptedConnectorBaseline(prior postgres.ConnectorInten
 		return work.ID{}, false, err
 	}
 	e := baseline.Evidence
-	proof, err := requestproof.ApplyDigest("sha256:"+baseline.PlanDigest.String(), "")
-	if err != nil || baseline.ApplyDigest != proof || e.Operation != prior.Operation || e.Fence != prior.Fence ||
+	if e.Operation != prior.Operation || e.Fence != prior.Fence ||
 		e.PreviousAgent != prior.Agent || e.Generation != prior.Generation || e.PreviousWork != prior.Digest ||
 		e.Agent != step.Agent || e.Target != step.Target || e.Resource != step.Service ||
 		e.Application != step.Application || e.Placement != step.Placement ||

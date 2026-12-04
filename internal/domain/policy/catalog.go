@@ -67,7 +67,7 @@ var catalog = map[model.Action]Rule{
 	"streamOperation":              {Permission: "operations:read", Risk: model.RiskRead},
 	"planOperationCancel":          {Permission: "operations:cancel", Risk: model.RiskSafe, Toolsets: []string{"deploy"}},
 	"planResolveHeldOperation":     {Permission: "human-mfa", Risk: model.RiskSensitive},
-	"planAdoptOperationTransition": {Permission: "human-mfa", Risk: model.RiskSensitive},
+	"planAdoptOperationTransition": {Permission: "human-mfa", Risk: model.RiskSensitive, CompletesOnApply: true},
 	"listEvents":                   {Permission: "events:read", Risk: model.RiskRead, Toolsets: []string{"read"}},
 	"getChangePlan":                {Permission: "plan-original:read", Risk: model.RiskRead, Toolsets: []string{"read", "deploy", "config", "routes", "servers", "backups"}},
 	"applyChangePlan":              {Permission: "plan-original:apply", Risk: model.RiskChange, Toolsets: []string{"deploy", "config", "routes", "servers", "backups"}},

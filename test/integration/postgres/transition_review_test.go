@@ -117,3 +117,9 @@ WHERE (org_id,plan_id,plan_digest,evidence_digest)=($1,$2,$3,$4))`, lab.org, pla
 		t.Fatal("the signer did not bind the committed plan to the reviewed evidence")
 	}
 }
+
+func TestPostgresTransitionAdoptionMFA(t *testing.T) {
+	ctx, admin, dsns := migratedFixture(t)
+	runSQLFixture(t, ctx, admin, dsns, "seed.sql")
+	runAdapter(t, ctx, dsns, admin.Config().ConnString(), "-test.run=^TestTransitionAdoptionConsumesMFAOnce$")
+}

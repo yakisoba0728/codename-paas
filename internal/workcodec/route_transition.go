@@ -20,7 +20,11 @@ func RouteTransitionDigest(evidence *RouteTransitionEvidence) (work.Digest, erro
 		evidence.GetRouteGeneration() > math.MaxInt64 || len(backends) < 1 || len(backends) > 32 {
 		return work.Digest{}, ErrWorkDenied
 	}
-	endpoints := make(map[netip.AddrPort]struct{}, len(backends))
+	type addressPort struct {
+		address netip.Addr
+		port    uint32
+	}
+	endpoints := make(map[addressPort]struct{}, len(backends))
 	for _, backend := range backends {
 		ip, err := netip.ParseAddr(backend.GetPrivateAddress())
 		if err != nil || ip.String() != backend.GetPrivateAddress() || !validate.PrivateBackendIP(ip) ||
@@ -29,7 +33,7 @@ func RouteTransitionDigest(evidence *RouteTransitionEvidence) (work.Digest, erro
 			!validTransitionID(backend.GetPlacementId()) || !validTransitionID(backend.GetWorkloadTargetId()) {
 			return work.Digest{}, ErrWorkDenied
 		}
-		endpoint := netip.AddrPortFrom(ip, uint16(backend.GetPort()))
+		endpoint := addressPort{address: ip, port: backend.GetPort()}
 		if _, exists := endpoints[endpoint]; exists {
 			return work.Digest{}, ErrWorkDenied
 		}

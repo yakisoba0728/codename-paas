@@ -32,3 +32,11 @@ func EncodeRouteWork(input runtime.RouteWorkInput) ([]byte, error) {
 	}
 	return workcodec.Canonical(&agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{ApplyRoute: route}})
 }
+
+func DecodeEdgeRoute(input *WorkInput, resource work.ResourceRef) (work.EdgeRouteAction, error) {
+	return workcodec.DecodeEdgeRoute(input, resource)
+}
+
+func RouteTransitionDigestForIntent(intent work.RouteIntent) (work.Digest, error) {
+	return workcodec.RouteTransitionDigest(workcodec.RouteTransition(intent))
+}

@@ -25,6 +25,8 @@ func (s *State) AdoptConnector(operation, placement, target, agent work.ID, serv
 		if !current.Restart {
 			return errcode.RES002
 		}
+	case Verify, Drain, Retire, Restore:
+		return errcode.RES002
 	default:
 		return errcode.RES002
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -35,11 +34,7 @@ func TestBoundRouteSurvivesRestartAndRejectsMismatchedTransition(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		if renderer != nil {
-			if err := renderer.Close(); err != nil {
-				t.Error(err)
-			}
-		}
+		closeTransitionRenderer(t, renderer)
 	}()
 	intent := fixtureIntent(1, "10.2.0.1")
 	intent.Backends[0].Port = 8080
@@ -50,7 +45,7 @@ func TestBoundRouteSurvivesRestartAndRejectsMismatchedTransition(t *testing.T) {
 			Intent: intent, ExpectedTransition: expected, Profile: "edge",
 		}, work.Digest{1})
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		_, err = renderer.ApplySigned(ctx, envelope)
 		return err
@@ -68,9 +63,7 @@ func TestBoundRouteSurvivesRestartAndRejectsMismatchedTransition(t *testing.T) {
 	if err := apply(intent, work.Digest{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := renderer.Close(); err != nil {
-		t.Fatal(err)
-	}
+	closeTransitionRenderer(t, renderer)
 	target.AgentID = work.ID{11}
 	opts.Target = target
 	renderer, err = New(ctx, f.directory, f.probe, opts)
@@ -96,25 +89,40 @@ func TestBoundRouteSurvivesRestartAndRejectsMismatchedTransition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(f.directory, activePath(intent.Resource))
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := apply(next, work.Digest{99}); !errors.Is(err, ErrRoute) {
-		t.Fatalf("mismatched digest reached publication: %v", err)
-	}
-	loaded = []string{"http://10.2.0.8:8080"}
-	see(false)
-	if err := apply(next, want); !errors.Is(err, ErrRoute) {
-		t.Fatalf("foreign loaded backend reached publication: %v", err)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(after, before) {
-		t.Fatalf("a failed transition changed the watched configuration: %v", err)
-	}
+	assertTransitionPreserved(t, renderer, intent.Resource, func() {
+		if err := apply(next, work.Digest{99}); !errors.Is(err, ErrRoute) {
+			t.Fatalf("mismatched digest reached publication: %v", err)
+		}
+		loaded = []string{"http://10.2.0.8:8080"}
+		see(false)
+		if err := apply(next, want); !errors.Is(err, ErrRoute) {
+			t.Fatalf("foreign loaded backend reached publication: %v", err)
+		}
+	})
 	loaded[0] = "http://10.2.0.1:8080"
 	if err := apply(next, want); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func assertTransitionPreserved(t *testing.T, r *Renderer, ref runtime.ResourceRef, attempt func()) {
+	t.Helper()
+	before, err := r.readRegular(activePath(ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt()
+	after, err := r.readRegular(activePath(ref))
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("a failed transition changed the watched configuration: %v", err)
+	}
+}
+
+func closeTransitionRenderer(t *testing.T, r *Renderer) {
+	t.Helper()
+	if r != nil {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
 	}
 }

@@ -17,17 +17,12 @@ import (
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
-	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 const transitionSignerSocket = "CODENAME_TRANSITION_SIGNER_SOCKET"
 
-func startTransitionReview(ctx context.Context, store *postgres.Store, installation work.ID) (*cpipc.Server, error) {
-	endpoint, err := routeRoleEndpoint(transitionSignerSocket, "CODENAME_TRANSITION_SIGNER_API_UID")
-	if err != nil || endpoint == nil {
-		return nil, err
-	}
-	return cpipc.StartTransitionReview(ctx, *endpoint, func(ctx context.Context, request ports.TransitionAdoptionRequest) (ports.TransitionAdoptionEvidence, error) {
+func startTransitionReview(ctx context.Context, endpoint cpipc.Endpoint, store *postgres.Store, installation work.ID) (*cpipc.Server, error) {
+	return cpipc.StartTransitionReview(ctx, endpoint, func(ctx context.Context, request ports.TransitionAdoptionRequest) (ports.TransitionAdoptionEvidence, error) {
 		if request.Scope.InstallationID != installation {
 			return ports.TransitionAdoptionEvidence{}, cpipc.ErrDenied
 		}
@@ -70,8 +65,34 @@ func verifyTransitionReview(input postgres.TransitionReview) (ports.TransitionAd
 	default:
 		return ports.TransitionAdoptionEvidence{}, errcode.RUN002
 	}
+	report, seen, digest := latestTransitionReport(input, now)
+	if report == nil {
+		return ports.TransitionAdoptionEvidence{}, errcode.RUN002
+	}
+	if input.Role == connectorRole {
+		if seen.Revision == (work.ID{}) || (seen.Revision != previous.Revision && seen.Revision != previous.Expected) ||
+			seen.Route != nil || seen.RouteTransition != nil || !agentwire.IsServingResourceObservation(report) {
+			return ports.TransitionAdoptionEvidence{}, errcode.RUN002
+		}
+		evidence.Revision = seen.Revision
+	} else {
+		routeDigest, err := validateEdgeTransition(input, route, seen.RouteTransition, now)
+		if err != nil {
+			return ports.TransitionAdoptionEvidence{}, err
+		}
+		evidence.RouteDigest = routeDigest
+	}
+	evidence.Sequence, evidence.ObservedAt, evidence.Report = seen.Sequence, seen.ObservedAt, digest
+	return evidence, nil
+}
+
+func latestTransitionReport(input postgres.TransitionReview, now time.Time) (*agentwire.Observation, runtime.ResourceReport, work.Digest) {
+	evidence := input.Evidence
 	challenge := work.SessionChallenge(evidence.Session)
 	fingerprint := hex.EncodeToString(input.Node.KeyFingerprint[:])
+	var latest *agentwire.Observation
+	var selected runtime.ResourceReport
+	var digest work.Digest
 	for _, row := range input.Reports {
 		report, err := agentwire.DecodeCommittedObservation(row.SigningBytes, row.Signature)
 		if err != nil || !ed25519.Verify(input.Node.PublicKey[:], row.SigningBytes, row.Signature) ||
@@ -83,35 +104,18 @@ func verifyTransitionReview(input postgres.TransitionReview) (ports.TransitionAd
 			seen.Sequence < input.Floor || seen.Counter != evidence.Journal || uint64(seen.Generation) != evidence.Generation {
 			continue
 		}
-		if seen.Sequence == evidence.Sequence {
-			return ports.TransitionAdoptionEvidence{}, errcode.RUN002
+		if seen.Sequence == selected.Sequence {
+			return nil, runtime.ResourceReport{}, work.Digest{}
 		}
-		if seen.Sequence < evidence.Sequence {
-			continue
+		if seen.Sequence > selected.Sequence {
+			latest, selected = report, seen
+			hash := sha256.New()
+			hash.Write(row.SigningBytes)
+			hash.Write(row.Signature)
+			copy(digest[:], hash.Sum(nil))
 		}
-		if input.Role == connectorRole {
-			if seen.Revision == (work.ID{}) || (seen.Revision != previous.Revision && seen.Revision != previous.Expected) ||
-				seen.Route != nil || seen.RouteTransition != nil || !agentwire.IsServingResourceObservation(report) {
-				return ports.TransitionAdoptionEvidence{}, errcode.RUN002
-			}
-			evidence.Revision = seen.Revision
-		} else {
-			digest, err := validateEdgeTransition(input, route, seen.RouteTransition, now)
-			if err != nil {
-				return ports.TransitionAdoptionEvidence{}, err
-			}
-			evidence.RouteDigest = digest
-		}
-		evidence.Sequence, evidence.ObservedAt = seen.Sequence, seen.ObservedAt
-		var signed bytes.Buffer
-		signed.Write(row.SigningBytes)
-		signed.Write(row.Signature)
-		evidence.Report = sha256.Sum256(signed.Bytes())
 	}
-	if evidence.Sequence == 0 {
-		return ports.TransitionAdoptionEvidence{}, errcode.RUN002
-	}
-	return evidence, nil
+	return latest, selected, digest
 }
 
 func approvedTransitionRoute(input postgres.TransitionReview) (work.RouteIntent, error) {
@@ -120,7 +124,7 @@ func approvedTransitionRoute(input postgres.TransitionReview) (work.RouteIntent,
 	if input.CheckBackend == nil || agentwire.Decode(input.PreviousInput, message) != nil {
 		return work.RouteIntent{}, errcode.RUN002
 	}
-	action, err := workcodec.DecodeEdgeRoute(message, work.ResourceRef{ID: e.Resource,
+	action, err := agentwire.DecodeEdgeRoute(message, work.ResourceRef{ID: e.Resource,
 		Generation: work.Generation(e.Generation), Fence: work.ResourceFence(e.Fence)})
 	if err != nil || action.Remove || action.Intent.Group != input.RouteGroup ||
 		action.Intent.Hostname != work.ApprovedHostname(input.RouteHostname) {
@@ -130,7 +134,7 @@ func approvedTransitionRoute(input postgres.TransitionReview) (work.RouteIntent,
 }
 
 func validateEdgeTransition(input postgres.TransitionReview, approved work.RouteIntent, seen *runtime.RouteTransitionReport, now time.Time) (work.Digest, error) {
-	expected, err := workcodec.RouteTransitionDigest(workcodec.RouteTransition(approved))
+	expected, err := agentwire.RouteTransitionDigestForIntent(approved)
 	if err != nil || seen == nil || seen.Digest != expected {
 		return work.Digest{}, errcode.RUN002
 	}

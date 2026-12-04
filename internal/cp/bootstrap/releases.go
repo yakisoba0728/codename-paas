@@ -206,7 +206,7 @@ func (r *releasePlanRegistry) ConfirmTransitionApply(ctx context.Context, confir
 }
 
 func (r *releasePlanRegistry) CompletesInTransaction(tx ports.TenantTx, action model.Action) bool {
-	return action == model.PlanTransitionAdoption || plans.LocalConfiguration(action) || model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(tx, action)
+	return plans.LocalConfiguration(action) || model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(tx, action)
 }
 
 func (r *releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {

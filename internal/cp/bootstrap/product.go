@@ -214,17 +214,21 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 		cancel()
 		return errors.Join(err, workIPC.Wait())
 	}
-	review, err := startTransitionReview(ctx, store, c.Installation)
+	endpoint, err := routeRoleEndpoint(transitionSignerSocket, "CODENAME_TRANSITION_SIGNER_API_UID")
 	if err != nil {
 		cancel()
 		return errors.Join(err, workIPC.Wait(), agentIPC.Wait())
 	}
-	if review == nil {
-		return waitProductPair(cancel, workIPC.Wait, agentIPC.Wait)
+	servers := []*cpipc.Server{workIPC, agentIPC}
+	if endpoint != nil {
+		review, err := startTransitionReview(ctx, *endpoint, store, c.Installation)
+		if err != nil {
+			cancel()
+			return waitSignerServers(cancel, servers, err)
+		}
+		servers = append(servers, review)
 	}
-	return waitProductPair(cancel, review.Wait, func() error {
-		return waitProductPair(cancel, workIPC.Wait, agentIPC.Wait)
-	})
+	return waitSignerServers(cancel, servers, nil)
 }
 
 func waitProductPair(cancel context.CancelFunc, first, second func() error) error {

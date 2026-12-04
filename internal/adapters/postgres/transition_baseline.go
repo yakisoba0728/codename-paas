@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/releases"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -17,8 +18,6 @@ import (
 
 type TransitionBaseline struct {
 	Evidence      ports.TransitionAdoptionEvidence
-	PlanDigest    work.Digest
-	ApplyDigest   work.Digest
 	PreviousInput []byte
 }
 
@@ -61,7 +60,10 @@ ORDER BY adopted.previous_fence DESC LIMIT 1`,
 	if err != nil || sha256.Sum256(bound) != digestValue(digest) {
 		return result, errcode.RUN002
 	}
-	result.PlanDigest, result.ApplyDigest = digestValue(plan), digestValue(apply)
+	proof, err := plans.ApplyIntent(model.ChangePlan{Digest: digestValue(plan)}, plans.Metadata{}, work.ID{})
+	if err != nil || digestValue(apply) != proof.Digest {
+		return result, errcode.RUN002
+	}
 	return result, nil
 }
 

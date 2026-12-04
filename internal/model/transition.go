@@ -1,3 +1,3 @@
 package model
 
-const PlanTransitionAdoption Action = "planAdoptOperationTransition"
+const PlanTransitionAdoption = "planAdoptOperationTransition"

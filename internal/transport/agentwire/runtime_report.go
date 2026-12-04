@@ -6,8 +6,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"math"
-	"net/netip"
+	"net"
 	"slices"
+	"strconv"
 	"time"
 
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
@@ -95,36 +96,47 @@ func ParseResourceObservation(report *Observation, now time.Time) (runtime.Resou
 		}
 		*field = id
 	}
+	if err := parseRouteReport(item, &result); err != nil {
+		return runtime.ResourceReport{}, err
+	}
+	if proof.JournalCounter == 0 && !validEmptyJournalObservation(report, item, result) {
+		return runtime.ResourceReport{}, ErrFrame
+	}
+	return result, nil
+}
+
+func validEmptyJournalObservation(report *Observation, item *agentv1.ResourceObservation, result runtime.ResourceReport) bool {
+	if result.Route != nil || item.AppliedOperationId != "" || item.AppliedStep != nil || len(item.AppliedWorkDigest) != 0 {
+		return false
+	}
+	return result.RouteTransition != nil || result.Revision != (work.ID{}) && IsServingResourceObservation(report)
+}
+
+func parseRouteReport(item *agentv1.ResourceObservation, result *runtime.ResourceReport) error {
 	if evidence := item.GetRouteTransitionEvidence(); evidence != nil {
 		digest, err := validateRouteTransitionObservation(item, evidence)
 		if err != nil {
-			return runtime.ResourceReport{}, err
+			return err
 		}
 		group, _ := work.ParseID(evidence.GetGroupId())
 		result.RouteTransition = &runtime.RouteTransitionReport{Group: group, Hostname: evidence.GetHostname(), Digest: digest}
 	}
 	if item.RouteGeneration != nil {
 		if item.GetRouteGeneration() != item.ResourceGeneration || item.RevisionId != "" || item.RouteAddressEvidence != nil {
-			return runtime.ResourceReport{}, ErrFrame
+			return ErrFrame
 		}
 		hasApplied := item.AppliedOperationId != "" || item.AppliedStep != nil || len(item.AppliedWorkDigest) != 0
 		if hasApplied || result.RouteTransition == nil {
 			operation, err := work.ParseID(item.AppliedOperationId)
 			if err != nil || operation == (work.ID{}) || item.AppliedStep == nil || item.GetAppliedStep() > math.MaxInt32 ||
 				len(item.AppliedWorkDigest) != len(work.Digest{}) || work.Digest(item.AppliedWorkDigest) == (work.Digest{}) {
-				return runtime.ResourceReport{}, ErrFrame
+				return ErrFrame
 			}
 			result.Route = &runtime.AppliedResource{OperationID: operation, Step: work.StepNumber(item.GetAppliedStep()),
 				Generation: result.Generation, WorkDigest: work.Digest(item.AppliedWorkDigest)}
 		}
 	}
-	if proof.JournalCounter == 0 && (result.Route != nil ||
-		(result.RouteTransition == nil && (result.Revision == (work.ID{}) ||
-			!slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_SERVING) ||
-			item.AppliedOperationId != "" || item.AppliedStep != nil || len(item.AppliedWorkDigest) != 0))) {
-		return runtime.ResourceReport{}, ErrFrame
-	}
-	return result, nil
+	return nil
 }
 
 // ResourceObservationDigest is equal for reports of unchanged state across sessions and report times.
@@ -170,8 +182,8 @@ func validateRouteTransitionObservation(item *agentv1.ResourceObservation, evide
 	}
 	configured := make(map[string]bool, len(evidence.GetBackends()))
 	for _, backend := range evidence.GetBackends() {
-		address, _ := netip.ParseAddr(backend.GetPrivateAddress())
-		configured[netip.AddrPortFrom(address, uint16(backend.GetPort())).String()] = true
+		endpoint := net.JoinHostPort(backend.GetPrivateAddress(), strconv.FormatUint(uint64(backend.GetPort()), 10))
+		configured[endpoint] = true
 	}
 	for _, endpoint := range item.GetReadyEdgeBackends() {
 		if !configured[endpoint] {

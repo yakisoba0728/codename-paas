@@ -146,14 +146,8 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change),
 			Before: reviewedValue(blockSource, value.Before), After: reviewedValue(blockSource, value.After)})
 	}
-	approvals := []server.ApprovalRequirement{}
 	human := scope.Subject().Kind() == model.SubjectHuman
-	if !human && plan.Phase == model.PlanAwaitingApproval {
-		approvals = append(approvals, server.ApprovalRequirement{Count: 1, Kind: "person"})
-	}
-	if human && plan.Action == model.PlanTransitionAdoption && plan.Phase == model.PlanReady {
-		approvals = append(approvals, server.ApprovalRequirement{Count: 1, Kind: "mfa"})
-	}
+	approvals := planApprovalRequirements(plan, human)
 	var ownership *server.RouteOwnershipChallenge
 	if display.OwnershipHost != "" && display.OwnershipTXT.Value != "" {
 		ownership = &server.RouteOwnershipChallenge{TxtName: "_codename-verify." + display.OwnershipHost,
@@ -240,4 +234,15 @@ func (s PlanOperations) PlanTransitionAdoption(ctx context.Context, actor ports.
 		return nil, err
 	}
 	return server.PlanAdoptOperationTransition201JSONResponse{PlanCreatedJSONResponse: response}, nil
+}
+
+func planApprovalRequirements(plan model.ChangePlan, human bool) []server.ApprovalRequirement {
+	approvals := []server.ApprovalRequirement{}
+	if !human && plan.Phase == model.PlanAwaitingApproval {
+		approvals = append(approvals, server.ApprovalRequirement{Count: 1, Kind: "person"})
+	}
+	if human && plan.Action == model.PlanTransitionAdoption && plan.Phase == model.PlanReady {
+		approvals = append(approvals, server.ApprovalRequirement{Count: 1, Kind: "mfa"})
+	}
+	return approvals
 }
