@@ -9,11 +9,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 func TestE2E25DisablesStartedAIDeployment(t *testing.T) {
@@ -59,11 +59,11 @@ WHERE org_id=$1 AND operation_id=$2 AND key_id=$3`, s.org, release, stackSigning
 	node := tenant.node
 	engine := node.engineState(t)
 	process := node.session.process
-	require(t, process.Signal(syscall.SIGSTOP))
+	require(t, process.Signal(testkit.PauseSignal))
 	paused := true
 	t.Cleanup(func() {
 		if paused && node.session.running() {
-			require(t, process.Signal(syscall.SIGCONT))
+			require(t, process.Signal(testkit.ResumeSignal))
 		}
 	})
 	headers := idempotent()
@@ -126,7 +126,7 @@ WHERE org_id=$1 AND operation_id=$2 AND action='operation.cancel'
 		t.Fatal(s.ctx.Err())
 	}
 	// Let the node read from the gateway again after any pre-disable envelope has expired.
-	require(t, process.Signal(syscall.SIGCONT))
+	require(t, process.Signal(testkit.ResumeSignal))
 	paused = false
 	node.session.until(t, "a renewed gateway session after AI disable", func() bool {
 		var live bool

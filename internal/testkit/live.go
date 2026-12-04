@@ -24,6 +24,11 @@ const (
 // TerminationSignal requests graceful shutdown of a fixture process.
 const TerminationSignal = syscall.SIGTERM
 
+const (
+	PauseSignal  = syscall.SIGSTOP
+	ResumeSignal = syscall.SIGCONT
+)
+
 func AddressInUse(err error) bool { return errors.Is(err, syscall.EADDRINUSE) }
 
 type liveRun struct {
