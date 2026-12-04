@@ -44,7 +44,12 @@ def oci_source(reference, label):
 def load_image(source, container, reference, platform):
     repository = reference.split("@")[0].rsplit(":", 1)[0]
     tag = f"{repository}:cn-runbuild-fixture"
-    run(*source, "content", "fetch", "--platform", platform, "--skip-metadata", reference)
+    fetch = [*source, "content", "fetch", "--platform", platform, "--skip-metadata", reference]
+    try:
+        run(*fetch)
+    except subprocess.CalledProcessError:
+        time.sleep(1)
+        run(*fetch)
     run(*source, "images", "tag", reference, tag)
     # Export the pinned OCI index directly, since Docker's vfs store reconstructs the archive.
     export = [*source, "images", "export", "--platform", platform, "--skip-manifest-json", "/dev/stdout", tag]

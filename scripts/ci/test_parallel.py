@@ -79,6 +79,25 @@ class ParallelTest(unittest.TestCase):
                       ["TestDeployAdvisories"], ["postgres", "dind", "registry"], env=env),
         ])
 
+    def test_e2e_uses_nested_evidence_with_an_outer_job_directory(self):
+        suite = runpy.run_path("scripts/ci/round-suites.py")["e2e_suite"]
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        child = root / "ir6-e2e-evidence" / "run.sample"
+
+        def execute(_evidence, _name, _command, _package, _labs, extra_env, verify_evidence):
+            self.assertEqual(extra_env["CI_JOB_EVIDENCE_DIR"], "")
+            self.assertEqual(Path(extra_env["CI_EVIDENCE_ROOT"]), child.parent)
+            child.mkdir(parents=True)
+            (child / "e2e-results.json").write_text(json.dumps({"scenarios": {"E2E-25": {"status": "passed"}}}))
+            (child / "rc-security.json").write_text(json.dumps({"ready": True, "release": "v0.1",
+                                                                 "candidate_release": "v0.1"}))
+            self.assertEqual(verify_evidence(), child / "e2e-results.json")
+            return True
+
+        with mock.patch.dict(os.environ, {"CI_JOB_EVIDENCE_DIR": str(root)}), \
+             mock.patch.dict(suite.__globals__, {"execute": execute, "candidate_release": lambda: "v0.1"}):
+            self.assertTrue(suite(root, "ir6-e2e", {"ids": ["E2E-25"], "labs": ["postgres"]}))
+
     def test_required_jobs_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -270,6 +289,24 @@ class ParallelTest(unittest.TestCase):
             backup.unlink()
             with self.assertRaises(FileNotFoundError):
                 CI["verify_postgres_coverage"](reference, results, destination)
+
+    def test_runbuild_retries_the_same_pinned_image_fetch(self):
+        load = runpy.run_path("scripts/ci/runbuild-lab.py")["load_image"]
+        reference = "docker.io/library/busybox:1.37.0@sha256:" + "1" * 64
+        source = ["ctr"]
+        fetch = mock.call(*source, "content", "fetch", "--platform", "linux/amd64",
+                          "--skip-metadata", reference)
+        failure = subprocess.CalledProcessError(1, fetch.args)
+        run = mock.Mock(side_effect=[failure, None, None, None, None, None])
+        with mock.patch.dict(load.__globals__, {"run": run}), mock.patch("time.sleep"):
+            load(source, "dind", reference, "linux/amd64")
+        self.assertEqual(run.call_args_list[:2], [fetch, fetch])
+
+        run = mock.Mock(side_effect=failure)
+        with mock.patch.dict(load.__globals__, {"run": run}), mock.patch("time.sleep"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                load(source, "dind", reference, "linux/amd64")
+        self.assertEqual(run.call_args_list, [fetch, fetch])
 
     def test_runbuild_keeps_postgres_and_other_adapter_profiles_separate(self):
         runbuild = runpy.run_path("scripts/ci/runbuild-lab.py")
