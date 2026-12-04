@@ -222,6 +222,10 @@ func canonicalID(field protoreflect.FieldDescriptor, value string) bool {
 		return true
 	}
 	if field.FullName() == "codename.agent.v1.DeliverSecret.destination_ref" {
+		if strings.HasPrefix(value, "pull:") {
+			_, _, err := ParsePullDestination(value)
+			return err == nil
+		}
 		if artifact, ok := strings.CutPrefix(value, "build:"); ok {
 			id, err := work.ParseID(artifact)
 			return err == nil && id != (work.ID{})

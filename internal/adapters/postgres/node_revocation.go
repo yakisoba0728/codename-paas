@@ -178,8 +178,13 @@ UNION ALL
 SELECT 'open-enrollment',id,'' FROM enrollments WHERE org_id=$1 AND target_id=$2 AND revoked_at IS NULL
     AND expires_at>statement_timestamp() AND phase IN ('Pending','Approved') AND agent_id IS NULL
 UNION ALL
-SELECT 'placement',p.id,'' FROM placements p JOIN placement_group_targets t ON (p.org_id,p.group_id)=(t.org_id,t.group_id)
-WHERE p.org_id=$1 AND t.target_id=$2 AND p.archived_at IS NULL
+SELECT 'placement',latest.placement_id,'' FROM (
+    SELECT DISTINCT ON (s.placement_id) s.placement_id,s.serving_revision_id,s.phase
+    FROM release_target_states s JOIN releases rel ON (rel.org_id,rel.id)=(s.org_id,s.release_id)
+    WHERE s.org_id=$1 AND s.target_id=$2
+    ORDER BY s.placement_id,rel.generation DESC,s.observed_at DESC,s.release_id
+) latest
+WHERE latest.serving_revision_id IS NOT NULL OR latest.phase IN ('Prepare','Verify','Shift','Drain')
 UNION ALL
 SELECT 'route',r.route_id,'' FROM route_groups r JOIN placement_group_targets t ON (r.org_id,r.group_id)=(t.org_id,t.group_id)
 WHERE r.org_id=$1 AND t.target_id=$2

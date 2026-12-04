@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"time"
 
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -93,22 +94,52 @@ func withinRange(h *workcodec.Hello, cp *workcodec.HelloResult) bool {
 	return cp.ProtocolVersion >= h.MinProtocolVersion && cp.ProtocolVersion <= h.ProtocolVersion
 }
 
+type preparedRenewal struct {
+	signature []byte
+	deadline  time.Time
+}
+
+func (l *live) firstLease(ctx context.Context) error {
+	// A node can restart with a certificate that the signer has yet to activate.
+	// Only the first response can establish that this is a renewal candidate.
+	prepared, err := l.requestLease(ctx, nil, true)
+	if err != nil || prepared == nil {
+		return err
+	}
+	bounded, cancel := context.WithDeadline(ctx, prepared.deadline)
+	defer cancel()
+	if _, err := l.requestLease(bounded, prepared.signature, false); err != nil {
+		return err
+	}
+	if !l.writable || !time.Now().Before(l.leaseUntil) {
+		return ErrAuthority
+	}
+	return nil
+}
+
 func (l *live) lease(ctx context.Context) error {
+	_, err := l.requestLease(ctx, nil, false)
+	return err
+}
+
+func (l *live) requestLease(ctx context.Context, renewalSignature []byte, allowPrepare bool) (*preparedRenewal, error) {
 	// A failed renewal must not leave an earlier lease usable.
 	l.leaseUntil = time.Time{}
 	head, err := l.Journal.Snapshot(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	seq := l.sequence.Add(1)
 	now := time.Now()
 	h := &workcodec.Heartbeat{SessionId: l.cp.SessionId, Sequence: seq, SentAt: workcodec.Timestamp(now),
 		TrustGeneration: l.hello.TrustGeneration, EnrollmentGeneration: l.hello.EnrollmentGeneration,
-		Writable: true, ReportProof: l.reportProof(head.Counter, seq), ObservationWatermarks: l.observationWatermarks()}
+		Writable: true, ReportProof: l.reportProof(head.Counter, seq), ObservationWatermarks: l.observationWatermarks(),
+		RenewalLeaseSignature: renewalSignature}
 	if err := l.sendReport(ctx, h, h.ReportProof); err != nil {
-		return err
+		return nil, err
 	}
-	return l.await(ctx, func(m workcodec.Message) (bool, error) {
+	var prepared *preparedRenewal
+	err = l.await(ctx, func(m workcodec.Message) (bool, error) {
 		if problem, ok := m.(*workcodec.ProtocolProblem); ok && problem.Code == "observe-only" {
 			return true, l.problem(problem)
 		}
@@ -116,34 +147,63 @@ func (l *live) lease(ctx context.Context) error {
 		if !ok {
 			return false, nil
 		}
-		return true, l.verifyLease(ctx, lease, seq, now)
+		err := l.verifyLease(ctx, lease, seq, now)
+		if err != nil && allowPrepare {
+			prepared = l.verifyPreparedRenewal(ctx, lease, seq, now)
+			if prepared != nil {
+				return true, nil
+			}
+		}
+		return true, err
 	})
+	return prepared, err
+}
+
+func (l *live) verifyPreparedRenewal(ctx context.Context, lease *workcodec.SessionLease, seq uint64, sent time.Time) *preparedRenewal {
+	if lease.KeyId == "" || len(lease.Signature) != ed25519.SignatureSize {
+		return nil
+	}
+	body, err := workcodec.RenewalLeasePrepareInput(lease)
+	if err != nil || l.Verify(ctx, lease.KeyId, body, lease.Signature) != nil {
+		return nil
+	}
+	deadline, err := l.leaseDeadline(lease, seq, sent)
+	if err != nil {
+		return nil
+	}
+	return &preparedRenewal{signature: lease.Signature, deadline: deadline}
 }
 
 func (l *live) verifyLease(ctx context.Context, lease *workcodec.SessionLease, seq uint64, sent time.Time) error {
+	if err := l.verify(ctx, lease, lease.KeyId, lease.Signature); err != nil {
+		return err
+	}
+	deadline, err := l.leaseDeadline(lease, seq, sent)
+	if err != nil {
+		return err
+	}
+	l.leaseUntil = deadline
+	return nil
+}
+
+func (l *live) leaseDeadline(lease *workcodec.SessionLease, seq uint64, sent time.Time) (time.Time, error) {
 	cp := l.cp
-	if lease.Sequence != seq || lease.SessionId != cp.SessionId || lease.AgentId != cp.AgentId ||
+	if !l.writable || lease.Sequence != seq || lease.SessionId != cp.SessionId || lease.AgentId != cp.AgentId ||
 		lease.TrustGeneration != cp.TrustGeneration || lease.EnrollmentGeneration != cp.EnrollmentGeneration ||
 		lease.PolicyGeneration != cp.PolicyGeneration ||
 		lease.IssuedAt.CheckValid() != nil || lease.ExpiresAt.CheckValid() != nil {
-		return ErrAuthority
-	}
-	if err := l.verify(ctx, lease, lease.KeyId, lease.Signature); err != nil {
-		return err
+		return time.Time{}, ErrAuthority
 	}
 	now := time.Now()
 	issued, expires := lease.IssuedAt.AsTime(), lease.ExpiresAt.AsTime()
 	if err := l.time.validWindow(issued, expires, sent, now, 30*time.Second); err != nil {
-		return err
-	}
-	if !l.writable {
-		return ErrAuthority
+		return time.Time{}, err
 	}
 	estimated, _ := l.time.estimate(now)
 	// Add the conservative remaining duration to the local monotonic clock.
-	l.leaseUntil = now.Add(expires.Sub(estimated))
-	if sentDeadline := sent.Add(expires.Sub(issued)); sentDeadline.Before(l.leaseUntil) {
-		l.leaseUntil = sentDeadline
+	deadline, sentDeadline := now.Add(expires.Sub(estimated)), sent.Add(expires.Sub(issued))
+	if sentDeadline.Before(deadline) {
+		return sentDeadline, nil
 	}
-	return nil
+	return deadline, nil
 }

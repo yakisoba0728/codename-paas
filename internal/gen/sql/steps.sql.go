@@ -400,7 +400,13 @@ WHERE i.org_id = $9 AND i.operation_id = $10 AND i.step_no = $11
     AND i.attempt = $14 AND i.lease_fence = $15::bigint AND i.work_digest = $16::bytea
     AND i.trust_generation = $17::bigint AND i.agent_id = $18
     AND i.enrollment_generation = $19::bigint
-    AND p.active_session_id = $20 AND p.trust_generation = i.trust_generation
+    AND (p.active_session_id = $20 OR (
+        p.renewal_replay_session = $20 AND p.renewal_replay_for = p.active_session_id
+        AND p.renewal_replay_until > statement_timestamp()
+        AND $4::bigint > p.renewal_replay_after
+        AND $4::bigint <= p.renewal_replay_through
+    ))
+    AND p.trust_generation = i.trust_generation
     AND p.enrollment_generation = i.enrollment_generation
     AND a.trust_generation = i.trust_generation AND a.enrollment_generation = i.enrollment_generation
     AND a.revoked_at IS NULL

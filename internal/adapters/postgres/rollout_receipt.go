@@ -43,7 +43,13 @@ func (store *Store) BindRolloutReceipt(ctx context.Context, scope model.TenantSc
 			return errcode.WORK001
 		}
 		if cmd.Receipt != nil && *cmd.Receipt != binding {
-			return errcode.WORK001
+			first, _, pull := work.DockerPullStep(cmd.Receipt.Step)
+			replacement, delivery, next := work.DockerPullStep(binding.Step)
+			if !pull || !next || delivery || first != replacement || work.DockerPullRetry(cmd.Receipt.Step) ||
+				!work.DockerPullRetry(binding.Step) || binding.ResourceID != cmd.Receipt.ResourceID ||
+				binding.Generation != cmd.Receipt.Generation {
+				return errcode.WORK001
+			}
 		}
 		cmd.Receipt = &binding
 		return nil
@@ -51,6 +57,9 @@ func (store *Store) BindRolloutReceipt(ctx context.Context, scope model.TenantSc
 }
 
 func (tx *tenantTx) lockRolloutReceipt(ctx context.Context, key ports.StepKey) (*rolloutReceipt, error) {
+	if _, delivery, pull := work.DockerPullStep(key.Step); pull && delivery {
+		return nil, nil
+	}
 	ref := tx.session.Scope().Ref()
 	row, err := tx.queries.ReadProductRolloutApplication(ctx, sqlgen.ReadProductRolloutApplicationParams{
 		OrgID: tx.org(), ID: postgresID(work.ID(key.OperationID)), InstallationID: postgresID(ref.InstallationID),
@@ -80,6 +89,22 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 		return err
 	}
 	cmd := *release.state.Run.Current
+	if logical, delivery, pull := work.DockerPullStep(fence.Key.Step); pull && !delivery &&
+		!work.DockerPullRetry(fence.Key.Step) && receipt.Result.Outcome == runtime.OutcomeRejected &&
+		receipt.Result.Code == string(errcode.RUN002) {
+		release.state.Run.Current.Receipt = nil
+		if err := clearStepLease(ctx, tx.queries, fence, true); err != nil {
+			return err
+		}
+		if err := enqueueRolloutStep(ctx, tx, &release.state, fence.Key, logical); err != nil {
+			return err
+		}
+		state, err := json.Marshal(release.state)
+		if err != nil {
+			return err
+		}
+		return tx.writeRollout(ctx, release.position, release.app, release.state, state)
+	}
 	next, err := release.advance(ctx, tx, fence.Key, cmd, result)
 	if err != nil {
 		return err
@@ -107,7 +132,7 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 func (release *rolloutReceipt) advance(ctx context.Context, tx *tenantTx, key ports.StepKey,
 	cmd releases.Command, result releases.Result,
 ) (work.StepNumber, error) {
-	logical := key.Step
+	logical, _, _ := work.DockerPullStep(key.Step)
 	if cmd.Token.Target.Kind == work.RuntimeDocker && cmd.Token.Phase == releases.Shift && result.Effect == releases.Succeeded {
 		var more bool
 		var err error

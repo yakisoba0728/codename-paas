@@ -37,6 +37,7 @@ func (s session) PrincipalID() ports.SubjectID { return s.scope.Subject().ID() }
 func (s session) TraceID() ports.RequestID { return s.trace }
 
 type tenantTx struct {
+	renewalReceipt      *ports.ReceiptLookup
 	session             session
 	queries             *sqlgen.Queries
 	raw                 pgx.Tx

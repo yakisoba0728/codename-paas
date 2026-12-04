@@ -91,6 +91,7 @@ func (f *gatewayAuthorityFixture) session(t *testing.T) {
 		t.Fatalf("unexpected signed checkpoint: %v", cp)
 	}
 	f.confirm(t, hello, cp, session)
+	cp, session = f.confirmReplacementClearsReplay(t, hello)
 	f.lease(t, cp, session)
 	f.ack(t, session)
 	t.Run("LogGrantRequiresCurrentSigningKeyAndSource", func(t *testing.T) { f.logGrant(t, session) })
@@ -143,6 +144,27 @@ func (f *gatewayAuthorityFixture) confirm(t *testing.T, hello *agentwire.Hello, 
 	if !errors.Is(err, cpipc.ErrDenied) {
 		t.Fatalf("other organization resolved a report session: %v", err)
 	}
+}
+
+func (f *gatewayAuthorityFixture) confirmReplacementClearsReplay(t *testing.T, hello *agentwire.Hello) (*agentwire.HelloResult, work.ID) {
+	t.Helper()
+	f.db.exec(f.db.admin, `UPDATE agent_progress_checkpoints SET renewal_replay_session=gen_random_uuid(),
+renewal_replay_for=active_session_id, renewal_replay_until=now()+interval '1 minute',
+renewal_replay_through=2, renewal_replay_after=0 WHERE org_id=$1 AND agent_id=$2`, edgeOrg, edgeAgent)
+	result, err := f.authority.Call(f.db.ctx, f.request(t, "offer", work.ID{}, hello))
+	check(t, err)
+	cp := new(agentwire.HelloResult)
+	check(t, agentwire.Decode(result.Frame, cp))
+	session := routeID(cp.SessionId)
+	f.confirm(t, hello, cp, session)
+	var cleared bool
+	check(t, f.db.admin.QueryRow(f.db.ctx, `SELECT num_nonnulls(renewal_replay_session, renewal_replay_for,
+renewal_replay_until, renewal_replay_through, renewal_replay_after)=0
+FROM agent_progress_checkpoints WHERE org_id=$1 AND agent_id=$2`, edgeOrg, edgeAgent).Scan(&cleared))
+	if !cleared {
+		t.Fatal("gateway confirmation kept the previous replay authorization")
+	}
+	return cp, session
 }
 
 func (f *gatewayAuthorityFixture) lease(t *testing.T, cp *agentwire.HelloResult, session work.ID) {

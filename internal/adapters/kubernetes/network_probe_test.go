@@ -28,6 +28,7 @@ const networkProbeImage = "docker.io/library/busybox@sha256:a7dbc319b1438115a207
 // server once the client starts.
 type probeScenario struct {
 	server, client bool
+	keepPods       bool
 	afterClient    func(c *probeCluster, server *core.Pod)
 }
 
@@ -61,10 +62,32 @@ func newProbeCluster(t *testing.T, scenario probeScenario, existing ...kuberunti
 		}
 		return false, nil, c.client.Tracker().Add(pod)
 	})
+	c.client.PrependReactor("delete", "deployments", func(action k8stesting.Action) (bool, kuberuntime.Object, error) {
+		return false, nil, c.deleteDeploymentPods(action.(k8stesting.DeleteAction))
+	})
 	config := fixtureConfig(runtime.ProfileGateway)
 	config.NetworkProbeImage = networkProbeImage
 	config.WorkloadServiceAccount = "codename-workload"
 	return c, &Executor{config: config, kube: c.client}
+}
+
+func (c *probeCluster) deleteDeploymentPods(action k8stesting.DeleteAction) error {
+	if c.scenario.keepPods {
+		return nil
+	}
+	pods := core.SchemeGroupVersion.WithResource("pods")
+	list, err := c.client.Tracker().List(pods, core.SchemeGroupVersion.WithKind("Pod"), action.GetNamespace())
+	if err != nil {
+		return err
+	}
+	for _, pod := range list.(*core.PodList).Items {
+		if strings.HasPrefix(pod.Name, action.GetName()+"-pod") {
+			if err := c.client.Tracker().Delete(pods, pod.Namespace, pod.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (c *probeCluster) pod(deployment *apps.Deployment, address string, ready bool) *core.Pod {
@@ -149,6 +172,28 @@ func TestConnectorProbeCleanupFailureInvalidatesEvidence(t *testing.T) {
 				t.Fatalf("cleanup %s attempts = %d, want %d", verb, attempted, want)
 			}
 		})
+	}
+}
+
+func TestConnectorProbeCleanupWaitsForPods(t *testing.T) {
+	deployment := &apps.Deployment{ObjectMeta: meta.ObjectMeta{Name: "codename-network-probe-server", Namespace: "fixture",
+		UID: "probe-deployment", Labels: map[string]string{networkProbeRole: "server"}}}
+	pod := &core.Pod{ObjectMeta: meta.ObjectMeta{Name: deployment.Name + "-pod", Namespace: deployment.Namespace,
+		Labels: deployment.Labels}}
+	cluster, executor := newProbeCluster(t, probeScenario{keepPods: true}, deployment, pod)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if executor.removeNetworkProbes(ctx) {
+		t.Fatal("cleanup succeeded with a remaining probe Pod")
+	}
+	if names := cluster.remaining(t); len(names) != 0 {
+		t.Fatalf("the Deployment should have been removed: %v", names)
+	}
+	if err := cluster.client.CoreV1().Pods(pod.Namespace).Delete(t.Context(), pod.Name, meta.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !executor.removeNetworkProbes(t.Context()) {
+		t.Fatal("cleanup failed after the probe Pod disappeared")
 	}
 }
 

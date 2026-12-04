@@ -5,12 +5,16 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/agent/secretfiles"
 	"github.com/codename-dev/codename/internal/platform/config"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -76,6 +80,55 @@ func (p sealingKeyFile) current(scalar []byte) ([32]byte, secretvalue.Value, err
 	}
 	defer clear(raw)
 	return [32]byte(public), secretvalue.New(raw), nil
+}
+
+var errProvisionedKeyRetirement = errors.New("previous provisioned sealing key requires removal")
+
+func (p sealingKeyFile) retire() error {
+	if p.file == "" {
+		return nil
+	}
+	path, name := filepath.Split(p.file)
+	root, err := os.OpenRoot(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return errProvisionedKeyRetirement
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !file.Mode().IsRegular() || !validate.OwnedByUser(file) {
+		return errProvisionedKeyRetirement
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return errProvisionedKeyRetirement
+	}
+	defer func() { _ = dir.Close() }()
+	info, err := dir.Stat()
+	if err != nil || !validate.OwnerIs(info, uint32(os.Geteuid())) || info.Mode().Perm()&0o022 != 0 {
+		return errProvisionedKeyRetirement
+	}
+	public, material, err := p.current(nil)
+	if err != nil {
+		return errProvisionedKeyRetirement
+	}
+	defer material.Destroy()
+	if err := material.Reveal(func(raw []byte) error {
+		_, err := secretfiles.ParseConnectorKey(public, raw)
+		return err
+	}); err != nil {
+		return errProvisionedKeyRetirement
+	}
+	current, err := root.Lstat(name)
+	if err != nil || !os.SameFile(file, current) || root.Remove(name) != nil || dir.Sync() != nil {
+		return errProvisionedKeyRetirement
+	}
+	return nil
 }
 
 func (e edgeConnector) bind(ctx context.Context, wire *workcodec.SignedEnvelope, verify func(context.Context, string, []byte, []byte) error) (runtime.VerifiedEnvelope, error) {

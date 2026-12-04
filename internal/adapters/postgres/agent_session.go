@@ -39,6 +39,10 @@ type AgentCheckpointRow struct {
 	Instance, Session ports.ID
 	Counter           uint64
 	Digest            work.Digest
+	ReplaySession     ports.ID
+	ReplayUntil       time.Time
+	ReplayThrough     uint64
+	ReplayAfter       uint64
 }
 
 type WorkSigningKeyRow struct {
@@ -76,6 +80,44 @@ func (store *Store) InAgentTx(ctx context.Context, scope AgentScope, exclusiveTr
 			return err
 		}
 		return run(&AgentTx{tx: tx, scope: scope})
+	})
+}
+
+// PreviewRenewal runs the complete signer checks and always rolls back the
+// candidate changes before its prepared lease is returned.
+func (tx *AgentTx) PreviewRenewal(ctx context.Context, run func(*AgentTx) error) error {
+	savepoint, err := tx.tx.Begin(ctx)
+	if err != nil {
+		return databaseError("could not begin renewal preview", err)
+	}
+	scoped := &AgentTx{tx: savepoint, scope: tx.scope}
+	err = run(scoped)
+	return errors.Join(err, databaseError("could not roll back renewal preview", savepoint.Rollback(ctx)))
+}
+
+// ClearRenewalReplay revokes a disconnected candidate without waiting for the
+// agent receipt lock held by a worker processing its last frame.
+func (store *Store) ClearRenewalReplay(ctx context.Context, scope AgentScope, session work.ID) error {
+	if store.role != Signer || scope.Installation == (work.ID{}) || scope.Org == (work.ID{}) ||
+		scope.Agent == (work.ID{}) || session == (work.ID{}) {
+		return ErrTenantScope
+	}
+	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := sqlgen.New(tx).BindWorkerScope(ctx, sqlgen.BindWorkerScopeParams{
+			OrgID: postgresID(scope.Org), InstallationID: postgresID(scope.Installation),
+		}); err != nil {
+			return databaseError("could not bind renewal replay cleanup", err)
+		}
+		if err := lockRenewalReplay(ctx, tx, scope.Org, scope.Agent); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+UPDATE agent_progress_checkpoints
+SET renewal_replay_session=NULL, renewal_replay_for=NULL, renewal_replay_until=NULL,
+    renewal_replay_through=NULL, renewal_replay_after=NULL
+WHERE org_id=$1 AND agent_id=$2 AND renewal_replay_session=$3`,
+			postgresID(scope.Org), postgresID(scope.Agent), postgresID(session))
+		return databaseError("could not clear renewal replay", err)
 	})
 }
 
@@ -168,14 +210,18 @@ WHERE installation_id = $1 AND key_id = $2 AND trust_generation = $3 AND purpose
 
 func (tx *AgentTx) Checkpoint(ctx context.Context, identity AgentIdentityRow) (AgentCheckpointRow, error) {
 	var result AgentCheckpointRow
-	var instance, session pgtype.UUID
+	var instance, session, replay pgtype.UUID
+	var replayUntil pgtype.Timestamptz
+	var replayThrough, replayAfter pgtype.Int8
 	var digest []byte
 	var counter int64
 	err := tx.tx.QueryRow(ctx, `
-SELECT journal_instance, active_session_id, counter::bigint, journal_digest::bytea
+SELECT journal_instance, active_session_id, counter::bigint, journal_digest::bytea,
+       CASE WHEN renewal_replay_for = active_session_id THEN renewal_replay_session END,
+       renewal_replay_until, renewal_replay_through, renewal_replay_after
 FROM agent_progress_checkpoints WHERE org_id = $1 AND agent_id = $2 AND trust_generation = $3 AND enrollment_generation = $4`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment)).
-		Scan(&instance, &session, &counter, &digest)
+		Scan(&instance, &session, &counter, &digest, &replay, &replayUntil, &replayThrough, &replayAfter)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, nil
 	}
@@ -186,7 +232,24 @@ FROM agent_progress_checkpoints WHERE org_id = $1 AND agent_id = $2 AND trust_ge
 		return result, errcode.AGENT003
 	}
 	result.Instance, result.Session, result.Counter, result.Digest = instance.Bytes, session.Bytes, unsignedCounter(counter), work.Digest(digest)
+	result.ReplaySession, result.ReplayUntil, result.ReplayThrough = replay.Bytes, replayUntil.Time, unsignedCounter(replayThrough.Int64)
+	result.ReplayAfter = unsignedCounter(replayAfter.Int64)
 	return result, nil
+}
+
+func (tx *AgentTx) AdmitRenewalReplay(ctx context.Context, session work.ID, until time.Time, after, through uint64) error {
+	tag, err := tx.tx.Exec(ctx, `
+UPDATE agent_progress_checkpoints
+SET renewal_replay_session=$3, renewal_replay_for=active_session_id, renewal_replay_until=$4, renewal_replay_through=$5, renewal_replay_after=$6
+WHERE org_id=$1 AND agent_id=$2 AND active_session_id IS NOT NULL`,
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session), until, signedStepGeneration(through), signedStepGeneration(after))
+	if err != nil {
+		return databaseError("could not admit renewal replay", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errcode.AGENT003
+	}
+	return nil
 }
 
 func (tx *AgentTx) SaveCheckpoint(ctx context.Context, identity AgentIdentityRow, checkpoint AgentCheckpointRow) error {
@@ -198,6 +261,16 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
   enrollment_generation = excluded.enrollment_generation, trust_generation = excluded.trust_generation,
   journal_instance = excluded.journal_instance, counter = excluded.counter, journal_digest = excluded.journal_digest,
   active_session_id = excluded.active_session_id, observed_at = excluded.observed_at,
+  renewal_replay_session = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.renewal_replay_session END,
+  renewal_replay_for = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.renewal_replay_for END,
+  renewal_replay_until = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.renewal_replay_until END,
+  renewal_replay_through = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.renewal_replay_through END,
+  renewal_replay_after = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.renewal_replay_after END,
   observation_heartbeat_sequence = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
       THEN agent_progress_checkpoints.observation_heartbeat_sequence ELSE 0 END,
   docker_workload_capable = agent_progress_checkpoints.docker_workload_capable

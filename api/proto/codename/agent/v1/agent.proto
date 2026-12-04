@@ -144,6 +144,8 @@ message Heartbeat {
   ReportProof report_proof = 7;
   // 이 세션에서 관측을 보낸 자원마다 하나, resource_id 오름차순이고 순번은 0보다 크고 sequence보다 작다.
   repeated ObservationWatermark observation_watermarks = 8;
+  // The 64-byte preparation signature, echoed only on a renewal candidate's confirmation heartbeat.
+  bytes renewal_lease_signature = 9;
 }
 
 message Observation {

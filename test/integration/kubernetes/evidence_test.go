@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/rest"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -38,9 +39,12 @@ func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 	config.Evidence = nil
 	probing := config
 	probing.NetworkProbeImage = networkProbeImage
+	// Product watches are bounded by the evidence lifecycle, not the fixture's request timeout.
+	restricted := rest.CopyConfig(fixture.restricted)
+	restricted.Timeout = 0
 	prove := func(config adapter.Config) []string {
 		t.Helper()
-		executor, err := adapter.New(fixture.restricted, config)
+		executor, err := adapter.New(restricted, config)
 		check(t, err)
 		executor.ProveEvidence(t.Context())
 		defer func() { _ = executor.Close() }()

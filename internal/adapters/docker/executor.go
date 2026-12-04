@@ -3,6 +3,7 @@ package docker
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,19 +11,21 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/moby/moby/client"
 )
 
 type Executor struct {
-	engine        *client.Client
-	installation  work.ID
-	target        work.TargetRef
-	stateDir      string
-	appliedReader AppliedReader
-	readiness     ReadinessProbe
-	uplink        *UplinkOptions
+	engine          *client.Client
+	installation    work.ID
+	target          work.TargetRef
+	stateDir        string
+	appliedReader   AppliedReader
+	readiness       ReadinessProbe
+	uplink          *UplinkOptions
+	registryArchive RegistryArchive
 }
 
 // AppliedReader supplies the node journal's committed resource state.
@@ -32,10 +35,14 @@ type AppliedReader interface {
 
 type ReadinessProbe func(context.Context, runtime.DockerReplica) (runtime.PublicProbe, error)
 
+// RegistryArchive writes a verified image archive for the exact approved reference.
+type RegistryArchive func(context.Context, io.Writer, string, secretvalue.Value) error
+
 type Options struct {
-	Journal   AppliedReader
-	Readiness ReadinessProbe
-	Uplink    *UplinkOptions
+	Journal         AppliedReader
+	Readiness       ReadinessProbe
+	Uplink          *UplinkOptions
+	RegistryArchive RegistryArchive
 }
 
 var _ runtime.RuntimeExecutor = (*Executor)(nil)
@@ -79,6 +86,7 @@ func New(engine *client.Client, installation work.ID, target work.TargetRef, opt
 	if len(options) != 0 {
 		executor.appliedReader = options[0].Journal
 		executor.readiness = options[0].Readiness
+		executor.registryArchive = options[0].RegistryArchive
 		if options[0].Uplink != nil {
 			config, err := options[0].Uplink.validated()
 			if err != nil {
@@ -124,6 +132,16 @@ func (e *Executor) checkTarget(target work.TargetRef) error {
 }
 
 func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
+	return e.applyWork(ctx, envelope, secretvalue.Value{}, false)
+}
+
+func (e *Executor) ApplyWithRegistryCredential(ctx context.Context, envelope runtime.VerifiedEnvelope,
+	credential secretvalue.Value) (runtime.Receipt, error) {
+	return e.applyWork(ctx, envelope, credential, true)
+}
+
+func (e *Executor) applyWork(ctx context.Context, envelope runtime.VerifiedEnvelope, credential secretvalue.Value,
+	authenticated bool) (runtime.Receipt, error) {
 	if envelope.Action() == nil {
 		return receipt(work.ResourceRef{}, policy())
 	}
@@ -138,6 +156,9 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 		return receipt(work.ResourceRef{}, errcode.RUN001)
 	}
 	input := action.Placement()
+	if authenticated != (input.Docker.Pull.Version != (work.ID{})) || authenticated && credential == (secretvalue.Value{}) {
+		return receipt(input.Resource, errcode.RUN002)
+	}
 	key := envelope.Key()
 	if input.Target != e.target {
 		return receipt(input.Resource, errcode.AGENT003)
@@ -152,7 +173,7 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 		return receipt(input.Resource, err)
 	}
 	defer func() { _ = root.Close(); _ = lock.Close() }()
-	if err := e.apply(ctx, root, input); err != nil {
+	if err := e.apply(ctx, root, input, credential); err != nil {
 		return receipt(input.Resource, err)
 	}
 	if e.appliedReader == nil {
@@ -161,7 +182,7 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 	return receipt(input.Resource, nil)
 }
 
-func (e *Executor) apply(ctx context.Context, root *os.Root, input runtime.ResolvedPlacement) error {
+func (e *Executor) apply(ctx context.Context, root *os.Root, input runtime.ResolvedPlacement, credential secretvalue.Value) error {
 	caps, err := e.Capabilities(ctx, e.target)
 	if err != nil {
 		return err
@@ -185,7 +206,7 @@ func (e *Executor) apply(ctx context.Context, root *os.Root, input runtime.Resol
 		if err != nil {
 			return err
 		}
-		return e.ensureRevision(ctx, input, applied)
+		return e.ensureRevision(ctx, input, applied, credential)
 	case runtime.DockerRetire:
 		return e.retire(ctx, input)
 	default:

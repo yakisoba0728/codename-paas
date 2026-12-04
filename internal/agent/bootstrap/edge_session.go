@@ -92,16 +92,7 @@ func runEdgeSession(ctx context.Context, args []string, path string, components 
 			return err
 		default:
 			bound = next
-			current.client.Store(bound.client)
-			edgeSession := bound.session
-			if len(logs.replays) != 0 {
-				edgeSession.ReplayLogs = logs.replay
-			}
-			run, cancel := context.WithCancel(ctx)
-			edgeSession.Renewals = bound.credentials.renewals(run, cancel, bound.certificate, bound.certificate.PrivateKey.(ed25519.PrivateKey))
-			edgeSession.Reports = reports.start(run)
-			_ = edgeSession.Run(run)
-			cancel()
+			_ = config.serveEdgeBinding(ctx, strings.TrimSuffix(*endpoint, "/"), bound, current, reports, logs)
 		}
 		t := time.NewTimer(retry)
 		select {
@@ -111,6 +102,38 @@ func runEdgeSession(ctx context.Context, args []string, path string, components 
 		t.Stop()
 	}
 	return nil
+}
+
+func (c edgeSessionRegistration) serveEdgeBinding(ctx context.Context, gateway string, bound *edgeBinding,
+	current *edgeClient, reports runtimeReportSource, logs sessionLogs) error {
+	return runRenewingSession(ctx, bound.certificate, func(ctx context.Context, cert tls.Certificate, replacement bool,
+		ready func(context.Context) error, next chan<- tls.Certificate) error {
+		client := bound.client
+		if !cert.Leaf.Equal(bound.certificate.Leaf) {
+			var err error
+			client, err = c.openClient(gateway, cert)
+			if err != nil {
+				return err
+			}
+			defer client.CloseIdleConnections()
+		}
+		edgeSession := bound.session
+		edgeSession.Client = client
+		edgeSession.RequireWorkLease = replacement
+		edgeSession.Ready = func(ctx context.Context) error {
+			if err := ready(ctx); err != nil {
+				return err
+			}
+			current.client.Store(client)
+			return nil
+		}
+		if len(logs.replays) != 0 {
+			edgeSession.ReplayLogs = logs.replay
+		}
+		edgeSession.Renewals = bound.credentials.renewals(ctx, cert, next)
+		edgeSession.Reports = reports.start(ctx)
+		return edgeSession.Run(ctx)
+	})
 }
 
 // edgeClient forwards log replays to the client of the session that runs now.
@@ -152,6 +175,11 @@ func (c edgeSessionRegistration) bind(ctx context.Context, gateway string, compo
 		return bound, nil
 	}
 	if components.connector != nil {
+		if node.config.EnrollmentGeneration > c.Enrollment {
+			if err := components.connector.provisioned.retire(); err != nil {
+				return nil, err
+			}
+		}
 		if components.connector, err = components.connector.withSealingKey(node.sealingKey); err != nil {
 			return nil, err
 		}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/agent/journal"
+	"github.com/codename-dev/codename/internal/agent/secretfiles"
 	"github.com/codename-dev/codename/internal/agent/session"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -88,33 +89,12 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	}
 	// A return binds the session again from these components.
 	base := components
-	if err := s.bindSealing(config, &components, seal); err != nil {
+	pulls, err := s.bindRuntimeExecutor(&runner, config, &components, bind, action, seal,
+		returning != nil && s.EnrollmentGeneration > returning.EnrollmentGeneration)
+	if err != nil {
 		return components, err
 	}
-	runner.Journal = local
-	engine := executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
-	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
-	if _, ok := components.Executor.(executor.EdgeRoutes); ok {
-		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability)
-		runner.Actions[work.ActionApplyRoute] = workcodec.EdgeRouteRequirement()
-	}
-	if config.Role == work.RoleClusterConnector {
-		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, work.CapabilityRestart)
-		configureClusterVerification(&runner, config, components.Executor, s.Organization)
-	}
-	if config.Role == work.RoleBuilder {
-		runner.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
-	}
-	if config.Role == work.RoleWorkload || config.Role == work.RoleClusterConnector {
-		runner.Actions[work.ActionRetireRevision] = workcodec.ActionRequirement{Version: "0.1.0"}
-	}
-	if components.connector != nil {
-		bindConnectorWork(&engine, components.connector, runner.Verify)
-		advertiseConnector(runner.Actions, &runner.Compatibility)
-		runner.ReconnectConnector = components.connector.reconnect(local, runner.Verify)
-	}
-	runner.Executor = engine
-	components.session = &configuredSession{config: s, runner: runner, pins: pins, returning: returning}
+	components.session = &configuredSession{config: s, runner: runner, pins: pins, returning: returning, pulls: pulls}
 	if returning != nil {
 		components.session.rebind = func(ctx context.Context) (RuntimeComponents, error) {
 			return configured.bind(ctx, config, base)
@@ -124,6 +104,43 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 		components.session.reports = runtimeReportSource{local, components.Executor, config.Target}
 	}
 	return components, nil
+}
+
+func (s runtimeSessionConfig) bindRuntimeExecutor(runner *session.Session, config RuntimeConfig, components *RuntimeComponents,
+	bind executor.Bind, action work.ActionKind, seal []byte, returned bool) (*imagePullRuntime, error) {
+	if returned {
+		if err := retireRuntimeSealing(config, *components); err != nil {
+			return nil, errcode.New(errcode.AGENT001, err)
+		}
+	}
+	if err := s.bindSealing(config, components, seal); err != nil {
+		return nil, err
+	}
+	runner.Journal = components.Journal
+	engine := executor.Executor{Journal: components.Journal, Bind: bind, Runtime: components.Executor}
+	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
+	if _, ok := components.Executor.(executor.EdgeRoutes); ok {
+		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability)
+		runner.Actions[work.ActionApplyRoute] = workcodec.EdgeRouteRequirement()
+	}
+	if config.Role == work.RoleClusterConnector {
+		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, work.CapabilityRestart)
+		configureClusterVerification(runner, config, components.Executor, s.Organization)
+	}
+	pulls, canPull := components.Executor.(*imagePullRuntime)
+	if config.Role == work.RoleBuilder || canPull {
+		runner.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
+	}
+	if config.Role == work.RoleWorkload || config.Role == work.RoleClusterConnector {
+		runner.Actions[work.ActionRetireRevision] = workcodec.ActionRequirement{Version: "0.1.0"}
+	}
+	if components.connector != nil {
+		bindConnectorWork(&engine, components.connector, runner.Verify)
+		advertiseConnector(runner.Actions, &runner.Compatibility)
+		runner.ReconnectConnector = components.connector.reconnect(components.Journal, runner.Verify)
+	}
+	runner.Executor = engine
+	return pulls, nil
 }
 
 func (s runtimeSessionConfig) withReturn(returning *sessionConfig) (runtimeSessionConfig, []byte, error) {
@@ -138,7 +155,28 @@ func (s runtimeSessionConfig) withReturn(returning *sessionConfig) (runtimeSessi
 	return s, seal, nil
 }
 
+func retireRuntimeSealing(config RuntimeConfig, components RuntimeComponents) error {
+	if config.Role == work.RoleBuilder {
+		provisioned := sealingKeyFile{file: config.Builder.SealingKeyFile, public: config.Builder.SealingPublicKey}
+		return provisioned.retire()
+	}
+	if components.connector != nil {
+		return components.connector.provisioned.retire()
+	}
+	return nil
+}
+
 func (s runtimeSessionConfig) bindSealing(config RuntimeConfig, components *RuntimeComponents, seal []byte) error {
+	if config.Role == work.RoleWorkload {
+		pulls, err := newImagePullRuntime(components.Executor, secretfiles.Identity{
+			InstallationID: config.Installation, OrganizationID: s.Organization, AgentID: config.Target.AgentID,
+			EnrollmentGeneration: work.Generation(s.EnrollmentGeneration),
+		}, s.ReturnDirectory, seal)
+		if pulls != nil {
+			components.Executor = pulls
+		}
+		return err
+	}
 	if config.Role == work.RoleBuilder {
 		if err := bindBuilderMaterial(s, config, components, seal); err != nil {
 			return err
@@ -201,6 +239,7 @@ type configuredSession struct {
 	runner  session.Session
 	pins    sessionPins
 	reports runtimeReportSource
+	pulls   *imagePullRuntime
 	// returning proves the node's return once its certificate expired, and rebind binds
 	// the session to what the return issued (D-028 5항). Both are nil without a return.
 	returning *sessionConfig
@@ -213,41 +252,30 @@ func (s *configuredSession) run(ctx context.Context, gateway string) error {
 		return err
 	}
 	defer release()
-	pins := current.pins
-	for {
-		renewed, err := current.connect(ctx, gateway, pins)
-		if !renewed || ctx.Err() != nil {
-			return err
-		}
-		pins, err = current.config.loadPins()
+	return current.connect(ctx, gateway)
+}
+
+func (s *configuredSession) connect(ctx context.Context, gateway string) error {
+	pins := s.pins
+	renewal := sessionConfig{Certificate: s.config.CertificateFile,
+		EnrollmentGeneration: s.config.EnrollmentGeneration, TrustGeneration: s.config.TrustGeneration}
+	return runRenewingSession(ctx, pins.identity, func(ctx context.Context, cert tls.Certificate, replacement bool,
+		ready func(context.Context) error, next chan<- tls.Certificate) error {
+		client, err := agentwire.NewClient(gateway, pins.root, pins.fingerprint, cert)
 		if err != nil {
 			return err
 		}
-	}
-}
-
-func (s *configuredSession) connect(ctx context.Context, gateway string, pins sessionPins) (bool, error) {
-	client, err := agentwire.NewClient(gateway, pins.root, pins.fingerprint, pins.identity)
-	if err != nil {
-		return false, err
-	}
-	defer client.CloseIdleConnections()
-	run, cancel := context.WithCancel(ctx)
-	defer cancel()
-	runner := s.runner
-	runner.Client = client
-	renewal := sessionConfig{Certificate: s.config.CertificateFile,
-		EnrollmentGeneration: s.config.EnrollmentGeneration, TrustGeneration: s.config.TrustGeneration}
-	renewed := false
-	runner.Renewals = renewal.renewals(run, func() {
-		renewed = true
-		cancel()
-	}, pins.identity, pins.identity.PrivateKey.(ed25519.PrivateKey))
-	if s.reports.executor != nil {
-		runner.Reports = s.reports.start(run)
-	}
-	err = runner.Run(run)
-	return renewed, err
+		defer client.CloseIdleConnections()
+		ready, release := s.pulls.sessionScope(ready)
+		defer release()
+		runner := s.runner
+		runner.Client, runner.Ready, runner.Renewals = client, ready, renewal.renewals(ctx, cert, next)
+		runner.RequireWorkLease = replacement
+		if s.reports.executor != nil {
+			runner.Reports = s.reports.start(ctx)
+		}
+		return runner.Run(ctx)
+	})
 }
 
 // returned is the session that the node's newest credentials bind. Once the certificate
@@ -267,8 +295,11 @@ func (s *configuredSession) returned(ctx context.Context) (*configuredSession, f
 				return nil, nil, err
 			}
 			release := func() {}
-			if builder, ok := bound.Executor.(builderWork); ok {
-				release = func() { _ = builder.Close() }
+			switch executor := bound.Executor.(type) {
+			case builderWork:
+				release = func() { _ = executor.Close() }
+			case *imagePullRuntime:
+				release = executor.release
 			}
 			return bound.session, release, nil
 		}

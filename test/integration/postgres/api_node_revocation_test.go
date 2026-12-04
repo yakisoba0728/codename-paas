@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"math/big"
 	"slices"
 	"strings"
@@ -41,13 +42,19 @@ func TestPostgresNodeRevocationREST(t *testing.T) {
 			cluster := kind == "cluster"
 			host, target, agent := seedRevocableNode(t, f, cluster)
 			var cleanup ports.StepKey
+			var projectedPlacement string
 			if !cluster {
-				cleanup = stageRevokedRouteDeletion(t, f, host, target)
+				cleanup = stageRevokedRouteDeletion(t, f, host, target, agent)
 				ready, err := worker.ReadyRouteDeletion(ctx, cleanup)
 				require(t, err)
 				if ready != nil {
 					t.Fatal("route with a live target was eligible for CP-only deletion")
 				}
+			}
+			if cluster {
+				projectedPlacement = seedClusterPlacement(t, f, target)
+			} else {
+				assertUnrelatedRevocationDoesNotDeleteRoute(t, f, worker, cleanup, host)
 			}
 			path := f.orgPath + "/agents/" + agent.String() + "/revoke/plan"
 			body := server.AgentRevokePlan{BaseGeneration: 1, Compromised: cluster, Reason: "retire fixture node"}
@@ -111,6 +118,16 @@ func TestPostgresNodeRevocationREST(t *testing.T) {
 				stillBlocked := f.planned(t, remove, server.BaseGeneration{BaseGeneration: 1})
 				attemptInlinePlan(t, f, stillBlocked, 409, "E-RES-002")
 				assertRevokedRouteDeletion(t, f, worker, cleanup)
+			}
+			if cluster {
+				blocked := f.planned(t, remove, server.BaseGeneration{BaseGeneration: 1})
+				if !planContainsDifference(t, blocked, "placement") {
+					t.Fatal("cluster decommission omitted a serving placement")
+				}
+				attemptInlinePlan(t, f, blocked, 409, "E-RES-002")
+				f.exec(t, `UPDATE codename.release_target_states
+SET serving_revision_id=NULL,phase='Ready' WHERE org_id=$1 AND placement_id=$2 AND target_id=$3`,
+					f.org.String(), projectedPlacement, target.String())
 			}
 			removed := f.accepted(t, f.planned(t, remove, server.BaseGeneration{BaseGeneration: 1}))
 			if removed.Status == nil || removed.Status.Phase != "Succeeded" {
@@ -184,7 +201,7 @@ func planContainsDifference(t *testing.T, plan server.ChangePlan, component stri
 	})
 }
 
-func stageRevokedRouteDeletion(t *testing.T, f *imageBinding, host, target work.ID) ports.StepKey {
+func stageRevokedRouteDeletion(t *testing.T, f *imageBinding, host, target, agent work.ID) ports.StepKey {
 	t.Helper()
 	org, project, env, app := f.org.String(), f.project.String(), f.environment.String(), f.app.String()
 	group, route := newFixtureID(t).String(), newFixtureID(t).String()
@@ -211,7 +228,75 @@ VALUES ('revoke-route.example.test',$1,$2,$3,'route',1)`, f.installation.String(
 	require(t, tx.Commit(f.ctx))
 	plan := f.planned(t, f.envPath+"/routes/"+route+"/delete/plan", server.BaseGeneration{BaseGeneration: 1})
 	op := f.accepted(t, plan)
-	return ports.StepKey{OrganizationID: f.org, OperationID: ports.OperationID(op.Metadata.Uid), Step: 1, TrustGeneration: 1}
+	key := ports.StepKey{OrganizationID: f.org, OperationID: ports.OperationID(op.Metadata.Uid), Step: 1, TrustGeneration: 1}
+	seedSignedRouteTarget(t, f, key, route, target, agent)
+	return key
+}
+
+func seedSignedRouteTarget(t *testing.T, f *imageBinding, key ports.StepKey, route string, target, agent work.ID) {
+	t.Helper()
+	org, op := f.org.String(), work.ID(key.OperationID).String()
+	// This fixture models earlier issued work whose completion was lost.
+	f.exec(t, `INSERT INTO codename.operation_steps(org_id,operation_id,step_no,target_id,agent_id,work_digest)
+VALUES ($1,$2,9,$3,$4,sha256('earlier route apply'))`, org, op, target.String(), agent.String())
+	f.exec(t, `INSERT INTO codename.step_signing_intents(org_id,operation_id,step_no,sequence_no,attempt,target_id,agent_id,role,
+resource_id,resource_generation,resource_fence,work_digest,nonce,authorized_action,canonical_input,issued_at,expires_at,
+policy_generation,enrollment_generation,trust_generation,lease_fence)
+VALUES ($1,$2,9,1,1,$3,$4,'edge',$5,1,9,sha256('earlier route apply'),sha256($5::uuid::text::bytea),
+'ApplyRoute','earlier route apply',now(),now()+interval '10 seconds',1,1,1,1)`, org, op, target.String(), agent.String(), route)
+	f.exec(t, `INSERT INTO codename.signed_envelopes(org_id,operation_id,step_no,sequence_no,key_id,signature)
+VALUES ($1,$2,9,1,'fixture',decode(repeat('00',64),'hex'))`, org, op)
+}
+
+func assertUnrelatedRevocationDoesNotDeleteRoute(t *testing.T, f *imageBinding, worker *postgres.Store, key ports.StepKey, previousHost work.ID) {
+	t.Helper()
+	other, target, agent := newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	org, op := f.org.String(), work.ID(key.OperationID).String()
+	f.exec(t, `INSERT INTO codename.servers(org_id,id,name,roles,network_provider)
+VALUES($1,$2,'revoked-alternate','{edge}','byo')`, org, other.String())
+	f.exec(t, "INSERT INTO codename.targets(org_id,id,runtime,server_id) VALUES($1,$2,'docker',$3)", org, target.String(), other.String())
+	f.exec(t, `INSERT INTO codename.agents(org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,
+enrollment_generation,trust_generation,approved_at,revoked_at)
+VALUES($1,$2,$3,'{edge}',sha256('other edge'),sha256('other seal'),1,1,now(),now())`, org, agent.String(), target.String())
+	f.exec(t, "UPDATE codename.placement_groups SET edge_server_id=$2 WHERE org_id=$1 AND name='revoke-group'", org, other.String())
+	ready, err := worker.ReadyRouteDeletion(f.ctx, key)
+	require(t, err)
+	if ready != nil {
+		t.Fatal("revocation of the new group edge covered the old signed route target")
+	}
+	var route work.ID
+	var digest []byte
+	require(t, f.admin.QueryRow(f.ctx, "SELECT subject_id,plan_digest FROM codename.operations WHERE org_id=$1 AND id=$2", org, op).Scan(&route, &digest))
+	ref := ports.RouteCompletion{Organization: f.org, Operation: key.OperationID, Route: route, PlanDigest: work.Digest(digest), Generation: 2, Trust: 1}
+	if err := f.store.FinalizeRoute(f.ctx, f.installation, ref); !errors.Is(err, errcode.ROUTE002) {
+		t.Fatalf("API finalized deletion without revocation of the signed target: %v", err)
+	}
+	f.exec(t, "UPDATE codename.placement_groups SET edge_server_id=$2 WHERE org_id=$1 AND name='revoke-group'", org, previousHost.String())
+}
+
+func seedClusterPlacement(t *testing.T, f *imageBinding, target work.ID) string {
+	t.Helper()
+	org, project, env, app := f.org.String(), f.project.String(), f.environment.String(), f.app.String()
+	group, placement, release := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
+	var actor, session work.ID
+	require(t, f.admin.QueryRow(f.ctx, `SELECT h.user_id::text,h.id::text FROM codename.human_sessions h
+JOIN codename.memberships m ON m.user_id=h.user_id WHERE m.org_id=$1 LIMIT 1`, org).
+		Scan((*stringID)(&actor), (*stringID)(&session)))
+	ref := model.ScopeRef{OrganizationID: f.org, ProjectID: f.project, EnvironmentID: f.environment}
+	revision := seedReleaseProcess(t, f.ctx, f.admin, ref, f.app,
+		ports.HumanSession{Subject: model.SubjectID(actor), ID: session}).String()
+	f.exec(t, "INSERT INTO codename.placement_groups(org_id,id,name,runtime) VALUES($1,$2,'cluster-removal-group','kubernetes')", org, group)
+	f.exec(t, "INSERT INTO codename.placement_group_targets(org_id,group_id,target_id,runtime) VALUES($1,$2,$3,'kubernetes')", org, group, target.String())
+	f.exec(t, "INSERT INTO codename.placement_group_grants(org_id,project_id,environment_id,group_id) VALUES($1,$2,$3,$4)", org, project, env, group)
+	f.exec(t, `INSERT INTO codename.placements(org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas)
+SELECT $1,$2,$3,$4,$5,id,$6,'cluster-removal',1 FROM codename.services
+WHERE org_id=$1 AND application_id=$4 AND name='web'`, org, project, env, app, placement, group)
+	f.exec(t, `INSERT INTO codename.releases(org_id,project_id,environment_id,application_id,id,revision_id,phase)
+VALUES($1,$2,$3,$4,$5,$6,'Ready')`, org, project, env, app, release, revision)
+	f.exec(t, `INSERT INTO codename.release_target_states(org_id,project_id,environment_id,application_id,release_id,
+placement_id,target_id,serving_revision_id,phase,observed_generation,observed_at)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,'Ready',1,now())`, org, project, env, app, release, placement, target.String(), revision)
+	return placement
 }
 
 func assertRevokedRouteDeletion(t *testing.T, f *imageBinding, worker *postgres.Store, key ports.StepKey) {
@@ -234,7 +319,7 @@ func assertRevokedRouteDeletion(t *testing.T, f *imageBinding, worker *postgres.
 	require(t, f.admin.QueryRow(f.ctx, `
 SELECT EXISTS (SELECT FROM codename.audit_events WHERE (org_id,operation_id)=($1,$2)
                AND action='route.approved-finalized' AND safe_fields->>'nodeCleanupRequired'='true'),
-       EXISTS (SELECT FROM codename.signed_envelopes WHERE (org_id,operation_id)=($1,$2))`,
+       EXISTS (SELECT FROM codename.signed_envelopes WHERE (org_id,operation_id,step_no)=($1,$2,1))`,
 		f.org.String(), work.ID(key.OperationID).String()).Scan(&audited, &signed))
 	if !audited || signed {
 		t.Fatal("CP-only route cleanup did not leave an audit or requested a node signature")

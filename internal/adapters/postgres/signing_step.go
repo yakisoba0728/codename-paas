@@ -18,7 +18,8 @@ type ManagedStepEvidence struct {
 	Phase                                                                                            model.OperationPhase
 	Action                                                                                           model.Action
 	Project, Environment, Plan, Principal, Credential, Group, Resource, Placement, Service, Revision ports.ID
-	Application, Observation, VerifiedBuild                                                          ports.ID
+	Application, Observation, VerifiedBuild, PullVersion, PullSecret                                 ports.ID
+	PullDelivery                                                                                     bool
 	PlanDigest, ImageDigest                                                                          work.Digest
 	Port                                                                                             int32
 	Repository                                                                                       string
@@ -66,6 +67,13 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 		if err := lockNodeRevocation(ctx, tx, key.OrganizationID, false); err != nil {
 			return err
 		}
+		if logical, _, pull := work.DockerPullStep(key.Step); pull {
+			round := key
+			round.Step = logical
+			if err := q.LockStepSigning(ctx, sqlgen.LockStepSigningParams(stepParams(round))); err != nil {
+				return databaseError("could not lock private pull signing", err)
+			}
+		}
 		if err := q.LockStepSigning(ctx, sqlgen.LockStepSigningParams(stepParams(key))); err != nil {
 			return databaseError("could not lock signing step", err)
 		}
@@ -91,7 +99,7 @@ SELECT o.project_id, o.environment_id, p.id, o.actor_id, h.id, observed.id, buil
            JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
            WHERE (prior.org_id, prior.operation_id, prior.step_no) = (step.org_id, step.operation_id, step.step_no)
              AND prior.attempt < step.attempt
-       ) AS unsigned_predecessors
+       ) AS unsigned_predecessors,pull.version_id,pull_version.secret_id,stage.pull_delivery
 FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id, a.authority) = (o.org_id, o.id, o.authority)
@@ -126,6 +134,7 @@ JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (appl
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
+` + registryPullApprovalJoin + `
 LEFT JOIN verified_builder_evidence AS build
   ON (build.org_id,build.id,build.operation_id,build.source_id,build.verified_commit,build.image_digest)
    = (o.org_id,revision.verified_build_ref,o.id,application.source_id,revision.source_sha,artifact.digest)
@@ -181,8 +190,9 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   )
   AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
   AND placement.desired_replicas = 1 AND member.runtime = 'docker'
-  AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
-` + dockerRevisionImage + approvedRolloutGeneration + `
+  AND application.archived_at IS NULL
+  AND (stage.phase <> 0 OR stage.pull_step = (pull.version_id IS NOT NULL))
+` + dockerRevisionImage + approvedRolloutGeneration + registryPullApprovalPredicate + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planReleaseRollback' AND o.release_id IS NOT NULL
@@ -205,8 +215,11 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
   AND intent.trust_generation = o.trust_generation AND intent.policy_generation = o.policy_generation
   AND intent.role = CASE WHEN stage.phase = 2 THEN 'edge'::agent_role ELSE 'workload'::agent_role END AND intent.sequence_no = intent.attempt
-  AND intent.authorized_action = CASE stage.phase WHEN 0 THEN 'EnsureRevision' WHEN 2 THEN 'ApplyRoute' WHEN 3 THEN 'RetireRevision' END
-  AND (stage.phase = 2 OR NOT EXISTS (
+  AND intent.authorized_action = CASE WHEN stage.pull_delivery THEN 'DeliverSecret'
+      ELSE CASE stage.phase WHEN 0 THEN 'EnsureRevision' WHEN 2 THEN 'ApplyRoute' WHEN 3 THEN 'RetireRevision' END END
+  AND (NOT stage.pull_delivery OR (intent.delivery_secret_id,intent.delivery_secret_version_id,intent.delivery_purpose)
+        =(pull_version.secret_id,pull.version_id,'registry-pull'))
+  AND (stage.phase = 2 OR pull.version_id IS NULL AND NOT EXISTS (
       SELECT FROM approved_docker_placement_members approved
       WHERE (approved.org_id,approved.operation_id,approved.placement_id)=(o.org_id,o.id,placement.id)
   ) OR EXISTS (
@@ -237,6 +250,7 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 	var shift dockerRouteShiftFields
 	var logicalStep int32
 	var signedKey pgtype.Text
+	var pullVersion, pullSecret pgtype.UUID
 	var expires time.Time
 	var credentialExpires pgtype.Timestamptz
 	_, err := tx.tx.Exec(ctx, `
@@ -264,7 +278,7 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal,
 		&stage, &minReady, &drain, &routes,
 		&e.HasShift, &shift.ID, &shift.Group, &shift.Target, &shift.Agent, &shift.Generation, &shift.Enrollment, &shift.Host, &shift.Profile,
-		&shift.Step, &logicalStep, &e.UnsignedPredecessors)
+		&shift.Step, &logicalStep, &e.UnsignedPredecessors, &pullVersion, &pullSecret, &e.PullDelivery)
 	if err != nil {
 		return e, err
 	}
@@ -285,6 +299,7 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 	}
 	e.ApplicationGeneration = unsignedCounter(applicationGeneration)
 	e.SigningKeyID = signedKey.String
+	e.PullVersion, e.PullSecret = pullVersion.Bytes, pullSecret.Bytes
 	e.Shift = shift.shift()
 	e.LogicalStep = work.StepNumber(unsignedStepNumber(logicalStep))
 	e.Stage, e.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)

@@ -161,6 +161,8 @@ func (s *GatewaySessionTx) Confirm(ctx context.Context, session, instance work.I
 		journal_instance,counter,journal_digest,active_session_id,observed_at,journal_schema_version)
 		VALUES($1,$2,$3,$4,$5,0,decode(repeat('00',32),'hex'),$6,clock_timestamp(),$7)
 		ON CONFLICT (org_id,agent_id) DO UPDATE SET active_session_id=excluded.active_session_id, observed_at=excluded.observed_at,
+		  renewal_replay_session=NULL, renewal_replay_for=NULL, renewal_replay_until=NULL,
+		  renewal_replay_through=NULL, renewal_replay_after=NULL,
 		  observation_heartbeat_sequence=CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
 		    THEN agent_progress_checkpoints.observation_heartbeat_sequence ELSE 0 END,
 		  journal_instance=excluded.journal_instance, enrollment_generation=excluded.enrollment_generation,

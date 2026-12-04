@@ -196,6 +196,10 @@ type r4REST struct {
 }
 
 func (f *r2Fixture) startR4REST(images ...work.Digest) (r4REST, postgres.SupplyIntake, ed25519.PrivateKey) {
+	return f.startR4RESTAt("https://example.invalid", images...)
+}
+
+func (f *r2Fixture) startR4RESTAt(origin string, images ...work.Digest) (r4REST, postgres.SupplyIntake, ed25519.PrivateKey) {
 	f.t.Helper()
 	installation := r2ID(r2Installation)
 	store := must(postgres.Open(f.ctx, f.dsns["api"], postgres.API, 3))
@@ -227,8 +231,14 @@ func (f *r2Fixture) startR4REST(images ...work.Digest) (r4REST, postgres.SupplyI
 		PlanKey: key, StepUp: auth, Confirmation: auth.ConsumeConfirmationInTx,
 		GitHubIntake:    cpipc.Endpoint{Path: filepath.Join(directory, "supply.sock"), PeerUID: uint32(os.Geteuid()) + 1},
 		GitHubPrincipal: model.SubjectID(installation), SupplyIntake: &bootstrap.SupplyIntakeConfig{OCIVerifier: verifier},
+		InspectPrivateRegistry: func(_ context.Context, input ports.RegistryInspection) ([]string, error) {
+			if input.Registry != r2ID("00000000-0000-4000-8000-0000000000e1") || !slices.Contains(images, input.Digest) || input.PullVersion == (work.ID{}) {
+				f.t.Error("private artifact inspection escaped the fixture registry, digest or approval")
+			}
+			return []string{"linux/amd64"}, nil
+		},
 		InspectRegistry: func(_ context.Context, account postgres.ArtifactRegistry, digest work.Digest) ([]string, error) {
-			if account.Origin != "https://example.invalid" || !slices.Contains(images, digest) {
+			if account.Origin != origin || !slices.Contains(images, digest) {
 				f.t.Error("artifact inspection escaped the fixture registry or digest")
 			}
 			return []string{"linux/amd64"}, nil
@@ -263,6 +273,10 @@ func (f *r2Fixture) seedR4RESTSession(key []byte, installation work.ID) string {
 }
 
 func (a r4REST) declareApplication(name string, minReady int, ports ...[]r2Config) server.Application {
+	return a.declareApplicationWithImage(name, fixtureRepo+":fixture", minReady, ports...)
+}
+
+func (a r4REST) declareApplicationWithImage(name, reference string, minReady int, ports ...[]r2Config) server.Application {
 	t := a.f.t
 	t.Helper()
 	servicePorts := []r2Config{{"name": "http", "port": 8080, "protocol": "http"}}
@@ -270,7 +284,7 @@ func (a r4REST) declareApplication(name string, minReady int, ports ...[]r2Confi
 		servicePorts = ports[0]
 	}
 	spec := r2Config{
-		"source": r2Config{"image": fixtureRepo + ":fixture"},
+		"source": r2Config{"image": reference},
 		"services": r2Config{"web": r2Config{"type": "web", "availability": "replicated",
 			"ports": servicePorts}},
 		"placements": []r2Config{{"name": "primary", "service": "web", "replicas": 1,

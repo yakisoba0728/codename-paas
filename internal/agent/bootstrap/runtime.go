@@ -21,6 +21,7 @@ import (
 	dockerplan "github.com/codename-dev/codename/internal/runtimeplan/docker"
 	kubeplan "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
 	swarmplan "github.com/codename-dev/codename/internal/runtimeplan/swarm"
+	"github.com/codename-dev/codename/internal/transport/egress"
 	"github.com/codename-dev/codename/internal/transport/egress/probe"
 )
 
@@ -101,7 +102,7 @@ func OpenRuntime(ctx context.Context, config RuntimeConfig) (RuntimeComponents, 
 
 func (config RuntimeConfig) openDocker(ctx context.Context) (RuntimeComponents, error) {
 	var components RuntimeComponents
-	options := dockerexec.Options{Readiness: config.DockerReadiness}
+	options := dockerexec.Options{Readiness: config.DockerReadiness, RegistryArchive: egress.NewRegistryClient().WriteRegistryArchive}
 	if uplink := config.DockerUplink; uplink != nil {
 		executable, err := os.Executable()
 		if err != nil {

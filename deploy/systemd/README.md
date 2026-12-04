@@ -23,7 +23,7 @@
 - worker의 `CODENAME_TUNNEL_CONNECTOR_EDGE_FILE`은 `Organization`, `Group`, `Server` UUID와 Cloudflare가 관측하는 에지 공인 IP `Origin`을 담은 전용 JSON이다. `CODENAME_EDGE_SIGNER_SOCKET`과 `CODENAME_EDGE_SIGNER_UID`는 signer IPC를, `CODENAME_EDGE_WORK_SOCKET`과 `CODENAME_EDGE_WORK_GATEWAY_UID`는 gateway IPC를 지정한다.
 - 실행기가 없으면 연산은 `RetryWait`에서 1·2·4·8·15분 간격으로 최대 8회 기다린다. 예산이 소진되면 `platform_executor_unavailable`로 실패하고, 실행 효과가 없는 라우트의 대기 변경을 해제한다. 실행 효과가 있었을 수 있는 라우트는 `Held(result-unknown)`에서 확인을 기다린다.
 - gateway 역할 구성의 `EdgeRelay`에 같은 작업 소켓과 worker UID(`Path`, `PeerUID`)를 지정한다. signer의 worker용 소켓은 커넥터 서명 요청도 처리한다. gateway는 에지의 mTLS 작업 스트림으로 서명 봉투를 보낸다.
-- 에지 에이전트의 런타임 구성에서 `dockerSocket`을 로컬 루트리스 Docker 소켓으로 지정한다. `edge.connector`의 `groupId`, `serverId`, `network`, `tokenDirectory`는 각각 에지 그룹, 배치 그룹의 에지 서버, Traefik의 로컬 브리지, 에이전트 소유 tmpfs 하위 디렉터리다. 빌더와 같은 등록 절차에서 역할을 `edge`로 지정한 뒤 런타임의 `enrollmentFile`에 완료된 세션 파일을 지정한다. 기존 설치에서 별도로 배치한 봉인 키는 복귀가 확정된 뒤 설치 경로에서 삭제할 수 있다. 에이전트는 해당 루트리스 Docker 사용자로 실행한다. 소켓과 tmpfs 상위 디렉터리를 서비스에서 사용할 수 있게 하고 버전 고정 cloudflared 이미지를 준비한다.
+- 에지 에이전트의 런타임 구성에서 `dockerSocket`을 로컬 루트리스 Docker 소켓으로 지정한다. `edge.connector`의 `groupId`, `serverId`, `network`, `tokenDirectory`는 각각 에지 그룹, 배치 그룹의 에지 서버, Traefik의 로컬 브리지, 에이전트 소유 tmpfs 하위 디렉터리다. 빌더와 같은 등록 절차에서 역할을 `edge`로 지정한 뒤 런타임의 `enrollmentFile`에 완료된 세션 파일을 지정한다. 기존 설치에서 별도로 배치한 봉인 키는 복귀가 확정된 뒤 에이전트가 정리한다. 에이전트가 소유하고 다른 사용자가 쓸 수 없는 디렉터리 밖에 있거나 파일을 에이전트가 안전하게 제거할 수 없으면 새 세션은 대기한다. 설치 운영자가 이전 키 파일을 정리한 뒤 에이전트를 다시 시작한다. 에이전트는 해당 루트리스 Docker 사용자로 실행한다. 소켓과 tmpfs 상위 디렉터리를 서비스에서 사용할 수 있게 하고 버전 고정 cloudflared 이미지를 준비한다.
 - 커넥터 토큰은 등록 키에 봉인해 전달한다. 에이전트는 서명과 터널·노드 결속을 검증한 뒤 같은 사용자로 실행한 에이전트 하위 프로세스의 표준 입력으로 토큰을 전달한다. 하위 프로세스는 `0700` tmpfs 디렉터리에 버전별 파일을 쓰고, 에이전트는 읽기 전용 마운트와 로그 드라이버 `none`으로 커넥터를 시작한다. 에지가 다시 연결되면 worker는 현재 연결된 세대의 토큰을 새 세션에 다시 봉인한다.
 
 
@@ -31,7 +31,7 @@
 
 API에 `CODENAME_SUPPLY_INTAKE=1`, `CODENAME_GITHUB_INTAKE_SOCKET`, `CODENAME_GITHUB_WORKER_UID`를 지정한다. worker 역할 JSON에는 같은 소켓의 `SupplyIntake` 객체를 넣고 `PeerUID`를 API 서비스 UID로 지정한다. GitHub도 쓰는 설치에서는 기존 `GitHub.Intake`를 공유할 수 있다. 두 객체를 지정하면 경로와 UID가 같아야 한다.
 
-API와 worker 각각의 환경에 `CODENAME_OCI_TRUST_KEYS_FILE`을 지정한다. 파일에는 `Organization`, `Registry`, `Generation`, `PublicKey` 객체 배열을 둔다. 조직·레지스트리 ID는 UUID, 세대는 양의 정수, 공개 키는 32바이트 Ed25519 키의 표준 Base64다. 각 서비스 사용자가 읽을 수 있는 개별 `0600` 파일에 같은 키를 배치한다. 개인 키는 외부 CI에서 관리한다. 비공개 레지스트리에는 등록된 읽기 자격을 사용한다.
+API와 worker 각각의 환경에 `CODENAME_OCI_TRUST_KEYS_FILE`을 지정한다. 파일에는 `Organization`, `Registry`, `Generation`, `PublicKey` 객체 배열을 둔다. 조직·레지스트리 ID는 UUID, 세대는 양의 정수, 공개 키는 32바이트 Ed25519 키의 표준 Base64다. 각 서비스 사용자가 읽을 수 있는 개별 `0600` 파일에 같은 키를 배치한다. 개인 키는 외부 CI에서 관리한다. 비공개 레지스트리에는 등록된 읽기 자격을 사용한다. Docker 워크로드의 `registry-pull` 버전에는 공급자가 발급한 해당 저장소의 읽기 전용 단기 자격을 등록한다. 노드 에이전트는 시스템 TLS 신뢰 저장소를 사용해 승인된 HTTPS origin에서 이미지 데이터를 받고, 모든 digest를 검증한 OCI 아카이브를 Docker에 적재한다. 저장소가 별도 토큰 서버를 사용하는 경우 이미 발급된 Bearer 토큰을 등록한다.
 
 1. 외부 CI는 승인된 저장소에 이미지를 올린 뒤 이미지 digest와 플랫폼을 확인한다.
 2. Ed25519로 `codename/registry-image/v1`과 NUL 한 바이트 뒤에 붙인 압축 JSON을 서명한다. JSON 키 순서는 `Organization`, `Registry`, `Generation`, `Repository`, `Digest`, `Platforms`다. `Repository`는 승인된 전체 HTTPS 저장소, `Digest`는 SHA-256의 32바이트 정수 배열, `Platforms`는 사전순 문자열 배열이다. 정확한 인코딩은 `attestation.OCIApprovalMessage`를 따른다.

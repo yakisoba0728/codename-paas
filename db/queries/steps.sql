@@ -98,7 +98,13 @@ WHERE i.org_id = sqlc.arg(org_id) AND i.operation_id = sqlc.arg(operation_id) AN
     AND i.attempt = sqlc.arg(attempt) AND i.lease_fence = sqlc.arg(fence)::bigint AND i.work_digest = sqlc.arg(digest)::bytea
     AND i.trust_generation = sqlc.arg(trust_generation)::bigint AND i.agent_id = sqlc.arg(agent_id)
     AND i.enrollment_generation = sqlc.arg(enrollment_generation)::bigint
-    AND p.active_session_id = sqlc.arg(session_id) AND p.trust_generation = i.trust_generation
+    AND (p.active_session_id = sqlc.arg(session_id) OR (
+        p.renewal_replay_session = sqlc.arg(session_id) AND p.renewal_replay_for = p.active_session_id
+        AND p.renewal_replay_until > statement_timestamp()
+        AND sqlc.arg(report_counter)::bigint > p.renewal_replay_after
+        AND sqlc.arg(report_counter)::bigint <= p.renewal_replay_through
+    ))
+    AND p.trust_generation = i.trust_generation
     AND p.enrollment_generation = i.enrollment_generation
     AND a.trust_generation = i.trust_generation AND a.enrollment_generation = i.enrollment_generation
     AND a.revoked_at IS NULL

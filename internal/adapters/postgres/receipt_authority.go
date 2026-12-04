@@ -18,7 +18,8 @@ import (
 const liveReceiptAuthority = `
 SELECT i.resource_id, i.resource_generation::bigint, i.resource_fence::bigint,
        c.certificate_chain_der, a.public_key_fingerprint::bytea,
-       (i.role = 'edge' AND i.authorized_action = 'ApplyRoute'), (i.authorized_action = 'RunBuild')
+       (i.role = 'edge' AND i.authorized_action = 'ApplyRoute'), (i.authorized_action = 'RunBuild'),
+       p.active_session_id <> $14
 FROM step_signing_intents AS i
 JOIN signed_envelopes AS e USING (org_id, operation_id, step_no, sequence_no)
 JOIN agents AS a ON (a.org_id, a.id, a.target_id) = (i.org_id, i.agent_id, i.target_id)
@@ -31,7 +32,12 @@ WHERE i.org_id = $1 AND i.operation_id = $2 AND i.step_no = $3 AND i.sequence_no
   AND i.agent_id = $5 AND i.target_id = $6 AND i.work_digest = $7
   AND i.trust_generation = $8 AND i.enrollment_generation = $9 AND i.attempt = $10
   AND i.lease_fence = $11 AND i.resource_generation = $12 AND i.resource_fence = $13
-  AND p.active_session_id = $14 AND p.trust_generation = i.trust_generation
+  AND (p.active_session_id = $14 OR (
+      p.renewal_replay_session = $14 AND p.renewal_replay_for = p.active_session_id
+      AND p.renewal_replay_until > statement_timestamp()
+      AND $17 > p.renewal_replay_after AND $17 <= p.renewal_replay_through
+  ))
+  AND p.trust_generation = i.trust_generation
   AND p.enrollment_generation = i.enrollment_generation
   AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
   AND a.trust_generation = i.trust_generation AND a.enrollment_generation = i.enrollment_generation
@@ -78,13 +84,13 @@ func (tx *tenantTx) ReceiptAuthority(ctx context.Context, org ports.ID, attempt 
 	}
 	var resource pgtype.UUID
 	var generation, fence int64
-	var route, build bool
+	var route, build, replay bool
 	var der, fingerprint []byte
 	err := tx.raw.QueryRow(ctx, liveReceiptAuthority, postgresID(org), postgresID(ports.ID(attempt.OperationID)),
 		signedStepNumber(uint32(attempt.Step)), signedStepGeneration(attempt.EnvelopeSequence), postgresID(attempt.AgentID), postgresID(attempt.TargetID),
 		attempt.WorkDigest[:], signedStepGeneration(uint64(attempt.TrustGeneration)), signedStepGeneration(uint64(attempt.EnrollmentGeneration)), signedStepNumber(attempt.Attempt),
 		signedStepGeneration(uint64(attempt.LeaseFence)), signedStepGeneration(uint64(attempt.ResourceGeneration)), signedStepGeneration(uint64(attempt.ResourceFence)), postgresID(session),
-		postgresID(tx.store.installation), attempt.Phase, signedStepGeneration(attempt.ReportSequence)).Scan(&resource, &generation, &fence, &der, &fingerprint, &route, &build)
+		postgresID(tx.store.installation), attempt.Phase, signedStepGeneration(attempt.ReportSequence)).Scan(&resource, &generation, &fence, &der, &fingerprint, &route, &build, &replay)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ports.ReceiptAuthority{}, errcode.AGENT003
 	}
@@ -94,6 +100,9 @@ func (tx *tenantTx) ReceiptAuthority(ctx context.Context, org ports.ID, attempt 
 	public, digest, err := certifiedIdentityKey(der, fingerprint)
 	if err != nil {
 		return ports.ReceiptAuthority{}, err
+	}
+	if replay {
+		tx.renewalReceipt = &attempt
 	}
 	return ports.ReceiptAuthority{
 		Session: ports.AgentSessionRef{SessionID: session, AgentID: attempt.AgentID,
@@ -128,4 +137,38 @@ func lockAgentReceipts(ctx context.Context, tx pgx.Tx, org, agent ports.ID) erro
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('codename.agent-receipts:' || $1::uuid::text || '/' || $2::uuid::text, 0))`,
 		postgresID(org), postgresID(agent))
 	return databaseError("could not lock agent receipts", err)
+}
+
+func lockRenewalReplay(ctx context.Context, tx pgx.Tx, org, agent ports.ID) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('codename.renewal-replay:' || $1::uuid::text || '/' || $2::uuid::text, 0))`,
+		postgresID(org), postgresID(agent))
+	return databaseError("could not lock renewal replay", err)
+}
+
+func (tx *tenantTx) recheckRenewalReceipt(ctx context.Context) error {
+	ref := tx.renewalReceipt
+	if ref == nil {
+		return nil
+	}
+	org := tx.session.Scope().Ref().OrganizationID
+	if err := lockRenewalReplay(ctx, tx.raw, org, ref.AgentID); err != nil {
+		return err
+	}
+	var allowed bool
+	err := tx.raw.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT FROM agent_progress_checkpoints
+  WHERE org_id=$1 AND agent_id=$2 AND renewal_replay_session=$3
+    AND renewal_replay_for=active_session_id AND renewal_replay_until>clock_timestamp()
+    AND $4 > renewal_replay_after AND $4 <= renewal_replay_through
+    AND trust_generation=$5 AND enrollment_generation=$6
+)`, postgresID(org), postgresID(ref.AgentID), postgresID(ref.SessionID), signedStepGeneration(ref.ReportSequence),
+		signedStepGeneration(uint64(ref.TrustGeneration)), signedStepGeneration(uint64(ref.EnrollmentGeneration))).Scan(&allowed)
+	if err != nil {
+		return databaseError("could not recheck renewal receipt", err)
+	}
+	if !allowed {
+		return errcode.AGENT003
+	}
+	return nil
 }

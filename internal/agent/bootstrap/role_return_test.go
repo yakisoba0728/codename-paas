@@ -245,6 +245,9 @@ func newReturnFixture(t *testing.T, agent work.ID) *returnFixture {
 	}
 	f := &returnFixture{t: t, dir: t.TempDir(), signing: signing,
 		authority: &returnAuthority{root: root, rootKey: rootKey, identity: public, agent: agent, generation: 1}}
+	if err := os.Chmod(f.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	f.address = serveReturnIntake(t, root, rootKey, f.authority)
 	digest := sha256.Sum256(root.Raw)
 	f.fingerprint = hex.EncodeToString(digest[:])

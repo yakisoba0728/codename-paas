@@ -68,6 +68,11 @@ var DockerCompatibility = workcodec.DockerCompatibility
 var DockerActions = workcodec.DockerActions
 var Timestamp = workcodec.Timestamp
 var SigningInput = workcodec.SigningInput
+
+func RenewalLeasePrepareInput(lease *SessionLease) ([]byte, error) {
+	return workcodec.RenewalLeasePrepareInput(lease)
+}
+
 var ReceiptDigest = workcodec.ReceiptDigest
 var ValidResultUnknown = workcodec.ValidResultUnknown
 var DecodeJournalReport = workcodec.DecodeJournalReport
@@ -105,6 +110,16 @@ type BuildDeliveryInput = workcodec.BuildDeliveryInput
 
 func EncodeBuildDelivery(input BuildDeliveryInput) ([]byte, error) {
 	return workcodec.EncodeBuildDelivery(input)
+}
+
+const RegistryPullPurpose = workcodec.RegistryPullPurpose
+
+func PullImageDigest(repository string, digest work.Digest, version work.ID) (work.Digest, error) {
+	return workcodec.PullImageDigest(repository, digest, version)
+}
+
+func EncodeImagePullDelivery(ensure work.StepNumber, image work.Digest, input BuildDeliveryInput) ([]byte, error) {
+	return workcodec.EncodeImagePullDelivery(ensure, image, input)
 }
 
 func BuildDeliveryBinding(key work.WorkKey, agent work.ID, generation work.Generation,

@@ -36,6 +36,7 @@ type DinDOptions struct {
 	Prefix      string
 	UnixSocket  bool
 	RelayBinary string
+	SingleNode  bool
 	// Standalone starts a single daemon with no outer network for socket-only tests.
 	Standalone bool
 }
@@ -322,7 +323,7 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 		t.Fatal(err)
 	}
 	count := 3
-	if options.Standalone {
+	if options.Standalone || options.SingleNode {
 		count = 1
 	}
 	nodes := make([]DinDNode, 0, count)

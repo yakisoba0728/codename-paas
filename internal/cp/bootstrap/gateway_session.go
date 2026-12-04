@@ -34,10 +34,11 @@ func (s gatewaySessions) Authenticate(ctx context.Context, cert *x509.Certificat
 		return gateway.Peer{}, err
 	}
 	identity := new(agentwire.Hello)
-	if len(frame) <= sha256.Size || agentwire.Decode(frame[sha256.Size:], identity) != nil {
+	if len(frame) <= sha256.Size+1 || frame[sha256.Size] > 1 || agentwire.Decode(frame[sha256.Size+1:], identity) != nil {
 		return gateway.Peer{}, cpipc.ErrUnavailable
 	}
-	return gateway.Peer{Identity: identity, Fingerprint: fingerprint, ExpiresAt: cert.NotAfter, Replaces: [32]byte(frame[:sha256.Size])}, nil
+	return gateway.Peer{Identity: identity, Fingerprint: fingerprint, ExpiresAt: cert.NotAfter,
+		Replaces: [32]byte(frame[:sha256.Size]), RenewalCommitted: frame[sha256.Size] == 1}, nil
 }
 
 func (s gatewaySessions) Checkpoint(ctx context.Context, peer gateway.Peer, hello *agentwire.Hello, version uint32, caps []string) (*agentwire.HelloResult, error) {
@@ -47,7 +48,24 @@ func (s gatewaySessions) Checkpoint(ctx context.Context, peer gateway.Peer, hell
 }
 
 func (s gatewaySessions) Confirm(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, proof *agentwire.JournalProof) (agentwire.ObservationMode, error) {
+	return s.confirm(ctx, peer, checkpoint, proof, false)
+}
+
+func (s gatewaySessions) ConfirmRenewalReplay(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, proof *agentwire.JournalProof) error {
+	mode, err := s.confirm(ctx, peer, checkpoint, proof, true)
+	if err != nil {
+		return err
+	}
+	if mode != agentwire.Normal {
+		return cpipc.ErrDenied
+	}
+	return nil
+}
+
+func (s gatewaySessions) confirm(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, proof *agentwire.JournalProof,
+	replay bool) (agentwire.ObservationMode, error) {
 	req := agentPeerRequest(peer, checkpoint.SessionId)
+	req.RenewalReplay = replay
 	body, err := agentwire.Encode(proof)
 	if err != nil {
 		return 0, cpipc.ErrDenied
@@ -79,6 +97,32 @@ func (s gatewaySessions) CheckWork(ctx context.Context, peer gateway.Peer) (bool
 
 func (s gatewaySessions) Lease(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, heartbeat *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
 	return sessionCall(ctx, s.client, cpipc.AgentLease, agentPeerRequest(peer, checkpoint.SessionId), heartbeat, new(agentwire.SessionLease))
+}
+
+func (s gatewaySessions) LeaseRenewal(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult,
+	proof *agentwire.JournalProof, heartbeat *agentwire.Heartbeat, prepared *agentwire.SessionLease) (*agentwire.SessionLease, error) {
+	req := agentPeerRequest(peer, checkpoint.SessionId)
+	var err error
+	if prepared != nil {
+		req.PreparedLease, err = agentwire.Encode(prepared)
+		if err != nil {
+			return nil, cpipc.ErrDenied
+		}
+	}
+	req.Checkpoint, err = agentwire.Encode(checkpoint)
+	if err != nil {
+		return nil, cpipc.ErrDenied
+	}
+	req.JournalProof, err = agentwire.Encode(proof)
+	if err != nil {
+		return nil, cpipc.ErrDenied
+	}
+	return sessionCall(ctx, s.client, cpipc.AgentLease, req, heartbeat, new(agentwire.SessionLease))
+}
+
+func (s gatewaySessions) ClearRenewalReplay(ctx context.Context, peer gateway.Peer, session string) error {
+	_, err := s.client.Call(ctx, cpipc.AgentClearRenewalReplay, agentPeerRequest(peer, session))
+	return err
 }
 
 func (s gatewaySessions) RecordClusterVerification(ctx context.Context, peer gateway.Peer, session string, report *agentwire.Observation) error {

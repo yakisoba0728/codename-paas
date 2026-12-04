@@ -63,16 +63,7 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 		return BoundedResponse{}, errcode.New(errcode.REQ006, err)
 	}
 	defer request.Header.Del("Authorization")
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			// net/http supplies the port even when the HTTP authority omits it.
-			return client.dialApproved(ctx, destination, network, address)
-		},
-		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: client.roots},
-		DisableKeepAlives: true, DisableCompression: true,
-		MaxResponseHeaderBytes: maxHeaders, TLSHandshakeTimeout: 4 * time.Second,
-		ResponseHeaderTimeout: callTimeout,
-	}
+	transport := client.approvedTransport(destination, false)
 	httpClient := &http.Client{Transport: transport, CheckRedirect: redirectPolicy(destination)}
 	if !input.FollowRedirects {
 		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
@@ -85,6 +76,19 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 	}
 	defer func() { _ = response.Body.Close() }()
 	return readResponse(response, limit)
+}
+
+func (client *Client) approvedTransport(destination ApprovedDestination, keepAlive bool) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			// net/http supplies the port even when the HTTP authority omits it.
+			return client.dialApproved(ctx, destination, network, address)
+		},
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: client.roots},
+		DisableKeepAlives: !keepAlive, DisableCompression: true,
+		MaxResponseHeaderBytes: maxHeaders, TLSHandshakeTimeout: 4 * time.Second,
+		ResponseHeaderTimeout: callTimeout,
+	}
 }
 
 // RequestForSigning validates the request authority before building a signature.

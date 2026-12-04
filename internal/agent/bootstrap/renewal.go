@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"os"
@@ -17,13 +18,17 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
-func (c sessionConfig) renewals(ctx context.Context, reconnect context.CancelFunc, current tls.Certificate, key ed25519.PrivateKey) <-chan session.Renewal {
+func (c sessionConfig) renewals(ctx context.Context, current tls.Certificate, next chan<- tls.Certificate) <-chan session.Renewal {
 	requests := make(chan session.Renewal)
 	go func() {
 		defer close(requests)
 		leaf := current.Leaf
-		midpoint := leaf.NotBefore.Add(leaf.NotAfter.Sub(leaf.NotBefore) / 2)
-		timer := time.NewTimer(time.Until(midpoint))
+		key := current.PrivateKey.(ed25519.PrivateKey)
+		lifetime := leaf.NotAfter.Sub(leaf.NotBefore)
+		var entropy [8]byte
+		rand.Read(entropy[:])
+		jitter := time.Duration(binary.BigEndian.Uint64(entropy[:]) % uint64(min(5*time.Minute, lifetime/8)+1))
+		timer := time.NewTimer(time.Until(leaf.NotBefore.Add(lifetime/2 + jitter)))
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
@@ -36,16 +41,24 @@ func (c sessionConfig) renewals(ctx context.Context, reconnect context.CancelFun
 		}
 		req := session.Renewal{
 			Request: &workcodec.CertificateRenewal{CsrDer: csr, EnrollmentGeneration: c.EnrollmentGeneration, TrustGeneration: c.TrustGeneration},
-			Install: func(_ context.Context, result *workcodec.CertificateResult) error {
+			Install: func(ctx context.Context, result *workcodec.CertificateResult) error {
 				verified, err := validateRenewal(current, key.Public().(ed25519.PublicKey), result)
 				if err != nil {
 					return err
 				}
+				leaf, err := x509.ParseCertificate(result.GetCertificateChainDer()[0])
+				if err != nil {
+					return session.ErrAuthority
+				}
 				if err := installCertificate(c.Certificate, verified); err != nil {
 					return err
 				}
-				reconnect()
-				return nil
+				select {
+				case next <- tls.Certificate{Certificate: result.GetCertificateChainDer(), PrivateKey: key, Leaf: leaf}:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			},
 		}
 		select {
@@ -54,6 +67,114 @@ func (c sessionConfig) renewals(ctx context.Context, reconnect context.CancelFun
 		}
 	}()
 	return requests
+}
+
+type renewalRun func(ctx context.Context, cert tls.Certificate, replacement bool, ready func(context.Context) error, next chan<- tls.Certificate) error
+
+type renewalConnection struct {
+	cancel         context.CancelFunc
+	ready          chan context.Context
+	activate, done chan struct{}
+	next           chan tls.Certificate
+	err            error
+}
+
+// runRenewingSession keeps the previous transport open until the replacement
+// receives its first work lease. The replacement starts reporting only after handoff.
+func runRenewingSession(ctx context.Context, cert tls.Certificate, run renewalRun) error {
+	active := startRenewalConnection(ctx, cert, false, run)
+	close(active.activate)
+	defer func() { active.stop() }()
+	for {
+		cert, err := active.nextCertificate(ctx)
+		if err != nil || cert.Leaf == nil {
+			return err
+		}
+		candidate, err := replacementConnection(ctx, cert, run, active)
+		if err != nil {
+			return err
+		}
+		active = candidate
+		close(active.activate)
+	}
+}
+
+func (c *renewalConnection) nextCertificate(ctx context.Context) (tls.Certificate, error) {
+	select {
+	case <-ctx.Done():
+		return tls.Certificate{}, ctx.Err()
+	case cert := <-c.next:
+		return cert, nil
+	case <-c.done:
+		// Installation precedes publishing the replacement, even if the old stream closes.
+		select {
+		case cert := <-c.next:
+			return cert, nil
+		default:
+			return tls.Certificate{}, c.err
+		}
+	}
+}
+
+func replacementConnection(ctx context.Context, cert tls.Certificate, run renewalRun, previous *renewalConnection) (*renewalConnection, error) {
+	for {
+		candidate := startRenewalConnection(ctx, cert, true, run)
+		select {
+		case <-ctx.Done():
+			candidate.stop()
+			return nil, ctx.Err()
+		case ready := <-candidate.ready:
+			if ready.Err() == nil {
+				previous.stop()
+				return candidate, nil
+			}
+		case <-candidate.done:
+		}
+		candidate.stop()
+		if errors.Is(candidate.err, session.ErrDiverged) {
+			return nil, candidate.err
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func startRenewalConnection(ctx context.Context, cert tls.Certificate, replacement bool, run renewalRun) *renewalConnection {
+	ctx, cancel := context.WithCancel(ctx)
+	connection := &renewalConnection{cancel: cancel, next: make(chan tls.Certificate, 1),
+		ready: make(chan context.Context), activate: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(connection.done)
+		connection.err = run(ctx, cert, replacement, func(ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			select {
+			case <-connection.activate:
+				return ctx.Err()
+			case <-ctx.Done():
+				return ctx.Err()
+			case connection.ready <- ctx:
+			}
+			select {
+			case <-connection.activate:
+				return ctx.Err()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}, connection.next)
+	}()
+	return connection
+}
+
+func (c *renewalConnection) stop() {
+	c.cancel()
+	<-c.done
 }
 
 func validateRenewal(current tls.Certificate, public ed25519.PublicKey, result *workcodec.CertificateResult) ([]byte, error) {

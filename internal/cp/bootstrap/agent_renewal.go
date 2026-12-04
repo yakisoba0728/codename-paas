@@ -1,15 +1,20 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
+	"math"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
@@ -17,9 +22,144 @@ import (
 )
 
 type sessionCertificate struct {
-	pending  postgres.AgentCertificateRow
-	replaces work.Digest
-	expires  time.Time
+	pending            postgres.AgentCertificateRow
+	pendingFingerprint work.Digest
+	replaces           work.Digest
+	expires            time.Time
+	renewalCommitted   bool
+}
+
+func (a agentAuthorityTx) confirmRenewalReplay(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	cert, err := a.sessionCertificate(ctx, cpipc.AgentAuthenticate, req.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if len(cert.pending.Serial) == 0 {
+		return nil, cpipc.ErrDenied
+	}
+	a.cert = cert
+	return a.confirm(ctx, req, false)
+}
+
+// Admit only receipt sequences covered by the signed journal proof, leaving the
+// previous session and its work lease in place.
+func (a agentAuthorityTx) admitRenewalReplay(ctx context.Context, session work.ID, state postgres.AgentCheckpointRow,
+	cp *agentwire.HelloResult, counter uint64) ([]byte, error) {
+	if cp.ObservationMode != agentwire.Normal || counter <= state.Counter || counter > math.MaxInt64 {
+		return nil, cpipc.ErrDenied
+	}
+	return []byte{byte(agentwire.Normal)}, a.tx.AdmitRenewalReplay(ctx, session, cp.CheckpointProof.ExpiresAt.AsTime(), cp.ExpectedJournalCounter, counter)
+}
+
+func (a agentAuthorityTx) replaysRenewal(state postgres.AgentCheckpointRow, session work.ID) bool {
+	return state.ReplaySession == session && a.now.Before(state.ReplayUntil)
+}
+
+func (a agentAuthorityTx) matchesConfirmation(req cpipc.AgentRequest, state postgres.AgentCheckpointRow,
+	cp *agentwire.HelloResult, proof *agentwire.JournalProof, renewing bool) bool {
+	if len(a.cert.pending.Serial) != 0 {
+		expected, err := a.checkpointSessionID(state, cp.CheckpointProof.ClientNonce, cp.ServerTime.AsTime())
+		if err != nil || expected != req.Session {
+			return false
+		}
+	}
+	if renewing && a.replaysRenewal(state, req.Session) {
+		return state.Counter == state.ReplayThrough && state.Counter == proof.ReportProof.JournalCounter &&
+			bytes.Equal(state.Digest[:], proof.JournalDigest)
+	}
+	return state.Counter == cp.ExpectedJournalCounter && bytes.Equal(state.Digest[:], cp.ExpectedJournalDigest)
+}
+
+func (a agentAuthorityTx) handleRenewalLease(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	if len(req.PreparedLease) != 0 {
+		return a.leaseRenewal(ctx, req)
+	}
+	var lease []byte
+	err := a.tx.PreviewRenewal(ctx, func(preview *postgres.AgentTx) error {
+		a.tx = preview
+		var err error
+		lease, err = a.leaseRenewal(ctx, req)
+		return err
+	})
+	return lease, err
+}
+
+// The first lease is signed in a transaction that the caller rolls back.
+// Only a heartbeat echoing that signed lease may commit the takeover.
+func (a agentAuthorityTx) leaseRenewal(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	cert, err := a.sessionCertificate(ctx, cpipc.AgentAuthenticate, req.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if len(cert.pending.Serial) == 0 {
+		return nil, cpipc.ErrDenied
+	}
+	a.cert = cert
+	if !a.validRenewalHeartbeat(req) {
+		return nil, cpipc.ErrDenied
+	}
+	confirm := req
+	confirm.Frame = req.JournalProof
+	mode, err := a.confirm(ctx, confirm, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(mode) != 1 || mode[0] != byte(agentwire.Normal) {
+		return nil, cpipc.ErrDenied
+	}
+	preparing := len(req.PreparedLease) == 0
+	lease, err := a.lease(ctx, req, preparing)
+	if err != nil || preparing {
+		return lease, err
+	}
+	return lease, a.activateRenewal(ctx, req.Session)
+}
+
+const renewalCheckpointVersion = 8
+
+func isRenewalCheckpoint(session work.ID) bool {
+	return session[6]>>4 == renewalCheckpointVersion
+}
+
+// The signed checkpoint's custom UUID binds renewal offers to the DB predecessor.
+// Both heartbeats recompute the binding from the current checkpoint, not a gateway hint.
+func (a agentAuthorityTx) checkpointSessionID(state postgres.AgentCheckpointRow, nonce []byte, serverTime time.Time) (work.ID, error) {
+	if len(a.cert.pending.Serial) == 0 {
+		return (id.Random{}).New()
+	}
+	if state.Session == (work.ID{}) {
+		return work.ID{}, cpipc.ErrDenied
+	}
+	material := append([]byte("codename.renewal-session/1\x00"), state.Session[:]...)
+	material = append(material, a.cert.pendingFingerprint[:]...)
+	material = append(material, nonce...)
+	material = binary.BigEndian.AppendUint64(material, uint64(serverTime.UnixNano()))
+	digest := sha256.Sum256(material)
+	candidate := work.ID(digest[:16])
+	candidate[6] = candidate[6]&0x0f | renewalCheckpointVersion<<4
+	candidate[8] = candidate[8]&0x3f | 0x80
+	return candidate, nil
+}
+
+func (a agentAuthorityTx) validRenewalHeartbeat(req cpipc.AgentRequest) bool {
+	h := new(agentwire.Heartbeat)
+	if agentwire.Decode(req.Frame, h) != nil {
+		return false
+	}
+	if len(req.PreparedLease) == 0 {
+		return len(h.RenewalLeaseSignature) == 0
+	}
+	lease := new(agentwire.SessionLease)
+	if agentwire.Decode(req.PreparedLease, lease) != nil || lease.Sequence == 0 || lease.Sequence >= math.MaxInt64 ||
+		h.Sequence != lease.Sequence+1 || len(h.RenewalLeaseSignature) != ed25519.SignatureSize ||
+		!bytes.Equal(h.RenewalLeaseSignature, lease.Signature) ||
+		lease.KeyId != a.key.ID || lease.PolicyGeneration != a.row.Policy ||
+		!a.sameBinding(lease.AgentId, lease.SessionId, lease.TrustGeneration, lease.EnrollmentGeneration, req.Session) ||
+		lease.ExpiresAt.CheckValid() != nil || !a.now.Before(lease.ExpiresAt.AsTime()) {
+		return false
+	}
+	body, err := agentwire.RenewalLeasePrepareInput(lease)
+	return err == nil && ed25519.Verify(a.key.Public[:], body, lease.Signature)
 }
 
 func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.SessionVerb, fingerprint work.Digest) (sessionCertificate, error) {
@@ -31,37 +171,60 @@ func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.Ses
 	}
 	if a.now.Before(current.ExpiresAt) &&
 		(fingerprint == current.Fingerprint || verb == cpipc.AgentAck || verb == cpipc.AgentWork) {
-		return sessionCertificate{expires: current.ExpiresAt}, nil
+		result := sessionCertificate{expires: current.ExpiresAt}
+		if verb == cpipc.AgentAuthenticate {
+			// A reconnect can finish a handoff whose first lease was not delivered.
+			previous, err := a.overlappingCertificate(ctx)
+			if err != nil {
+				return sessionCertificate{}, err
+			}
+			result.replaces = previous.Fingerprint
+			result.renewalCommitted = result.replaces != (work.Digest{})
+		}
+		return result, nil
 	}
 	switch verb {
 	case cpipc.AgentAuthenticate, cpipc.AgentCheck, cpipc.AgentCheckWork, cpipc.AgentCheckpoint, cpipc.AgentConfirm:
-		candidate, err := a.tx.PendingCertificate(ctx, a.row)
-		if err != nil {
-			return sessionCertificate{}, err
+		pending, err := a.pendingSessionCertificate(ctx, fingerprint, current.Fingerprint)
+		if err != nil || !pending.expires.IsZero() {
+			return pending, err
 		}
-		pending, err := a.nodeCertificate(candidate)
-		if err != nil {
-			return sessionCertificate{}, err
-		}
-		if !pending.Revoked && fingerprint != (work.Digest{}) && fingerprint == pending.Fingerprint &&
-			!a.now.Before(pending.IssuedAt) && a.now.Before(pending.ExpiresAt) {
-			return sessionCertificate{pending: candidate, replaces: current.Fingerprint, expires: pending.ExpiresAt}, nil
-		}
-	case cpipc.AgentLease:
-		previous, err := a.tx.OverlappingCertificate(ctx, a.row)
-		if err != nil {
-			return sessionCertificate{}, err
-		}
-		cert, err := a.nodeCertificate(previous)
+	case cpipc.AgentLease, cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish, cpipc.AgentClusterVerification, cpipc.AgentClearRenewalReplay:
+	}
+	if verb == cpipc.AgentCheck || verb == cpipc.AgentLease {
+		cert, err := a.overlappingCertificate(ctx)
 		if err != nil {
 			return sessionCertificate{}, err
 		}
 		if fingerprint != (work.Digest{}) && fingerprint == cert.Fingerprint && a.now.Before(cert.ExpiresAt) {
 			return sessionCertificate{expires: cert.ExpiresAt}, nil
 		}
-	case cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish, cpipc.AgentClusterVerification:
 	}
 	return sessionCertificate{}, cpipc.ErrDenied
+}
+
+func (a agentAuthorityTx) pendingSessionCertificate(ctx context.Context, fingerprint, current work.Digest) (sessionCertificate, error) {
+	row, err := a.tx.PendingCertificate(ctx, a.row)
+	if err != nil {
+		return sessionCertificate{}, err
+	}
+	pending, err := a.nodeCertificate(row)
+	if err != nil {
+		return sessionCertificate{}, err
+	}
+	if pending.Revoked || fingerprint == (work.Digest{}) || fingerprint != pending.Fingerprint ||
+		a.now.Before(pending.IssuedAt) || !a.now.Before(pending.ExpiresAt) {
+		return sessionCertificate{}, nil
+	}
+	return sessionCertificate{pending: row, pendingFingerprint: pending.Fingerprint, replaces: current, expires: pending.ExpiresAt}, nil
+}
+
+func (a agentAuthorityTx) overlappingCertificate(ctx context.Context) (trust.Certificate, error) {
+	row, err := a.tx.OverlappingCertificate(ctx, a.row)
+	if err != nil {
+		return trust.Certificate{}, err
+	}
+	return a.nodeCertificate(row)
 }
 
 func (a agentAuthorityTx) nodeCertificate(row postgres.AgentCertificateRow) (trust.Certificate, error) {
@@ -198,16 +361,6 @@ func (a agentAuthorityTx) recordRenewal(ctx context.Context, node trust.Identity
 	}
 	if state.Session == (work.ID{}) {
 		return trust.ErrDenied
-	}
-	if event == signer.RenewalActivated {
-		a.cert.pending, err = a.tx.PendingCertificate(ctx, a.row)
-		if err != nil {
-			return err
-		}
-		if len(a.cert.pending.Serial) == 0 {
-			return trust.ErrDenied
-		}
-		return a.activateRenewal(ctx, state.Session)
 	}
 	cert := node.Pending
 	chain, err := x509.ParseCertificates(cert.ChainDER)

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"strconv"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -21,15 +22,23 @@ type DockerRouteShift struct {
 // An extra physical route step inherits the API-approved placement and logical
 // Shift step. The normal four-stage numbering remains valid for older approvals.
 func dockerStageSQL(step string) string {
+	physical := step + "::integer"
+	base := strconv.FormatUint(uint64(work.DockerPullStepBase), 10)
+	limit := strconv.FormatUint(uint64(work.DockerPullStepLimit), 10)
+	offset := "((" + physical + "-" + base + ") % " + strconv.Itoa(work.DockerPullRoundSize) + ")"
+	isPull := physical + " >= " + base + " AND " + physical + " < " + limit
 	return `
 LEFT JOIN approved_docker_route_shifts AS extra_shift
     ON (extra_shift.org_id,extra_shift.operation_id,extra_shift.extra_step_no)=(o.org_id,o.id,` + step + `::integer)
 CROSS JOIN LATERAL (
-    SELECT lifecycle, logical_step,
+    SELECT lifecycle, logical_step, pull_step, pull_delivery,
            CASE WHEN lifecycle THEN logical_step / 4 ELSE logical_step END AS target_index,
            CASE WHEN lifecycle THEN logical_step % 4 ELSE 0 END AS phase
     FROM (SELECT o.release_id IS NOT NULL OR o.action = 'planAppRestart' AS lifecycle,
-                 coalesce(extra_shift.logical_step_no,` + step + `::integer) AS logical_step) AS kind
+                 (` + isPull + `) AS pull_step,
+                 (` + isPull + `) AND ` + offset + ` % 2 = 0 AS pull_delivery,
+                 CASE WHEN ` + isPull + ` THEN ` + offset + ` / 2 * 4
+                      ELSE coalesce(extra_shift.logical_step_no,` + physical + `) END AS logical_step) AS kind
 ) AS stage`
 }
 
@@ -147,4 +156,14 @@ func (step *DockerStep) bindRoute(approved DockerRouteShift) error {
 	step.Target, step.Agent = approved.Target, approved.Agent
 	step.Resource, step.Generation, step.Enrollment = approved.ID, approved.Generation, approved.Enrollment
 	return nil
+}
+
+func DockerPreparedSteps(logical work.StepNumber, pullVersion work.ID) []int32 {
+	step := RolloutStep(logical, StagePrepare)
+	if pullVersion == (work.ID{}) {
+		return []int32{signedStepNumber(uint32(step))}
+	}
+	_, first := work.DockerPullSteps(step, false)
+	_, retry := work.DockerPullSteps(step, true)
+	return []int32{signedStepNumber(uint32(first)), signedStepNumber(uint32(retry))}
 }

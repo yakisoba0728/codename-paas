@@ -27,9 +27,9 @@ func TestCheckpointEndUsesNumericTailAndScopedPagination(t *testing.T) {
 	list := func(content string) []byte {
 		return []byte("<ListBucketResult>" + content + "</ListBucketResult>")
 	}
-	first := list("<IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken>" +
+	first := list("<IsTruncated>true</IsTruncated><KeyCount>1</KeyCount><NextContinuationToken>next</NextContinuationToken>" +
 		"<Contents><Key>scope/checkpoints/10</Key></Contents>")
-	last := list("<Contents><Key>scope/checkpoints/9</Key></Contents>")
+	last := list("<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount><Contents><Key>scope/checkpoints/9</Key></Contents>")
 	for _, test := range []struct {
 		name      string
 		first     []byte
@@ -38,8 +38,11 @@ func TestCheckpointEndUsesNumericTailAndScopedPagination(t *testing.T) {
 		wantError error
 	}{
 		{"two pages", first, last, 200, nil},
-		{"unexpected prefix", list("<Contents><Key>other/checkpoints/9</Key></Contents>"), nil, 200, ports.ErrCheckpointListingIntegrity},
-		{"noncanonical sequence", list("<Contents><Key>scope/checkpoints/09</Key></Contents>"), nil, 200, ports.ErrCheckpointListingIntegrity},
+		{"unexpected prefix", list("<IsTruncated>false</IsTruncated><Contents><Key>other/checkpoints/9</Key></Contents>"), nil, 200, ports.ErrCheckpointListingIntegrity},
+		{"noncanonical sequence", list("<IsTruncated>false</IsTruncated><Contents><Key>scope/checkpoints/09</Key></Contents>"), nil, 200, ports.ErrCheckpointListingIntegrity},
+		{"missing completion marker", list(""), nil, 200, ports.ErrCheckpointListingIntegrity},
+		{"contradictory continuation", list("<IsTruncated>false</IsTruncated><NextContinuationToken>next</NextContinuationToken>"), nil, 200, ports.ErrCheckpointListingIntegrity},
+		{"inconsistent key count", list("<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount>"), nil, 200, ports.ErrCheckpointListingIntegrity},
 		{"missing continuation", list("<IsTruncated>true</IsTruncated>"), nil, 200, ports.ErrCheckpointListingIntegrity},
 		{"repeated continuation", first, first, 200, ports.ErrCheckpointListingIntegrity},
 		{"unrelated response", []byte("<NoSuchBucket/>"), nil, 200, ports.ErrCheckpointListingIntegrity},

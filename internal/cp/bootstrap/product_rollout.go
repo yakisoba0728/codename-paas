@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
 	"github.com/codename-dev/codename/internal/domain/releases"
 	"github.com/codename-dev/codename/internal/model"
@@ -17,16 +18,18 @@ import (
 )
 
 type productReleaseDispatch struct {
+	keys   func() *secrets.StorageKeyring
 	store  *postgres.Store
 	issuer DeploymentIssuer
 	signer cpipc.StepSigner
 	holder work.ID
 }
 
-func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, principal ports.Principal, config WorkerConfig) (
+func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, principal ports.Principal, config WorkerConfig,
+	keys func() *secrets.StorageKeyring) (
 	func(context.Context, rollout.Worker, ports.DispatchNotice) (bool, error), rollout.Dispatch,
 ) {
-	dispatch := productReleaseDispatch{store: store, issuer: NewDeploymentIssuer(store, signer, config.Installation), signer: signer, holder: ports.ID(config.Principal)}
+	dispatch := productReleaseDispatch{store: store, issuer: NewDeploymentIssuer(store, signer, config.Installation), signer: signer, holder: ports.ID(config.Principal), keys: keys}
 	return func(ctx context.Context, worker rollout.Worker, notice ports.DispatchNotice) (bool, error) {
 		ref, appID, err := store.ProductRolloutApplication(ctx, notice)
 		if err != nil || appID == (work.ID{}) {
@@ -111,10 +114,7 @@ func (d productReleaseDispatch) submitDocker(ctx context.Context, app rollout.Ap
 	}
 	switch step.Stage {
 	case postgres.StagePrepare:
-		if cmd.Restart && cmd.Exclusive {
-			return errcode.WORK001
-		}
-		return d.issue(ctx, app, cmd, key, retiredInstance{})
+		return d.issueRevision(ctx, app, cmd, key, step)
 	case postgres.StageVerify:
 		return d.verify(ctx, app, cmd, key, step)
 	case postgres.StageShift:
@@ -130,6 +130,17 @@ func (d productReleaseDispatch) submitDocker(ctx context.Context, app rollout.Ap
 	default:
 		return errcode.WORK001
 	}
+}
+
+func (d productReleaseDispatch) issueRevision(ctx context.Context, app rollout.Application, cmd releases.Command,
+	key ports.StepKey, step postgres.DockerStep) error {
+	if cmd.Restart && cmd.Exclusive {
+		return errcode.WORK001
+	}
+	if step.PullVersion != (work.ID{}) {
+		return d.issuePrivateRevision(ctx, app, cmd, key, step)
+	}
+	return d.issue(ctx, app, cmd, key, retiredInstance{})
 }
 
 func approvedCandidate(app rollout.Application, cmd releases.Command, step postgres.DockerStep) bool {
@@ -188,7 +199,15 @@ func (d productReleaseDispatch) verify(ctx context.Context, app rollout.Applicat
 func (d productReleaseDispatch) ready(ctx context.Context, installation work.ID, key ports.StepKey,
 	source postgres.DockerStep) (netip.AddrPort, bool, time.Time, error) {
 	prepared := key
-	prepared.Step = postgres.RolloutStep(key.Step, postgres.StagePrepare)
+	if source.PullVersion == (work.ID{}) {
+		prepared.Step = postgres.RolloutStep(key.Step, postgres.StagePrepare)
+	} else {
+		step, err := d.store.CompletedImagePullStep(ctx, key, source.Target, source.Agent, postgres.DockerPreparedSteps(key.Step, source.PullVersion))
+		if err != nil {
+			return netip.AddrPort{}, false, time.Time{}, err
+		}
+		prepared.Step = step
+	}
 	source.Stage = postgres.StagePrepare
 	_, digest, err := prepareDockerInput(installation, prepared, source, retiredInstance{})
 	if err != nil {

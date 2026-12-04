@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -15,7 +16,8 @@ import (
 	"github.com/moby/moby/client"
 )
 
-func (e *Executor) ensureRevision(ctx context.Context, input runtime.ResolvedPlacement, applied runtime.AppliedResource) error {
+func (e *Executor) ensureRevision(ctx context.Context, input runtime.ResolvedPlacement, applied runtime.AppliedResource,
+	credential secretvalue.Value) error {
 	current, err := e.targetContainer(ctx, input)
 	if err != nil {
 		return err
@@ -39,7 +41,7 @@ func (e *Executor) ensureRevision(ctx context.Context, input runtime.ResolvedPla
 			return err
 		}
 	}
-	imageID, err := e.resolveImage(ctx, imageReference(input))
+	imageID, err := e.resolveImageWithCredential(ctx, imageReference(input), input.Docker.Pull.Version != (runtime.ID{}), credential)
 	if err != nil {
 		return err
 	}

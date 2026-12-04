@@ -23,6 +23,9 @@ type DockerStep struct {
 	Slot, Port                                                                                 uint32
 	Repository                                                                                 string
 	ImageDigest                                                                                work.Digest
+	PullVersion, PullSecret                                                                    work.ID
+	PullDelivery                                                                               bool
+	PullKey                                                                                    work.Digest
 	Policy, Generation, Enrollment, RestartOrdinal                                             uint64
 	// Stage is the lifecycle stage of the step. Lifecycle is unset for a deployment without a release.
 	Stage       RolloutStage
@@ -51,6 +54,9 @@ func RolloutStep(step work.StepNumber, stage RolloutStage) work.StepNumber {
 }
 
 func (step DockerStep) action() (string, error) {
+	if step.PullDelivery {
+		return "DeliverSecret", nil
+	}
 	switch step.Stage {
 	case StagePrepare:
 		return "EnsureRevision", nil
@@ -146,7 +152,7 @@ const approvedGitRevision = `
                                      ELSE p.typed_input->'git'->>'sourceSha' END`
 
 const approvedGitArtifact = approvedGitRevision + `
-      AND registry.id = application.registry_id`
+      AND registry.id = application.registry_id AND registry.pull_version_id IS NULL`
 
 const dockerRevisionImage = `
   AND ((` + approvedGitArtifact + `) OR (true` + matchesRevisionImage + `))`
@@ -160,7 +166,8 @@ SELECT o.project_id, o.environment_id, application.id, service.id, revision.id, 
        stage.lifecycle, stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
        routed.count, approved_shift.route_id IS NOT NULL, shift.id, shift.selected_group_id, shift.target, shift.agent,
        shift.route_generation, shift.enrollment_generation, shift.host, approved_shift.profile,
-       coalesce(approved_shift.extra_step_no,approved_shift.logical_step_no,(stage.logical_step / 4) * 4 + 2),stage.logical_step
+       coalesce(approved_shift.extra_step_no,approved_shift.logical_step_no,(stage.logical_step / 4) * 4 + 2),stage.logical_step,
+       pull.version_id,pull_version.secret_id,stage.pull_delivery,seal.key_id::bytea
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
 ` + dockerStageSQL("$4") + `
@@ -195,10 +202,16 @@ JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (appl
 LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
-JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + rolloutLimitsJoin + revisionImageJoin + dockerRouteShiftJoin + `
-WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND (o.authority = 'managed' OR (o.authority = 'github-trigger' AND p.actor_kind = 'trigger' AND (` + approvedGitArtifact + `)))
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
+` + registryPullApprovalJoin + `
+LEFT JOIN agent_sealing_keys seal
+  ON (seal.org_id,seal.agent_id,seal.enrollment_generation)=(agent.org_id,agent.id,agent.enrollment_generation)
+ AND seal.revoked_at IS NULL AND seal.retired_at IS NULL
+` + rolloutLimitsJoin + revisionImageJoin + dockerRouteShiftJoin + `
+WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3
+  AND (o.authority = 'managed' OR (o.authority = 'github-trigger' AND p.actor_kind = 'trigger' AND (` + approvedGitArtifact + `)))
   AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment' AND p.phase = 'Applied'
-` + dockerRevisionImage + approvedRolloutGeneration + `
+` + dockerRevisionImage + approvedRolloutGeneration + registryPullApprovalPredicate + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
@@ -293,7 +306,8 @@ func insertDockerStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey,
 func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerStep, error) {
 	var input DockerStep
 	var project, env, app, service, revision, placement, assignment, target, agent, resource, server pgtype.UUID
-	var digest []byte
+	var digest, pullKey []byte
+	var pullVersion, pullSecret pgtype.UUID
 	var slot, port int32
 	var policy, generation, enrollment, ordinal int64
 	var stage, minReady, drain, routes int32
@@ -313,7 +327,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &assignment, &target, &agent, &server, &slot, &port, &input.Repository,
 		&digest, &policy, &generation, &enrollment, &resource, &ordinal, &input.Lifecycle, &stage, &minReady, &drain, &routes,
 		&input.HasShift, &shift.ID, &shift.Group, &shift.Target, &shift.Agent, &shift.Generation, &shift.Enrollment, &shift.Host, &shift.Profile,
-		&shift.Step, &logicalStep); err != nil {
+		&shift.Step, &logicalStep, &pullVersion, &pullSecret, &input.PullDelivery, &pullKey); err != nil {
 		return input, databaseError("could not read planned worker step", err)
 	}
 	if rows.Next() || len(digest) != 32 || port <= 0 || port > 65535 {
@@ -325,6 +339,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	input.Resource, input.Server, input.RestartOrdinal = resource.Bytes, server.Bytes, unsignedCounter(ordinal)
 	input.Policy, input.Generation, input.Enrollment = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(enrollment)
 	input.Shift = shift.shift()
+	input.PullVersion, input.PullSecret, input.PullKey = pullVersion.Bytes, pullSecret.Bytes, digestValue(pullKey)
 	input.LogicalStep = work.StepNumber(unsignedStepNumber(logicalStep))
 	input.Stage, input.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
 	if input.Limits, err = rolloutLimits(minReady, drain, releases.MaxDrainTimeout); err != nil {
@@ -384,6 +399,14 @@ RETURNING fence_token::bigint`, postgresID(key.OrganizationID), postgresID(sourc
 	if err != nil {
 		return databaseError("could not claim resource fence", err)
 	}
+	var deliveryKey []byte
+	var deliverySecret, deliveryVersion pgtype.UUID
+	var deliveryPurpose pgtype.Text
+	if source.PullDelivery {
+		deliveryKey = source.PullKey[:]
+		deliverySecret, deliveryVersion = postgresID(source.PullSecret), postgresID(source.PullVersion)
+		deliveryPurpose = pgtype.Text{String: "registry-pull", Valid: true}
+	}
 	var nonce [32]byte
 	rand.Read(nonce[:])
 	issued := time.Now().UTC().Truncate(time.Microsecond)
@@ -391,12 +414,13 @@ RETURNING fence_token::bigint`, postgresID(key.OrganizationID), postgresID(sourc
 	_, err = tx.Exec(ctx, `
 INSERT INTO step_signing_intents (org_id, operation_id, step_no, sequence_no, attempt, target_id, agent_id, role,
  resource_id, resource_generation, resource_fence, work_digest, nonce, authorized_action, canonical_input,
- issued_at, expires_at, policy_generation, enrollment_generation, trust_generation, lease_fence)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$21,$8,$9,$10,$11,$12,$20,$13,$14,$15,$16,$17,$18,$19)`,
+ issued_at, expires_at, policy_generation, enrollment_generation, trust_generation, lease_fence,
+ delivery_key_id,delivery_secret_id,delivery_secret_version_id,delivery_purpose)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$21,$8,$9,$10,$11,$12,$20,$13,$14,$15,$16,$17,$18,$19,$22,$23,$24,$25)`,
 		postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepNumber(uint32(key.Step)), signedStepGeneration(uint64(fence.Attempt)), signedStepNumber(fence.Attempt),
 		postgresID(source.Target), postgresID(source.Agent), postgresID(source.Resource), signedStepGeneration(source.Generation),
 		resourceFence, fence.WorkDigest[:], nonce[:], raw, issued, issued.Add(expires), signedStepGeneration(source.Policy), signedStepGeneration(source.Enrollment),
-		signedStepGeneration(uint64(key.TrustGeneration)), signedStepGeneration(uint64(fence.Token)), action, role)
+		signedStepGeneration(uint64(key.TrustGeneration)), signedStepGeneration(uint64(fence.Token)), action, role, deliveryKey, deliverySecret, deliveryVersion, deliveryPurpose)
 	return databaseError("could not record proposed work intent", err)
 }
 

@@ -40,9 +40,7 @@ func (e *Executor) networkPolicyEnforced(ctx context.Context) (enforced bool) {
 		return false
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), networkProbeCleanup)
-		defer cancel()
-		if !e.removeNetworkProbes(ctx) {
+		if !e.removeNetworkProbes(context.WithoutCancel(ctx)) {
 			enforced = false
 		}
 	}()
@@ -147,15 +145,33 @@ func (e *Executor) readyNetworkProbe(ctx context.Context, role, round string, ti
 // removeNetworkProbes deletes every probe Deployment, including those an
 // earlier round left behind.
 func (e *Executor) removeNetworkProbes(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, networkProbeCleanup)
+	defer cancel()
 	deployments := e.kube.AppsV1().Deployments(e.config.Namespace)
-	listed, err := deployments.List(ctx, meta.ListOptions{LabelSelector: networkProbeRole})
+	pods := e.kube.CoreV1().Pods(e.config.Namespace)
+	selector := meta.ListOptions{LabelSelector: networkProbeRole}
+	listed, err := deployments.List(ctx, selector)
 	if err != nil {
 		return false
 	}
 	removed := true
 	for _, deployment := range listed.Items {
-		err := deployments.Delete(ctx, deployment.Name, meta.DeleteOptions{PropagationPolicy: new(meta.DeletePropagationBackground)})
+		err := deployments.Delete(ctx, deployment.Name, meta.DeleteOptions{
+			PropagationPolicy: new(meta.DeletePropagationForeground),
+			Preconditions:     &meta.Preconditions{UID: &deployment.UID},
+		})
 		removed = removed && (err == nil || apierrors.IsNotFound(err))
 	}
-	return removed
+	if !removed {
+		return false
+	}
+	err = wait.PollUntilContextCancel(ctx, 250*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		remaining, err := deployments.List(ctx, selector)
+		if err != nil || len(remaining.Items) != 0 {
+			return false, err
+		}
+		left, err := pods.List(ctx, selector)
+		return err == nil && len(left.Items) == 0, err
+	})
+	return err == nil
 }

@@ -1508,6 +1508,8 @@ type Heartbeat struct {
 	ReportProof          *ReportProof           `protobuf:"bytes,7,opt,name=report_proof,json=reportProof,proto3" json:"report_proof,omitempty"`
 	// 이 세션에서 관측을 보낸 자원마다 하나, resource_id 오름차순이고 순번은 0보다 크고 sequence보다 작다.
 	ObservationWatermarks []*ObservationWatermark `protobuf:"bytes,8,rep,name=observation_watermarks,json=observationWatermarks,proto3" json:"observation_watermarks,omitempty"`
+	// The 64-byte preparation signature, echoed only on a renewal candidate's confirmation heartbeat.
+	RenewalLeaseSignature []byte `protobuf:"bytes,9,opt,name=renewal_lease_signature,json=renewalLeaseSignature,proto3" json:"renewal_lease_signature,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -1594,6 +1596,13 @@ func (x *Heartbeat) GetReportProof() *ReportProof {
 func (x *Heartbeat) GetObservationWatermarks() []*ObservationWatermark {
 	if x != nil {
 		return x.ObservationWatermarks
+	}
+	return nil
+}
+
+func (x *Heartbeat) GetRenewalLeaseSignature() []byte {
+	if x != nil {
+		return x.RenewalLeaseSignature
 	}
 	return nil
 }
@@ -4119,7 +4128,7 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x129\n" +
 	"\n" +
 	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x1c\n" +
-	"\tsignature\x18\x04 \x01(\fR\tsignature\"\x9a\x03\n" +
+	"\tsignature\x18\x04 \x01(\fR\tsignature\"\xd2\x03\n" +
 	"\tHeartbeat\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1a\n" +
@@ -4129,7 +4138,8 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"\x15enrollment_generation\x18\x05 \x01(\x04R\x14enrollmentGeneration\x12\x1a\n" +
 	"\bwritable\x18\x06 \x01(\bR\bwritable\x12A\n" +
 	"\freport_proof\x18\a \x01(\v2\x1e.codename.agent.v1.ReportProofR\vreportProof\x12^\n" +
-	"\x16observation_watermarks\x18\b \x03(\v2'.codename.agent.v1.ObservationWatermarkR\x15observationWatermarks\"\x9f\x03\n" +
+	"\x16observation_watermarks\x18\b \x03(\v2'.codename.agent.v1.ObservationWatermarkR\x15observationWatermarks\x126\n" +
+	"\x17renewal_lease_signature\x18\t \x01(\fR\x15renewalLeaseSignature\"\x9f\x03\n" +
 	"\vObservation\x12\x1a\n" +
 	"\bsequence\x18\x01 \x01(\x04R\bsequence\x12;\n" +
 	"\vobserved_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +

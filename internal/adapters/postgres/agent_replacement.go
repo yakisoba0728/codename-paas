@@ -320,7 +320,8 @@ func (tx *AgentTx) carryReturnCheckpoint(ctx context.Context, identity AgentIden
 	// Preserve the confirmed journal while invalidating the previous live session.
 	_, err := tx.tx.Exec(ctx, `
 UPDATE agent_progress_checkpoints
-SET enrollment_generation=$3, active_session_id=gen_random_uuid(), observed_at=$4
+SET enrollment_generation=$3, active_session_id=gen_random_uuid(), observed_at=$4,
+    renewal_replay_session=NULL, renewal_replay_for=NULL, renewal_replay_until=NULL, renewal_replay_through=NULL, renewal_replay_after=NULL
 WHERE org_id=$1 AND agent_id=$2 AND enrollment_generation=$5 AND trust_generation=$6`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(result.Enrollment), result.Now,
 		signedStepGeneration(identity.Enrollment), signedStepGeneration(identity.Trust))

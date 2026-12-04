@@ -364,8 +364,15 @@ func approvedInput(a WorkApproval, effect DesiredEffect, p Proposal, node trust.
 	}
 	if d, ok := input.DeliveryTarget(); ok {
 		destination := node.TargetID.String()
-		if effect.Role == work.RoleBuilder {
+		switch {
+		case effect.Role == work.RoleBuilder:
 			destination = "build:" + effect.Resource.ID.String()
+		case effect.Role == work.RoleWorkload && d.Purpose == workcodec.RegistryPullPurpose:
+			step, _, err := workcodec.ParsePullDestination(d.DestinationRef)
+			if err != nil || step == a.Step {
+				return workcodec.SignerInput{}, trust.ErrDenied
+			}
+			destination = d.DestinationRef
 		}
 		if d.KeyID != node.SealingKeyID || !d.HasCiphertext || d.DestinationRef != destination ||
 			d.SecretID == "" || d.VersionID == "" || d.Purpose == "" {

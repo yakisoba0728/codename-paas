@@ -72,7 +72,7 @@ func (f *checkpointCommandEgress) Do(_ context.Context, scope ports.ApprovedDest
 	}
 	switch {
 	case url.Query().Get("list-type") == "2":
-		return ports.BoundedResponse{Status: http.StatusOK, Body: []byte("<ListBucketResult/>")}, nil
+		return ports.BoundedResponse{Status: http.StatusOK, Body: []byte("<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>")}, nil
 	case request.Method == http.MethodPut:
 		if _, exists := f.objects[url.Path]; exists && access != "nonconditional" {
 			return ports.BoundedResponse{Status: http.StatusPreconditionFailed}, nil

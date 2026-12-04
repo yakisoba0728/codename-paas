@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -192,6 +193,96 @@ func testLease(cp *workcodec.HelloResult, h *workcodec.Heartbeat) *workcodec.Ses
 		KeyId: "work", Signature: make([]byte, 64)}
 }
 
+func TestReplacementSignalsReadyOnlyWithAWorkLease(t *testing.T) {
+	ready := errors.New("ready called")
+	for _, tc := range []struct {
+		name                    string
+		observeOnly, downgraded bool
+		want                    error
+	}{
+		{name: "observe-only checkpoint", observeOnly: true, want: ErrAuthority},
+		{name: "downgraded while requesting lease", downgraded: true, want: ErrAuthority},
+		{name: "authorized lease", want: ready},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, p, j, _, _ := fakeSession()
+			j.counter = 0
+			s.RequireWorkLease = true
+			s.Verify = verifyTestRenewalSignature
+			s.Ready = func(context.Context) error { return ready }
+			cp, result, _ := startTest(t, s, p)
+			if tc.observeOnly {
+				cp.ObservationMode = workcodec.ObserveOnly
+			}
+			p.recv <- cp
+			if _, ok := receiveTest(t, p.out).(*workcodec.JournalProof); !ok {
+				t.Fatal("expected a journal proof")
+			}
+			if !tc.observeOnly {
+				h := receiveTest(t, p.out).(*workcodec.Heartbeat)
+				if tc.downgraded {
+					p.recv <- &workcodec.ProtocolProblem{Code: "observe-only"}
+				} else {
+					confirmTestRenewal(t, p, cp, h)
+				}
+			}
+			if err := receiveTest(t, result); !errors.Is(err, tc.want) {
+				t.Fatalf("session returned %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestReplacementStopsIfLeaseExpiresDuringReadiness(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p, j, _, reports := fakeSession()
+		j.counter = 0
+		s.RequireWorkLease = true
+		s.Verify = verifyTestRenewalSignature
+		s.Ready = func(context.Context) error {
+			time.Sleep(31 * time.Second)
+			return nil
+		}
+		cp, result, cancel := startTest(t, s, p)
+		defer cancel()
+		p.recv <- cp
+		receiveTest(t, p.out)
+		h := receiveTest(t, p.out).(*workcodec.Heartbeat)
+		confirmTestRenewal(t, p, cp, h)
+		reports <- &workcodec.Observation{}
+		select {
+		case out := <-p.out:
+			t.Fatalf("replacement sent %T after its work lease expired", out)
+		case err := <-result:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("session returned %v, want the lease deadline error", err)
+			}
+		case <-time.After(32 * time.Second):
+			t.Fatal("replacement did not stop after the lease expired")
+		}
+	})
+}
+
+func confirmTestRenewal(t *testing.T, p *pipe, cp *workcodec.HelloResult, first *workcodec.Heartbeat) {
+	t.Helper()
+	prepared := testLease(cp, first)
+	prepared.Signature[0] = 1
+	p.recv <- prepared
+	confirm, ok := receiveTest(t, p.out).(*workcodec.Heartbeat)
+	if !ok || confirm.Sequence != first.Sequence+1 || !bytes.Equal(confirm.RenewalLeaseSignature, prepared.Signature) {
+		t.Fatal("candidate did not confirm receipt of the prepared lease")
+	}
+	p.recv <- testLease(cp, confirm)
+}
+
+func verifyTestRenewalSignature(_ context.Context, _ string, input, signature []byte) error {
+	prepared := bytes.HasPrefix(input, []byte("codename.agent.v1/renewal-lease-prepare/1\x00"))
+	if prepared != (signature[0] == 1) {
+		return ErrAuthority
+	}
+	return nil
+}
+
 func TestCheckpointRejectsAuthorityAndReportsRegression(t *testing.T) {
 	for _, test := range []struct {
 		name                 string
@@ -332,36 +423,39 @@ func TestInvalidLeaseCannotActivateWork(t *testing.T) {
 	}
 }
 
-func TestRenewalPausesPriorSessionUntilReplacement(t *testing.T) {
-	s, p, j, r, _ := fakeSession()
-	j.counter = 0
-	next := make(chan Renewal, 1)
-	s.Renewals = next
-	cp, result, cancel := startTest(t, s, p)
-	p.recv <- cp
-	receiveTest(t, p.out)
-	h := receiveTest(t, p.out).(*workcodec.Heartbeat)
-	p.recv <- testLease(cp, h)
-	installed := make(chan struct{}, 1)
-	next <- Renewal{
-		Request: &workcodec.CertificateRenewal{EnrollmentGeneration: 1, TrustGeneration: 1},
-		Install: func(context.Context, *workcodec.CertificateResult) error { installed <- struct{}{}; return nil },
-	}
-	if _, ok := receiveTest(t, p.out).(*workcodec.CertificateRenewal); !ok {
-		t.Fatal("renewal was not sent")
-	}
-	p.recv <- &workcodec.CertificateResult{EnrollmentGeneration: 1, TrustGeneration: 1,
-		CertificateChainDer: [][]byte{{1}}, ExpiresAt: workcodec.Timestamp(time.Now().Add(time.Hour))}
-	receiveTest(t, installed)
-	p.recv <- &workcodec.SignedEnvelope{}
-	cancel()
-	if err := receiveTest(t, result); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	if len(r.applied) != 0 {
-		t.Fatal("old connection stayed writable during renewal")
-	}
-	l := &live{Session: s, hello: s.Identity}
+func TestRenewalKeepsPriorSessionWritableUntilReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p, j, _, _ := fakeSession()
+		j.counter = 0
+		next := make(chan Renewal, 1)
+		s.Renewals = next
+		cp, result, cancel := startTest(t, s, p)
+		defer cancel()
+		p.recv <- cp
+		receiveTest(t, p.out)
+		h := receiveTest(t, p.out).(*workcodec.Heartbeat)
+		p.recv <- testLease(cp, h)
+		installed := make(chan struct{}, 1)
+		next <- Renewal{
+			Request: &workcodec.CertificateRenewal{EnrollmentGeneration: 1, TrustGeneration: 1},
+			Install: func(context.Context, *workcodec.CertificateResult) error { installed <- struct{}{}; return nil },
+		}
+		if _, ok := receiveTest(t, p.out).(*workcodec.CertificateRenewal); !ok {
+			t.Fatal("renewal was not sent")
+		}
+		p.recv <- &workcodec.CertificateResult{EnrollmentGeneration: 1, TrustGeneration: 1,
+			CertificateChainDer: [][]byte{{1}}, ExpiresAt: workcodec.Timestamp(time.Now().Add(time.Hour))}
+		receiveTest(t, installed)
+		time.Sleep(15 * time.Second)
+		if _, ok := receiveTest(t, p.out).(*workcodec.Heartbeat); !ok {
+			t.Fatal("previous session did not renew its work lease")
+		}
+		cancel()
+		if err := receiveTest(t, result); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+	l := &live{}
 	if err := l.renewCertificate(t.Context(), Renewal{}); !errors.Is(err, ErrAuthority) {
 		t.Fatal(err)
 	}
