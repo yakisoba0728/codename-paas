@@ -48,21 +48,27 @@ type r6Lab struct {
 	registryPassword string
 	builderDir       string
 	builderSocket    string
+	builderContainer string
 }
 
 func startR6Lab(ctx context.Context, lab *labNetwork) *r6Lab {
 	lab.t.Helper()
 	r := startR6Peers(ctx, lab)
-	r.startBuilder(ctx)
+	r.startBuilder(ctx, false)
 	return r
 }
 
 func startR6Peers(ctx context.Context, lab *labNetwork) *r6Lab {
 	lab.t.Helper()
+	return startR6PeersWithPull(ctx, lab, false)
+}
+
+func startR6PeersWithPull(ctx context.Context, lab *labNetwork, publicPull bool) *r6Lab {
+	lab.t.Helper()
 	r := &r6Lab{labNetwork: lab, githubIP: lab.subnet.Addr().Next().Next().Next().Next().Next()}
 	lab.addresses[r6GitHubHost], lab.addresses["registry"] = r.githubIP, r.githubIP.Next()
 	r.startGitHub(ctx)
-	r.startRegistry(ctx)
+	r.startRegistry(ctx, publicPull)
 	return r
 }
 
@@ -90,13 +96,17 @@ func (r *r6Lab) startGitHub(ctx context.Context) {
 	}, &container.HostConfig{ReadonlyRootfs: true, Mounts: []mount.Mount{r6Bind(dir, "/peer", true)}})
 }
 
-func (r *r6Lab) startRegistry(ctx context.Context) {
+func (r *r6Lab) startRegistry(ctx context.Context, publicPull bool) {
 	r.t.Helper()
 	dir := r.peerDirectory("registry", r.host("registry"))
 	r.registryPassword = rand.Text()
 	hash, err := bcrypt.GenerateFromPassword([]byte(r.registryPassword), bcrypt.DefaultCost)
 	require(r.t, err)
 	require(r.t, os.WriteFile(filepath.Join(dir, "htpasswd"), append([]byte(r6RegistryUser+":"+string(hash)), '\n'), 0o600))
+	if publicPull {
+		r.startRegistryPullProxy(ctx, dir)
+		return
+	}
 	r.startContainer(ctx, "registry", r.addresses["registry"], &container.Config{
 		Image: testkit.AuthenticatedRegistryImage,
 		Env: []string{"REGISTRY_HTTP_TLS_CERTIFICATE=/peer/server.pem", "REGISTRY_HTTP_TLS_KEY=/peer/server-key.pem",
@@ -105,7 +115,7 @@ func (r *r6Lab) startRegistry(ctx context.Context) {
 	}, &container.HostConfig{Mounts: []mount.Mount{r6Bind(dir, "/peer", true)}})
 }
 
-func (r *r6Lab) startBuilder(ctx context.Context) {
+func (r *r6Lab) startBuilder(ctx context.Context, release bool) {
 	r.t.Helper()
 	// The DinD entrypoint mounts its own /tmp, so share the builder files outside it.
 	var err error
@@ -113,12 +123,20 @@ func (r *r6Lab) startBuilder(ctx context.Context) {
 	require(r.t, err)
 	r.t.Cleanup(func() { require(r.t, os.RemoveAll(r.builderDir)) })
 	r.builderSocket = filepath.Join(r.builderDir, "docker.sock")
-	r.startContainer(ctx, "builder", netip.Addr{}, &container.Config{
+	host := &container.HostConfig{Privileged: true, CgroupnsMode: container.CgroupnsModePrivate,
+		Mounts: []mount.Mount{r6Bind(r.builderDir, r.builderDir, false)}}
+	var address netip.Addr
+	if release {
+		address = r.hostAddress(echoHost).Next()
+		// Frequent managed-isolation probes start the pinned firewall helper on this disposable daemon.
+		host.Tmpfs = map[string]string{"/var/lib/docker": "size=3g"}
+		host.ExtraHosts = []string{r6GitHubHost + ":" + r.githubIP.String(), r.host("registry") + ":" + r.hostAddress("registry").String()}
+	}
+	r.builderContainer = r.startContainer(ctx, "builder", address, &container.Config{
 		Image: buildkit.NetworkImage, Cmd: []string{"dockerd", "--host=unix://" + r.builderSocket, "--group=" +
 			strconv.Itoa(os.Getgid()), "--storage-driver=native"},
 		Env: []string{"DOCKER_TLS_CERTDIR="},
-	}, &container.HostConfig{Privileged: true, CgroupnsMode: container.CgroupnsModePrivate,
-		Mounts: []mount.Mount{r6Bind(r.builderDir, r.builderDir, false)}})
+	}, host)
 	inner, err := client.New(client.WithHost("unix://" + r.builderSocket))
 	require(r.t, err)
 	r.t.Cleanup(func() { require(r.t, inner.Close()) })
@@ -157,7 +175,7 @@ func (r *r6Lab) startContainer(ctx context.Context, service string, address neti
 	if address.IsValid() {
 		host.NetworkMode = container.NetworkMode(r.name)
 		options.NetworkingConfig = &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
-			r.name: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: address}},
+			r.name: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: address}, Aliases: []string{r.host(service)}},
 		}}
 	}
 	created, err := r.docker.ContainerCreate(ctx, options)

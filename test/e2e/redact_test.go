@@ -76,10 +76,10 @@ func (l *secretList) held() []heldSecret {
 	return secrets
 }
 
-// The shapes of credentials the list may not hold yet: a token of a shipped kind, a PEM private key, an age identity
-// and the password of a PostgreSQL DSN.
+// Credential patterns cover product tokens, GitHub installation tokens, PEM keys, age identities and PostgreSQL passwords.
 var (
 	shippedToken = regexp.MustCompile(`cdn_([a-z]{2,10})_[A-Za-z0-9_-]{12,}`)
+	githubToken  = regexp.MustCompile(`ghs_[A-Za-z0-9_-]{16,}`)
 	privateKey   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	ageIdentity  = regexp.MustCompile(`AGE-SECRET-KEY-[0-9A-Z-]+`)
 	dsnPassword  = regexp.MustCompile(`(postgres(?:ql)?://[^:/@\s]*:)[^@\s]+@`)
@@ -94,6 +94,7 @@ func redacted[T ~string | ~[]byte](output T) string {
 		shown = bytes.ReplaceAll(shown, secret.value, []byte(secret.label))
 	}
 	shown = shippedToken.ReplaceAll(shown, []byte("[cdn_${1} token]"))
+	shown = githubToken.ReplaceAll(shown, []byte("[GitHub installation token]"))
 	shown = privateKey.ReplaceAll(shown, []byte("[private key block]"))
 	shown = ageIdentity.ReplaceAll(shown, []byte("[age identity]"))
 	shown = dsnPassword.ReplaceAll(shown, []byte("${1}[password]@"))
