@@ -23,7 +23,7 @@ import (
 
 func startWebhookVerifyPeer(t *testing.T, workerUID int, org, version work.ID, key string) string {
 	t.Helper()
-	directory := t.TempDir()
+	directory := testkit.ShortUnixSocketDir(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	container, err := execargv.StartFixtureWebhookVerifier(ctx, directory, workerUID, org.String(), version.String(), key)

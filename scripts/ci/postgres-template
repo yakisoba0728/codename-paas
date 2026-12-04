@@ -6,7 +6,11 @@ umask 022
 image=$(awk -F '|' '$1=="image" && $2=="postgres" {print $3 "@" $4; count++} END {exit count != 1}' tools/versions.lock)
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 export POSTGRES_PASSWORD
-node=$(docker run --detach --rm --label codename.example/fixture=postgres-template \
+labels=(--label codename.example/fixture=postgres-template)
+if [[ -n ${CODENAME_IR0_GATE_ID:-} ]]; then
+    labels+=(--label "codename.example/ir0-gate=$CODENAME_IR0_GATE_ID")
+fi
+node=$(docker run --detach --rm "${labels[@]}" \
     --publish 127.0.0.1::5432/tcp --env POSTGRES_PASSWORD --env POSTGRES_DB=codename_test "$image")
 cleanup() {
     local status=$?

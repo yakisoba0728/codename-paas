@@ -142,7 +142,7 @@ class Suite:
         log = self.evidence / "api-process.log"
         # The database gate assembles the deployed API with scoped PostgreSQL logins and checks its audit effects.
         nested = os.path.relpath(self.evidence / "api-process-evidence")
-        env = dict(self.env, CI_EVIDENCE_ROOT=nested)
+        env = dict(self.env, CI_JOB_EVIDENCE_DIR="", CI_EVIDENCE_ROOT=nested)
         code = command(["scripts/ci/check", "test-migrations-database"], env, log, timeout=22 * 60)
         text = log.read_text()
         check(not code and "--- PASS: TestPostgresMigrations/APIProcessWithoutSecretFiles (" in text,

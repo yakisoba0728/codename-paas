@@ -274,7 +274,7 @@ def run_suite(evidence, name, suite):
         command.insert(-1, "-skip=" + product_selection(children))
     if runner == "postgres":
         with postgres_fixture(evidence, name) as env:
-            return execute(evidence, name, command, go_package(path), labs, required,
+            return execute(evidence, name, ["scripts/ci/postgres-template", *command], go_package(path), labs, required,
                            extra_env=env)
     if runner == "backup":
         with tempfile.TemporaryDirectory(prefix="cn-backup-tools-") as scratch:
@@ -463,7 +463,7 @@ def e2e_suite(evidence, name, suite):
     release = candidate_release()
     # The E2E owner captures its own Go events, resource evidence and cleanup.
     return execute(evidence, name, ["make", "test-e2e"], None, suite["labs"],
-                   extra_env={"CI_EVIDENCE_ROOT": str(destination.resolve())},
+                   extra_env={"CI_JOB_EVIDENCE_DIR": "", "CI_EVIDENCE_ROOT": str(destination.resolve())},
                    verify_evidence=lambda: e2e_evidence(destination, suite, release))
 
 
