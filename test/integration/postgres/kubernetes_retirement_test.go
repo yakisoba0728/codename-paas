@@ -144,6 +144,14 @@ VALUES ($1,$2,$3,2,$4,1,jsonb_build_object('resource_id',$5::text),1,sha256($6::
 	}
 	signedReport := sha256.Sum256(append(body, ed25519.Sign(node, body)...))
 	lab.seedConnectorAdoption(t, revision, session, now, signedReport)
+	lab.exec(`UPDATE codename.agent_progress_checkpoints SET observation_heartbeat_sequence=4 WHERE agent_id=$1`, strangerAgent)
+	lab.exec(`UPDATE codename.agent_observation_watermarks SET heartbeat_sequence=4,observation_sequence=3 WHERE agent_id=$1`, strangerAgent)
+	signed, err = bootstrap.SignWorkFixture(lab.ctx, lab.signer, lab.installation, retirementKeyID, key,
+		ports.ApprovedStepRef{Key: fence.Key, Fence: fence})
+	if len(ports.WirePayload(signed).Bytes()) != 0 || !errors.Is(err, cpipc.ErrDenied) {
+		t.Fatalf("the adopter reused an observation below the authenticated floor: %v", err)
+	}
+	lab.exec(`UPDATE codename.agent_observation_watermarks SET observation_sequence=2 WHERE agent_id=$1`, strangerAgent)
 	signed, err = bootstrap.SignWorkFixture(lab.ctx, lab.signer, lab.installation, retirementKeyID, key,
 		ports.ApprovedStepRef{Key: fence.Key, Fence: fence})
 	require(t, err)

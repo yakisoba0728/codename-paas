@@ -86,10 +86,14 @@ VALUES ($1,$2,$3,$4,now()+interval '1 minute') ON CONFLICT DO NOTHING`,
 			return errcode.APPROVAL001
 		}, key)
 	requireOK(t, err)
-	plan, err := service.Create(ctx, plans.CreateRequest{Scope: scope, RequestID: model.RequestID{1}, Action: model.PlanTransitionAdoption,
+	create := plans.CreateRequest{Scope: scope, RequestID: model.RequestID{1}, Action: model.PlanTransitionAdoption,
 		IdempotencyKey: "review-held-transition", Target: parent, Input: transitionAdoptionInput{
 			BaseGeneration: 1, Resource: evidence.Resource, Target: evidence.Target, Reason: "confirm restored service",
-		}})
+		}}
+	plan, err := service.Create(ctx, create)
+	requirePlanSQL(t, err)
+	create.IdempotencyKey = "separate-review-held-transition"
+	other, err := service.Create(ctx, create)
 	requirePlanSQL(t, err)
 	apply := plans.ApplyRequest{Scope: scope, RequestID: model.RequestID{2}, PlanID: plan.ID,
 		IfMatch: plans.ETag(plan.Digest), IdempotencyKey: "adopt-with-operator-proof", Session: session}
@@ -102,6 +106,11 @@ VALUES ($1,$2,$3,$4,now()+interval '1 minute') ON CONFLICT DO NOTHING`,
 	proof := seedStepUp(t, ctx, api, scope, session, intent, stepUp)
 	defer proof.Destroy()
 	apply.StepUp = proof
+	wrongPlan := apply
+	wrongPlan.PlanID, wrongPlan.IfMatch, wrongPlan.IdempotencyKey = other.ID, plans.ETag(other.Digest), "apply-different-transition-plan"
+	if _, err := service.Apply(ctx, wrongPlan); !errors.Is(err, errcode.AUTH003) {
+		t.Fatalf("an action token applied a different plan: %v", err)
+	}
 	result, err := service.Apply(ctx, apply)
 	requirePlanSQL(t, err)
 	same, err := service.Apply(ctx, apply)

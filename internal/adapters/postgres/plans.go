@@ -458,9 +458,9 @@ func (r *planRows) LockOrganizationForApply(ctx context.Context) error {
 
 func transitionPlanPresentation(review *transitionAdoptionPlan) ([]byte, string, string, error) {
 	before := struct {
-		Operation, Agent  work.ID
-		Generation, Fence uint64
-	}{review.Evidence.Operation, review.Evidence.PreviousAgent, review.Evidence.Generation, review.Evidence.Fence}
+		Operation, Agent, Revision work.ID
+		Generation, Fence          uint64
+	}{review.Evidence.Operation, review.Evidence.PreviousAgent, review.Evidence.PreviousRevision, review.Evidence.Generation, review.Evidence.Fence}
 	old, err := json.Marshal(before)
 	if err != nil {
 		return nil, "", "", err

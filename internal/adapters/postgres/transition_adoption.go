@@ -116,15 +116,8 @@ func (a TransitionAdoptions) Apply(ctx context.Context, tx ports.TenantTx, plan 
 	if err := lockNodeRevocation(ctx, db.raw, plan.Scope.OrganizationID, false); err != nil {
 		return err
 	}
-	var held bool
-	err = db.raw.QueryRow(ctx, `
-SELECT phase='Held' AND reason IN ('result-unknown','cp-history-regressed')
-FROM operations WHERE (org_id,id)=($1,$2) FOR UPDATE`, db.org(), postgresID(e.Operation)).Scan(&held)
-	if err != nil {
-		return rowError("could not lock the adoption incident", err)
-	}
-	if !held {
-		return errcode.RES002
+	if err := db.lockAdoptionIncident(ctx, e.Operation); err != nil {
+		return err
 	}
 	if err := lockAgentReceipts(ctx, db.raw, plan.Scope.OrganizationID, e.Agent); err != nil {
 		return err
@@ -177,4 +170,18 @@ SELECT EXISTS (SELECT FROM transition_adoptions WHERE (org_id,target_id,resource
 
 func (tx *tenantTx) SetTransitionAdoptionMFA(receipt ports.StepUpReceipt) {
 	tx.transitionAdoptionMFA = receipt
+}
+
+func (db *tenantTx) lockAdoptionIncident(ctx context.Context, operation work.ID) error {
+	var held bool
+	err := db.raw.QueryRow(ctx, `
+SELECT phase='Held' AND reason IN ('result-unknown','cp-history-regressed')
+FROM operations WHERE (org_id,id)=($1,$2) FOR UPDATE`, db.org(), postgresID(operation)).Scan(&held)
+	if err != nil {
+		return rowError("could not lock the adoption incident", err)
+	}
+	if !held {
+		return errcode.RES002
+	}
+	return nil
 }
