@@ -1,6 +1,8 @@
 package bootstrap
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -139,12 +141,19 @@ func acceptLocalLogs(conn *net.UnixConn, queue *spool.Spool) {
 	if conn.SetDeadline(time.Now().Add(2*time.Second)) != nil {
 		return
 	}
-	// A JSON line ends the request. Limiting the reader caps work before redaction.
+	// A JSON line ends the request. The whole line is read before the reply, so that closing never leaves request
+	// bytes unread: a socket closed with unread input resets the collector's read after the acknowledgement, and a
+	// collector that retries on that error spools the line twice. Limiting the reader caps work before redaction.
 	const limit = 64 << 10
-	reader := json.NewDecoder(io.LimitReader(conn, limit))
+	lines := bufio.NewReader(io.LimitReader(conn, limit))
+	line, err := lines.ReadBytes('\n')
+	if err != nil || lines.Buffered() != 0 {
+		return
+	}
+	reader := json.NewDecoder(bytes.NewReader(line))
 	reader.DisallowUnknownFields()
 	var entries []spool.Input
-	if reader.Decode(&entries) != nil || len(entries) == 0 || len(entries) > spool.MaxBatch {
+	if reader.Decode(&entries) != nil || reader.More() || len(entries) == 0 || len(entries) > spool.MaxBatch {
 		return
 	}
 	if _, err := queue.Append(entries); err == nil {

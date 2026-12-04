@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/netip"
 	"net/url"
@@ -425,14 +424,9 @@ func (db *routeDatabase) appendSpoolLog(ctx context.Context, tick <-chan time.Ti
 	for {
 		conn, err := egress.LabLocalConnection(ctx, filepath.Join(directory, "input.sock"))
 		if err == nil {
-			defer func() { check(db.t, conn.Close()) }()
 			check(db.t, conn.SetDeadline(time.Now().Add(2*time.Second)))
 			check(db.t, json.NewEncoder(conn).Encode([]map[string]any{{"At": time.Now(), "Text": "approved runtime stdout"}}))
-			ack, err := io.ReadAll(io.LimitReader(conn, 4))
-			check(db.t, err)
-			if string(ack) != "ok\n" {
-				db.t.Fatalf("로컬 스풀 수신 확인=%q", ack)
-			}
+			localSpoolAck(db.t, conn)
 			return
 		}
 		select {

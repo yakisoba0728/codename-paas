@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,15 +125,7 @@ WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3),0)`, edgeOrg, edgeAgent, edg
 	check(t, err)
 	check(t, conn.SetDeadline(time.Now().Add(2*time.Second)))
 	check(t, json.NewEncoder(conn).Encode([]map[string]any{{"At": time.Now(), "Text": text}}))
-	// The collector reads the acknowledgement itself. The agent can close with the request's line end unread when the
-	// JSON value ends on a read boundary of the decoder (64-byte steps in Go 1.27), which resets the socket after the
-	// acknowledgement; reading to EOF would fail the cell on that product defect instead of on the redaction.
-	ack := make([]byte, len("ok\n"))
-	_, err = io.ReadFull(conn, ack)
-	check(t, errorsJoin(err, conn.Close()))
-	if string(ack) != "ok\n" {
-		t.Fatalf("local spool acknowledgement %q", ack)
-	}
+	localSpoolAck(t, conn)
 	spooled := spoolSnapshot(t, directory)
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
@@ -229,4 +222,16 @@ func errorsJoin(errs ...error) error {
 		}
 	}
 	return nil
+}
+
+// localSpoolAck reads the agent's reply to one local log request to EOF: "ok\n" and an orderly close. The agent
+// consumes the whole request line before it replies, so the collector sees no reset after the acknowledgement and has
+// no reason to send the line again (log_sources.go acceptLocalLogs).
+func localSpoolAck(t *testing.T, conn net.Conn) {
+	t.Helper()
+	ack, err := io.ReadAll(io.LimitReader(conn, 4))
+	check(t, errorsJoin(err, conn.Close()))
+	if string(ack) != "ok\n" {
+		t.Fatalf("local spool acknowledgement %q", ack)
+	}
 }
