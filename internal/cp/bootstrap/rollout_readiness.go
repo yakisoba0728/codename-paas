@@ -25,6 +25,8 @@ type readyCandidate struct {
 	WorkDigest, ImageDigest              work.Digest
 	Generation                           work.Generation
 	RestartOrdinal                       uint64
+	Connector                            bool
+	Session                              work.ID
 }
 
 // sustainedReadiness counts the newest run of stored reports that the node key signed for this
@@ -35,7 +37,8 @@ func sustainedReadiness(reports []postgres.ReadinessReport, key [32]byte, want r
 	seen := make([]time.Time, 0, len(reports))
 	for _, stored := range reports {
 		report, err := agentwire.DecodeWorkloadEvidence(stored.SigningBytes, stored.Signature, ed25519.PublicKey(key[:]))
-		if err != nil || report.Operation != want.Operation || report.Agent != want.Agent || report.Resource != want.Resource ||
+		if err != nil || !report.Ready || report.Connector != want.Connector ||
+			(want.Session != (work.ID{}) && report.Session != want.Session) || report.Operation != want.Operation || report.Agent != want.Agent || report.Resource != want.Resource ||
 			report.Revision != want.Revision || report.Step != want.Prepared || report.WorkDigest != want.WorkDigest ||
 			report.ImageDigest != want.ImageDigest || report.Generation != want.Generation ||
 			report.RestartOrdinal != want.RestartOrdinal || (len(seen) != 0 && (report.Uplink != uplink || report.Session != session)) {

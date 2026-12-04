@@ -10,13 +10,14 @@ chmod 0770 "$coverage"
 product_coverage() {
     CN_TEST_R2_COVERAGE_DIR="$coverage" CODENAME_TEST_R2_PRODUCT=1 CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1 \
         CODENAME_TEST_DIND=1 TESTCONTAINERS_RYUK_DISABLED=true \
-        go test -tags integration -count=1 -v -run "$1" ./test/integration/docker |
+        go test -tags integration -count=1 -timeout=10m -v -run "$1" ./test/integration/docker |
         tee -a "$evidence/r2-process.log"
 }
 
 : >"$evidence/r2-process.log"
+phase_time r2.coverage.enrollment product_coverage '^TestR2(AgentEnrollmentCommand|RegistrationProcesses|SignerEnrollmentIndex)$'
 phase_time r2.coverage.product product_coverage \
-    '^Test(R2(ProductProcesses|RegistrationProcesses|WorkerRecoversAfterPostgresOutage|ProductRetriesExpiredUnsignedStep|ProductIssuesStageOne|LockedSessionReportsWithoutLeaseRenewal|IdentityQuarantineSurvivesGatewayRestart|GatewayRejectsPublicTLSKey|SignerEnrollmentIndex|AgentEnrollmentCommand)|R4Product(RecordsVerifiedPrepareReceipt|BindsRestartOrdinalToNodeReceipt))$'
+    '^Test(R2(ProductProcesses|WorkerRecoversAfterPostgresOutage|ProductRetriesExpiredUnsignedStep|ProductIssuesStageOne|LockedSessionReportsWithoutLeaseRenewal|IdentityQuarantineSurvivesGatewayRestart|GatewayRejectsPublicTLSKey)|R4Product(RecordsVerifiedPrepareReceipt|BindsRestartOrdinalToNodeReceipt))$'
 phase_time r2.coverage.return-and-route product_coverage '^Test(R2ReturnApprovalOverREST|R4ProductDockerLifecycle)$'
 
 go tool covdata textfmt -i="$coverage" -o="$evidence/r2-product-coverage.out"

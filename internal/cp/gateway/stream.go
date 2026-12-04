@@ -334,19 +334,7 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 	case *agentwire.Receipt:
 		return g.receipt(ctx, s, l, message)
 	case *agentwire.Observation:
-		if _, ok := agentwire.ClusterVerificationStatus(message); ok {
-			return g.clusterVerification(ctx, l, message)
-		}
-		if message.KubernetesInventory != nil {
-			return g.inventory(ctx, s, l, message, time.Now())
-		}
-		if workloadEvidencePeer(l) {
-			return g.recordWorkloadEvidence(ctx, s, l, message, time.Now())
-		}
-		if agentwire.KubernetesInventoryPeer(l.peer.Identity) || edgeObservationPeer(l) {
-			return g.recordResourceObservation(ctx, s, l, message, time.Now())
-		}
-		return g.Relay.Observe(ctx, l.scope(), message)
+		return g.receiveObservation(ctx, s, l, message)
 	case *agentwire.SealingKeyRotationRequest:
 		return g.beginRotation(ctx, s, l, message)
 	case *agentwire.SealingKeyRotation:

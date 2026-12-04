@@ -142,7 +142,8 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 		return agentwire.ErrFrame
 	}
 	frame := workcodec.Clone(observation)
-	if l.hello.GetTargetKind() == workcodec.ServerTarget && slices.Contains(l.hello.GetRoles(), workcodec.WorkloadRole) {
+	workload := l.hello.GetTargetKind() == workcodec.ServerTarget && slices.Contains(l.hello.GetRoles(), workcodec.WorkloadRole)
+	if workload || (agentwire.KubernetesInventoryPeer(l.hello) && agentwire.IsConnectorCandidate(frame)) {
 		observed := frame.GetObservedAt()
 		if observed.CheckValid() != nil {
 			return nil

@@ -253,6 +253,17 @@ func kubernetesIntentAction(action work.ActionKind) string {
 	return ""
 }
 
+// KubernetesRolloutStep reads the approved candidate for worker-side Verify.
+func (store *Store) KubernetesRolloutStep(ctx context.Context, key ports.StepKey, placement ports.ID) (KubernetesStep, error) {
+	var step KubernetesStep
+	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+		var err error
+		step, err = loadKubernetesStep(ctx, tx, key, placement)
+		return err
+	})
+	return step, err
+}
+
 func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, placementID ports.ID) (KubernetesStep, error) {
 	var step KubernetesStep
 	var project, env, app, service, revision, placement, target, agent pgtype.UUID

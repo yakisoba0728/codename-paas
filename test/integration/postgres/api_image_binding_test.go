@@ -42,7 +42,7 @@ type imageBinding struct {
 // with REST calls only. The one row written directly is the node's enrolled agent, which a node creates over
 // the gateway and no REST call can.
 func TestPostgresImageBindingREST(t *testing.T) {
-	ctx, admin, dsns := migratedSupplyDatabase(t)
+	ctx, admin, dsns := migratedPostgres(t)
 	public, private, err := ed25519.GenerateKey(nil)
 	require(t, err)
 	b := &imageBinding{signer: private}

@@ -254,3 +254,24 @@ func TestResourceReportsAdmitChangesAndPeriodicRefresh(t *testing.T) {
 		t.Fatalf("tracked resources = %d, want a fixed bound that still admits known resources", len(reports.seen))
 	}
 }
+
+func TestConnectorCandidateReportsDoNotShareInventoryCadence(t *testing.T) {
+	fixture := newConnectorFixture(t)
+	l := fixture.session
+	l.connection = new(connection)
+	var gateway Gateway
+	var inventory inventorySession
+	now := time.Now()
+	for i := range 5 {
+		at := now.Add(time.Duration(i) * 5 * time.Second)
+		gateway.inventoryLimits.admit(l.scope(), &inventory, at)
+		if !gateway.admitWorkloadEvidence(l, work.ID{1}, true, at) ||
+			!gateway.admitWorkloadEvidence(l, work.ID{2}, true, at) ||
+			!gateway.admitWorkloadEvidence(l, work.ID{3}, true, at) {
+			t.Fatalf("candidate reports were dropped on tick %d", i)
+		}
+	}
+	if gateway.admitWorkloadEvidence(l, work.ID{1}, true, now.Add(21*time.Second)) {
+		t.Fatal("a candidate reported again inside its admission interval")
+	}
+}

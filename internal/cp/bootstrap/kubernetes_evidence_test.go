@@ -25,6 +25,7 @@ const connectorNamespace = "tenant-a"
 // connectorLab is the signer's record of one connector resource: signed works
 // in fence order, the node reports stored for them, and the certified keys.
 type connectorLab struct {
+	readiness    []postgres.ReadinessReport
 	t            *testing.T
 	installation work.ID
 	step         postgres.KubernetesStepEvidence
@@ -147,6 +148,10 @@ func (lab *connectorLab) ConnectorIntents(_ context.Context, step postgres.Kuber
 func (lab *connectorLab) CertifiedKeys(_ context.Context, agent ports.ID, trustGeneration, enrollment uint64) ([][ed25519.PublicKeySize]byte, error) {
 	signer := connectorSigner{agent: agent, trust: trustGeneration, enrollment: enrollment}
 	return lab.keys[signer], lab.unreadable[signer]
+}
+
+func (lab *connectorLab) ReadinessReports(context.Context, work.StepNumber, ports.ID) ([]postgres.ReadinessReport, error) {
+	return lab.readiness, nil
 }
 
 func (lab *connectorLab) ConnectorObservations(_ context.Context, _ postgres.KubernetesStepEvidence, limit int32) ([]postgres.SignedObservation, error) {
@@ -736,6 +741,7 @@ func TestConnectorRetirementNeedsOwnShift(t *testing.T) {
 	for name, works := range map[string][]connectorWork{
 		"no shift by this operation": {bound, prepared},
 		"the shift failed":           {bound, prepared, failed},
+		"no serving verification":    {bound, prepared, shifted},
 		"nothing was replaced":       {prepared, firstBinding},
 		"the selector moved on": {bound, prepared, shifted,
 			{operation: restartEvidenceID(0x30), step: 2, stage: runtime.KubernetesShift, revision: first, expected: second, phase: completed}},
