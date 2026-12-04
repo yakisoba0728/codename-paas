@@ -144,11 +144,11 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 		return agentwire.ErrFrame
 	}
 	frame := workcodec.Clone(observation)
-	resource, change, ok := l.admitServingReport(frame, time.Now())
+	workload := l.hello.GetTargetKind() == workcodec.ServerTarget && slices.Contains(l.hello.GetRoles(), workcodec.WorkloadRole)
+	resource, change, ok := l.admitServingReport(frame, time.Now(), workload)
 	if !ok {
 		return nil
 	}
-	workload := l.hello.GetTargetKind() == workcodec.ServerTarget && slices.Contains(l.hello.GetRoles(), workcodec.WorkloadRole)
 	if workload || (agentwire.KubernetesInventoryPeer(l.hello) && agentwire.IsConnectorCandidate(frame)) {
 		observed := frame.GetObservedAt()
 		if observed.CheckValid() != nil {
@@ -191,8 +191,8 @@ type servingReport struct {
 
 // Suppress unchanged serving reports until the gateway will store another copy.
 // Advancing a watermark for a rate-limited copy would hide the stored evidence.
-func (l *live) admitServingReport(frame *workcodec.Observation, now time.Time) (string, servingReport, bool) {
-	if len(frame.GetResources()) != 1 || frame.Resources[0] == nil {
+func (l *live) admitServingReport(frame *workcodec.Observation, now time.Time, workload bool) (string, servingReport, bool) {
+	if workload || len(frame.GetResources()) != 1 || frame.Resources[0] == nil {
 		return "", servingReport{}, true
 	}
 	item := frame.Resources[0]
