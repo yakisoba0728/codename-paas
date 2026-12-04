@@ -124,7 +124,10 @@ func (h *runtimeHarness) run(t *testing.T, advisory runtimeCase) {
 		t.Errorf("credentials leaked: %v", leaks)
 	}
 	h.sessionAlive(t)
-	t.Logf("거부 뒤 노드 엔진 %d개 그대로, 노드 발급 %v 그대로, 피해 조직 행·설치 신원 그대로, 역할 로그·에이전트 출력·저장 행 카나리 0",
+	if t.Failed() {
+		return
+	}
+	t.Logf("runtime effect: 거부 뒤 노드 엔진 %d개 그대로, 노드 발급 %v 그대로, 피해 조직 행·설치 신원 그대로, 역할 로그·에이전트 출력·저장 행 카나리 0",
 		len(after.engines), after.issued)
 	if after.storage != nil {
 		t.Logf("거부 뒤 랩 저장소: %s 객체 %d개 그대로(etag 동일·추가 없음), %s 기존 객체 %d개 etag 동일", backupBucket,

@@ -953,8 +953,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-qh6h-669j-77rw"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-POL-01/GHSA-qh6h-669j-77rw/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-qxcw-cx35-2hrw": [
@@ -1468,8 +1472,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/platform/execargv",
-      "test": "TestCriticalAdvisoryFixedExecution/CT-POL-01/GHSA-5cvm-v3wv-2gw3"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-POL-01/GHSA-5cvm-v3wv-2gw3/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     },
     {
       "suite": "CT-UNSUP-01",
@@ -1482,8 +1490,12 @@
       "suite": "CT-UNSUP-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryUnsupportedWork/CT-UNSUP-01/GHSA-5cvm-v3wv-2gw3"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-UNSUP-01/GHSA-5cvm-v3wv-2gw3/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-5mqv-h2xh-fvhg": [
@@ -1800,8 +1812,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-9f4v-6m79-92m8"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-POL-01/GHSA-9f4v-6m79-92m8/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     },
     {
       "suite": "CT-UNSUP-01",
@@ -1814,8 +1830,12 @@
       "suite": "CT-UNSUP-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryUnsupportedWork/CT-UNSUP-01/GHSA-9f4v-6m79-92m8"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-UNSUP-01/GHSA-9f4v-6m79-92m8/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-fx4f-j8fj-2q69": [
@@ -2530,8 +2550,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-234r-xrrg-m8f3"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-POL-01/GHSA-234r-xrrg-m8f3/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-24mp-fc9q-c884": [
@@ -2646,8 +2670,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-h5xw-7xvp-xrxr"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-POL-01/GHSA-h5xw-7xvp-xrxr/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-q33h-22xm-4cgh": [
@@ -3061,8 +3089,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-8g8g-9pv7-8jmg"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-POL-01/GHSA-8g8g-9pv7-8jmg/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "GHSA-j395-3pqh-9r5g": [
@@ -3123,8 +3155,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-gjqq-6r35-w3r8"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-POL-01/GHSA-gjqq-6r35-w3r8/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     },
     {
       "suite": "UP-F-02",
@@ -3368,8 +3404,12 @@
       "suite": "CT-POL-01",
       "cell": "v0.1 런타임",
       "required_scope": "v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기",
-      "package": "github.com/codename-dev/codename/internal/workcodec",
-      "test": "TestCriticalAdvisoryWorkInput/CT-POL-01/GHSA-fccf-j7qf-2xp9"
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestDeployAdvisories/CT-POL-01/GHSA-fccf-j7qf-2xp9/v0.1_런타임",
+      "tags": [
+        "deploy",
+        "integration"
+      ]
     }
   ],
   "CVE-2026-110631": [

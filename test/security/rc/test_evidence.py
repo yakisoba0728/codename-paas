@@ -53,6 +53,7 @@ def registry(release="v0.1"):
                 cases.setdefault(row["advisory_id"], []).append({
                     "suite": suite, "cell": cell, "required_scope": row["required_cells"], "package": PACKAGE,
                     "test": f"TestLedger/{suite}/{cell.replace(' ', '_')}/{row['advisory_id']}",
+                    **({"tags": ["integration"]} if cell.endswith(" 런타임") else {}),
                 })
     return cases
 
@@ -80,7 +81,7 @@ func TestLedger(t *testing.T) {{
 				t.Skip("not run")
 			case "silent":
 			default:
-				t.Log("input rejected; effects 0")
+				t.Log("runtime effect: input rejected; effects 0")
 			}}
 		}})
 	}}
@@ -150,7 +151,7 @@ class LedgerTest(unittest.TestCase):
             self.assertEqual(outcome["status"], "passed", outcome)
             self.assertEqual(len(outcome["observations"]), 1)
             self.assertTrue(outcome["candidate_digest"].startswith("sha256:"))
-        self.assertEqual(list(report["candidate_digests"]), [PACKAGE])
+        self.assertEqual(set(report["candidate_digests"]), {PACKAGE, PACKAGE + " integration"})
         self.assertEqual(report["security_gate"]["exit_code"], 0)
         self.assertEqual((report["release"], report["candidate_release"]), ("v0.1", "v0.1"))
         self.assertEqual(sorted(path.name for path in self.evidence.iterdir()), sorted(evidence.OUTPUTS))
@@ -165,6 +166,21 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, "후속 출시의 미바인딩 셀을 통과로 셌습니다.")
         self.assertIn("RC 원장 미준비 사유", result.stdout)
         self.assertTrue(any("미바인딩" in reason and "v0.2" in reason for reason in report["reasons"]))
+
+    def test_runtime_pass_requires_integration_and_direct_effect(self):
+        case = {"cell": "v0.1 런타임", "package": PACKAGE, "test": "TestLedger/runtime"}
+        event = {"Package": PACKAGE, "Test": case["test"]}
+        moment = "2026-12-05T00:00:00Z"
+        run = {"environment": {"tags": []}, "passed": True,
+               "events": [dict(event, Action="run"), dict(event, Action="output", Output="fixture_test.go:12: runtime effect: engine unchanged"),
+                          dict(event, Action="pass", Time=moment)]}
+        self.assertEqual(evidence.observe(case, run)["status"], "partial")
+        run["environment"]["tags"] = ["e2e", "integration"]
+        self.assertEqual(evidence.observe(case, run)["status"], "partial")
+        run["environment"]["tags"] = ["deploy", "integration"]
+        self.assertEqual(evidence.observe(case, run)["status"], "passed")
+        run["events"][1]["Output"] = "fixture_test.go:12: request accepted"
+        self.assertEqual(evidence.observe(case, run)["status"], "partial")
 
     def test_runtime_ledger_uses_independent_top_level_runs(self):
         package = evidence.MODULE + "/test/e2e"
@@ -203,7 +219,8 @@ class LedgerTest(unittest.TestCase):
 
     def test_failed_skipped_and_unobserved_tests_do_not_pass(self):
         cases = registry()
-        failing, skipped, silent = subtests(cases)[:3]
+        failing, skipped, silent = [case["test"].removeprefix("TestLedger/") for group in cases.values()
+                                    for case in group if not case.get("tags")][:3]
         self.candidate(cases, behavior={failing: "fail"})
         result, report = self.check()
         self.assertEqual(result.returncode, 1)

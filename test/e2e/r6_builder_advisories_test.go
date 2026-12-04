@@ -32,9 +32,12 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 				runtime := r.workload.engineState(t)
 				assertion(t)
 				if !maps.Equal(issued, r.issuance(t)) || !slices.Equal(runtime, r.workload.engineState(t)) {
-					t.Error("the verification changed issuance or the deployed workload")
+					t.Fatal("the verification changed issuance or the deployed workload")
 				}
-				t.Logf("발행 상태 %d개 및 워크로드 자원 %d개 불변", len(issued), len(runtime))
+				if t.Failed() {
+					return
+				}
+				t.Logf("runtime effect: 발행 상태 %d개 및 워크로드 자원 %d개 불변", len(issued), len(runtime))
 			})
 		})
 	}

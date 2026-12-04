@@ -36,7 +36,7 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 	plane := &controlPlane{admin: s.admin, ctx: s.ctx, t: t, installation: s.installation}
 	// Keep snapshots focused on workload mutations, credentials and authority. Live agent heartbeats are expected.
 	tables := []string{"applications", "artifact_submissions", "assignments", "operations", "placement_groups",
-		"placements", "registry_accounts", "release_target_states", "releases", "revisions", "routes", "secret_payloads",
+		"placements", "change_plans", "registry_accounts", "release_target_states", "releases", "revisions", "routes", "secret_payloads",
 		"secret_refs", "secret_versions", "servers", "targets"}
 	h := &runtimeHarness{s: s, plane: plane, tables: tables, own: own.node, spare: spare,
 		victim: &victimTenant{s: s, org: victim.stack.org, server: victim.node.server.String(),
@@ -47,6 +47,10 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 	}{
 		{"E2E-25", deployCases(own, victim, reader)},
 		{"CH-03", delayedDeployCases(own, victim, reader)},
+		{"CT-POL-01", deployedPolicyCases(own)},
+		{"CT-UNSUP-01", deployedUnsupportedCases(own)},
+		{"CT-POL-01", deployedPolicyCases(own)},
+		{"CT-UNSUP-01", deployedUnsupportedCases(own)},
 	} {
 		t.Run(suite.name, func(t *testing.T) {
 			for _, tc := range suite.cases {
@@ -56,16 +60,19 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 					before := h.observe(t)
 					tc.denied(t)
 					if changes := before.changes(h.observe(t)); len(changes) != 0 {
-						t.Errorf("refused operations changed %v", changes)
+						t.Fatalf("refused operations changed %v", changes)
 					}
 					if leaks := s.leakedCanaries(t); len(leaks) != 0 {
-						t.Errorf("credentials leaked: %v", leaks)
+						t.Fatalf("credentials leaked: %v", leaks)
 					}
 					h.sessionAlive(t)
 					if !victim.node.session.running() {
 						t.Fatal("the victim workload session ended")
 					}
-					t.Log("거부 뒤 발급·세 엔진·두 배포·피해 조직 비밀 불변, 자격 노출 0")
+					if t.Failed() {
+						return
+					}
+					t.Log("runtime effect: 거부 뒤 발급·세 엔진·두 배포·피해 조직 비밀 불변, 자격 노출 0")
 				})
 			}
 		})

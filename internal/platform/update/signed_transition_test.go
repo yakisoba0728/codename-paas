@@ -42,7 +42,7 @@ func TestAgentReleaseVerificationAdvisories(t *testing.T) {
 			}
 			want := map[string]error{"digest": &metadata.ErrLengthOrHashMismatch{}, "signature": fixture.Signature, "platform": update.ErrPolicy}[fault]
 			if !errors.Is(err, want) || installs != 0 || health != 0 || active != prior {
-				t.Errorf("%s mismatch: %v, installs %d, health checks %d, active binary unchanged %t", fault, err, installs, health, active == prior)
+				t.Fatalf("%s mismatch: %v, installs %d, health checks %d, active binary unchanged %t", fault, err, installs, health, active == prior)
 			}
 			t.Logf("%s mismatch rejected with installation and health calls 0", fault)
 		}

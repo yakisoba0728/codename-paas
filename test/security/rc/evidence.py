@@ -299,6 +299,14 @@ def security_gate(source, staging):
     return {"command": " ".join(SECURITY_GATE), "exit_code": status, "log": log.name, "log_sha256": fingerprint(log)}
 
 
+def runtime_cell(case):
+    return case["cell"].split(" ", 1)[1] == "런타임"
+
+
+def runtime_observation(observations):
+    return any(re.match(r"^(?:[^:]+:[0-9]+: )?runtime effect: \S", line) for line in observations)
+
+
 def observe(case, run):
     result = {key: run[key] for key in ("candidate_digest", "log", "log_sha256", "environment") if key in run}
     if "failure" in run:
@@ -315,7 +323,13 @@ def observe(case, run):
         status, reason = "failed", "Go 패키지 통과 증거 누락"
     elif status == "passed" and not observations:
         status, reason = "failed", "직접 관측 출력 누락"
-    elif status == "passed" and "partial" in case:
+    elif status == "passed" and runtime_cell(case):
+        tags = run["environment"]["tags"]
+        if "integration" not in tags or "e2e" in tags:
+            status, reason = "partial", "런타임 셀의 integration 실행 증거 누락"
+        elif not runtime_observation(observations):
+            status, reason = "partial", "런타임 셀의 직접 효과 관측 누락"
+    if status == "passed" and "partial" in case:
         status, reason = "partial", f"부분 관측: {case['partial']}"
     result.update(status=status, finished_at=finished["Time"], observations=observations)
     return dict(result, reason=reason) if reason else result

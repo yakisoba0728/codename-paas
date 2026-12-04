@@ -171,7 +171,10 @@ func (r *r6Installation) checkWebhookAdvisories(t *testing.T, api *bootstrap.API
 					}
 				}
 				hidden(t, r.sendWebhook(t, api.ManagementAddress, path, newUUID(t), "push", approved, r.webhookKey))
-				t.Log("실제 TLS 웹훅과 Worker 검증 완료, 관리 리스너 수신 0, 승인 Git 배포 1건 유지, 새 발급 및 Docker 효과 0")
+				if t.Failed() {
+					return
+				}
+				t.Log("runtime effect: 실제 TLS 웹훅과 Worker 검증 완료, 관리 리스너 수신 0, 승인 Git 배포 1건 유지, 새 발급 및 Docker 효과 0")
 			})
 		}
 	})
