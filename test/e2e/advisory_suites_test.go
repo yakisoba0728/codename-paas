@@ -78,7 +78,7 @@ func ownerValidatesApplication(t *testing.T, h *advisoryHarness) {
 	reply := h.as("owner").send(t, "validate an own application", http.MethodPost, envPath(h.own)+"/spec/validate",
 		documents(h.application(fresh("rc-app"), nil)), nil)
 	if valid, ok := validation(reply); !ok || !valid {
-		t.Errorf("%s %s: HTTP %d %s, want 200 with valid true: %s", reply.method, reply.path, reply.status, reply.code, truncated(reply.body))
+		t.Errorf("%s %s: HTTP %d %s, want 200 with valid true: %s", reply.method, redacted(reply.path), reply.status, reply.code, truncated(reply.body))
 	}
 }
 
@@ -104,7 +104,7 @@ func notValid(t *testing.T, reply apiReply) {
 	if valid, answered := validation(reply); answered && !valid {
 		return
 	}
-	t.Errorf("%s %s: HTTP %d %s, want 422 E-REQ-006 or 200 with valid false and its errors: %s", reply.method, reply.path, reply.status,
+	t.Errorf("%s %s: HTTP %d %s, want 422 E-REQ-006 or 200 with valid false and its errors: %s", reply.method, redacted(reply.path), reply.status,
 		reply.code, truncated(reply.body))
 }
 
@@ -190,12 +190,30 @@ func backupCases() []advisoryCase {
 	}
 }
 
+// privateEndpoints are storage endpoints that are not public HTTPS origins.
+var privateEndpoints = []string{"https://169.254.169.254", "https://127.0.0.1:9000", "https://[::1]", "https://10.0.0.1",
+	"https://user:secret@s3.example.test", "https://s3.example.test/?x-id=--config", "http://s3.example.test"}
+
+// escapingPrefixes are object prefixes that leave a destination's own or are no storage coordinate, and untypedBuckets
+// bucket names that are no storage coordinate.
+var (
+	escapingPrefixes = []string{"../victim", "/absolute", "rc/../../victim", "rc/./x", strings.Repeat("p", 129)}
+	untypedBuckets   = []string{"rc;bucket", "../rc", "RC_BUCKET"}
+)
+
+// scheduleChanges move a backup policy off the daily schedule and the bounded retention.
+var scheduleChanges = map[string]map[string]any{
+	"cron schedule":       {"schedule": "* * * * *"},
+	"no retention":        {"retentionDays": 0},
+	"unbounded retention": {"retentionDays": 1000},
+	"shell schedule":      {"schedule": "daily; curl https://example.test"},
+}
+
 // privateDestinations refuses storage endpoints that are not public HTTPS origins.
 func (h *advisoryHarness) privateDestinations(t *testing.T) {
 	t.Helper()
 	owner := h.as("owner")
-	for _, endpoint := range []string{"https://169.254.169.254", "https://127.0.0.1:9000", "https://[::1]", "https://10.0.0.1",
-		"https://user:secret@s3.example.test", "https://s3.example.test/?x-id=--config", "http://s3.example.test"} {
+	for _, endpoint := range privateEndpoints {
 		invalid(t, owner.plan(t, "destination at "+endpoint, "/api/v1/backup-destinations/plan",
 			destinationPlan(fresh("rc-destination"), endpoint, "rc", spareBackup(h))))
 	}
@@ -205,11 +223,11 @@ func (h *advisoryHarness) privateDestinations(t *testing.T) {
 func (h *advisoryHarness) storagePrefixes(t *testing.T) {
 	t.Helper()
 	owner := h.as("owner")
-	for _, prefix := range []string{"../victim", "/absolute", "rc/../../victim", "rc/./x", strings.Repeat("p", 129)} {
+	for _, prefix := range escapingPrefixes {
 		invalid(t, owner.plan(t, "destination prefix "+truncated([]byte(prefix)), "/api/v1/backup-destinations/plan",
 			destinationPlan(fresh("rc-destination"), "https://s3.example.test", prefix, spareBackup(h))))
 	}
-	for _, bucket := range []string{"rc;bucket", "../rc", "RC_BUCKET"} {
+	for _, bucket := range untypedBuckets {
 		body := destinationPlan(fresh("rc-destination"), "https://s3.example.test", "rc", spareBackup(h))
 		body["bucket"] = bucket
 		invalid(t, owner.plan(t, "destination bucket "+bucket, "/api/v1/backup-destinations/plan", body))
@@ -231,12 +249,7 @@ func (h *advisoryHarness) backupAuthority(t *testing.T) {
 func (h *advisoryHarness) policySchedules(t *testing.T) {
 	t.Helper()
 	owner, own := h.as("owner"), h.own
-	for name, change := range map[string]map[string]any{
-		"cron schedule":       {"schedule": "* * * * *"},
-		"no retention":        {"retentionDays": 0},
-		"unbounded retention": {"retentionDays": 1000},
-		"shell schedule":      {"schedule": "daily; curl https://example.test"},
-	} {
+	for name, change := range scheduleChanges {
 		invalid(t, owner.plan(t, "policy with a "+name, "/api/v1/backup-policies/plan",
 			withSpec(policyPlan(fresh("rc-policy"), h.ready.Installation, own.Destination), change)))
 	}
@@ -482,7 +495,7 @@ func (h *advisoryHarness) secondAPI(t *testing.T, emptyKey bool) {
 	defer cancel()
 	code := bootstrap.Run(ctx, []string{"--role", "api"}, logs)
 	if code == 0 || strings.Contains(string(logs.text()), `"phase":"started"`) {
-		t.Errorf("API role with an empty identity key exited %d: %s", code, logs.text())
+		t.Errorf("API role with an empty identity key exited %d: %s", code, redacted(logs.text()))
 	}
 	endpoint, err := netip.ParseAddrPort(address)
 	require(t, err)

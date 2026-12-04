@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/cp/signer"
@@ -35,9 +36,12 @@ type runtimeCase struct {
 	control, attack func(*testing.T, *runtimeHarness)
 }
 
+// runtimeSuite is one suite's runtime cells. prepare, when set, readies what only the suite's cells use, once, in the
+// suite's subtest: what it starts ends with the suite.
 type runtimeSuite struct {
-	name  string
-	cases []runtimeCase
+	name    string
+	cases   []runtimeCase
+	prepare func(*runtimeHarness, *testing.T)
 }
 
 // commonBoundary marks D-066 (나): the control plane and the agent core enforce the advisory's boundary whatever the
@@ -47,11 +51,17 @@ const commonBoundary = "(나) 공통 경계 — "
 
 // TestRuntimeAdvisories binds the v0.1 runtime cells. The subtest path TestRuntimeAdvisories/<suite>/<advisory>/v0.1_런타임
 // is the test value in cases.json. cases.json registers these cells with the integration tag alone, so the RC evidence
-// runs them in a test binary of their own, apart from the control-plane cells of TestCriticalAdvisories.
+// runs them in a test binary of their own, apart from the control-plane cells of TestCriticalAdvisories. E2E-13 runs
+// last: its preparation, the owner's backup journey, takes the most time, and the cells before it need the victim's
+// enrollment while it waits.
 func TestRuntimeAdvisories(t *testing.T) {
 	h := newRuntimeHarness(t)
-	for _, suite := range []runtimeSuite{{"E2E-02", enrollmentRuntimeCases()}, {"E2E-25", tenantRuntimeCases()}} {
+	for _, suite := range []runtimeSuite{{"E2E-02", enrollmentRuntimeCases(), nil}, {"E2E-25", tenantRuntimeCases(), nil},
+		{"E2E-13", backupRuntimeCases(), (*runtimeHarness).prepareBackups}} {
 		t.Run(suite.name, func(t *testing.T) {
+			if suite.prepare != nil {
+				suite.prepare(h, t)
+			}
 			for _, advisory := range suite.cases {
 				t.Run(advisory.id, func(t *testing.T) {
 					t.Run("v0.1 런타임", func(t *testing.T) { h.run(t, advisory) })
@@ -73,6 +83,8 @@ type runtimeHarness struct {
 	// attempts names the attacking nodes' directories.
 	attempts int
 	memo     map[string]string
+	// backup is the E2E-13 cells' backup journey while their suite runs.
+	backup *backupRuntime
 }
 
 func newRuntimeHarness(t *testing.T) *runtimeHarness {
@@ -108,21 +120,27 @@ func (h *runtimeHarness) run(t *testing.T, advisory runtimeCase) {
 	h.sessionAlive(t)
 	t.Logf("거부 뒤 노드 엔진 %d개 그대로, 노드 발급 %v 그대로, 피해 조직 행·설치 신원 그대로, 역할 로그·에이전트 출력·저장 행 카나리 0",
 		len(after.engines), after.issued)
+	if after.storage != nil {
+		t.Logf("거부 뒤 랩 저장소: %s 객체 %d개 그대로(etag 동일·추가 없음), %s 기존 객체 %d개 etag 동일", backupBucket,
+			len(after.storage[backupBucket]), checkpointBucket, len(before.storage[checkpointBucket]))
+	}
 }
 
 func (h *runtimeHarness) sessionAlive(t *testing.T) {
 	t.Helper()
 	if !h.own.session.running() || h.own.checkpoints(t) == 0 {
-		t.Fatalf("the own node's session ended: %s", h.own.session.text())
+		t.Fatalf("the own node's session ended: %s", redacted(h.own.session.text()))
 	}
 }
 
-// runtimeState is what a refused attack must leave as it was.
+// runtimeState is what a refused attack must leave as it was. storage, while the backup journey's lab storage runs, holds
+// the entity tags of its objects by bucket and key.
 type runtimeState struct {
 	tenants tenantSnapshot
 	issued  map[string]int
 	engines map[string][]string
 	victim  string
+	storage map[string]map[string]string
 }
 
 // liveSessionTables are the own organization's tables the own node's live session writes to by itself: the gateway's
@@ -140,7 +158,14 @@ func (h *runtimeHarness) observe(t *testing.T) runtimeState {
 	for name, daemon := range map[string]testkit.DinDNode{"own": h.own.daemon, "victim": h.victim.node.daemon, "spare": h.spare} {
 		engines[name] = h.s.daemonState(t, daemon)
 	}
-	return runtimeState{tenants: tenants, issued: h.s.issuance(t), engines: engines, victim: h.victim.state(t)}
+	state := runtimeState{tenants: tenants, issued: h.s.issuance(t), engines: engines, victim: h.victim.state(t)}
+	if h.backup != nil {
+		state.storage = map[string]map[string]string{}
+		for _, bucket := range []string{backupBucket, checkpointBucket} {
+			state.storage[bucket] = h.backup.storage.objects(t, bucket)
+		}
+	}
+	return state
 }
 
 func (r runtimeState) changes(after runtimeState) []string {
@@ -157,6 +182,21 @@ func (r runtimeState) changes(after runtimeState) []string {
 	}
 	if r.victim != after.victim {
 		changed = append(changed, fmt.Sprintf("victim enrollment or node identity: %s → %s", r.victim, after.victim))
+	}
+	// The worker may add a checkpoint while a cell runs, so the checkpoint bucket may gain objects; no object may change
+	// or go, and the backup bucket may not gain any.
+	for _, bucket := range slices.Sorted(maps.Keys(r.storage)) {
+		before, now := r.storage[bucket], after.storage[bucket]
+		for _, key := range slices.Sorted(maps.Keys(before)) {
+			if tag, kept := now[key]; !kept || tag != before[key] {
+				changed = append(changed, fmt.Sprintf("object %s/%s changed or went", bucket, key))
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(now)) {
+			if _, held := before[key]; !held && bucket != checkpointBucket {
+				changed = append(changed, fmt.Sprintf("object %s/%s appeared", bucket, key))
+			}
+		}
 	}
 	return changed
 }
@@ -187,7 +227,7 @@ func (s *fullStack) seedVictim(t *testing.T, daemon testkit.DinDNode) *victimTen
 	var token []byte
 	require(t, credential.Reveal(func(raw []byte) error { token = bytes.Clone(raw); return nil }))
 	credential.Destroy()
-	s.canary(token)
+	s.canary("enrollment token", token)
 	plane := &controlPlane{t: t, ctx: s.ctx, admin: s.admin, installation: s.installation}
 	require(t, plane.execute([]seedStatement{
 		{"INSERT INTO codename.organizations (id,installation_id,name) VALUES ($1,$2,'rc-victim')", []any{v.org, s.installation.String()}},
@@ -228,7 +268,7 @@ func (v *victimTenant) unenrolled(t *testing.T) {
 	t.Helper()
 	unenrolledNode(t, v.node)
 	if bytes.Contains(v.enrollment.text(), []byte("enrolled as agent")) {
-		t.Fatalf("the victim's node enrolled: %s", v.enrollment.text())
+		t.Fatalf("the victim's node enrolled: %s", redacted(v.enrollment.text()))
 	}
 }
 
@@ -253,7 +293,7 @@ func (h *runtimeHarness) refusedEnrollment(t *testing.T, what, org string, targe
 		enrollmentGrant{address: "https://" + h.s.enrollment(), ca: h.s.nodeCAFingerprint().String()})
 	run := node.enroll(t, token)
 	if code := run.exit(t); code != 2 || !bytes.Contains(run.text(), []byte("enrollment was refused")) {
-		t.Fatalf("%s: exit %d: %s", what, code, run.text())
+		t.Fatalf("%s: exit %d: %s", what, code, redacted(run.text()))
 	}
 	unenrolledNode(t, node)
 	t.Logf("%s: 게이트웨이 거부(종료 2, enrollment was refused), 노드 인증서·에이전트 ID 없음", what)
@@ -386,7 +426,7 @@ func enrollmentRuntimeCases() []runtimeCase {
 				}
 				allowed(t, h.get(t, h.ownPath("/agents/"+h.own.agent.String())), http.StatusOK)
 				for _, secret := range h.nodeSecrets(t) {
-					h.s.canary(secret)
+					h.s.canary("node key", secret)
 				}
 			},
 			func(t *testing.T, h *runtimeHarness) {
@@ -399,10 +439,9 @@ func enrollmentRuntimeCases() []runtimeCase {
 				hidden(t, h.get(t, h.victimPath("/agents")))
 				hidden(t, h.get(t, h.victimPath("/enrollments/"+h.victim.node.agent.String())))
 				hidden(t, h.get(t, h.ownPath("/enrollments/"+h.victim.node.agent.String())))
+				// Every reply, these answers as much as the refusals above, passes the stack's credential scan.
 				for _, path := range []string{"/enrollments", "/enrollments/" + h.own.agent.String(), "/tokens", "/agents/" + h.own.agent.String()} {
-					reply := h.get(t, h.ownPath(path))
-					allowed(t, reply, http.StatusOK)
-					h.s.scanReply(t, reply)
+					allowed(t, h.get(t, h.ownPath(path)), http.StatusOK)
 				}
 			}},
 		{"GHSA-3w2c-jfr2-9pg9", commonBoundary + "등록 승인의 조직·대상 결속은 API·서명기의 경계이며 승인 거부 뒤 노드 인증서 발급 0은 런타임 어댑터와 무관하다.",
@@ -458,15 +497,25 @@ func enrollmentRuntimeCases() []runtimeCase {
 	}
 }
 
-// scanReply requires that a response carries no credential the fixture handled.
-func (s *fullStack) scanReply(t *testing.T, reply apiReply) {
+// scanReply requires that a reply carries none of the credentials the role logs and stored rows may not carry, the
+// canaries and the owner's, in its body or headers, but those it may: permitted are the credentials the reply issues
+// to its caller. The stack's management client passes every reply here, refusals as much as answers, before the
+// caller reads it; a credential a reply issues is listed only once the caller read it. A failure names the credential
+// by its label and the part of the reply that carried it.
+func (s *fullStack) scanReply(t *testing.T, reply apiReply, permitted ...[]byte) {
 	t.Helper()
-	s.mu.Lock()
-	secrets := slices.Clone(s.canaries)
-	s.mu.Unlock()
-	for index, secret := range secrets {
-		if len(secret) > 0 && bytes.Contains(reply.body, secret) {
-			t.Fatalf("%s %s carries credential %d", reply.method, reply.path, index)
+	parts := map[string][]byte{"body": reply.body}
+	for name, values := range reply.header {
+		parts["header "+name] = []byte(strings.Join(values, "\n"))
+	}
+	for _, secret := range s.credentials() {
+		if len(secret) == 0 || slices.ContainsFunc(permitted, func(issued []byte) bool { return bytes.Equal(issued, secret) }) {
+			continue
+		}
+		for _, part := range slices.Sorted(maps.Keys(parts)) {
+			if bytes.Contains(parts[part], secret) {
+				t.Fatalf("%s %s carries %s in its %s", reply.method, redacted(reply.path), runSecrets.label(secret), part)
+			}
 		}
 	}
 }
