@@ -166,6 +166,14 @@ class LedgerTest(unittest.TestCase):
         self.assertIn("RC 원장 미준비 사유", result.stdout)
         self.assertTrue(any("미바인딩" in reason and "v0.2" in reason for reason in report["reasons"]))
 
+    def test_runtime_ledger_uses_independent_top_level_runs(self):
+        package = evidence.MODULE + "/test/e2e"
+        builder = {"package": package, "test": "TestBuilderAdvisories/E2E-06/id", "tags": ["integration"]}
+        backup = dict(builder, test="TestRuntimeAdvisories/E2E-13/id")
+        self.assertNotEqual(evidence.group(builder), evidence.group(backup))
+        self.assertEqual(evidence.group(builder)[:2], evidence.group(backup)[:2])
+        self.assertEqual(evidence.group(dict(builder, tags=["e2e", "integration"]))[-1], "")
+
     def test_forged_records_do_not_replace_a_missing_test(self):
         cases = registry()
         names = subtests(cases)

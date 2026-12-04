@@ -190,7 +190,10 @@ def registered(row, candidate, bindings):
 
 
 def group(case):
-    return case["package"], tuple(case.get("tags", []))
+    package, tags = case["package"], tuple(case.get("tags", []))
+    # The enrolled builder and backup journeys exceed the package budget when run together.
+    shard = case["test"].split("/", 1)[0] if package == MODULE + "/test/e2e" and tags == ("integration",) else ""
+    return package, tags, shard
 
 
 def go(arguments, directory, **options):
@@ -259,22 +262,29 @@ def execute(source, scratch, staging, cases):
     require(probe.returncode == 0, "Go 도구 정보를 읽지 못함")
     toolchain = dict(zip(("go", "os", "arch"), probe.stdout.split()))
     runs = {}
-    for (package, tags), names in sorted(tests.items()):
+    binaries = {}
+    for (package, tags, shard), names in sorted(tests.items()):
         name = package.removeprefix(MODULE + "/").replace("/", ".") + "".join(f"+{tag}" for tag in tags)
-        binary, log = scratch / f"{name}.test", logs / f"{name}.json"
+        key = package, tags
+        if key not in binaries:
+            path = scratch / f"{name}.test"
+            built = go(["test", "-c", "-trimpath", "-mod=readonly", f"-tags={','.join(tags)}", "-o", str(path), package],
+                       source, capture_output=True, text=True)
+            binaries[key] = path if not built.returncode and path.is_file() else None
+            if binaries[key] is None:
+                sys.stderr.write(built.stderr)
+        binary = binaries[key]
+        log = logs / f"{name}{'+' + shard if shard else ''}.json"
         run = {"environment": dict(toolchain, tags=list(tags))}
-        built = go(["test", "-c", "-trimpath", "-mod=readonly", f"-tags={','.join(tags)}", "-o", str(binary), package],
-                   source, capture_output=True, text=True)
-        if built.returncode or not binary.is_file():
-            sys.stderr.write(built.stderr)
-            runs[package, tags] = dict(run, failure="후보 커밋의 시험 바이너리 빌드 실패")
+        if binary is None:
+            runs[package, tags, shard] = dict(run, failure="후보 커밋의 시험 바이너리 빌드 실패")
             continue
         with log.open("wb") as output:
             go(["tool", "test2json", "-t", "-p", package, str(binary), "-test.v=test2json", "-test.paniconexit0",
                 "-test.timeout=10m0s", f"-test.run=^({'|'.join(sorted(names))})$"],
                source / package.removeprefix(MODULE + "/"), stdout=output)
         events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-        runs[package, tags] = dict(run, candidate_digest=f"sha256:{fingerprint(binary)}", events=events,
+        runs[package, tags, shard] = dict(run, candidate_digest=f"sha256:{fingerprint(binary)}", events=events,
                                    log=f"{logs.name}/{log.name}", log_sha256=fingerprint(log),
                                    passed=any(item["Action"] == "pass" and "Test" not in item for item in events))
     return runs
@@ -390,7 +400,7 @@ def main(evidence, strict=False, release=None):
             "assignment_sha256": digest(inputs["cells.tsv"]), "registry_sha256": digest(inputs["cases.json"]),
             "security_gate": gate,
             "candidate_digests": {" ".join([package, *tags]): run["candidate_digest"]
-                                  for (package, tags), run in sorted(runs.items()) if "candidate_digest" in run},
+                                  for (package, tags, _), run in sorted(runs.items()) if "candidate_digest" in run},
             "ready": not dirty and not gate["exit_code"] and not incomplete, "reasons": reasons, "missing_tests": missing,
             "incomplete": incomplete, "advisories": inventory,
         }

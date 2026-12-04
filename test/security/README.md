@@ -16,7 +16,7 @@
 `make test-rc-ledger`는 `test/security/rc/advisories.tsv`의 Critical 권고 96건을 고정 SHA-256으로 확인한다.
 검사기는 `git rev-parse HEAD`와 `git status --porcelain`으로 후보 커밋과 작업 트리를 직접 확인한다.
 원장 입력(`advisories.tsv`, `cells.tsv`, `cases.json`)과 `RELEASE`는 작업 트리가 아니라 후보 커밋에서 읽는다. 후보 커밋의 `test/security/rc/` 항목과 `RELEASE`는 모두 일반 파일(모드 100644)이어야 하고, 심링크가 있으면 판정하지 않고 실패한다.
-후보 커밋을 `git archive`로 내보내 등록된 Go 시험을 패키지별 바이너리로 빌드해 실행하고, `test2json` 이벤트를 `rc-go-test/`에 남긴다.
+후보 커밋을 `git archive`로 내보내 등록된 Go 시험을 패키지별 바이너리로 빌드해 실행하고, `test2json` 이벤트를 `rc-go-test/`에 남긴다. `test/e2e`의 `integration` 단독 태그 런타임 시험은 빌더와 백업 여정의 합이 10분을 넘으므로, 하나의 바이너리를 재사용해 최상위 시험별로 실행한다.
 내보낸 파일 목록과 내용은 후보 커밋 트리와 같아야 한다. `.gitattributes`의 `export-ignore`·`export-subst` 등으로 달라지거나 등록 시험 패키지 아래에 심링크가 있으면 판정하지 않는다.
 같은 내보내기에서 필수 보안 게이트 `scripts/ci/check sec`를 실행해 `rc-security-gate.log`에 남긴다. 이 게이트가 실패하면 준비 완료가 아니다.
 `RC_EVIDENCE_DIR`에 `rc-security.json`과 공개용 최소 증거 `rc-security-public.json`(권고 ID·원인 클래스·시험 ID·결과·판정 출시 버전·후보 출시 버전)을 작성한다.
