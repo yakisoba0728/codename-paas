@@ -65,10 +65,10 @@ var exposedExpectations = map[string][]string{
 		"planAppScale", "planArtifactSubmit", "planBackupCreate", "planBackupDestination", "planBackupPolicySet",
 		"planBackupVerify", "planBuildPoolSet", "planClusterConnect", "planClusterRemove", "planEnvironmentAIPolicy", "planEnvironmentCreate",
 		"planImportBundle", "planNotificationSet", "planNotificationTest", "planOperationCancel", "planPlacementGroupSet",
-		"planProjectCreate", "planProviderAccountConnect", "planRegistrySet", "planReleaseRollback",
+		"planProjectCreate", "planProviderAccountConnect", "planProviderAccountRevoke", "planRegistrySet", "planReleaseRollback",
 		"planResolveHeldOperation", "planSecretBind", "planSecretRevoke", "planServerAdd", "planServerEdit",
 		"planServerRemove", "planSourceConnect", "planSpecApply", "validateSpec", "planRouteSet", "planRouteDelete",
-		"planTunnelConnect", "planTunnelRotate", "planTunnelDelete"},
+		"planTunnelConnect", "planTunnelRotate", "planTunnelDelete", "planUserAccountDelete"},
 	"E-RES-001": {"getAssignment", "getBackup", "getBackupDestination", "getBackupPolicy", "getBuildPool",
 		"getEnrollment", "getNotification", "getSecret", "getSource", "getTunnel", "getVolumeClaim", "verifyBackupDestination"},
 }
