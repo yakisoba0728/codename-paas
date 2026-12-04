@@ -175,7 +175,7 @@ func verifyDirectRouteIntent(ctx context.Context, tx *SigningStepTx, source edge
 	if err != nil {
 		return EdgeSigningIntent{}, err
 	}
-	if err := lockTransitionResource(ctx, tx.tx, binding.Organization, binding.Target, binding.Route); err != nil {
+	if err := tx.LockCurrentRouteTransition(ctx, directRouteShift(binding)); err != nil {
 		return EdgeSigningIntent{}, err
 	}
 	proposed, err := adoptedRouteDigest(ctx, tx.tx, binding.Organization, directRouteShift(binding))
@@ -188,14 +188,6 @@ func verifyDirectRouteIntent(ctx context.Context, tx *SigningStepTx, source edge
 func directRouteBaseline(ctx context.Context, tx *SigningStepTx, source edgeWorkSource, binding ports.EdgeWorkBinding,
 	lease ports.LeaseFence, check func(context.Context, *SigningStepTx, ManagedStepEvidence) (work.Digest, error),
 ) (work.Digest, error) {
-	var adopted bool
-	err := tx.tx.QueryRow(ctx, `SELECT EXISTS (
-	SELECT FROM transition_adoptions WHERE (org_id,target_id,resource_id)=($1,$2,$3) AND previous_fence<$4
-)`, postgresID(binding.Organization), postgresID(binding.Target), postgresID(binding.Route),
-		signedStepGeneration(uint64(binding.Fence))).Scan(&adopted)
-	if err != nil || !adopted {
-		return work.Digest{}, databaseError("could not check direct route adoption", err)
-	}
 	digest, err := check(ctx, tx, ManagedStepEvidence{Project: binding.Project, Environment: binding.Environment,
 		Application: source.app.Bytes, Lease: lease, Fence: uint64(binding.Fence), Shift: directRouteShift(binding)})
 	if err == nil && binding.Profile != source.from {

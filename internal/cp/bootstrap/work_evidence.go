@@ -69,6 +69,9 @@ func (s workEvidenceStore) approvedEffect(ctx context.Context, tx *postgres.Sign
 			return retiredInstance{}, evidence.Input, nil
 		}
 		route, err := s.shifting(ctx, tx, evidence)
+		if err == nil {
+			err = tx.LockCurrentRouteTransition(ctx, evidence.Shift)
+		}
 		return retiredInstance{}, route, err
 	case postgres.StageDrain:
 		if len(evidence.Signature) != 0 {

@@ -153,6 +153,9 @@ AND NOT EXISTS (SELECT FROM step_signing_intents WHERE operation_id=$5 AND expir
 	production := r4REST{f: f, address: "http://" + f.api, bearer: f.seedR4RESTSession(f.identityKey[:], r2ID(r2Installation)),
 		client: &http.Client{Timeout: 5 * time.Second}}
 	t.Cleanup(production.client.CloseIdleConnections)
+	if direct {
+		f.assertS3UnadoptedRouteHeld(production, appID, edge)
+	}
 	key := f.seedS3TOTP()
 	defer clear(key)
 	production.call(http.MethodGet, "/api/v1/operations/"+incident, nil, "", 200, &held)
@@ -219,6 +222,9 @@ JOIN mfa_consumptions m ON (m.challenge_id,m.session_id)=(a.mfa_challenge_id,a.a
 JOIN transition_adoption_verifications v ON (v.org_id,v.plan_id,v.plan_digest,v.evidence_digest)=(a.org_id,a.plan_id,a.plan_digest,a.evidence_digest)
 WHERE old.phase='Held' AND a.previous_operation_id=$1 AND a.adoption_operation_id=$2`, &routeDigest, incident, accepted.Metadata.Uid.String())
 
+	if direct {
+		f.assertS3ProfileChangeHeld(production, appID, edge, "")
+	}
 	next := f.s3EdgeSuccessor(production, app, nextRevision, direct)
 	nextID := next.Metadata.Uid.String()
 	f.waitR4Rollout(nextID)
@@ -240,6 +246,7 @@ WHERE i.operation_id=$1 AND i.role='edge' AND i.authorized_action='ApplyRoute' A
 		t.Fatalf("the signed successor failed to serve through Traefik: status=%d err=%v", status, err)
 	}
 	if direct {
+		f.assertS3ProfileChangeHeld(production, appID, edge, nextID)
 		f.assertS3ProfileChangeAfterAdoption(nextID, accepted.Metadata.Uid.String())
 	}
 }

@@ -37,6 +37,17 @@ func startTransitionReview(ctx context.Context, endpoint cpipc.Endpoint, store *
 			return cpipc.ErrDenied
 		}
 		return nil
+	}, func(ctx context.Context, request ports.RouteTransitionCheck) error {
+		if request.Scope.InstallationID != installation {
+			return cpipc.ErrDenied
+		}
+		evidence := workEvidenceStore{installation: installation}
+		if err := store.CheckRouteTransition(ctx, request, func(tx *postgres.SigningStepTx, history postgres.RouteTransitionHistory) error {
+			return evidence.checkRouteChange(ctx, tx, request, history)
+		}); err != nil {
+			return cpipc.ErrDenied
+		}
+		return nil
 	})
 }
 

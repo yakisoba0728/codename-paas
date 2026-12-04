@@ -61,7 +61,7 @@ func writeSpecRoute(ctx context.Context, db *tenantTx, plan model.PlanID, step i
 			OrgID: db.org(), PlanID: postgresID(work.ID(plan)), RouteID: postgresID(target),
 		}))
 	}
-	return stageRouteSet(ctx, db, plan, target, base, input, state)
+	return stageRouteSet(ctx, db, plan, target, base, input, state, nil)
 }
 
 // ReadSpecRouteWork resolves only the numbered route document bound to this approved operation.

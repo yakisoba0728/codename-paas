@@ -392,6 +392,13 @@ func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) e
 	}
 	if endpoint != nil {
 		review, confirm := cpipc.NewTransitionReviewer(*endpoint), cpipc.NewTransitionConfirmer(*endpoint)
+		checkRoute := cpipc.NewRouteTransitionChecker(*endpoint)
+		releases.RouteTransition = func(ctx context.Context, request ports.RouteTransitionCheck) error {
+			if err := checkRoute(ctx, request); err != nil {
+				return errcode.RUN002
+			}
+			return nil
+		}
 		releases.TransitionConfirm = func(ctx context.Context, request ports.TransitionAdoptionConfirmation) error {
 			if err := confirm(ctx, request); err != nil {
 				return errcode.PLAN003

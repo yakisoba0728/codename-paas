@@ -21,9 +21,10 @@ import (
 )
 
 type EdgeConfiguration struct {
-	Plans     *PlanStore
-	RouteTXT  ports.VerifyRouteTXT
-	RouteWork runtime.RouteWorkEncoder
+	Plans           *PlanStore
+	RouteTXT        ports.VerifyRouteTXT
+	RouteWork       runtime.RouteWorkEncoder
+	RouteTransition ports.RouteTransitionChecker
 }
 
 type configurationReview struct {

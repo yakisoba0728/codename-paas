@@ -39,3 +39,14 @@ type TransitionAdoptionConfirmation struct {
 }
 
 type TransitionAdoptionConfirmer func(context.Context, TransitionAdoptionConfirmation) error
+
+// RouteTransitionCheck asks the signer to verify the current signed route history
+// before the API changes the desired route generation.
+type RouteTransitionCheck struct {
+	Scope         model.ScopeRef
+	Route         work.ID
+	Generation    work.Generation
+	ProfileChange bool
+}
+
+type RouteTransitionChecker func(context.Context, RouteTransitionCheck) error

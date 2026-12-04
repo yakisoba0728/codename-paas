@@ -10,7 +10,9 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/trust"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
@@ -160,10 +162,55 @@ func (s workEvidenceStore) approvedRouteBaseline(ctx context.Context, tx *postgr
 	if err != nil || !found {
 		return work.Digest{}, err
 	}
+	return s.routeBaselineFor(ctx, tx, step, prior, func() error {
+		_, err := s.checkedRouteShift(ctx, tx, step, false)
+		return err
+	})
+}
+
+func (s workEvidenceStore) directRouteBaseline(ctx context.Context, tx *postgres.SigningStepTx, step postgres.ManagedStepEvidence) (work.Digest, error) {
+	prior, found, err := tx.DirectRoutePredecessor(ctx, step)
+	if err != nil || !found {
+		return work.Digest{}, err
+	}
+	return s.routeBaselineFor(ctx, tx, step, prior, func() error {
+		if prior.Target != step.Shift.Target || prior.Agent != step.Shift.Agent {
+			return errcode.RUN002
+		}
+		_, err := s.verifyRouteTerminal(ctx, tx, step.Lease.Key.TrustGeneration, step.Lease.Key.OrganizationID,
+			step.Project, step.Environment, step.Shift.ID, prior)
+		return err
+	})
+}
+
+func (s workEvidenceStore) verifyRouteTerminal(ctx context.Context, tx routeShiftLedger, trustGeneration work.Generation,
+	org, project, environment, route work.ID, prior postgres.SignedRouteShift,
+) (bool, error) {
+	if prior.Trust == 0 || prior.Trust > uint64(trustGeneration) || prior.Enrollment == 0 || len(prior.Receipt.Signature) == 0 {
+		return false, errcode.RUN002
+	}
+	keys, err := tx.CertifiedKeys(ctx, prior.Agent, prior.Trust, prior.Enrollment)
+	if err != nil {
+		return false, err
+	}
+	report, ok := settledReceipt(receiptScope{Installation: s.installation, Organization: org, Project: project,
+		Environment: environment, Resource: route, Target: prior.Target, Agent: prior.Agent, Role: work.RoleEdge},
+		keys, prior.Receipt.Input, prior.Receipt.SigningBytes, prior.Receipt.Signature)
+	if !ok || report.OperationId != prior.Operation.String() || report.Step != uint32(prior.Step) ||
+		!bytes.Equal(report.WorkDigest, prior.Digest[:]) || report.ResourceGeneration != prior.Generation ||
+		report.ResourceFence != prior.Fence || report.Sequence != prior.Sequence ||
+		report.EnrollmentGeneration != prior.Enrollment || report.TrustGeneration != prior.Trust {
+		return false, errcode.RUN002
+	}
+	return succeeded(report), nil
+}
+
+func (s workEvidenceStore) routeBaselineFor(ctx context.Context, tx *postgres.SigningStepTx, step postgres.ManagedStepEvidence,
+	prior postgres.SignedRouteShift, settled func() error,
+) (work.Digest, error) {
 	baseline, err := tx.RouteBaseline(ctx, step)
 	if errors.Is(err, postgres.ErrNotFound) || (err == nil && baseline.Evidence.Fence < prior.Fence) {
-		_, err := s.checkedRouteShift(ctx, tx, step, false)
-		return work.Digest{}, err
+		return work.Digest{}, settled()
 	}
 	if err != nil {
 		return work.Digest{}, err
@@ -192,4 +239,32 @@ func (s workEvidenceStore) approvedRouteBaseline(ctx context.Context, tx *postgr
 		return work.Digest{}, err
 	}
 	return seen.RouteDigest, nil
+}
+
+func (s workEvidenceStore) checkRouteChange(ctx context.Context, tx *postgres.SigningStepTx, req ports.RouteTransitionCheck,
+	history postgres.RouteTransitionHistory,
+) error {
+	if !history.HasLatest && !history.Adopted {
+		return nil
+	}
+	verify := func(prior postgres.SignedRouteShift) (bool, error) {
+		if prior.Target != history.Target {
+			return false, errcode.RUN002
+		}
+		return s.verifyRouteTerminal(ctx, tx, history.Trust, req.Scope.OrganizationID,
+			req.Scope.ProjectID, req.Scope.EnvironmentID, req.Route, prior)
+	}
+	if req.ProfileChange && history.Adopted {
+		success, err := verify(history.UsedBy)
+		if err != nil || !success {
+			return errcode.RUN002
+		}
+	}
+	if !req.ProfileChange && history.Adopted && history.UsedBy.Operation == (work.ID{}) &&
+		history.Latest.Operation == history.PreviousOperation && history.Latest.Fence == history.PreviousFence &&
+		history.Latest.Target == history.Target {
+		return nil
+	}
+	_, err := verify(history.Latest)
+	return err
 }

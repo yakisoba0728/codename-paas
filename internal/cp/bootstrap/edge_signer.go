@@ -26,7 +26,7 @@ func (s EdgeSigner) SignApprovedStep(ctx context.Context, step ports.ApprovedSte
 		return ports.SignedEnvelope{}, cpipc.ErrConfig
 	}
 	evidence := workEvidenceStore{installation: s.Installation}
-	envelope, err := s.Store.SignEdgeWork(ctx, s.Installation, step, s.Key.PublicKey(), agentwire.BindApprovedRouteBackends, verifyDirectRouteBackend, evidence.approvedRouteBaseline, s.sign)
+	envelope, err := s.Store.SignEdgeWork(ctx, s.Installation, step, s.Key.PublicKey(), agentwire.BindApprovedRouteBackends, verifyDirectRouteBackend, evidence.directRouteBaseline, s.sign)
 	if errors.Is(err, errcode.AGENT003) || errors.Is(err, errcode.ROUTE002) || errors.Is(err, errcode.RUN002) {
 		return ports.SignedEnvelope{}, errors.Join(cpipc.ErrDenied, err)
 	}

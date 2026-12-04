@@ -4,12 +4,16 @@ package docker_test
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/netip"
+	"strconv"
+	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/signer"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -68,8 +72,6 @@ JOIN routes r ON (r.org_id,r.id)=(o.org_id,o.subject_id) WHERE o.id=$1`, success
 	payload := must(json.Marshal(r2Config{"routeTransition": ports.RouteNetworkInput{Generation: generation + 1,
 		PathWork: ports.RoutePathWork{Prepare: path}}}))
 	// The existing network planner fixture supplies approved path bytes before the worker runs.
-	f.seedR4Tunnel(r4EdgeRoute)
-	f.connectR4Tunnel(r4EdgeRoute)
 	var operation string
 	f.query(`WITH plan AS (
     INSERT INTO change_plans(org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
@@ -93,9 +95,82 @@ JOIN routes r ON (r.org_id,r.id)=(o.org_id,o.subject_id) WHERE o.id=$1`, success
     FROM successor o JOIN operation_authorizations a ON (a.org_id,a.operation_id)=(o.org_id,$1)
 )
 UPDATE routes r SET route_generation=route_generation+1,pending_operation_id=o.id,
-    pending_change='exposure-change',pending_exposure_mode='tunnel',pending_tunnel_id=r.tunnel_id,
-    pending_account_id=r.account_id,exposure_mode='edge',tunnel_id=NULL,account_id=NULL
-FROM successor o WHERE (r.org_id,r.id)=(o.org_id,o.subject_id)
+    pending_change='exposure-change',pending_exposure_mode='tunnel',pending_tunnel_id=t.id,pending_account_id=t.account_id
+FROM successor o,tunnels t WHERE (r.org_id,r.id)=(o.org_id,o.subject_id)
+  AND (t.org_id,t.group_id)=(r.org_id,r.selected_group_id)
 RETURNING o.id::text`, &operation, successor, payload, generation)
 	return operation
+}
+
+func (f *r2Fixture) assertS3UnadoptedRouteHeld(api r4REST, app string, edge r4Edge) {
+	f.t.Helper()
+	const name = "s3-adoption"
+	f.sql("UPDATE routes SET name=$1 WHERE id=$2", name, r4EdgeRoute)
+	f.assertS3RouteApplyHeld(api, app, edge, "edge", "")
+}
+
+func (f *r2Fixture) assertS3ProfileChangeHeld(api r4REST, app string, edge r4Edge, unresolved string) {
+	f.t.Helper()
+	if unresolved == "" {
+		f.seedR4Tunnel(r4EdgeRoute)
+		f.connectR4Tunnel(r4EdgeRoute)
+		f.sql("UPDATE provider_accounts SET active=true,scope_verified_at=now() WHERE id=(SELECT account_id FROM routes WHERE id=$1)", r4EdgeRoute)
+		f.sql("UPDATE routes SET exposure_mode='edge',tunnel_id=NULL,account_id=NULL WHERE id=$1", r4EdgeRoute)
+	} else {
+		// Keep the committed use and its signed envelope. Hide the terminal
+		// report to model an unsettled successor in the signer's ledger.
+		f.sql("UPDATE work_receipts SET phase='ResultUnknown' WHERE operation_id=$1 AND phase='Completed'", unresolved)
+		defer f.sql("UPDATE work_receipts SET phase='Completed' WHERE operation_id=$1 AND phase='ResultUnknown'", unresolved)
+	}
+	var tunnel, account string
+	check(f.t, f.admin.QueryRow(f.ctx, `SELECT t.id::text,t.account_id::text FROM tunnels t JOIN routes r
+ON (r.org_id,r.selected_group_id)=(t.org_id,t.group_id) WHERE r.id=$1`, r4EdgeRoute).Scan(&tunnel, &account))
+	for _, profile := range []string{"tunnel", "edge"} {
+		name := "first-profile-" + profile
+		if unresolved != "" {
+			name = "unsettled-successor-" + profile
+		}
+		f.t.Run(name, func(t *testing.T) {
+			if profile == "edge" {
+				// Reverse the source profile in the fixture while retaining the same adoption.
+				f.sql("UPDATE routes SET exposure_mode='tunnel',tunnel_id=$2,account_id=$3 WHERE id=$1", r4EdgeRoute, tunnel, account)
+			}
+			f.assertS3RouteApplyHeld(api, app, edge, profile, tunnel)
+		})
+	}
+	f.sql("UPDATE routes SET exposure_mode='edge',tunnel_id=NULL,account_id=NULL WHERE id=$1", r4EdgeRoute)
+}
+
+func (f *r2Fixture) assertS3RouteApplyHeld(api r4REST, app string, edge r4Edge, profile, tunnel string) {
+	f.t.Helper()
+	var generation uint64
+	var group string
+	check(f.t, f.admin.QueryRow(f.ctx, "SELECT route_generation,selected_group_id::text FROM routes WHERE id=$1", r4EdgeRoute).
+		Scan(&generation, &group))
+	request := s3DirectRouteRequest("s3-adoption", app, group, generation)
+	if profile == "tunnel" {
+		request["spec"].(r2Config)["exposure"] = r2Config{"mode": "tunnel", "tunnelRef": tunnel}
+	}
+	plan := api.plan(r4RESTEnv+"/routes/plan", request)
+	snapshot := func() string {
+		var result string
+		f.query(`SELECT jsonb_build_object('route',to_jsonb(r),'fences',(
+    SELECT jsonb_agg(to_jsonb(f) ORDER BY f.target_id) FROM resource_fences f WHERE (f.org_id,f.resource_id)=(r.org_id,r.id)
+),'planPhase',(SELECT phase FROM change_plans WHERE id=$2),
+ 'operation',(SELECT count(*) FROM operations WHERE plan_id=$2),
+ 'outbox',(SELECT count(*) FROM outbox b JOIN operations o ON (o.org_id,o.id)=(b.org_id,b.operation_id) WHERE o.plan_id=$2),
+ 'providerAttempts',(SELECT count(*) FROM operation_steps s JOIN operations o USING(org_id)
+   WHERE (o.id,o.plan_id)=(s.operation_id,$2) AND s.provider_attempt IS NOT NULL))::text
+FROM routes r WHERE r.id=$1`, &result, r4EdgeRoute, plan.Metadata.Uid.String())
+		return result
+	}
+	before := snapshot()
+	var denied server.Problem
+	api.call(http.MethodPost, s3ApplyPath(plan), r2Config{}, strconv.Quote(plan.Status.Digest), http.StatusUnprocessableEntity, &denied)
+	if denied.Code != "E-RUN-002" || snapshot() != before {
+		f.t.Fatalf("the route apply did not hold before staging or authorizing provider calls: %s", denied.Code)
+	}
+	if status, err := edge.status(f.ctx, r4EdgeHost); err != nil || status != http.StatusOK {
+		f.t.Fatalf("blocked apply disturbed the serving route: status=%d err=%v", status, err)
+	}
 }

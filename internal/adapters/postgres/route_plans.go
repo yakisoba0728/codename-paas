@@ -338,20 +338,26 @@ func (s EdgeConfiguration) applyRouteSet(ctx context.Context, tx ports.TenantTx,
 		return createApprovedRoute(ctx, db, target, input, state)
 	}
 	if s.RouteWork != nil && simpleManualRoute(input, state.subject) {
+		if err := checkRouteChange(ctx, db, target, state.subject.Generation, false, s.RouteTransition); err != nil {
+			return err
+		}
 		return configurationWrite(db.queries.ApplyManualEdgeRoute(ctx, sqlgen.ApplyManualEdgeRouteParams{
 			OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: signedStepGeneration(uint64(plan.BaseGeneration)),
 			ApplicationID: postgresID(input.Spec.ApplicationRef), ServiceID: state.service, PortName: input.Spec.Port,
 			GroupID: postgresID(input.Spec.Routing.GroupRefs[0]),
 		}))
 	}
-	return stageRouteSet(ctx, db, plan.ID, target, signedStepGeneration(uint64(plan.BaseGeneration)), input, state)
+	return stageRouteSet(ctx, db, plan.ID, target, signedStepGeneration(uint64(plan.BaseGeneration)), input, state, s.RouteTransition)
 }
 
 func stageRouteSet(ctx context.Context, db *tenantTx, plan model.PlanID, target work.ID, generation int64,
-	input routeChangeInput, state routePlanState) error {
+	input routeChangeInput, state routePlanState, check ports.RouteTransitionChecker) error {
 	params := sqlgen.StageApprovedRouteChangeParams{OrgID: db.org(), PlanID: postgresID(work.ID(plan)),
 		RouteID: postgresID(target), BaseGeneration: generation, ChangeKind: pgtype.Text{String: "dns-change", Valid: true}}
 	if state.subject.ExposureMode != input.Spec.Exposure.Mode {
+		if err := checkRouteChange(ctx, db, target, generation, true, check); err != nil {
+			return err
+		}
 		params.ChangeKind.String = "exposure-change"
 		params.ExposureMode = pgtype.Text{String: input.Spec.Exposure.Mode, Valid: true}
 		params.TunnelID, params.AccountID = state.tunnel, state.account

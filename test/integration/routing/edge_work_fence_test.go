@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/signer"
+	"github.com/codename-dev/codename/internal/domain/routing"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -36,6 +37,18 @@ func TestEdgeSigningFencesUnknownUnacknowledgedWork(t *testing.T) {
 	check(t, store.PrepareEdgeWork(db.ctx, fence, intent, nil))
 	checkEdgeFenceResend(t, db, store, authority, ref)
 	assertExpiredEdgeWorkIsHeld(t, db, store, authority, ref)
+
+	next := db.applyRoute(2, backend, goodRoutePort, routing.DNSChallenge{}, false)
+	key.OperationID = ports.OperationID(next.op)
+	intent, fence = loadEdgeWorkFence(t, db, store, key)
+	check(t, store.PrepareEdgeWork(db.ctx, fence, intent, nil))
+	_, err = authority.SignApprovedStep(db.ctx, ports.ApprovedStepRef{Key: key, Fence: fence})
+	requireRouteError(t, err, errcode.RUN002)
+	var signed int
+	check(t, db.admin.QueryRow(db.ctx, "SELECT count(*) FROM signed_envelopes WHERE operation_id=$1", next.op).Scan(&signed))
+	if signed != 0 {
+		t.Fatal("an unresolved predecessor authorized new direct route work")
+	}
 }
 
 func loadEdgeWorkFence(t *testing.T, db *routeDatabase, store *postgres.Store, key ports.StepKey) (postgres.EdgeWork, ports.LeaseFence) {
