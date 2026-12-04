@@ -4,6 +4,7 @@ package docker_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -214,7 +215,13 @@ WHERE e.agent_id=$1 AND e.phase='Pending' AND e.revoked_at IS NULL AND e.csr_fin
 // records an open identity incident, which it returns.
 func (f *r2Fixture) quarantinePeer(peer r2Peer) work.ID {
 	f.t.Helper()
-	f.assertPeerQuarantined(peer)
+	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	wire, _, _ := f.authenticatedPeerStream(ctx, peer)
+	defer func() { _ = wire.CloseRequest(); _ = wire.CloseResponse() }()
+	if frame, err := wire.Receive(); err == nil || ctx.Err() != nil {
+		f.t.Fatalf("signer did not deny the duplicate after journal confirmation: %T, %v", frame, err)
+	}
 	var incident string
 	f.wait("signer records the identity incident", func() bool {
 		err := f.admin.QueryRow(f.ctx, "SELECT incident_id::text FROM agent_identity_quarantines WHERE agent_id=$1 AND released_at IS NULL",

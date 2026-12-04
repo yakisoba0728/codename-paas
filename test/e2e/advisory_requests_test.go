@@ -8,12 +8,17 @@ import (
 	"encoding/hex"
 	"maps"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/id"
 )
 
@@ -118,7 +123,7 @@ func gitSource(url, ref string) func(map[string]any) {
 	}
 }
 
-// catalogWord matches whole words of a path segment or an operation ID split at case changes.
+// catalogWords splits a path or operation ID into lowercase words.
 func catalogWords(text string) []string {
 	split := regexp.MustCompile(`[A-Z]?[a-z0-9]+|[A-Z]+`).FindAllString(text, -1)
 	words := make([]string, 0, len(split))
@@ -134,13 +139,19 @@ func catalogLacks(t *testing.T, capability string, words []string) int {
 	t.Helper()
 	spec, err := server.GetSpec()
 	require(t, err)
+	return catalogLacksExcept(t, spec, capability, words, nil)
+}
+
+func catalogLacksExcept(t *testing.T, spec *openapi3.T, capability string, words []string, except func(string, string, *openapi3.Operation) bool) int {
+	t.Helper()
 	for path, item := range spec.Paths.Map() {
 		for method, operation := range item.Operations() {
+			if except != nil && except(method, path, operation) {
+				continue
+			}
 			found := append(catalogWords(operation.OperationID), catalogWords(path)...)
-			for _, word := range words {
-				if slices.Contains(found, word) {
-					t.Errorf("%s %s (%s) offers %s", method, path, operation.OperationID, capability)
-				}
+			if slices.ContainsFunc(words, func(word string) bool { return slices.Contains(found, word) }) {
+				t.Errorf("%s %s (%s) offers %s", method, path, operation.OperationID, capability)
 			}
 		}
 	}
@@ -153,6 +164,11 @@ func catalogLacks(t *testing.T, capability string, words []string) int {
 func (h *advisoryHarness) absent(t *testing.T, capability string, words []string, probes ...[2]string) {
 	t.Helper()
 	paths := catalogLacks(t, capability, words)
+	h.recordAndProbeAbsence(t, paths, capability, words, probes...)
+}
+
+func (h *advisoryHarness) recordAndProbeAbsence(t *testing.T, paths int, capability string, words []string, probes ...[2]string) {
+	t.Helper()
 	if h.record != nil {
 		request := "no operation offers " + capability + " (" + strings.Join(words, ", ") + ")"
 		h.record.Observations = append(h.record.Observations, observation{Phase: "control", Principal: "catalog", Method: "OPENAPI",
@@ -200,9 +216,62 @@ func (h *advisoryHarness) restoreAbsent(t *testing.T) {
 		[2]string{http.MethodPost, "/api/v1/backups/" + h.own.Backup + "/restore"}, [2]string{http.MethodPost, envPath(h.own) + "/databases/import"})
 }
 
+const (
+	membershipChanges = "direct membership, role or invitation changes"
+	accountDeletePath = "/api/v1/organizations/{orgId}/users/{userId}/delete/plan"
+	// The generated server catalog uses the exported Go operation ID.
+	accountDeleteOperation = "PlanUserAccountDelete"
+)
+
+var membershipWords = []string{"member", "members", "membership", "memberships", "role", "roles", "invite", "invitation", "invitations", "user", "users"}
+
+func TestMembershipChangeCatalog(t *testing.T) {
+	membershipCatalogLacks(t)
+}
+
+func membershipCatalogLacks(t *testing.T) int {
+	t.Helper()
+	spec, err := server.GetSpec()
+	require(t, err)
+	item := spec.Paths.Value(accountDeletePath)
+	action := model.PlanUserAccountDelete
+	if item == nil || item.Post == nil || item.Post.OperationID != accountDeleteOperation {
+		t.Fatalf("POST %s must publish %s", accountDeletePath, accountDeleteOperation)
+	}
+	plan := item.Post
+	humanOnly := openapi3.SecurityRequirements{{"HumanBearer": {}}}
+	if !reflect.DeepEqual(plan.Security, &humanOnly) || plan.Extensions["x-codename-policy"] != "human-mfa" ||
+		plan.Extensions["x-codename-risk"] != string(model.RiskDestructive) {
+		t.Errorf("%s must remain a human-only destructive plan under the human-mfa policy", action)
+	}
+	created := plan.Responses.Value("201")
+	mcp, _ := plan.Extensions["x-codename-mcp"].(map[string]any)
+	if created == nil || created.Ref != "#/components/responses/PlanCreated" || mcp["exposure"] != "excluded" {
+		t.Errorf("%s must return a ChangePlan and remain excluded from MCP", action)
+	}
+	rule, ok := policy.Lookup(action)
+	if !ok || rule.Permission != "human-mfa" || rule.Risk != model.RiskDestructive ||
+		!policy.HumanFreshMFA(action, model.CheckpointRevocationPlan(action)) {
+		t.Errorf("%s must require a human MFA session and fresh MFA when applying the plan", action)
+	}
+	apply := spec.Paths.Value("/api/v1/change-plans/{planId}/apply")
+	if apply == nil || apply.Post == nil {
+		t.Fatal("the common plan apply operation is missing")
+	}
+	headers := apply.Post.Parameters
+	if digest := headers.GetByInAndName("header", "If-Match"); digest == nil || !digest.Required ||
+		headers.GetByInAndName("header", "Codename-Step-Up") == nil {
+		t.Errorf("%s must apply through the common plan digest and step-up headers", action)
+	}
+	return catalogLacksExcept(t, spec, membershipChanges, membershipWords, func(method, path string, operation *openapi3.Operation) bool {
+		return method == http.MethodPost && path == accountDeletePath && operation.OperationID == accountDeleteOperation
+	})
+}
+
 func (h *advisoryHarness) roleAbsent(t *testing.T) {
 	t.Helper()
-	h.absent(t, "membership, role or invitation changes", []string{"member", "members", "membership", "role", "roles", "invite", "invitation", "user", "users"},
+	paths := membershipCatalogLacks(t)
+	h.recordAndProbeAbsence(t, paths, membershipChanges, membershipWords,
 		[2]string{http.MethodPost, orgPath(h.own) + "/members/" + h.subject + "/role"}, [2]string{http.MethodPost, orgPath(h.own) + "/invitations"})
 }
 
