@@ -79,6 +79,7 @@ type r2Fixture struct {
 	identityKey                [32]byte
 	caDigest                   work.Digest
 	roles                      map[string]string
+	roleListeners              map[string][]net.Listener
 }
 
 func TestR2ProductProcesses(t *testing.T) {
@@ -199,7 +200,10 @@ func r2SetupDatabase(t *testing.T, ctx context.Context, root string, image work.
 	t.Helper()
 	admin := must(pgx.Connect(ctx, dsn))
 	f := &r2Fixture{t: t, ctx: ctx, admin: admin, adminDSN: dsn, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
-		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t), enrollment: r2Address(t)}
+		roles: make(map[string]string), roleListeners: make(map[string][]net.Listener)}
+	f.gateway = f.reserveRoleAddress("gateway")
+	f.enrollment = f.reserveRoleAddress("gateway")
+	f.api = f.reserveRoleAddress("api")
 	t.Cleanup(func() { check(t, f.admin.Close(context.WithoutCancel(ctx))) })
 	f.sql(testkit.PostgresInstallSQL(t, "../../../db", "codename_test"))
 	f.sql("REVOKE CONNECT,TEMP ON DATABASE codename_test FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC")
@@ -250,6 +254,13 @@ func r2Address(t *testing.T) string {
 	t.Helper()
 	listener := must((&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0"))
 	defer func() { check(t, listener.Close()) }()
+	return listener.Addr().String()
+}
+
+func (f *r2Fixture) reserveRoleAddress(role string) string {
+	listener := must((&net.ListenConfig{}).Listen(f.t.Context(), "tcp", "127.0.0.1:0"))
+	f.roleListeners[role] = append(f.roleListeners[role], listener)
+	f.t.Cleanup(func() { _ = listener.Close() })
 	return listener.Addr().String()
 }
 
@@ -454,6 +465,10 @@ func (f *r2Fixture) startRoleInstance(role, instance string, uid, group int, cfg
 		}
 		_, _ = execargv.RunProductFixtureDocker(ctx, "rm", "-f", name)
 	})
+	for _, listener := range f.roleListeners[instance] {
+		check(f.t, listener.Close())
+	}
+	delete(f.roleListeners, instance)
 	f.docker(args...)
 	f.roles[instance] = name
 }
