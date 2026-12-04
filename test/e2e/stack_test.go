@@ -272,6 +272,7 @@ func (s *fullStack) build() {
 		if err != nil {
 			s.t.Fatalf("build %s: %v: %s", name, err, redacted(out))
 		}
+		require(s.t, os.Chmod(s.binary(name), 0o755))
 	}
 }
 

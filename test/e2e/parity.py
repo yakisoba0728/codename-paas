@@ -6,7 +6,7 @@ server's canonical encoding. This module starts the real processes and compares 
 
 import base64
 from collections import Counter, namedtuple
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import http.client
@@ -905,7 +905,7 @@ class Journey:
 
     def kill_switch(self, deploy_token, deploy_actor, deploy_mcp, rollback_token, rollback_actor, rollback_mcp, spare,
                     ai_operations):
-        """Disable organization AI writes through REST, re-enable through CLI, and compare their replays.
+        """Disable and re-enable organization AI writes through CLI and compare their REST replays.
 
         D-048 보강/정정: the switch stops AI writes only. The policy generation stays, reads keep working, the AI plans not
         yet applied become Stale(ai-disabled) and stay closed after re-enabling, and a human plan does not change.
@@ -925,23 +925,26 @@ class Journey:
         for action, reply in ai_attempts.items():
             check(reply.status == 404 and reply.body.get("code") == "E-RES-001", f"AI 토큰 {action}AI 응답 {reply.status}")
         disable_key = key()
-        disabled = self.audited("kill-switch-disable", {"rest": lambda: self.switch_ai("disable", base, disable_key)},
-                                [allowed("disableAI")], actor=self.subject)["rest"]
-        check(self.expect(disabled, 200, "AI 쓰기 중지").body == {"disabled": True, "policyGeneration": base},
-              f"AI 쓰기 중지 응답 불일치 {disabled.body}")
+        disable_started = datetime.now(timezone.utc)
+        disabled = self.audited("kill-switch-disable", {"cli": lambda: self.cli_switch_ai("disable", base, disable_key)},
+                                [allowed("disableAI")], actor=self.subject)["cli"]
+        disable_finished = datetime.now(timezone.utc)
+        disable_id = self.last_rows["cli"][0][1]["requestId"] if self.last_rows["cli"] else None
+        check(disabled == {"disabled": True, "policyGeneration": base}, f"AI 쓰기 중지 응답 불일치 {disabled}")
         # A replay is a request of its own and is audited with its own request ID.
         replayed = self.audited("kill-switch-disable-replay", {
             "rest": lambda: self.switch_ai("disable", base, disable_key),
             "cli": lambda: self.cli_switch_ai("disable", base, disable_key),
         }, [allowed("disableAI")], actor=self.subject)
-        check(self.expect(replayed["rest"], 200, "AI 쓰기 중지 재생").body == disabled.body, "중지 재생이 다른 세대를 반환")
-        equivalent(disabled.body, replayed["cli"], path="cli")
+        equivalent(disabled, self.expect(replayed["rest"], 200, "AI 쓰기 중지 재생").body, path="rest")
+        equivalent(disabled, replayed["cli"], path="cli")
         disable_cli_id = self.last_rows["cli"][0][1]["requestId"] if self.last_rows["cli"] else None
         other = self.audited("kill-switch-other-base", {
             "rest": lambda: self.switch_ai("disable", base + 1, key()),
             "cli": lambda: self.cli_switch_ai("disable", base + 1, key(), expected=5),
         }, [refused("disableAI", "E-PLAN-003")], actor=self.subject)
         self.report["humanCLI"]["ai disable"] = {
+            "requestId": disable_id,
             "replayRequestId": disable_cli_id,
             "staleGeneration": self.human_problem("E-PLAN-003", 409, other),
         }
@@ -968,9 +971,12 @@ class Journey:
         }, [REVIEWED], actor=rollback_actor)
         same(reviewed["rest"], reviewed["cli"], reviewed["mcp"], "plan_show")
         closed = reviewed["rest"]
-        stale = [(item["status"], item["reason"]) for item in closed["status"]["conditions"] if item["type"] == "Stale"]
-        check(closed["status"]["phase"] == "Stale" and stale == [("True", "ai-disabled")],
+        stale = [item for item in closed["status"]["conditions"] if item["type"] == "Stale"]
+        check(closed["status"]["phase"] == "Stale"
+              and [(item["status"], item["reason"]) for item in stale] == [("True", "ai-disabled")],
               f"중지가 AI 계획을 Stale(ai-disabled)로 닫지 않음: {closed['status']['phase']} {closed['status']['conditions']}")
+        stale_at = datetime.fromisoformat(stale[0]["lastTransitionTime"].replace("Z", "+00:00"))
+        check(disable_started <= stale_at <= disable_finished, "Stale 전환 시각이 최초 AI 쓰기 중지 요청과 일치하지 않음")
         # Authorization refuses the AI write before the plan's state is checked, and the CLI reaches it after its review.
         applied = self.audited("kill-switch-apply", {
             "rest": lambda: self.rest.call("POST", f"/api/v1/change-plans/{plan_id}/apply", rollback_token, {},
@@ -1023,14 +1029,15 @@ class Journey:
         check(self.human_call("GET", "/api/v1/change-plans/" + human_plan["metadata"]["uid"]) == human_plan,
               "킬 스위치가 사람의 계획을 바꿈")
         return {"aiCaller": {action: reply.status for action, reply in ai_attempts.items()},
-                "switch": {"disable": disabled.request_id, "enable": enabled.request_id, "policyGeneration": base,
+                "switch": {"disable": disable_id, "enable": enabled.request_id, "policyGeneration": base,
                            "otherBase": other["rest"].body["code"], "unproven": unproven["rest"].body["code"]},
                 "cancelled": sorted(ai_operations),
-                "audit": self.audit_parity(deploy_token, deploy_mcp, {"disableAI": [disabled.request_id, disable_cli_id],
+                "audit": self.audit_parity(deploy_token, deploy_mcp, {"disableAI": [disable_id, replayed["rest"].request_id, disable_cli_id],
                                                                  "enableAI": [enable_cli_id, enabled.request_id]},
                                            {deploy_actor, rollback_actor}),
                 "plan": problem("E-AI-001", 403, planned["rest"], planned["cli"], planned["mcp"]),
-                "review": {"phase": closed["status"]["phase"], "reason": stale[0][1]},
+                "review": {"phase": closed["status"]["phase"], "reason": stale[0]["reason"],
+                           "lastTransitionTime": stale[0]["lastTransitionTime"]},
                 "apply": problem("E-AI-001", 403, applied["rest"], applied["cli"], applied["mcp"]),
                 "closedApply": problem("E-PLAN-003", 409, reapplied["rest"], reapplied["cli"], reapplied["mcp"]),
                 "humanPlan": human_plan["status"]["phase"]}

@@ -115,6 +115,7 @@ class Suite:
 
     def boot(self):
         env = {"LANG": "C.UTF-8"}
+        smoke = dict(env, CODENAME_BOOT_SMOKE="1")
         server = self.binaries / "codename-server"
         agent = self.binaries / "codename-agent"
         if os.geteuid() == 0 or os.getuid() == 0:
@@ -129,12 +130,12 @@ class Suite:
             worker_denied = output([server, "--role", "worker"], env=env, expected=2)
             check(worker_denied.stderr.strip() == b"control plane role configuration is incomplete",
                   "설정 없는 worker 역할의 실행 거부 누락")
-            samples = {role: [lifecycle(server, ["--role", role], role, env) for _ in range(10)]
+            samples = {role: [lifecycle(server, ["--role", role], role, smoke) for _ in range(10)]
                        for role in ("gateway", "signer")}
             cp = {role: {"samples_s": values, "p90_s": nearest_rank(values, 90)} for role, values in samples.items()}
             cp["api"] = {"missing_config": "rejected", "configured_process_check": "api-process"}
             cp["worker"] = {"missing_config": "rejected", "configured_process_check": "api-process"}
-        agent_time = lifecycle(agent, ["--gateway", "https://127.0.0.1:1"], "agent", env, signal.SIGINT)
+        agent_time = lifecycle(agent, ["--gateway", "https://127.0.0.1:1"], "agent", smoke, signal.SIGINT)
         version = output([self.binaries / "codename", "version", "-o", "json"], env=env)
         return {"scope": "binary-process-startup", "cp": cp, "agent_s": agent_time, "cli": json.loads(version.stdout)}
 
@@ -167,17 +168,18 @@ class Suite:
         return report["summary"]
 
     def runtime_probe(self):
+        scratch = self.box("runtime")
         with process([self.binaries / "e2e.test", "-test.run=^TestServeDockerRuntime$"],
-                     env=dict(self.env, CN_E2E_FIXTURE=str(self.box("runtime"))),
+                     env=dict(self.env, CN_E2E_FIXTURE=str(scratch)),
                      graceful=signal.SIGTERM) as fixture:
             registration = json.loads(Wire(fixture.stdout).line(timeout=180))
             agent = self.binaries / "codename-agent"
             args = ["--gateway", "https://127.0.0.1:1"]
-            config = json.dumps(registration)
-            scope = {"CODENAME_AGENT_RUNTIME_CONFIG_JSON": config}
+            scope = {"CODENAME_BOOT_SMOKE": "1", "STATE_DIRECTORY": str(scratch),
+                     "CODENAME_AGENT_RUNTIME_CONFIG_JSON": json.dumps(registration)}
             elapsed = lifecycle(agent, args, "agent", scope)
             registration["dockerSocket"] += ".missing"
-            denied = output([agent, *args], env={"CODENAME_AGENT_RUNTIME_CONFIG_JSON": json.dumps(registration)},
+            denied = output([agent, *args], env=dict(scope, CODENAME_AGENT_RUNTIME_CONFIG_JSON=json.dumps(registration)),
                             expected=2)
             check(b"E-AGENT-002" in denied.stderr, "유실된 DinD 소켓에 대한 에이전트 부팅 거부 누락")
         return {"docker": "probed", "missing_socket": "rejected", "startup_s": elapsed}

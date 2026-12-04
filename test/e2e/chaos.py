@@ -154,12 +154,47 @@ class PostgresFaults:
         self.outage("connection-exhaustion", inject, lambda: self.fixture.ask("connectionLimit", limit=-1))
         self.steps["connection-exhaustion"]["terminated"] = terminated["terminated"]
 
+    def audited_outage(self, label, expected_error, inject, heal):
+        before, idempotency = self.state(), key()
+        audit = self.fixture.ask("audit")
+        self.current = next(self.apps)
+        inject()
+        try:
+            reply = self.plan(idempotency, self.current)
+            refused = failure(reply, label)
+        finally:
+            heal()
+        check(refused == expected_error, f"{label}: 장애 응답 불일치 {refused}")
+
+        # The REST denial is audited in its own transaction after the failed tenant transaction rolls back.
+        added = self.fixture.ask("audit", after=max((row["id"] for row in audit["events"]), default=0),
+                                 afterInstallation=max((row["id"] for row in audit["installation"]), default=0),
+                                 afterElsewhere=max((row["id"] for row in audit["elsewhere"]), default=0))
+        counts = {table: len(rows) for table, rows in added.items()}
+        check(counts == {"events": 1, "installation": 0, "elsewhere": 0},
+              f"{label}: 조직 거부 감사 1건 필요, 실제 {counts}")
+        row = added["events"][0]
+        app = self.run.apps[self.current]
+        expected = {
+            "org": self.run.org, "action": "planReleaseRollback", "result": "denied",
+            "requestId": reply.request_id, "actor": self.run.subject, "operation": "", "plan": "",
+            "fields": {"code": expected_error["code"], "pathIds": {
+                "orgId": self.run.org, "projectId": app["project"], "environmentId": app["environment"], "appId": app["id"],
+            }},
+        }
+        observed = {name: value for name, value in row.items() if name != "id"}
+        observed["fields"] = json.loads(row["fields"])
+        check(observed == expected, f"{label}: 실패 요청과 조직 거부 감사 행 불일치")
+        after = self.unchanged(dict(before, auditEvents=before["auditEvents"] + 1), label)
+        check(after["lastPlan"] == before["lastPlan"] and after["lastOperation"] == before["lastOperation"],
+              f"{label}: 최신 계획 또는 작업의 ID가 바뀜")
+        self.replayed(idempotency, before, label)
+        self.steps[label] = dict(refused, requests=1, uniform=True, audit=dict(observed, id=row["id"]))
+
     def contention(self):
-        def inject(_):
-            self.fixture.ask("tenantLock", hold=True)
-        refused = self.outage("tenant-lock-contention", inject, lambda: self.fixture.ask("tenantLock", hold=False))
-        check(refused["status"] == 503 and refused["code"] == "E-PLATFORM-002" and refused["retryAfter"] == "1",
-              f"잠금 경합이 일시적 가용성 503이 아님 {refused}")
+        self.audited_outage("tenant-lock-contention", {"status": 503, "code": "E-PLATFORM-002", "retryAfter": "1"},
+                            lambda: self.fixture.ask("tenantLock", hold=True),
+                            lambda: self.fixture.ask("tenantLock", hold=False))
 
     def settle(self):
         """Wait until PostgreSQL has ended the write transaction a fault severed (fixture: organization mutation lock)."""
@@ -168,8 +203,9 @@ class PostgresFaults:
     def mid_transaction(self):
         rules, settled = [], []
         # The cut closes only the connection running the INSERT, and the failed request discards it.
-        self.outage("mid-transaction-cut", lambda _: rules.append(self.proxy.arm("InsertChangePlan", "cut")),
-                    lambda: settled.append(self.settle()))
+        self.audited_outage("mid-transaction-cut", {"status": 500, "code": "E-PLATFORM-001", "retryAfter": None},
+                            lambda: rules.append(self.proxy.arm("InsertChangePlan", "cut")),
+                            lambda: settled.append(self.settle()))
         check(rules[0].fired.is_set(), "계획 INSERT 직후 연결 절단이 발동하지 않음")
         self.steps["mid-transaction-cut"]["settledMs"] = settled[0]
 
@@ -864,7 +900,7 @@ def backup_storage(bin_dir, box, env, evidence, gate):
         cleanup.defer(hand_back, gate, files, probe)
         role = {"Installation": ready["installation"], "DatabaseDSNFile": "/worker/worker.dsn",
                 "WorkerPrincipal": ready["installation"], "WorkerSocket": {"Path": "/probe/signer.sock", "PeerUID": os.geteuid()}}
-        with (files / "server.json").open("x", opener=lambda path, flags: os.open(path, flags, 0o600)) as config:
+        with open(files / "server.json", "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as config:
             json.dump(role, config)
         hand_over(gate, files, probe, STORAGE_UID)
         worker = BackupWorker(bin_dir / "codename-server", files, probe, STORAGE_UID, gate, evidence)

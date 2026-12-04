@@ -294,8 +294,8 @@ func roleRuntime(t *testing.T, role string) map[string]any {
 			"peers": []string{"10.0.0.2:8080"}, "directory": edgeDirectory(t), "listener": "127.0.0.1:8000", "entryPoint": "web",
 		}
 	}
-	artifacts := filepath.Join(t.TempDir(), "artifacts")
-	if err := os.Mkdir(artifacts, 0o700); err != nil {
+	artifacts := t.TempDir()
+	if err := os.Chmod(artifacts, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return map[string]any{"dockerPath": "/usr/bin/false", "artifactDir": artifacts,

@@ -56,7 +56,7 @@ def compare(bin_dir, scratch, env):
     ai = "cdn_ai_" + secrets.token_urlsafe(32)
     home = scratch / "config"
     home.mkdir(mode=0o700)
-    fixture = dict(env, CN_E2E_FIXTURE=str(scratch), CN_E2E_HUMAN_TOKEN=human)
+    fixture = dict(env, CN_E2E_FIXTURE=str(scratch), CN_E2E_HUMAN_TOKEN=human, CN_E2E_AI_TOKEN=ai)
     with process([bin_dir / "e2e.test", "-test.run=^TestServeManagement$"], env=fixture,
                  graceful=signal.SIGTERM) as server:
         address = Wire(server.stdout).line().decode()
@@ -72,7 +72,7 @@ def compare(bin_dir, scratch, env):
         ai_env = dict(base, CODENAME_TOKEN=ai)
         result = output([cli, "org", "list", "-o", "json"], env=ai_env, expected=4, canaries=(ai,))
         cli_problem = json.loads(result.stdout)
-        with process([cli, "mcp", "serve"], env=ai_env) as child:
+        with process([cli, "mcp", "serve", "--toolsets=read"], env=ai_env) as child:
             mcp = MCP(child, ai)
             server_info = mcp.call("server/discover")
             check(server_info["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "codename",
