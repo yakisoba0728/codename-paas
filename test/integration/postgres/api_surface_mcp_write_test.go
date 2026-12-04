@@ -106,25 +106,20 @@ func (s *surfaces) mcpProviderPlan(t *testing.T) {
 	show := map[string]any{"planId": plan.Metadata.Uid.String()}
 	t.Run("OriginalToolset", func(t *testing.T) {
 		deploy := s.mcp(t, writer, []string{"deploy"})
-		for _, tc := range []struct {
-			name string
-			args map[string]any
-		}{
-			{"plan_show", show},
-			{"plan_apply", args},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				if !deploy.tools()[tc.name] {
-					t.Fatalf("deploy 묶음에서 %s 누락", tc.name)
-				}
-				before := s.effects(t)
-				denied := deploy.call(tc.name, tc.args)
-				// Only the plan metadata lookup reaches REST.
-				if delta := s.effects(t).minus(before); denied.code() != "E-AI-002" || delta != (effects{Audits: 1}) {
-					t.Errorf("routes 계획의 %s를 deploy에서 호출: %s, 감사·효과 %+v", tc.name, denied, delta)
-				}
-			})
+		assertDenied := func(t *testing.T, name string, args map[string]any) {
+			t.Helper()
+			if !deploy.tools()[name] {
+				t.Fatalf("deploy 묶음에서 %s 누락", name)
+			}
+			before := s.effects(t)
+			denied := deploy.call(name, args)
+			// Only the plan metadata lookup reaches REST.
+			if delta := s.effects(t).minus(before); denied.code() != "E-AI-002" || delta != (effects{Audits: 1}) {
+				t.Errorf("routes 계획의 %s를 deploy에서 호출: %s, 감사·효과 %+v", name, denied, delta)
+			}
 		}
+		t.Run("plan_show", func(t *testing.T) { assertDenied(t, "plan_show", show) })
+		t.Run("plan_apply", func(t *testing.T) { assertDenied(t, "plan_apply", args) })
 	})
 	t.Run("PlanShowReadToolsets", func(t *testing.T) {
 		reader := s.mcp(t, writer, []string{"read"})

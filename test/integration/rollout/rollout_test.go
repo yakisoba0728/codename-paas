@@ -391,8 +391,11 @@ func find(t *testing.T, ctx context.Context, n node, cmd releases.Command) endpo
 	observed := must(n.executor.Observe(ctx, n.target.Ref, cmd.Token.Resource))
 	for _, item := range observed.Docker {
 		if item.Running && item.RevisionID == cmd.Desired.ID && item.ImageDigest == cmd.Desired.Digest && item.RestartOrdinal == cmd.Ordinal {
-			if item.Resource.Fence != 0 || (cmd.Previous != cmd.Desired && item.Resource.Generation != cmd.Token.Resource.Generation) {
-				t.Fatalf("관측된 리비전의 생성 세대 또는 기록 위치 불일치: %+v", item)
+			fresh := cmd.Previous != cmd.Desired || cmd.PreviousOrdinal != cmd.Ordinal
+			observed, current := item.Resource, cmd.Token.Resource
+			if observed.Fence == 0 || observed.Generation > current.Generation || observed.Fence > current.Fence ||
+				(fresh && observed != current) {
+				t.Fatalf("관측된 리비전의 생성 세대 또는 펜스 불일치: 관측 %+v, 작업 %+v", item, current)
 			}
 			return endpoint{node: n, replica: item}
 		}

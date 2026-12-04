@@ -5,9 +5,13 @@ import os
 import selectors
 import signal
 import socket
+import ssl
 import subprocess
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 
 
 BIN = Path("bin")
@@ -42,13 +46,51 @@ def check_signal_handling_without_product_config(command, component, shutdown):
                 process.wait(timeout=5)
 
 
+@contextmanager
+def mcp_access_fixture(config, token):
+    class AccessHandler(BaseHTTPRequestHandler):
+        def do_OPTIONS(self):
+            if self.path != "/api/v1/access" or self.headers.get("Authorization") != "Bearer " + token:
+                self.send_error(403)
+                return
+            self.send_response(204)
+            self.send_header("Codename-MCP-Toolsets", "read")
+            self.send_header("Codename-MCP-Operations", "listOrg")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    cert = Path(config) / "tls.crt"
+    key = Path(config) / "tls.key"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+         "-nodes", "-days", "1", "-subj", "/CN=codename-boot-smoke",
+         "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert],
+        capture_output=True, timeout=10, check=True,
+    )
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_3
+    tls.load_cert_chain(cert, key)
+    with ThreadingHTTPServer(("127.0.0.1", 0), AccessHandler) as server:
+        server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"https://127.0.0.1:{server.server_port}", cert
+        finally:
+            server.shutdown()
+            worker.join()
+
+
 def check_mcp(cli):
     version = "2026-07-28"
     canary = "cdn_ai_fixture-stdio-canary"
     protocol = "io.modelcontextprotocol/"
     client = {"name": "boot-smoke", "version": "1"}
-    with TemporaryDirectory(prefix="cn-r6d-stdio-") as config:
-        env = {"XDG_CONFIG_HOME": config, "CODENAME_SERVER": "https://127.0.0.1:1", "CODENAME_TOKEN": canary}
+    with TemporaryDirectory(prefix="cn-r6d-stdio-") as config, mcp_access_fixture(config, canary) as (origin, cert):
+        env = {"XDG_CONFIG_HOME": config, "CODENAME_SERVER": origin,
+               "CODENAME_CA_FILE": str(cert), "CODENAME_TOKEN": canary}
         command = [cli.resolve(), "mcp", "serve"]
         with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) as process, selectors.DefaultSelector() as ready:
@@ -61,6 +103,8 @@ def check_mcp(cli):
                 if not ready.select(timeout=5):
                     raise SystemExit("MCP stdio 응답 시간 초과")
                 line = process.stdout.readline()
+                if not line:
+                    raise SystemExit(f"MCP stdio가 응답 전에 종료됐습니다 ({process.poll()})")
                 response = json.loads(line)
                 if response.get("id") != request_id or response.get("jsonrpc") != "2.0" or canary in line:
                     raise SystemExit("MCP stdio 응답 계약 불일치")
@@ -77,8 +121,8 @@ def check_mcp(cli):
                 if server.get("name") != "codename" or discovery.get("supportedVersions") != [version]:
                     raise SystemExit("MCP 서버 또는 지원 버전 불일치")
                 listed = call(3, "tools/list", {"_meta": meta}).get("result", {}).get("tools", [])
-                if not any(tool.get("name") == "org_list" for tool in listed):
-                    raise SystemExit("임베드된 OpenAPI의 MCP 도구 누락")
+                if [tool.get("name") for tool in listed] != ["org_list"]:
+                    raise SystemExit("OpenAPI 목록과 토큰에 위임된 MCP 도구가 일치하지 않습니다")
                 process.stdin.close()
                 process.stdin = None
                 stdout, stderr = process.communicate(timeout=5)

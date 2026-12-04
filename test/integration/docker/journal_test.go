@@ -24,6 +24,7 @@ func testSameRevisionNewRelease(t *testing.T, n node, digest work.Digest) {
 	n.executor = must(adapter.New(n.engine, work.ID{1}, n.target, adapter.Options{Journal: local}))
 	in := placement(n, 0x52, fixtureRepo, digest)
 	var original client.ContainerInspectResult
+	var applied runtime.AppliedResource
 	for generation := byte(1); generation <= 2; generation++ {
 		in.Resource.Generation, in.Resource.Fence = work.Generation(generation), work.ResourceFence(generation)
 		key := work.WorkKey{
@@ -48,8 +49,12 @@ func testSameRevisionNewRelease(t *testing.T, n node, digest work.Digest) {
 		bound := must(runtime.BindVerifiedEnvelope(key, n.target, must(runtime.NewDockerAction(in)), workDigest))
 		receipt := must(n.executor.Apply(ctx, bound))
 		beforeFinish := observe(t, n, in)
-		if beforeFinish.Resource.Generation != work.Generation(generation-1) {
+		if beforeFinish.Applied != applied || (generation == 1 && (beforeFinish.Ready || beforeFinish.RevisionID != (work.ID{}))) {
 			t.Fatalf("완료 전 적용 단계 노출: %+v", beforeFinish)
+		}
+		if len(beforeFinish.Docker) != 1 || beforeFinish.Docker[0].Resource.Generation != 1 ||
+			beforeFinish.Docker[0].Resource.Fence != 1 {
+			t.Fatalf("생성 세대와 펜스가 관측과 다릅니다: %+v", beforeFinish.Docker)
 		}
 		if receipt.Outcome != runtime.OutcomeObserved || receipt.Resource.Fence != in.Resource.Fence {
 			t.Fatalf("실행 영수증: %+v", receipt)
@@ -70,5 +75,6 @@ func testSameRevisionNewRelease(t *testing.T, n node, digest work.Digest) {
 			seen.Applied.Step != key.Step || seen.Applied.WorkDigest != workDigest {
 			t.Fatalf("SQLite 마지막 성공 단계와 다른 관측: %+v", seen)
 		}
+		applied = seen.Applied
 	}
 }

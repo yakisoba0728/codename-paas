@@ -225,11 +225,33 @@ class TestRequiredTests(unittest.TestCase):
 class TestParityRequirements(unittest.TestCase):
     def test_every_parity_subtest_is_required(self):
         # R6ABV-003: a subtest that the gate does not name can be removed or renamed without failing it.
-        source = (ROOT / "test/integration/postgres/api_surface_parity_test.go").read_text()
-        body = source.partition("func TestSurfaceParity(")[2].partition("\n}\n")[0]
-        declared = {"TestSurfaceParity", *("TestSurfaceParity/" + name for name in re.findall(r'\bt\.Run\("([^"]+)"', body))}
+        postgres_tests = ROOT / "test/integration/postgres"
+        parity = (postgres_tests / "api_surface_parity_test.go").read_text()
+        mcp_write = (postgres_tests / "api_surface_mcp_write_test.go").read_text()
+
+        def body(source, signature, terminator="\n}\n"):
+            _, marker, tail = source.partition(signature)
+            self.assertTrue(marker, signature)
+            return tail.partition(terminator)[0]
+
+        def children(source, prefix, indent=None):
+            tabs = r"\t+" if indent is None else "\t" * indent
+            names = re.findall("^" + tabs + r't\.Run\("([^"]+)"', source, re.MULTILINE)
+            return {prefix + "/" + name for name in names}
+
+        base = "TestSurfaceParity"
+        mcp = base + "/MCPWriteTools"
+        provider = mcp + "/ProviderAccountConnect"
+        provider_body = body(mcp_write, "func (s *surfaces) mcpProviderPlan(")
+        original = body(provider_body, 't.Run("OriginalToolset", func(t *testing.T) {', "\n\t})")
+        declared = ({base}
+                    | children(body(parity, "func TestSurfaceParity("), base)
+                    | children(body(mcp_write, "func (s *surfaces) mcpWriteTools("), mcp, 1)
+                    | children(provider_body, provider, 1)
+                    | children(original, provider + "/OriginalToolset", 2))
         required = re.search(r"^parity_tests=\(([^)]*)\)", (ROOT / "scripts/ci/check").read_text(), re.MULTILINE)
-        self.assertEqual(sorted(required.group(1).split()), sorted(declared))
+        self.assertIsNotNone(required)
+        self.assertCountEqual(required.group(1).split(), declared)
 
 
 class TestGosecEvidence(unittest.TestCase):
