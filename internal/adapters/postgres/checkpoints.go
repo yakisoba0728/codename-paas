@@ -133,6 +133,9 @@ func verifyStoredCheckpoints(ctx context.Context, tx pgx.Tx, installation work.I
 }
 
 func (store *Store) ReadCheckpointLocation(ctx context.Context, installation work.ID) (recovery.CheckpointLocation, error) {
+	if store.role != Worker && store.role != Recovery {
+		return recovery.CheckpointLocation{}, recovery.ErrCheckpoint
+	}
 	var location recovery.CheckpointLocation
 	err := store.checkpointTx(ctx, installation, pgx.ReadOnly, func(tx pgx.Tx) error {
 		var verified *time.Time
