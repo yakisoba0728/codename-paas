@@ -69,19 +69,25 @@ func (c *Client) WriteRegistryArchive(ctx context.Context, dst io.Writer, pinned
 	defer transport.CloseIdleConnections()
 	origin := url.URL{Scheme: "https", Host: host, Path: "/v2/" + path + "/"}
 	httpClient := &http.Client{Transport: transport, CheckRedirect: registryRedirect(origin)}
-	return credential.Reveal(func(raw []byte) error {
+	var authorization []byte
+	if err := credential.Reveal(func(raw []byte) error {
 		value, err := validate.ParseRegistryCredential(raw)
 		if err != nil {
 			return errRegistryImage
 		}
-		authorization := "Bearer " + string(value.Token)
 		if len(value.Token) == 0 {
-			authorization = "Basic " + base64.StdEncoding.EncodeToString(raw)
+			authorization = base64.StdEncoding.AppendEncode([]byte("Basic "), raw)
+		} else {
+			authorization = append([]byte("Bearer "), value.Token...)
 		}
-		pull := registryArchive{client: httpClient, origin: origin, authorization: authorization,
-			archive: tar.NewWriter(dst), remaining: registryArchiveLimit, written: make(map[string]int64)}
-		return pull.write(ctx, repository, digest)
-	})
+		return nil
+	}); err != nil {
+		return err
+	}
+	defer clear(authorization)
+	pull := registryArchive{client: httpClient, origin: origin, authorization: authorization,
+		archive: tar.NewWriter(dst), remaining: registryArchiveLimit, written: make(map[string]int64)}
+	return pull.write(ctx, repository, digest)
 }
 
 func registryRedirect(origin url.URL) func(*http.Request, []*http.Request) error {
@@ -102,7 +108,7 @@ func registryRedirect(origin url.URL) func(*http.Request, []*http.Request) error
 type registryArchive struct {
 	client        *http.Client
 	origin        url.URL
-	authorization string
+	authorization []byte
 	archive       *tar.Writer
 	written       map[string]int64
 	remaining     int64
@@ -115,7 +121,7 @@ func (r *registryArchive) get(ctx context.Context, resource, digest string) (*ht
 	if err != nil {
 		return nil, errRegistryImage
 	}
-	request.Header.Set("Authorization", r.authorization)
+	request.Header.Set("Authorization", string(r.authorization))
 	if resource == "manifests" {
 		request.Header.Set("Accept", strings.Join([]string{ociManifestType, dockerManifestType, ociIndexType, dockerIndexType}, ", "))
 	}

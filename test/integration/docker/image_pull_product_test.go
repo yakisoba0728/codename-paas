@@ -67,16 +67,32 @@ func TestR4ProductPrivateImagePull(t *testing.T) {
 		items[0].Labels["codename.example/revision"] != revision.String() || !strings.Contains(items[0].Image, digest.String()) {
 		t.Fatal("the approved private digest did not start the target revision")
 	}
-	if log := f.source(filepath.Join(f.root, "agent.log")); strings.Contains(log, registryLab.PullToken) ||
-		strings.Contains(log, base64.StdEncoding.EncodeToString([]byte(registryLab.PullToken))) {
-		t.Fatal("the agent logged a registry credential")
-	}
+	f.assertPullCredentialRedacted(registryLab.PullToken)
 	path := r4RESTEnv + "/applications/" + work.ID(app.Metadata.Uid).String()
 	api.call(http.MethodGet, path, nil, "", http.StatusOK, &app)
 	var problem server.Problem
 	api.call(http.MethodPost, path+"/restart/plan", r2Config{"baseGeneration": app.Metadata.Generation}, "", http.StatusUnprocessableEntity, &problem)
 	if problem.Code != "E-RUN-002" {
 		t.Fatal("a private restart plan was accepted without a registry pull approval")
+	}
+}
+
+func (f *r2Fixture) assertPullCredentialRedacted(token string) {
+	f.t.Helper()
+	raw := []byte(token)
+	forms := []string{token, base64.StdEncoding.EncodeToString(raw), base64.URLEncoding.EncodeToString(raw),
+		base64.RawStdEncoding.EncodeToString(raw), base64.RawURLEncoding.EncodeToString(raw)}
+	checkLog := func(role, log string) {
+		f.t.Helper()
+		for _, form := range forms {
+			if strings.Contains(log, form) {
+				f.t.Fatalf("%s logged a registry credential", role)
+			}
+		}
+	}
+	checkLog("agent", f.source(filepath.Join(f.root, "agent.log")))
+	for role, container := range f.roles {
+		checkLog(role, f.docker("logs", container))
 	}
 }
 
