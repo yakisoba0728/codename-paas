@@ -24,15 +24,16 @@ import (
 )
 
 type agentAuthority struct {
-	store        *postgres.Store
-	installation work.ID
-	key          signer.SigningKey
-	keyID        string
-	nodeCA       []byte
-	issuer       signer.Authority
-	replacement  *signer.ReplacementAuthority
-	registry     *signer.Registry
-	registration *agentRegistryStore
+	store         *postgres.Store
+	installation  work.ID
+	key           signer.SigningKey
+	keyID         string
+	nodeCA        []byte
+	issuer        signer.Authority
+	replacement   *signer.ReplacementAuthority
+	registry      *signer.Registry
+	registration  *agentRegistryStore
+	retryVersions *heldRetryHellos
 }
 
 type agentAuthorityTx struct {
@@ -99,7 +100,15 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 	case err != nil:
 		return nil, err
 	default:
+		a.confirmRetryHello(verb, req, outgoing)
 		return outgoing, nil
+	}
+}
+
+func (a agentAuthority) confirmRetryHello(verb cpipc.SessionVerb, req cpipc.AgentRequest, response []byte) {
+	if verb == cpipc.AgentConfirm && len(response) == 1 && agentwire.ObservationMode(response[0]) == agentwire.Normal ||
+		verb == cpipc.AgentLease && len(response) != 0 {
+		a.retryVersions.confirm(req.Org, req.Agent, req.Session)
 	}
 }
 
@@ -269,7 +278,11 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 			ClientNonce: h.ClientNonce, KeyId: a.key.ID, ExpiresAt: agentwire.Timestamp(a.expiry(25 * time.Second)),
 		},
 	}
-	return a.sign(response, &response.CheckpointProof.Signature)
+	encoded, err := a.sign(response, &response.CheckpointProof.Signature)
+	if err == nil && mode == agentwire.Normal {
+		a.authority.retryVersions.offer(a.scope.Org, a.scope.Agent, sessionID, h.AgentVersion, capabilities)
+	}
+	return encoded, err
 }
 
 func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest, renewing bool) ([]byte, error) {

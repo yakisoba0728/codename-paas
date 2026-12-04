@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -225,7 +227,7 @@ func signFixtureStepAction(t *testing.T, ctx context.Context, worker *Store, fen
 		_, err := tx.Exec(ctx, `INSERT INTO step_signing_intents (org_id,operation_id,step_no,sequence_no,attempt,target_id,
 			agent_id,role,resource_id,resource_generation,resource_fence,work_digest,nonce,authorized_action,
 			canonical_input,issued_at,expires_at,policy_generation,enrollment_generation,trust_generation,lease_fence)
-			VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8,1,1,$9,sha256($2::uuid::text::bytea),
+			VALUES ($1,$2,$3,$4::integer,$4,$5,$6,$7,$8,1,1,$9,sha256(uuid_send($2)||int4send($4)),
 			$10,'{}',$12::timestamptz,$12::timestamptz+interval '30 seconds',1,1,1,$11)`,
 			org, op, int32(fence.Key.Step), int32(fence.Attempt), target, agent, role, resource, fence.WorkDigest[:], action, int64(fence.Token), signedAt)
 		return err
@@ -236,7 +238,7 @@ func signFixtureStepAction(t *testing.T, ctx context.Context, worker *Store, fen
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO signed_envelopes (org_id,operation_id,step_no,sequence_no,key_id,signature,signed_at)
-			VALUES ($1,$2,$3,1,'fixture-signing',decode(repeat('de',64),'hex'),$4)`, org, op, int32(fence.Key.Step), signedAt)
+			VALUES ($1,$2,$3,$4,'fixture-signing',decode(repeat('de',64),'hex'),$5)`, org, op, int32(fence.Key.Step), int32(fence.Attempt), signedAt)
 		return err
 	}))
 }
@@ -342,10 +344,9 @@ func testHeldResultConfirmation(t *testing.T) {
 		return err
 	}))
 	phase := "Accepted"
-	err = store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		return fixtureNodeReceipt(ctx, tx, fence, phase, []byte("late report"))
-	})
-	wantError(t, err, errcode.AGENT003)
+	requireOK(t, store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		return fixtureNodeReceipt(ctx, tx, fence, phase, []byte("replayed Accepted"))
+	}))
 	requireOK(t, store.HoldUnacknowledged(ctx, n.OrganizationID))
 	_, err = store.Acquire(ctx, fixtureStepKey(n))
 	wantError(t, err, errcode.WORK002)
@@ -377,6 +378,151 @@ FROM operations o WHERE (o.org_id,o.id)=($1,$2)`,
 	}))
 }
 
+func TestHeldIntentRequiresJournalProofAfterExpiry(t *testing.T) {
+	ctx, worker := openWorkFixture(t)
+	_, api := openFixture(t, API)
+	_, signer := openFixture(t, Signer)
+	n := operationFixture(t, 44, false)
+	insertFixtureStep(t, ctx, worker, n, true)
+	fence, err := worker.Acquire(ctx, fixtureStepKey(n))
+	requireOK(t, err)
+	signFixtureStep(t, ctx, worker, fence, time.Now().Add(-2*time.Minute))
+	review := func() (deploymentHold, error) {
+		var hold deploymentHold
+		err := api.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
+			var err error
+			hold, err = tx.(*tenantTx).reviewUnknownEffect(ctx, n.OperationID, deploy.Skip)
+			return err
+		})
+		return hold, err
+	}
+	agent, session := workID("00000000-0000-4000-8000-0000000000a6"), workID("00000000-0000-4000-8000-0000000000c2")
+	proof := func(counterDelta int64) error {
+		return signer.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			if err := sqlgen.New(tx).SetTenantScope(ctx, sqlgen.SetTenantScopeParams{OrgID: postgresID(n.OrganizationID)}); err != nil {
+				return err
+			}
+			var counter int64
+			if err := tx.QueryRow(ctx, "SELECT counter::bigint FROM agent_progress_checkpoints WHERE (org_id,agent_id)=($1,$2)", n.OrganizationID, agent).Scan(&counter); err != nil {
+				return err
+			}
+			ledger := &AgentTx{tx: tx, scope: AgentScope{Org: n.OrganizationID, Agent: agent}}
+			return ledger.RecordJournalProof(ctx, session, 1, 1, uint64(counter+counterDelta))
+		})
+	}
+	_, err = review()
+	wantError(t, err, errcode.REQ006)
+	wantError(t, proof(1), errcode.AGENT003)
+	_, err = review()
+	wantError(t, err, errcode.REQ006)
+	requireOK(t, proof(0))
+	hold, err := review()
+	requireOK(t, err)
+	if hold.Evidence == (work.Digest{}) || !strings.Contains(hold.Review, "미수락 입증") {
+		t.Fatalf("review did not include the proved absence: %+v", hold)
+	}
+	requireOK(t, worker.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		return fixtureNodeReceipt(ctx, tx, fence, "Accepted", []byte("received after proof"))
+	}))
+	_, err = review()
+	wantError(t, err, errcode.REQ006)
+	verifyFencedHeldIntent(t, ctx, api, n, agent)
+}
+
+func verifyFencedHeldIntent(t *testing.T, ctx context.Context, api *Store, n ports.DispatchNotice, agent work.ID) {
+	t.Helper()
+	rollback := errors.New("restore fixture enrollment")
+	err := api.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		db := tx.(*tenantTx)
+		_, err := db.raw.Exec(ctx, "UPDATE agents SET revoked_at=now() WHERE (org_id,id)=($1,$2)", n.OrganizationID, agent)
+		if err != nil {
+			return err
+		}
+		for _, outcome := range []deploy.Resolution{deploy.Skip, deploy.Rollback} {
+			review, err := db.reviewUnknownEffect(ctx, n.OperationID, outcome)
+			if err != nil {
+				return err
+			}
+			if !strings.Contains(review.Review, "쓰기 주체 차단") {
+				t.Fatal("review did not identify revoked identity as fenced")
+			}
+		}
+		_, err = db.reviewUnknownEffect(ctx, n.OperationID, deploy.Retry)
+		wantError(t, err, errcode.REQ006)
+		return rollback
+	})
+	wantError(t, err, rollback)
+}
+
+func TestPreviousCompletedReceiptSettlesCurrentAttempt(t *testing.T) {
+	ctx, worker := openWorkFixture(t)
+	_, gateway := openFixture(t, Gateway)
+	_, api := openFixture(t, API)
+	n := operationFixture(t, 45, false)
+	insertFixtureStep(t, ctx, worker, n, true)
+	first, err := worker.Acquire(ctx, fixtureStepKey(n))
+	requireOK(t, err)
+	signFixtureStep(t, ctx, worker, first, time.Now().Add(-2*time.Minute))
+	next := first
+	next.Attempt++
+	next.Token++
+	requireOK(t, worker.inWorkerTx(ctx, n.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+		_, err := tx.Exec(ctx, `UPDATE operation_steps SET attempt=2,lease_fence=2
+WHERE (org_id,operation_id,step_no)=($1,$2,$3)`, n.OrganizationID, work.ID(n.OperationID), int32(first.Key.Step))
+		return err
+	}))
+	signFixtureStep(t, ctx, worker, next, time.Now())
+	apply := func(fence ports.LeaseFence, phase string) error {
+		return worker.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+			return fixtureNodeReceipt(ctx, tx, fence, phase, []byte(phase))
+		})
+	}
+	requireOK(t, apply(first, "Completed"))
+	for _, phase := range []string{"Accepted", "Rejected", "ResultUnknown", "Completed"} {
+		requireOK(t, apply(first, phase))
+	}
+	requireOK(t, gateway.InsertReceipt(ctx, n.OrganizationID, []byte("duplicate completion")))
+	processed, err := worker.WithReceipt(ctx, scopeA, func(ctx context.Context, tx ports.TenantTx, frame []byte) error {
+		return fixtureNodeReceipt(ctx, tx, next, "Completed", frame)
+	})
+	requireOK(t, err)
+	if !processed {
+		t.Fatal("invalid second completion stayed in the inbox")
+	}
+	processed, err = worker.WithReceipt(ctx, scopeA, func(context.Context, ports.TenantTx, []byte) error {
+		t.Fatal("invalid second completion was delivered again")
+		return nil
+	})
+	requireOK(t, err)
+	if processed {
+		t.Fatal("processed an empty receipt inbox")
+	}
+	_, signer := openFixture(t, Signer)
+	err = signer.InSigningStep(ctx, scopeA.Ref().InstallationID, next.Key, func(tx *SigningStepTx) error {
+		_, err := tx.IntentRole(ctx)
+		return err
+	})
+	wantError(t, err, ErrNotFound)
+	requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
+		var settled bool
+		var completed, receipts, confirmations, denials int
+		err := tx.(*tenantTx).raw.QueryRow(ctx, `
+SELECT s.completed_at IS NOT NULL AND s.attempt=2 AND s.lease_holder IS NULL,
+    (SELECT count(*) FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no)=(s.org_id,s.operation_id,s.step_no) AND phase='Completed'),
+    (SELECT count(*) FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no)=(s.org_id,s.operation_id,s.step_no)),
+    (SELECT count(*) FROM audit_events a WHERE (a.org_id,a.operation_id)=(s.org_id,s.operation_id) AND a.action='operation.result-confirmed'
+        AND a.safe_fields->>'receipt_attempt'='1' AND a.safe_fields->>'settled_attempt'='2'),
+    (SELECT count(*) FROM audit_events a WHERE a.org_id=s.org_id AND a.action='agent.receipt' AND a.result='denied'
+        AND a.occurred_at >= s.completed_at)
+FROM operation_steps s WHERE (s.org_id,s.operation_id,s.step_no)=($1,$2,$3)`,
+			n.OrganizationID, work.ID(n.OperationID), int32(first.Key.Step)).Scan(&settled, &completed, &receipts, &confirmations, &denials)
+		if err == nil && (!settled || completed != 1 || receipts != 4 || confirmations != 1 || denials != 1) {
+			t.Fatalf("settled=%t completed=%d receipts=%d confirmations=%d denials=%d", settled, completed, receipts, confirmations, denials)
+		}
+		return err
+	}))
+}
+
 func fixtureNodeReceipt(ctx context.Context, tx ports.TenantTx, fence ports.LeaseFence, phase string, frame []byte) error {
 	report := ports.VerifiedReport{Session: ports.AgentSessionRef{
 		AgentID: workID("00000000-0000-4000-8000-0000000000a6"), SessionID: workID("00000000-0000-4000-8000-0000000000c2"),
@@ -397,7 +543,7 @@ func fixtureNodeReceipt(ctx context.Context, tx ports.TenantTx, fence ports.Leas
 	}
 	receipt.Result.Resource.Generation, receipt.Result.Resource.Fence = 1, 1
 	return tx.(*tenantTx).RecordNodeReceipt(ctx, fence, receipt, report, workID("00000000-0000-4000-8000-0000000000a5"),
-		phase, 1, 7, "fixture-key", frame, make([]byte, 64))
+		phase, uint64(fence.Attempt), 7, "fixture-key", frame, make([]byte, 64))
 }
 
 func testReceiptAfterTransactionStart(t *testing.T) {

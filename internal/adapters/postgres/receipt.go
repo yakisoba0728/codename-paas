@@ -124,6 +124,9 @@ func invalidReceiptData(err error) bool {
 	if !errors.As(err, &postgresErr) {
 		return false
 	}
+	if postgresErr.Code == "23505" && postgresErr.ConstraintName == "work_receipts_one_completion" {
+		return true
+	}
 	switch postgresErr.Code {
 	case "22001", "22003", "22021", "22P02", "23514":
 		return true
@@ -211,24 +214,36 @@ func (tx *tenantTx) recordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 	if lookupErr != nil || duplicate {
 		return lookupErr
 	}
-	if err != nil {
-		return errcode.AGENT003
+	if persistErr := tx.persistNodeReceipt(ctx, params); persistErr != nil {
+		return persistErr
 	}
-	current := !step.CompletedAt.Valid && step.Attempt == params.Attempt &&
-		step.LeaseFence == params.Fence && ports.Digest(step.WorkDigest) == fence.WorkDigest
+	if err != nil || reportOnly || step.CompletedAt.Valid || params.Phase == "Accepted" {
+		return nil
+	}
+	return tx.settleRecordedNodeReceipt(ctx, release, state, step, fence, receipt, params, cancelling)
+}
+
+func (tx *tenantTx) settleRecordedNodeReceipt(ctx context.Context, release *rolloutReceipt, state sqlgen.LockStepOperationRow,
+	step sqlgen.LockStepRow, fence ports.LeaseFence, receipt ports.StepReceipt, params sqlgen.RecordVerifiedReceiptParams, cancelling bool) error {
+	if ports.Digest(step.WorkDigest) != fence.WorkDigest || step.AgentID != params.AgentID || step.TargetID != params.TargetID {
+		return nil
+	}
+	current := step.Attempt == params.Attempt && step.LeaseFence == params.Fence
 	held := state.Phase == sqlgen.OperationPhaseHeld && state.Reason.String == "result-unknown"
-	if !reportOnly && !held && !cancelling && (!current || !step.LeaseLive) {
-		if err := tx.checkLateBuilderReceipt(ctx, fence, params.Phase, current); err != nil {
+	if !current {
+		if params.Phase != "Completed" || params.Attempt >= step.Attempt || params.Fence >= step.LeaseFence {
+			return nil
+		}
+		fence.Attempt, fence.Token, fence.ExpiresAt = unsignedStepNumber(step.Attempt), work.ResourceFence(unsignedCounter(step.LeaseFence)), step.LeaseExpiresAt.Time
+	} else if held && params.Phase == "ResultUnknown" {
+		return nil
+	} else if !held && !cancelling && !step.LeaseLive && params.Phase != "Completed" {
+		builder, err := tx.checkLateBuilderReceipt(ctx, fence, params.Phase)
+		if err != nil || !builder {
 			return err
 		}
 	}
-	if err := tx.persistNodeReceipt(ctx, params); err != nil {
-		return err
-	}
-	if params.Phase == "Accepted" || !current || reportOnly || (held && params.Phase == "ResultUnknown") {
-		return nil
-	}
-	return tx.settleNodeReceipt(ctx, release, state, fence, receipt, params, held, cancelling)
+	return tx.settleNodeReceipt(ctx, release, state, fence, receipt, params, held, cancelling, !current || !step.LeaseLive)
 }
 
 func (tx *tenantTx) duplicateNodeReceipt(ctx context.Context, params sqlgen.RecordVerifiedReceiptParams) (bool, error) {
@@ -248,15 +263,12 @@ func (tx *tenantTx) duplicateNodeReceipt(ctx context.Context, params sqlgen.Reco
 	}
 }
 
-func (tx *tenantTx) checkLateBuilderReceipt(ctx context.Context, fence ports.LeaseFence, phase string, current bool) error {
-	if !current || (phase != "Completed" && phase != "Rejected") {
-		return errcode.AGENT003
+func (tx *tenantTx) checkLateBuilderReceipt(ctx context.Context, fence ports.LeaseFence, phase string) (bool, error) {
+	if phase != "Rejected" {
+		return false, nil
 	}
 	action, err := tx.builderReceiptAction(ctx, fence.Key, fence.Attempt)
-	if err == nil && action == "" {
-		return errcode.AGENT003
-	}
-	return err
+	return action != "", err
 }
 
 func (tx *tenantTx) persistNodeReceipt(ctx context.Context, params sqlgen.RecordVerifiedReceiptParams) error {
@@ -270,7 +282,7 @@ func (tx *tenantTx) persistNodeReceipt(ctx context.Context, params sqlgen.Record
 }
 
 func (tx *tenantTx) settleNodeReceipt(ctx context.Context, release *rolloutReceipt, state sqlgen.LockStepOperationRow,
-	fence ports.LeaseFence, receipt ports.StepReceipt, params sqlgen.RecordVerifiedReceiptParams, held, cancelling bool) error {
+	fence ports.LeaseFence, receipt ports.StepReceipt, params sqlgen.RecordVerifiedReceiptParams, held, cancelling, late bool) error {
 	key := fence.Key
 	if held {
 		confirmed, err := tx.canConfirmHeldResult(ctx, key)
@@ -290,10 +302,10 @@ func (tx *tenantTx) settleNodeReceipt(ctx context.Context, release *rolloutRecei
 	} else {
 		err = tx.finishNodeReceipt(ctx, key, fence, receipt, cancelling)
 	}
-	if err != nil || !held {
+	if err != nil || !held && (!late || params.Phase != "Completed") {
 		return err
 	}
-	return tx.auditConfirmedResult(ctx, key, params.EnvelopeSequence, params.Phase)
+	return tx.auditConfirmedResult(ctx, key, params.EnvelopeSequence, params.Phase, params.Attempt, fence.Attempt)
 }
 
 func confirmedStepPhase(step work.StepNumber, cancelling bool) sqlgen.OperationPhase {
@@ -314,23 +326,30 @@ SELECT NOT EXISTS (
     JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
     WHERE (s.org_id,s.operation_id)=($1,$2) AND s.completed_at IS NULL
       AND NOT EXISTS (SELECT FROM work_receipts r
-        WHERE (r.org_id,r.operation_id,r.step_no,r.sequence_no)=(e.org_id,e.operation_id,e.step_no,e.sequence_no)
-          AND r.phase IN ('Completed','Rejected'))
+        WHERE (r.org_id,r.operation_id,r.step_no)=(e.org_id,e.operation_id,e.step_no)
+          AND (r.phase='Completed' OR (r.sequence_no=e.sequence_no AND r.phase='Rejected')))
 ) AND NOT EXISTS (
     SELECT FROM transition_adoptions a WHERE (a.org_id,a.previous_operation_id)=($1,$2)
 ) AND NOT EXISTS (
     SELECT FROM domain_events d WHERE d.org_id=$1 AND d.event_type='example.codename.deployment.retry' AND d.source=$3
+      AND NOT EXISTS (
+          SELECT FROM operations child JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(child.org_id,child.plan_id,child.plan_digest)
+          WHERE child.org_id=d.org_id AND child.id::text=d.payload->>'OperationRef'
+            AND child.action='planResolveHeldOperation' AND p.phase='Applied' AND p.actor_kind='human'
+            AND p.typed_input->>'resolution'='retry' AND p.sanitized_diff->0->>'Reason'='result-unknown'
+      )
 )`, tx.org(), postgresID(work.ID(key.OperationID)), heldSource(key.OperationID)).Scan(&confirm)
 	return confirm, databaseError("could not check held result confirmation", err)
 }
 
-func (tx *tenantTx) auditConfirmedResult(ctx context.Context, key ports.StepKey, sequence int64, phase string) error {
+func (tx *tenantTx) auditConfirmedResult(ctx context.Context, key ports.StepKey, sequence int64, phase string, received int32, settled uint32) error {
 	_, err := tx.raw.Exec(ctx, `
 INSERT INTO audit_events (org_id,public_id,operation_id,request_id,action,result,safe_fields)
 SELECT org_id,gen_random_uuid(),id,id,'operation.result-confirmed','completed',
-    jsonb_build_object('step',$3::integer,'sequence',$4::bigint,'phase',$5::text)
+    jsonb_build_object('step',$3::integer,'sequence',$4::bigint,'phase',$5::text,
+        'receipt_attempt',$6::integer,'settled_attempt',$7::integer)
 FROM operations WHERE (org_id,id)=($1,$2) AND phase <> 'Held'`,
-		tx.org(), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step)), sequence, phase)
+		tx.org(), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step)), sequence, phase, received, signedStepNumber(settled))
 	return databaseError("could not audit held result confirmation", err)
 }
 

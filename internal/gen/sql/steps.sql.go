@@ -12,11 +12,14 @@ import (
 )
 
 const acquireStep = `-- name: AcquireStep :one
-UPDATE operation_steps
+UPDATE operation_steps AS s
 SET lease_holder = $1, lease_fence = lease_fence + 1, attempt = attempt + 1,
     lease_expires_at = clock_timestamp() + interval '1 microsecond' * $2::double precision
-WHERE org_id = $3 AND operation_id = $4 AND step_no = $5
+WHERE s.org_id = $3 AND s.operation_id = $4 AND s.step_no = $5
     AND completed_at IS NULL AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
+    AND NOT EXISTS (SELECT FROM work_receipts r
+      WHERE (r.org_id,r.operation_id,r.step_no)=($3::uuid,$4::uuid,$5::integer)
+        AND r.phase='Completed')
 RETURNING lease_fence::bigint, attempt, lease_expires_at, work_digest::bytea
 `
 
@@ -82,7 +85,9 @@ WHERE o.org_id = $1 AND ($2::uuid IS NULL OR o.id = $2::uuid)
     AND o.phase NOT IN ('Held', 'Cancelling') AND o.cancel_requested_at IS NULL AND o.finished_at IS NULL
     AND s.completed_at IS NULL AND e.signed_at <= clock_timestamp() - interval '60 seconds'
     AND NOT EXISTS (SELECT FROM work_receipts AS r
-        WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no))
+        WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no)
+          AND (r.phase <> 'Accepted' OR (i.authorized_action='RunBuild'
+            AND clock_timestamp() < i.expires_at + interval '20 minutes 5 seconds')))
 ORDER BY o.id LIMIT 16
 `
 
@@ -193,9 +198,9 @@ WHERE s.org_id = $2 AND s.operation_id = $3 AND s.step_no = $4
     AND s.work_digest = $7::bytea AND s.completed_at IS NULL
     AND (s.lease_expires_at IS NOT NULL OR EXISTS (
         SELECT FROM work_receipts r
-        WHERE (r.org_id, r.operation_id, r.step_no, r.attempt, r.work_digest)
-            = (s.org_id, s.operation_id, s.step_no, s.attempt, s.work_digest)
-            AND r.phase IN ('Completed', 'Rejected')
+        WHERE (r.org_id, r.operation_id, r.step_no, r.work_digest)
+            = (s.org_id, s.operation_id, s.step_no, s.work_digest)
+            AND (r.phase='Completed' OR (r.phase='Rejected' AND r.attempt=s.attempt))
     ))
 `
 
@@ -223,6 +228,25 @@ func (q *Queries) FinishVerifiedStep(ctx context.Context, arg FinishVerifiedStep
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const hasCompletedWorkStep = `-- name: HasCompletedWorkStep :one
+SELECT EXISTS (SELECT FROM work_receipts r
+    WHERE (r.org_id,r.operation_id,r.step_no)=($1::uuid,$2::uuid,$3::integer)
+      AND r.phase='Completed')
+`
+
+type HasCompletedWorkStepParams struct {
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+	StepNo      int32
+}
+
+func (q *Queries) HasCompletedWorkStep(ctx context.Context, arg HasCompletedWorkStepParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasCompletedWorkStep, arg.OrgID, arg.OperationID, arg.StepNo)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const incrementExecutorWait = `-- name: IncrementExecutorWait :exec

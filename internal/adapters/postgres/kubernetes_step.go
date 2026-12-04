@@ -326,6 +326,9 @@ func insertStepIntent(ctx context.Context, tx pgx.Tx, fence ports.LeaseFence, in
 	if err := lockTransitionResource(ctx, tx, key.OrganizationID, intent.Target, intent.Resource); err != nil {
 		return err
 	}
+	if handled, err := insertHeldRetryIntent(ctx, tx, fence, intent, raw); handled || err != nil {
+		return err
+	}
 	var resourceFence int64
 	err := tx.QueryRow(ctx, `
 INSERT INTO resource_fences (org_id, target_id, resource_id, resource_generation, fence_token, work_digest)

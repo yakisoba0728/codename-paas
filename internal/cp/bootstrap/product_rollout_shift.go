@@ -80,7 +80,7 @@ func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Applicati
 	if err != nil {
 		return err
 	}
-	if fence.Attempt != 1 || fence.WorkDigest != envelope.WorkDigest {
+	if fence.WorkDigest != envelope.WorkDigest {
 		return errcode.WORK001
 	}
 	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, cmd, releases.ReceiptBinding{

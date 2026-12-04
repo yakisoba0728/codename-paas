@@ -17,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-type DeploymentHolds struct{}
+type DeploymentHolds struct {
+	CheckRetryAgent ports.HeldRetryAgentChecker
+}
 
 var _ deploy.HeldRows = DeploymentHolds{}
 
@@ -29,14 +31,15 @@ type deploymentHold struct {
 	Evidence work.Digest
 	Approved deploy.RatedStep
 	Current  deploy.RatedStep
-	Rollback *heldRollback `json:",omitempty"`
+	Rollback *heldRollback    `json:",omitempty"`
+	Retry    heldRetryBinding `json:",omitzero"`
 }
 
 func heldSource(operation model.OperationID) string {
 	return "operations/" + work.ID(operation).String()
 }
 
-func (DeploymentHolds) ResolveHeld(ctx context.Context, tx ports.TenantTx, resource ports.ScopedResource, input deploy.ResolveRequest) (deploy.HeldSnapshot, error) {
+func (h DeploymentHolds) ResolveHeld(ctx context.Context, tx ports.TenantTx, resource ports.ScopedResource, input deploy.ResolveRequest) (deploy.HeldSnapshot, error) {
 	db, err := deployTx(tx, resource.Scope)
 	if err != nil {
 		return deploy.HeldSnapshot{}, err
@@ -80,6 +83,10 @@ func (DeploymentHolds) ResolveHeld(ctx context.Context, tx ports.TenantTx, resou
 		return deploy.HeldSnapshot{}, err
 	}
 
+	if err := h.checkRetryAgent(ctx, op.Scope, hold.Retry); err != nil {
+		return deploy.HeldSnapshot{}, err
+	}
+
 	if input.Resolution == deploy.Rollback {
 		rollback, err := db.reviewHeldRollback(ctx, hold)
 		if err != nil {
@@ -87,13 +94,31 @@ func (DeploymentHolds) ResolveHeld(ctx context.Context, tx ports.TenantTx, resou
 		}
 		hold.Rollback = &rollback
 	}
-	fingerprint := hold
-	fingerprint.Review = ""
-	payload, err := json.Marshal(fingerprint)
+	db.stagedHeld = &hold
+	return snapshotHeldReview(op, hold)
+}
+
+func (h DeploymentHolds) checkRetryAgent(ctx context.Context, scope model.ScopeRef, retry heldRetryBinding) error {
+	if retry.Attempt == 0 {
+		return nil
+	}
+	if h.CheckRetryAgent == nil {
+		return errcode.AGENT002
+	}
+	allows, err := h.CheckRetryAgent(ctx, ports.HeldRetryAgentRequest{Scope: scope, Target: retry.Target, Agent: retry.Agent,
+		Trust: work.Generation(unsignedCounter(retry.Trust)), Enrollment: work.Generation(unsignedCounter(retry.Enrollment)), Action: retry.Action})
+	if err != nil || !allows {
+		return errcode.New(errcode.AGENT002, err)
+	}
+	return nil
+}
+
+func snapshotHeldReview(op model.Operation, hold deploymentHold) (deploy.HeldSnapshot, error) {
+	hold.Review = ""
+	payload, err := json.Marshal(hold)
 	if err != nil {
 		return deploy.HeldSnapshot{}, err
 	}
-	db.stagedHeld = &hold
 	return deploy.HeldSnapshot{Operation: op, EffectEvidence: hold.Evidence, CurrentReview: sha256.Sum256(payload),
 		Approved: hold.Approved, Current: hold.Current}, nil
 }
@@ -123,11 +148,14 @@ func (db *tenantTx) reviewHeldBoundary(ctx context.Context, row sqlgen.LoadScope
 	if resolution == deploy.Rollback && !row.ReleaseID.Valid {
 		return deploymentHold{}, errcode.WithDetail(errcode.REQ006, "릴리스가 없는 작업입니다. 건너뛰거나 가능한 경우 재시도하세요.")
 	}
+	if reason == model.ReasonResultUnknown {
+		return db.reviewUnknownEffect(ctx, op, resolution)
+	}
 	effects, err := db.queries.HeldStepEffects(ctx, sqlgen.HeldStepEffectsParams{OrgID: db.org(), OperationID: row.ID})
 	if err != nil {
 		return deploymentHold{}, databaseError("could not verify held deployment effects", err)
 	}
-	if effects.Unconfirmed || reason == model.ReasonResultUnknown {
+	if effects.Unconfirmed {
 		return deploymentHold{}, errcode.WithDetail(errcode.REQ006, "보류 단계의 효과를 확인 중입니다. 대상 노드를 재연결하여 영수증을 기다리세요.")
 	}
 	if resolution == deploy.Retry {
@@ -496,7 +524,10 @@ func (db *tenantTx) claimHeldResolution(ctx context.Context, hold deploymentHold
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
-	payload, err := json.Marshal(struct{ Operation model.OperationID }{operation})
+	payload, err := json.Marshal(struct {
+		Operation    model.OperationID
+		OperationRef work.ID
+	}{Operation: operation, OperationRef: work.ID(operation)})
 	if err != nil {
 		return err
 	}

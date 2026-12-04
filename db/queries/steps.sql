@@ -31,12 +31,20 @@ FROM operation_steps AS s
 WHERE s.org_id = sqlc.arg(org_id) AND s.operation_id = sqlc.arg(operation_id) AND s.step_no = sqlc.arg(step_no)
 FOR UPDATE;
 
+-- name: HasCompletedWorkStep :one
+SELECT EXISTS (SELECT FROM work_receipts r
+    WHERE (r.org_id,r.operation_id,r.step_no)=(sqlc.arg(org_id)::uuid,sqlc.arg(operation_id)::uuid,sqlc.arg(step_no)::integer)
+      AND r.phase='Completed');
+
 -- name: AcquireStep :one
-UPDATE operation_steps
+UPDATE operation_steps AS s
 SET lease_holder = sqlc.arg(holder_id), lease_fence = lease_fence + 1, attempt = attempt + 1,
     lease_expires_at = clock_timestamp() + interval '1 microsecond' * sqlc.arg(ttl_micros)::double precision
-WHERE org_id = sqlc.arg(org_id) AND operation_id = sqlc.arg(operation_id) AND step_no = sqlc.arg(step_no)
+WHERE s.org_id = sqlc.arg(org_id) AND s.operation_id = sqlc.arg(operation_id) AND s.step_no = sqlc.arg(step_no)
     AND completed_at IS NULL AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
+    AND NOT EXISTS (SELECT FROM work_receipts r
+      WHERE (r.org_id,r.operation_id,r.step_no)=(sqlc.arg(org_id)::uuid,sqlc.arg(operation_id)::uuid,sqlc.arg(step_no)::integer)
+        AND r.phase='Completed')
 RETURNING lease_fence::bigint, attempt, lease_expires_at, work_digest::bytea;
 
 -- name: RenewStep :one
@@ -147,7 +155,9 @@ WHERE o.org_id = sqlc.arg(org_id) AND (sqlc.narg(operation_id)::uuid IS NULL OR 
     AND o.phase NOT IN ('Held', 'Cancelling') AND o.cancel_requested_at IS NULL AND o.finished_at IS NULL
     AND s.completed_at IS NULL AND e.signed_at <= clock_timestamp() - interval '60 seconds'
     AND NOT EXISTS (SELECT FROM work_receipts AS r
-        WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no))
+        WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no)
+          AND (r.phase <> 'Accepted' OR (i.authorized_action='RunBuild'
+            AND clock_timestamp() < i.expires_at + interval '20 minutes 5 seconds')))
 ORDER BY o.id LIMIT 16;
 
 -- name: InsertWorkStep :exec
@@ -165,7 +175,7 @@ WHERE s.org_id = sqlc.arg(org_id) AND s.operation_id = sqlc.arg(operation_id) AN
     AND s.work_digest = sqlc.arg(digest)::bytea AND s.completed_at IS NULL
     AND (s.lease_expires_at IS NOT NULL OR EXISTS (
         SELECT FROM work_receipts r
-        WHERE (r.org_id, r.operation_id, r.step_no, r.attempt, r.work_digest)
-            = (s.org_id, s.operation_id, s.step_no, s.attempt, s.work_digest)
-            AND r.phase IN ('Completed', 'Rejected')
+        WHERE (r.org_id, r.operation_id, r.step_no, r.work_digest)
+            = (s.org_id, s.operation_id, s.step_no, s.work_digest)
+            AND (r.phase='Completed' OR (r.phase='Rejected' AND r.attempt=s.attempt))
     ));

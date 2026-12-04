@@ -1,0 +1,422 @@
+//go:build integration
+
+package docker_test
+
+import (
+	"encoding/hex"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+func TestProductDockerHeldRouteRetryPreservesEffect(t *testing.T) {
+	f, edge, incident := startUnknownEdgeResult(t)
+	prod := f.heldProductREST()
+	path := "/api/v1/operations/" + incident + "/resolve-held/plan"
+	for _, resolution := range []string{"skip", "rollback"} {
+		var denied server.Problem
+		prod.call(http.MethodPost, path, r2Config{"baseGeneration": 1, "resolution": resolution, "reason": "reviewed edge incident"}, "", 422, &denied)
+		if denied.Code != "E-REQ-006" {
+			t.Fatalf("unconfirmed %s returned %s", resolution, denied.Code)
+		}
+	}
+	f.waitHeldShiftQuiescent(incident)
+	key := f.seedS3TOTP()
+	defer clear(key)
+	plan := prod.plan(path, r2Config{"baseGeneration": 1, "resolution": "retry", "reason": "retry the same edge effect"})
+	headers := prod.s3ApplyHeaders(plan, incident, func() string { return r2TOTP(key, time.Now().Unix()/r2TOTPPeriod) })
+	var applied server.Operation
+	prod.callWithHeaders(http.MethodPost, s3ApplyPath(plan), r2Config{}, strconv.Quote(plan.Status.Digest), 202, &applied, headers)
+	f.waitWithin(30*time.Second, "the retry resolution dispatches the parent stage", func() bool {
+		var phase string
+		f.query(`SELECT phase::text FROM operations WHERE id=$1`, &phase, applied.Metadata.Uid.String())
+		if phase == "Failed" {
+			t.Fatal("the applied resolution failed to resume the parent")
+		}
+		return phase == "Succeeded"
+	})
+	f.waitR4Rollout(incident)
+	var sameEffect bool
+	f.query(`SELECT count(*)=2 AND count(DISTINCT i.attempt)=2 AND count(DISTINCT i.work_digest)=1
+    AND count(DISTINCT i.resource_fence)=1 AND count(DISTINCT i.resource_generation)=1
+    AND EXISTS (SELECT FROM work_receipts r WHERE r.operation_id=$1 AND r.step_no=2 AND r.attempt=2 AND r.phase='Completed')
+FROM step_signing_intents i JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+WHERE i.operation_id=$1 AND i.step_no=2`, &sameEffect, incident)
+	if !sameEffect {
+		t.Fatal("retry did not sign and settle the same effect on attempt 2")
+	}
+	f.assertR4Shift(edge, incident, r4EdgeRoute, r4EdgeHost, 2, 3)
+}
+
+func TestProductDockerHeldRouteReplacementAdmitsOnlyStop(t *testing.T) {
+	f, edge, incident := startUnknownEdgeResult(t)
+	const replacement = "00000000-0000-4000-8000-0000000000ab"
+	edge.replace(replacement)
+	prod := f.heldProductREST()
+	path := "/api/v1/operations/" + incident + "/resolve-held/plan"
+	request := r2Config{"baseGeneration": 1, "reason": "review the replaced edge"}
+	for _, resolution := range []string{"retry", "skip", "rollback"} {
+		request["resolution"] = resolution
+		var denied server.Problem
+		prod.call(http.MethodPost, path, request, "", 422, &denied)
+		if denied.Code != "E-REQ-006" {
+			t.Fatalf("before quiescence %s returned %s", resolution, denied.Code)
+		}
+	}
+	f.waitHeldShiftQuiescent(incident)
+	request["resolution"] = "retry"
+	var denied server.Problem
+	prod.call(http.MethodPost, path, request, "", 422, &denied)
+	if denied.Code != "E-REQ-006" {
+		t.Fatalf("the replaced edge allowed a same-key retry: %s", denied.Code)
+	}
+	for _, resolution := range []string{"skip", "rollback"} {
+		request["resolution"] = resolution
+		prod.plan(path, request)
+	}
+}
+
+func startUnknownEdgeResult(t *testing.T) (*r2Fixture, r4Edge, string) {
+	t.Helper()
+	f, edge, _, first, second := startR4DockerFixture(t, false, false)
+	fixture, intake, artifactKey := f.startR4REST(first, second)
+	app := fixture.declareApplication("held-route-retry", 0)
+	appID := app.Metadata.Uid.String()
+	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
+	initial, _ := fixture.deploy(app, intake, artifactKey, first)
+	f.waitR4Rollout(initial.Metadata.Uid.String())
+	f.assertR4Shift(edge, initial.Metadata.Uid.String(), r4EdgeRoute, r4EdgeHost, 2, 2)
+
+	stage := filepath.Join(f.root, "r4-edge", "stage")
+	check(t, os.Rename(stage, stage+"-held"))
+	fixture.call(http.MethodGet, r4RESTEnv+"/applications/"+appID, nil, "", http.StatusOK, &app)
+	operation, _ := fixture.deploy(app, intake, artifactKey, second)
+	incident := operation.Metadata.Uid.String()
+	f.wait("an edge error leaves the signed rollout held", func() bool {
+		var held bool
+		f.query(`SELECT EXISTS (SELECT FROM operations o JOIN work_receipts r ON (r.org_id,r.operation_id)=(o.org_id,o.id)
+WHERE o.id=$1 AND o.phase='Held' AND o.reason='result-unknown' AND r.step_no=2 AND r.phase='ResultUnknown')`, &held, incident)
+		return held
+	})
+	check(t, os.Rename(stage+"-held", stage))
+
+	return f, edge, incident
+}
+
+func (f *r2Fixture) waitHeldShiftQuiescent(operation string) {
+	f.t.Helper()
+	f.waitWithin(75*time.Second, "the signed attempt is quiescent", func() bool {
+		var expired bool
+		f.query(`SELECT expires_at + interval '35 seconds' <= now() FROM step_signing_intents
+WHERE operation_id=$1 AND step_no=2 AND attempt=1`, &expired, operation)
+		return expired
+	})
+}
+
+func TestProductDockerLateShiftReceiptResumesRollout(t *testing.T) {
+	f, edge, operation, file, cut := startProductHeldShift(t)
+	applied := must(os.Stat(file)).ModTime()
+	f.waitWithin(95*time.Second, "the edge stays disconnected for 90 seconds", func() bool {
+		return time.Since(cut) >= 90*time.Second
+	})
+	prod := f.heldProductREST()
+	path := "/api/v1/operations/" + operation + "/resolve-held/plan"
+	plan := prod.plan(path, r2Config{"baseGeneration": 1, "resolution": "retry", "reason": "review before the previous receipt arrives"})
+	f.allowEdgeCompletion()
+	edge.reconnect()
+	assertEarlierShiftCompleted(t, f, edge, operation, file, applied, 1)
+	key := f.seedS3TOTP()
+	defer clear(key)
+	headers := prod.s3ApplyHeaders(plan, operation, func() string { return r2TOTP(key, time.Now().Unix()/r2TOTPPeriod) })
+	var denied server.Problem
+	prod.callWithHeaders(http.MethodPost, s3ApplyPath(plan), r2Config{}, strconv.Quote(plan.Status.Digest), 409, &denied, headers)
+	if denied.Code != "E-PLAN-003" {
+		t.Fatalf("the earlier plan remained applicable after the receipt: %s", denied.Code)
+	}
+}
+
+func TestProductDockerHeldRetrySettlesEarlierCompletion(t *testing.T) {
+	for _, afterSigning := range []bool{false, true} {
+		t.Run(map[bool]string{false: "BeforeRelease", true: "AfterSigning"}[afterSigning], func(t *testing.T) {
+			f, edge, operation, file, _ := startProductHeldShift(t)
+			applied := must(os.Stat(file)).ModTime()
+			if !afterSigning {
+				f.blockEdgeRetryLease()
+			}
+			f.applyProductHeldRetry(operation)
+			attempt := 1
+			if afterSigning {
+				attempt = 2
+				f.waitWithin(25*time.Second, "attempt 2 is signed while the edge is disconnected", func() bool {
+					var signed int
+					f.query(`SELECT count(*) FROM step_signing_intents i JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+WHERE i.operation_id=$1 AND i.step_no=2 AND i.attempt=2`, &signed, operation)
+					return signed == 1
+				})
+			}
+			f.allowEdgeCompletion()
+			edge.reconnect()
+			assertEarlierShiftCompleted(t, f, edge, operation, file, applied, attempt)
+		})
+	}
+}
+
+func startProductHeldShift(t *testing.T) (*r2Fixture, r4Edge, string, string, time.Time) {
+	t.Helper()
+	f, edge, _, first, second := startR4DockerFixture(t, false, false)
+	fixture, intake, artifactKey := f.startR4REST(first, second)
+	app := fixture.declareApplication("held-shift-receipt", 0)
+	appID := app.Metadata.Uid.String()
+	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
+	initial, _ := fixture.deploy(app, intake, artifactKey, first)
+	f.waitR4Rollout(initial.Metadata.Uid.String())
+	file := filepath.Join(f.root, "r4-edge", "dynamic", "route-"+r4EdgeRoute+".yml")
+	previous := must(os.Stat(file)).ModTime()
+	f.dropEdgeCompletion()
+	fixture.call(http.MethodGet, r4RESTEnv+"/applications/"+appID, nil, "", http.StatusOK, &app)
+	pending, _ := fixture.deploy(app, intake, artifactKey, second)
+	operation := pending.Metadata.Uid.String()
+	f.waitWithin(45*time.Second, "the edge applied Shift while its completion receipt was dropped", func() bool {
+		var dropped bool
+		f.query(`SELECT EXISTS (SELECT FROM held_fixture_discarded_completion WHERE operation_id=$1)`, &dropped, operation)
+		return dropped && must(os.Stat(file)).ModTime().After(previous)
+	})
+	edge.disconnect()
+	cut := time.Now()
+	f.waitWithin(100*time.Second, "the disconnected Shift is held with its durable completion unconfirmed", func() bool {
+		var held bool
+		f.query(`SELECT o.phase='Held' AND o.reason='result-unknown' AND EXISTS (
+    SELECT FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no)=(o.org_id,o.id,2) AND r.phase='Accepted'
+) AND NOT EXISTS (SELECT FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no)=(o.org_id,o.id,2) AND r.phase='Completed')
+FROM operations o WHERE o.id=$1`, &held, operation)
+		return held
+	})
+	return f, edge, operation, file, cut
+}
+
+func assertEarlierShiftCompleted(t *testing.T, f *r2Fixture, edge r4Edge, operation, file string, applied time.Time, attempt int) {
+	t.Helper()
+	f.waitWithin(35*time.Second, "reconnected node replays and settles the previous completion", func() bool {
+		var confirmed bool
+		f.query(`SELECT EXISTS (SELECT FROM operation_steps s JOIN work_receipts r USING (org_id,operation_id,step_no)
+WHERE s.operation_id=$1 AND s.step_no=2 AND s.attempt=$2 AND s.completed_at IS NOT NULL AND r.phase='Completed')`, &confirmed, operation, attempt)
+		return confirmed
+	})
+	f.waitR4Rollout(operation)
+	f.assertR4Shift(edge, operation, r4EdgeRoute, r4EdgeHost, 2, 3)
+	var singleConfirmation bool
+	f.query(`SELECT (SELECT count(*)=1 AND min(attempt)=1 FROM work_receipts WHERE operation_id=$1 AND step_no=2 AND phase='Completed')
+    AND (SELECT count(*)=1 AND min((safe_fields->>'settled_attempt')::integer)=$2
+         FROM audit_events WHERE operation_id=$1 AND action='operation.result-confirmed')
+    AND (SELECT count(*) FROM step_signing_intents WHERE operation_id=$1 AND step_no=2)=$2::integer
+    AND EXISTS (SELECT FROM work_receipts r JOIN agent_progress_checkpoints c USING (org_id,agent_id)
+          WHERE r.operation_id=$1 AND r.step_no=2 AND r.phase='Completed' AND c.counter>=r.report_counter)`, &singleConfirmation, operation, attempt)
+	if !singleConfirmation || !must(os.Stat(file)).ModTime().Equal(applied) {
+		t.Fatal("replaying the completion did not preserve the single effect and confirmation")
+	}
+}
+
+func (f *r2Fixture) heldProductREST() r4REST {
+	f.t.Helper()
+	prod := r4REST{f: f, address: "http://" + f.api, bearer: f.seedR4RESTSession(f.identityKey[:], r2ID(r2Installation)),
+		client: &http.Client{Timeout: 5 * time.Second}}
+	f.t.Cleanup(prod.client.CloseIdleConnections)
+	return prod
+}
+
+func (f *r2Fixture) applyProductHeldRetry(operation string) {
+	f.t.Helper()
+	prod := f.heldProductREST()
+	key := f.seedS3TOTP()
+	defer clear(key)
+	path := "/api/v1/operations/" + operation + "/resolve-held/plan"
+	plan := prod.plan(path, r2Config{"baseGeneration": 1, "resolution": "retry", "reason": "resume the same recorded shift"})
+	headers := prod.s3ApplyHeaders(plan, operation, func() string { return r2TOTP(key, time.Now().Unix()/r2TOTPPeriod) })
+	var applied server.Operation
+	prod.callWithHeaders(http.MethodPost, s3ApplyPath(plan), r2Config{}, strconv.Quote(plan.Status.Digest), 202, &applied, headers)
+	f.waitWithin(25*time.Second, "the reviewed retry resumed the held operation", func() bool {
+		var phase string
+		f.query(`SELECT phase::text FROM operations WHERE id=$1`, &phase, applied.Metadata.Uid.String())
+		return phase == "Succeeded"
+	})
+}
+
+func (f *r2Fixture) blockEdgeRetryLease() {
+	f.t.Helper()
+	f.sql(`CREATE FUNCTION held_fixture_block_retry_lease() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.step_no=2 AND NEW.attempt>OLD.attempt AND OLD.attempt>0 THEN
+        RAISE EXCEPTION 'held fixture blocks the next lease';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER held_fixture_block_retry_lease BEFORE UPDATE ON operation_steps
+FOR EACH ROW EXECUTE FUNCTION held_fixture_block_retry_lease();`)
+}
+
+func (f *r2Fixture) dropEdgeCompletion() {
+	f.t.Helper()
+	// The frame's protobuf work_digest (field 4) is followed by receipt_phase (field 5).
+	f.sql(`CREATE TABLE held_fixture_discarded_completion (operation_id uuid PRIMARY KEY);
+CREATE FUNCTION held_fixture_drop_edge_completion() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path = pg_catalog, codename AS $$
+BEGIN
+    INSERT INTO held_fixture_discarded_completion(operation_id)
+    SELECT i.operation_id FROM step_signing_intents i WHERE (i.org_id,i.step_no,i.authorized_action)=(NEW.org_id,2,'ApplyRoute')
+      AND position(decode('2220','hex') || i.work_digest::bytea || decode('2802','hex') IN NEW.frame)>0
+    ON CONFLICT (operation_id) DO UPDATE SET operation_id=excluded.operation_id;
+    IF FOUND THEN
+        RETURN NULL;
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER held_fixture_drop_edge_completion BEFORE INSERT ON receipt_inbox
+FOR EACH ROW EXECUTE FUNCTION held_fixture_drop_edge_completion();`)
+}
+
+func (f *r2Fixture) allowEdgeCompletion() {
+	f.t.Helper()
+	f.sql(`DROP TRIGGER held_fixture_drop_edge_completion ON receipt_inbox`)
+}
+
+func TestProductDockerCancelAfterPrepareAdmitsRollback(t *testing.T) {
+	f, _, _, first, second := startR4DockerFixture(t, false, false)
+	fixture, intake, artifactKey := f.startR4REST(first, second)
+	app := fixture.declareApplication("cancel-prepared", 20)
+	appID := app.Metadata.Uid.String()
+	appPath := r4RESTEnv + "/applications/" + appID
+	initial, healthy := fixture.deploy(app, intake, artifactKey, first)
+	f.waitR4Rollout(initial.Metadata.Uid.String())
+	fixture.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
+	pending, _ := fixture.deploy(app, intake, artifactKey, second)
+	operation := pending.Metadata.Uid.String()
+	f.waitWithin(60*time.Second, "the node completed Prepare before cancellation", func() bool {
+		var prepared bool
+		f.query(`SELECT EXISTS (SELECT FROM operation_steps s JOIN work_receipts r USING (org_id,operation_id,step_no)
+WHERE s.operation_id=$1 AND s.step_no=0 AND s.completed_at IS NOT NULL AND r.phase='Completed')`, &prepared, operation)
+		return prepared
+	})
+	fixture.apply(fixture.plan("/api/v1/operations/"+operation+"/cancel/plan", r2Config{"baseGeneration": 1}))
+	f.waitWithin(30*time.Second, "cancellation stops the rollout after its completed effect", func() bool {
+		var stopped bool
+		f.query(`SELECT phase='PartiallyApplied' AND finished_at IS NOT NULL FROM operations WHERE id=$1`, &stopped, operation)
+		return stopped
+	})
+	var placement string
+	f.query(`SELECT id::text FROM placements WHERE application_id=$1`, &placement, appID)
+	fixture.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
+	fixture.apply(fixture.plan(appPath+"/releases/rollback/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "placementRef": placement, "revisionRef": healthy.String(),
+	}))
+}
+
+func TestProductDockerHeldRouteUsesReconnectedJournalProof(t *testing.T) {
+	f, edge, _, first, second := startR4DockerFixture(t, false, false)
+	fixture, intake, artifactKey := f.startR4REST(first, second)
+	app := fixture.declareApplication("held-route-proof", 0)
+	appID := app.Metadata.Uid.String()
+	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
+	initial, healthy := fixture.deploy(app, intake, artifactKey, first)
+	f.waitR4Rollout(initial.Metadata.Uid.String())
+	f.assertR4Shift(edge, initial.Metadata.Uid.String(), r4EdgeRoute, r4EdgeHost, 2, 2)
+
+	edge.disconnect()
+	fixture.call(http.MethodGet, r4RESTEnv+"/applications/"+appID, nil, "", http.StatusOK, &app)
+	held, desired := fixture.deploy(app, intake, artifactKey, second)
+	operation := held.Metadata.Uid.String()
+	f.waitWithin(100*time.Second, "an undelivered, quiescent Shift is held", func() bool {
+		var unknown bool
+		f.query(`SELECT EXISTS (SELECT FROM operations o JOIN step_signing_intents i ON (i.org_id,i.operation_id)=(o.org_id,o.id)
+JOIN signed_envelopes e ON (e.org_id,e.operation_id,e.step_no,e.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no)
+WHERE o.id=$1 AND o.phase='Held' AND o.reason='result-unknown' AND i.step_no=2
+  AND i.expires_at + interval '35 seconds' <= now()
+  AND NOT EXISTS (SELECT FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no)=(i.org_id,i.operation_id,i.step_no)))`, &unknown, operation)
+		return unknown
+	})
+	prod := f.heldProductREST()
+	path := "/api/v1/operations/" + operation + "/resolve-held/plan"
+	for _, resolution := range []string{"skip", "rollback"} {
+		var denied server.Problem
+		prod.call(http.MethodPost, path, r2Config{"baseGeneration": 1, "resolution": resolution, "reason": "confirm undelivered shift"}, "", 422, &denied)
+		if denied.Code != "E-REQ-006" {
+			t.Fatalf("without journal proof %s returned %s", resolution, denied.Code)
+		}
+	}
+
+	edge.reconnect()
+	f.waitWithin(45*time.Second, "a signed heartbeat proves the journal after the unused envelope expired", func() bool {
+		var proved bool
+		f.query(`SELECT EXISTS (SELECT FROM agent_progress_checkpoints c JOIN step_signing_intents i
+ON (i.org_id,i.agent_id,i.trust_generation,i.enrollment_generation)=(c.org_id,c.agent_id,c.trust_generation,c.enrollment_generation)
+WHERE i.operation_id=$1 AND i.step_no=2 AND c.journal_proven_at > i.expires_at + interval '5 seconds')`, &proved, operation)
+		return proved
+	})
+	rollback := r2Config{"baseGeneration": 1, "resolution": "rollback", "reason": "confirm undelivered shift"}
+	assertHeldRollbackRejectsRevokedSecret(t, f, prod, path, rollback, healthy)
+	prod.plan(path, rollback)
+	skip := prod.plan(path, r2Config{"baseGeneration": 1, "resolution": "skip", "reason": "confirm undelivered shift"})
+	approval := approveHeldSkip(t, f.restApprover(2), skip, app)
+	key := f.seedS3TOTP()
+	defer clear(key)
+	applyProof := prod.heldApplyHeaders(skip, operation, approval, func() string { return r2TOTP(key, time.Now().Unix()/r2TOTPPeriod) })
+	var accepted server.Operation
+	prod.callWithHeaders(http.MethodPost, s3ApplyPath(skip), r2Config{"approvalRef": approval}, strconv.Quote(skip.Status.Digest), 202, &accepted, applyProof)
+	f.waitWithin(30*time.Second, "the approved skip stops the held rollout", func() bool {
+		var stopped bool
+		f.query(`SELECT phase='PartiallyApplied' AND finished_at IS NOT NULL FROM operations WHERE id=$1`, &stopped, operation)
+		return stopped
+	})
+	prod.call(http.MethodGet, r4RESTEnv+"/applications/"+appID, nil, "", http.StatusOK, &app)
+	prod.apply(prod.plan(r4RESTEnv+"/applications/"+appID+"/releases/plan",
+		r2Config{"baseGeneration": app.Metadata.Generation, "revisionRef": desired.String()}))
+}
+
+func approveHeldSkip(t *testing.T, approver *r2RESTApprover, plan server.ChangePlan, app server.Application) string {
+	t.Helper()
+	path := "/api/v1/organizations/" + r2Org + "/approvals"
+	var approvals server.ApprovalPage
+	approver.call(approver.sessions[0], http.MethodGet, path, nil, 200, &approvals)
+	for _, row := range approvals.Items {
+		if row.Spec.PlanRef != plan.Metadata.Uid {
+			continue
+		}
+		approval := row.Metadata.Uid.String()
+		digest := must(hex.DecodeString(strings.TrimPrefix(plan.Status.Digest, "sha256:")))
+		session, proof := approver.stepUpScopedAction("approveApproval", r2Org, approval, work.Digest(digest),
+			app.Metadata.Project.String(), app.Metadata.Environment.String())
+		var result server.Approval
+		approver.sendAndDecode(session, http.MethodPost, path+"/"+approval+"/approve", r2Config{}, 200, &result,
+			map[string]string{"If-Match": strconv.Quote(plan.Status.Digest), "Codename-Step-Up": proof})
+		return approval
+	}
+	t.Fatal("held skip did not request a second approval")
+	return ""
+}
+
+func assertHeldRollbackRejectsRevokedSecret(t *testing.T, f *r2Fixture, prod r4REST, path string, rollback r2Config, revision work.ID) {
+	t.Helper()
+	const secret = "00000000-0000-4000-8000-0000000000fc"
+	const version = "00000000-0000-4000-8000-0000000000fd"
+	f.sql(`INSERT INTO secret_refs(org_id,id,secret_key,delivery_mode) VALUES($1,$2,'HELD_ROLLBACK_REVOKED','file')`, r2Org, secret)
+	f.sql(`INSERT INTO secret_versions(org_id,secret_id,id,version_no,purpose,revoked_at)
+VALUES($1,$2,$3,1,'runtime',now())`, r2Org, secret, version)
+	f.sql(`INSERT INTO revision_secrets(org_id,project_id,environment_id,application_id,revision_id,service_id,version_id,purpose)
+SELECT r.org_id,r.project_id,r.environment_id,r.application_id,r.id,s.id,$3,'runtime'
+FROM revisions r JOIN services s ON (r.org_id,r.application_id)=(s.org_id,s.application_id)
+WHERE (r.org_id,r.id)=($1,$2) AND s.name='web'`, r2Org, revision.String(), version)
+	var denied server.Problem
+	prod.call(http.MethodPost, path, rollback, "", 422, &denied)
+	if denied.Code != "E-RUN-002" {
+		t.Fatalf("revoked rollback secret returned %s", denied.Code)
+	}
+	f.sql(`DELETE FROM revision_secrets WHERE (org_id,revision_id,version_id)=($1,$2,$3)`, r2Org, revision.String(), version)
+}

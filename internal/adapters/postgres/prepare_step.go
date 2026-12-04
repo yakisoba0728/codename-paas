@@ -381,6 +381,11 @@ func (store *Store) insertDockerIntent(ctx context.Context, tx pgx.Tx, fence por
 	if source.Stage == StageShift {
 		role = "edge"
 	}
+	if handled, err := insertHeldRetryIntent(ctx, tx, fence, stepIntent{Target: source.Target, Agent: source.Agent,
+		Resource: source.Resource, Generation: source.Generation, Policy: source.Policy,
+		Enrollment: source.Enrollment, Role: role, Action: action}, raw); handled || err != nil {
+		return err
+	}
 	// A lifecycle step takes over the fence once the work that held it has ended or was never sent.
 	err = tx.QueryRow(ctx, `
 INSERT INTO resource_fences (org_id, target_id, resource_id, resource_generation, fence_token, work_digest)

@@ -32,6 +32,7 @@ type GatewaySessionSigner struct {
 	Key           signer.SigningKey
 	Compatibility agentwire.Compatibility
 	buckets       [64]gatewaySessionBucket
+	retryVersions *heldRetryHellos
 }
 
 type gatewayAgent struct{ org, agent work.ID }
@@ -80,6 +81,9 @@ func (s *GatewaySessionSigner) Call(ctx context.Context, req cpipc.GatewaySessio
 		bucket.nodes = make(map[gatewayAgent]gatewaySignerState)
 	}
 	bucket.nodes[name] = state
+	if req.Action == "confirm" && agentwire.ObservationMode(result.Mode) == agentwire.Normal {
+		s.retryVersions.confirm(node.Peer.OrganizationID, node.Peer.AgentID, req.Session)
+	}
 	return result, nil
 }
 
@@ -200,6 +204,9 @@ func (s *GatewaySessionSigner) offer(ctx context.Context, tx *postgres.GatewaySe
 	instance, _ := work.ParseID(hello.JournalInstance)
 	state.pending = gatewaySession{node: node, public: public, offer: cp, instance: instance, counter: hello.JournalCounter,
 		digest: work.Digest(hello.JournalDigest), schema: hello.JournalSchemaVersion, mode: mode, until: until}
+	if mode == agentwire.Normal {
+		s.retryVersions.offer(node.Peer.OrganizationID, node.Peer.AgentID, nonce, hello.AgentVersion, caps)
+	}
 	return gatewayFrame(cp, nil)
 }
 

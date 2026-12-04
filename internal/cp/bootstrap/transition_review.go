@@ -22,7 +22,7 @@ import (
 
 const transitionSignerSocket = "CODENAME_TRANSITION_SIGNER_SOCKET"
 
-func startTransitionReview(ctx context.Context, endpoint cpipc.Endpoint, store *postgres.Store, installation work.ID) (*cpipc.Server, error) {
+func startTransitionReview(ctx context.Context, endpoint cpipc.Endpoint, store *postgres.Store, installation work.ID, versions *heldRetryHellos) (*cpipc.Server, error) {
 	return cpipc.StartTransitionReview(ctx, endpoint, func(ctx context.Context, request ports.TransitionAdoptionRequest) (ports.TransitionAdoptionEvidence, error) {
 		if request.Scope.InstallationID != installation {
 			return ports.TransitionAdoptionEvidence{}, cpipc.ErrDenied
@@ -48,6 +48,8 @@ func startTransitionReview(ctx context.Context, endpoint cpipc.Endpoint, store *
 			return cpipc.ErrDenied
 		}
 		return nil
+	}, func(ctx context.Context, request ports.HeldRetryAgentRequest) (bool, error) {
+		return versions.check(ctx, store, installation, request)
 	})
 }
 

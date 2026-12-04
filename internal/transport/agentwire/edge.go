@@ -44,3 +44,7 @@ func AllowsRouteTransitionInput(envelope *SignedEnvelope, capabilities []string)
 }
 
 const EdgeRouteBindingCapability = workcodec.EdgeRouteBindingCapability
+
+func HeldRetryRequirement(action work.ActionKind) (workcodec.ActionRequirement, bool) {
+	return workcodec.HeldRetryRequirement(action)
+}

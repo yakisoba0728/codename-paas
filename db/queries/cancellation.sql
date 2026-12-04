@@ -25,12 +25,19 @@ ORDER BY o.cancel_requested_at, o.id LIMIT 16;
 
 -- name: CancellationEvidence :one
 SELECT (EXISTS (
-        SELECT FROM signed_envelopes e
+        SELECT FROM signed_envelopes e JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
         WHERE (e.org_id, e.operation_id) = (o.org_id, o.id)
           AND NOT EXISTS (
               SELECT FROM work_receipts r
-              WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no)
-                AND r.phase IN ('Completed', 'Rejected')
+              WHERE (r.org_id, r.operation_id, r.step_no) = (e.org_id, e.operation_id, e.step_no)
+                AND (r.phase='Completed' OR (r.sequence_no=e.sequence_no AND r.phase='Rejected'))
+          ) AND NOT (
+              NOT EXISTS (SELECT FROM work_receipts r
+                  WHERE (r.org_id,r.operation_id,r.step_no,r.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no))
+              AND EXISTS (SELECT FROM agent_progress_checkpoints c
+                  WHERE (c.org_id,c.agent_id,c.trust_generation,c.enrollment_generation)=
+                        (i.org_id,i.agent_id,i.trust_generation,i.enrollment_generation)
+                    AND c.journal_proven_at > i.expires_at + interval '5 seconds')
           )
     ) OR EXISTS (
         SELECT FROM release_command_runs c WHERE (c.org_id, c.operation_id) = (o.org_id, o.id)

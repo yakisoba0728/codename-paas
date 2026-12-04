@@ -33,7 +33,9 @@ SELECT intent.role::text
 FROM operation_steps AS step
 JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, intent.step_no, intent.attempt)
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
-WHERE (step.org_id, step.operation_id, step.step_no) = ($1,$2,$3)`, postgresID(tx.key.OrganizationID),
+WHERE (step.org_id, step.operation_id, step.step_no) = ($1,$2,$3)
+  AND NOT EXISTS (SELECT FROM work_receipts r
+      WHERE (r.org_id,r.operation_id,r.step_no)=(step.org_id,step.operation_id,step.step_no) AND r.phase='Completed')`, postgresID(tx.key.OrganizationID),
 		postgresID(ports.ID(tx.key.OperationID)), signedStepNumber(uint32(tx.key.Step))).Scan(&role)
 	return role, rowError("could not read the signing intent role", err)
 }

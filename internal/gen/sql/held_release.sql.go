@@ -242,6 +242,49 @@ func (q *Queries) LoadScopedHeldDeployment(ctx context.Context, arg LoadScopedHe
 	return i, err
 }
 
+const readAppliedHeldRetry = `-- name: ReadAppliedHeldRetry :one
+SELECT plan.sanitized_diff
+FROM operations parent
+JOIN domain_events event ON (event.org_id,event.project_id,event.environment_id)=
+    (parent.org_id,parent.project_id,parent.environment_id)
+JOIN operations child ON child.org_id=event.org_id AND child.id::text=event.payload->>'OperationRef'
+JOIN change_plans plan ON (plan.org_id,plan.id,plan.plan_digest)=(child.org_id,child.plan_id,child.plan_digest)
+JOIN step_signing_intents i ON (i.org_id,i.operation_id)=(parent.org_id,parent.id)
+JOIN signed_envelopes e ON (e.org_id,e.operation_id,e.step_no,e.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no)
+JOIN agents a ON (a.org_id,a.id)=(i.org_id,i.agent_id)
+WHERE (parent.org_id,parent.id)=($1::uuid,$2::uuid)
+  AND (i.step_no,i.attempt)=($3::integer,$4::integer)
+  AND (child.subject_kind,child.subject_id,child.action)=('Operation',parent.id,'planResolveHeldOperation')
+  AND child.cancel_requested_at IS NULL AND child.phase IN ('Queued','Succeeded')
+  AND plan.phase='Applied' AND plan.actor_kind='human' AND plan.typed_input->>'resolution'='retry'
+  AND event.source=$5::text AND event.event_type='example.codename.deployment.retry'
+  AND i.expires_at + interval '35 seconds' <= statement_timestamp()
+  AND a.revoked_at IS NULL AND a.approved_at IS NOT NULL
+  AND (a.trust_generation,a.enrollment_generation)=(i.trust_generation,i.enrollment_generation)
+LIMIT 1
+`
+
+type ReadAppliedHeldRetryParams struct {
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+	StepNo      int32
+	Attempt     int32
+	Source      string
+}
+
+func (q *Queries) ReadAppliedHeldRetry(ctx context.Context, arg ReadAppliedHeldRetryParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, readAppliedHeldRetry,
+		arg.OrgID,
+		arg.OperationID,
+		arg.StepNo,
+		arg.Attempt,
+		arg.Source,
+	)
+	var sanitized_diff []byte
+	err := row.Scan(&sanitized_diff)
+	return sanitized_diff, err
+}
+
 const readDeploymentHold = `-- name: ReadDeploymentHold :one
 SELECT payload FROM domain_events WHERE org_id=$1 AND project_id=$2 AND environment_id=$3 AND source=$4
     AND event_type='example.codename.deployment.hold'

@@ -127,6 +127,7 @@ func runCheckpointRecorder(ctx context.Context, store *postgres.Store, installat
 }
 
 func (s configuredSignerSockets) start(ctx context.Context, store *postgres.Store, installation work.ID) ([]*cpipc.Server, error) {
+	versions := &heldRetryHellos{}
 	var servers []*cpipc.Server
 	if s.edge != nil {
 		server, err := startEdgeSignerRole(ctx, *s.edge, store, installation)
@@ -147,7 +148,7 @@ func (s configuredSignerSockets) start(ctx context.Context, store *postgres.Stor
 		if err != nil {
 			return servers, err
 		}
-		authority := &GatewaySessionSigner{Store: store, Installation: installation, Key: key, Compatibility: gatewayCompatibility()}
+		authority := &GatewaySessionSigner{Store: store, Installation: installation, Key: key, Compatibility: gatewayCompatibility(), retryVersions: versions}
 		server, err := cpipc.StartGatewaySessionSigner(ctx, *s.gateway, authority.Call, authority.Report)
 		if err != nil {
 			return servers, err
@@ -155,7 +156,7 @@ func (s configuredSignerSockets) start(ctx context.Context, store *postgres.Stor
 		servers = append(servers, server)
 	}
 	if s.transition != nil {
-		server, err := startTransitionReview(ctx, *s.transition, store, installation)
+		server, err := startTransitionReview(ctx, *s.transition, store, installation, versions)
 		if err != nil {
 			return servers, err
 		}

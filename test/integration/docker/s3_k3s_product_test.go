@@ -216,7 +216,12 @@ func s3ApplyPath(plan server.ChangePlan) string {
 
 func (api r4REST) s3ApplyHeaders(plan server.ChangePlan, incident string, code func() string) map[string]string {
 	api.f.t.Helper()
-	intent := must(requestproof.ApplyDigest(plan.Status.Digest, ""))
+	return api.heldApplyHeaders(plan, incident, "", code)
+}
+
+func (api r4REST) heldApplyHeaders(plan server.ChangePlan, incident, approval string, code func() string) map[string]string {
+	api.f.t.Helper()
+	intent := must(requestproof.ApplyDigest(plan.Status.Digest, approval))
 	var challenge server.StepUpChallenge
 	api.call(http.MethodPost, "/api/v1/auth/step-up/challenge", r2Config{
 		"operation": "applyChangePlan", "orgRef": r2Org, "projectRef": "00000000-0000-4000-8000-0000000000a2",

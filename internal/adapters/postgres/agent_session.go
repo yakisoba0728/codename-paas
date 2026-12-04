@@ -509,3 +509,23 @@ ORDER BY signed.signed_at, intent.operation_id, intent.step_no LIMIT 1`, postgre
 		OrganizationID: tx.scope.Org, OperationID: operation.Bytes, Step: work.StepNumber(unsignedStepNumber(step)), TrustGeneration: work.Generation(identity.Trust),
 	}}, nil
 }
+
+// HeldRetryAgentSession checks that a signer-observed hello is still associated
+// with this enrolled identity. A disconnected agent can retain its session ID.
+func (s *Store) HeldRetryAgentSession(ctx context.Context, request ports.HeldRetryAgentRequest) (work.ID, error) {
+	var session work.ID
+	ref := request.Scope
+	err := s.InAgentTx(ctx, AgentScope{Installation: ref.InstallationID, Org: ref.OrganizationID, Agent: request.Agent}, false, func(tx *AgentTx) error {
+		row, err := tx.Identity(ctx)
+		if err != nil {
+			return err
+		}
+		if row.Target != request.Target || row.Trust != uint64(request.Trust) || row.Enrollment != uint64(request.Enrollment) {
+			return errcode.AGENT002
+		}
+		checkpoint, err := tx.Checkpoint(ctx, row)
+		session = checkpoint.Session
+		return err
+	})
+	return session, err
+}

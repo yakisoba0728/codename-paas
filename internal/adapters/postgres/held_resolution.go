@@ -154,8 +154,9 @@ func (store *Store) applyHeldResolution(ctx context.Context, tx pgx.Tx, q *sqlge
 	}
 	hold, err := db.loadReviewedHold(ctx, row)
 	if err != nil {
-		return true, err
+		return true, db.finishAppliedRetryIfConfirmed(ctx, key, row, resolution, err)
 	}
+
 	switch resolution {
 	case deploy.Retry:
 		if hold.reason() == model.ReasonRiskEscalated &&
@@ -172,6 +173,38 @@ func (store *Store) applyHeldResolution(ctx context.Context, tx pgx.Tx, q *sqlge
 		return resolution != deploy.Rollback, err
 	}
 	return true, settleStep(ctx, q, key, sqlgen.OperationPhaseSucceeded, "")
+}
+
+func (db *tenantTx) finishAppliedRetryIfConfirmed(ctx context.Context, key ports.StepKey, row sqlgen.LoadScopedHeldDeploymentRow,
+	resolution deploy.Resolution, reviewErr error) error {
+	if resolution != deploy.Retry || !errors.Is(reviewErr, errcode.PLAN003) {
+		return reviewErr
+	}
+	completed, err := db.heldRetryAlreadyConfirmed(ctx, row)
+	if err != nil {
+		return err
+	}
+	if !completed {
+		return reviewErr
+	}
+	return settleStep(ctx, db.queries, key, sqlgen.OperationPhaseSucceeded, "")
+}
+
+func (db *tenantTx) heldRetryAlreadyConfirmed(ctx context.Context, row sqlgen.LoadScopedHeldDeploymentRow) (bool, error) {
+	var reviewed []deploymentHold
+	if json.Unmarshal(row.SanitizedDiff, &reviewed) != nil || len(reviewed) != 1 ||
+		reviewed[0].Parent != model.OperationID(row.SubjectID.Bytes) || reviewed[0].Retry.Attempt == 0 {
+		return false, nil
+	}
+	hold := reviewed[0]
+	var completed bool
+	err := db.raw.QueryRow(ctx, `
+SELECT EXISTS (SELECT FROM operation_steps s JOIN work_receipts r USING (org_id,operation_id,step_no)
+    WHERE (s.org_id,s.operation_id,s.step_no)=($1,$2,$3) AND s.completed_at IS NOT NULL
+      AND (r.attempt,r.work_digest,r.agent_id,r.target_id)=($4,$5,$6,$7) AND r.phase='Completed')`,
+		db.org(), row.SubjectID, signedStepNumber(uint32(hold.Step)), hold.Retry.Attempt,
+		hold.Retry.WorkDigest[:], postgresID(hold.Retry.Agent), postgresID(hold.Retry.Target)).Scan(&completed)
+	return completed, databaseError("could not check confirmed held retry", err)
 }
 
 func (db *tenantTx) resumeHeldParent(ctx context.Context, hold deploymentHold, child ports.StepKey) error {
@@ -210,7 +243,20 @@ WHERE (s.org_id,s.operation_id) = ($1,$2) AND s.completed_at IS NULL
   )`, db.org(), postgresID(work.ID(parent.OperationID))); err != nil {
 		return databaseError("could not reset unsigned held leases", err)
 	}
-	if err := settleStep(ctx, db.queries, parent, sqlgen.OperationPhaseQueued, ""); err != nil {
+	phase := sqlgen.OperationPhaseQueued
+	if hold.Retry.Attempt != 0 && rollout != nil && rollout.state.Run.Current != nil {
+		run := rollout.state.Run
+		run.Status = releases.Pending
+		phase = sqlgen.OperationPhase(operationPhase(run.Current.Token.Phase))
+		payload, err := json.Marshal(rollout.state)
+		if err != nil {
+			return err
+		}
+		if err := db.saveRolloutCheckpoint(ctx, rollout.position, payload); err != nil {
+			return err
+		}
+	}
+	if err := settleStep(ctx, db.queries, parent, phase, ""); err != nil {
 		return err
 	}
 	notice, err := (id.Random{}).New()
@@ -254,20 +300,16 @@ func (db *tenantTx) finishHeldParent(ctx context.Context, hold deploymentHold, c
 	if state.Phase != sqlgen.OperationPhaseHeld || model.OperationReason(state.Reason.String) != hold.reason() {
 		return errcode.PLAN003
 	}
-	effects, err := db.queries.HeldStepEffects(ctx, sqlgen.HeldStepEffectsParams{
-		OrgID: db.org(), OperationID: postgresID(work.ID(hold.Parent)),
-	})
+	earlier, err := db.checkHeldStopEvidence(ctx, hold, resolution)
 	if err != nil {
-		return databaseError("could not verify held deployment effects", err)
+		return err
 	}
-	if effects.Unconfirmed {
-		return errcode.PLAN003
-	}
+
 	if err := db.claimHeldResolution(ctx, hold, child.OperationID); err != nil {
 		return err
 	}
 	phase := sqlgen.OperationPhaseCancelled
-	if effects.Earlier {
+	if earlier {
 		phase = sqlgen.OperationPhasePartiallyApplied
 	}
 	if err := settleStep(ctx, db.queries, parent, phase, ""); err != nil {
@@ -281,6 +323,25 @@ func (db *tenantTx) finishHeldParent(ctx context.Context, hold deploymentHold, c
 		OrgID: db.org(), OperationID: postgresID(work.ID(child.OperationID)), RequestID: postgresID(work.ID(child.OperationID)),
 		SubjectActor: postgresID(work.ID(db.session.PrincipalID())), Action: "operation.resolve-held", Result: "completed", SafeFields: fields,
 	}))
+}
+
+func (db *tenantTx) checkHeldStopEvidence(ctx context.Context, hold deploymentHold, resolution deploy.Resolution) (bool, error) {
+	effects, err := db.queries.HeldStepEffects(ctx, sqlgen.HeldStepEffectsParams{
+		OrgID: db.org(), OperationID: postgresID(work.ID(hold.Parent)),
+	})
+	if err != nil {
+		return false, databaseError("could not verify held deployment effects", err)
+	}
+	if effects.Unconfirmed && hold.reason() != model.ReasonResultUnknown {
+		return false, errcode.PLAN003
+	}
+	if hold.reason() == model.ReasonResultUnknown {
+		latest, err := db.reviewUnknownEffect(ctx, hold.Parent, resolution)
+		if err != nil || latest.Evidence != hold.Evidence {
+			return false, errcode.New(errcode.PLAN003, err)
+		}
+	}
+	return effects.Earlier, nil
 }
 
 func (h deploymentHold) reason() model.OperationReason {

@@ -55,6 +55,7 @@ func (s workEvidenceStore) kubernetesStep(ctx context.Context, tx *postgres.Sign
 	if err != nil {
 		return err
 	}
+	view.retryVersions = s.retryVersions
 	return run(ctx, view)
 }
 

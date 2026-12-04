@@ -49,6 +49,8 @@ const (
 
 type r4Edge struct {
 	replace          func(string)
+	disconnect       func()
+	reconnect        func()
 	workload, peer   string
 	listener, tunnel netip.AddrPort
 	key              ed25519.PublicKey
@@ -146,7 +148,9 @@ func (f *r2Fixture) startR4Edge(lab testkit.DinDNode, configured bool) r4Edge {
 
 	roots := x509.NewCertPool()
 	roots.AddCert(rootCert)
-	return r4Edge{replace: replace, workload: address.String(), peer: peer.String(), listener: netip.MustParseAddrPort(listener),
+	return r4Edge{replace: replace, disconnect: func() { stop() }, reconnect: func() {
+		stop = f.runR4Edge(config, env, root, "reconnected.log")
+	}, workload: address.String(), peer: peer.String(), listener: netip.MustParseAddrPort(listener),
 		tunnel: netip.MustParseAddrPort(tunnelListener), key: public, ca: roots}
 }
 
@@ -301,7 +305,8 @@ func (f *r2Fixture) assertR4Shift(edge r4Edge, operation, routeID, host string, 
 FROM work_receipts r JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
 WHERE r.operation_id=$1 AND r.step_no=$2 AND r.phase='Completed' AND r.result_code IS NULL`, &signed, operation, step)
 	f.query(`SELECT r.report_signature FROM work_receipts r WHERE r.operation_id=$1 AND r.step_no=$2 AND r.phase='Completed'`, &signature, operation, step)
-	f.query(`SELECT canonical_input FROM step_signing_intents WHERE operation_id=$1 AND step_no=$2`, &input, operation, step)
+	f.query(`SELECT i.canonical_input FROM work_receipts r JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
+WHERE r.operation_id=$1 AND r.step_no=$2 AND r.phase='Completed'`, &input, operation, step)
 	receipt := must(agentwire.DecodeCommittedReceipt(signed, signature))
 	route := must(agentwire.DecodeEnvelopeInput(input)).GetApplyRoute()
 	if !ed25519.Verify(edge.key, signed, signature) || receipt.ObservedGeneration != generation || receipt.AgentId != r4EdgeAgent || receipt.Step != uint32(step) ||

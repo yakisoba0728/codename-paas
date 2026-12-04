@@ -254,10 +254,23 @@ func (store *Store) acquireLockedStep(ctx context.Context, q *sqlgen.Queries, ke
 	}
 	// An envelope may already have caused an effect even if its receipt was lost.
 	if step.SignedExists {
-		if err := settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown"); err != nil {
+		completed, err := q.HasCompletedWorkStep(ctx, sqlgen.HasCompletedWorkStepParams(stepParams(key)))
+		if err != nil {
+			return ports.LeaseFence{}, databaseError("could not check completed work before leasing", err)
+		}
+		if completed {
+			return ports.LeaseFence{}, ErrAlreadyDone
+		}
+		retry, err := appliedHeldRetry(ctx, q, key, step.Attempt, work.Digest(step.WorkDigest))
+		if err != nil {
 			return ports.LeaseFence{}, err
 		}
-		return ports.LeaseFence{}, errcode.WORK002
+		if retry.Attempt == 0 || retry.Agent != step.AgentID.Bytes || retry.Target != step.TargetID.Bytes {
+			if err := settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown"); err != nil {
+				return ports.LeaseFence{}, err
+			}
+			return ports.LeaseFence{}, errcode.WORK002
+		}
 	}
 	row, err := q.AcquireStep(ctx, sqlgen.AcquireStepParams{
 		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),

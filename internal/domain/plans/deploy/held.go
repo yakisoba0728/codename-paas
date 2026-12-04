@@ -181,7 +181,7 @@ func (r *rows) heldBoundary(ctx context.Context, base plans.Boundary, input json
 		base.Irreversible = snapshot.Current.Irreversible
 	}
 	base.RequireApproval = request.Resolution == Skip || request.Resolution == Rollback
-	base.DiffDigest, err = digest("deploy-held-resolution", snapshot)
+	base.DiffDigest, err = HeldReviewDigest(snapshot)
 	base.Changes = []plans.ChangeUnit{{Target: base.Resource.Resource.ID, Transition: ResolveHeldAction}}
 	r.held, r.expectedGeneration = &snapshot, request.BaseGeneration
 	return base, err
@@ -209,6 +209,11 @@ func (s Store) resolveHeld(ctx context.Context, tx ports.TenantTx, resource port
 	return request, snapshot, nil
 }
 
+// HeldReviewDigest binds the resolution to the operation and its observed effects.
+func HeldReviewDigest(snapshot HeldSnapshot) (work.Digest, error) {
+	return digest("deploy-held-resolution", snapshot)
+}
+
 func (s Store) applyResolution(ctx context.Context, tx ports.TenantTx, plan model.ChangePlan) error {
 	rows, err := s.Plans.InTenant(tx)
 	if err != nil {
@@ -222,7 +227,7 @@ func (s Store) applyResolution(ctx context.Context, tx ports.TenantTx, plan mode
 	if err != nil {
 		return err
 	}
-	fingerprint, err := digest("deploy-held-resolution", snapshot)
+	fingerprint, err := HeldReviewDigest(snapshot)
 	if err != nil {
 		return err
 	}
