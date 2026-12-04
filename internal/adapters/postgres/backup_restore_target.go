@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"time"
 
@@ -59,7 +58,7 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 		}
 	}
 	if loginPlan != nil && loginPlan.Evidence == nil {
-		return fmt.Errorf("%w: backup manifest has no database evidence", ErrRestoreEvidence)
+		return restoreEvidenceMismatch("backup manifest has no database evidence")
 	}
 	if err := restore(ctx); err != nil {
 		return err

@@ -21,7 +21,9 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/domain/trust"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -83,13 +85,19 @@ func TestPostgresBackupRestore(t *testing.T) {
 	checkLoginError(t, postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, unexpected, unexpected, plan, false), "close existing sessions")
 	_, err = recovered.Exec(ctx, "REVOKE CONNECT ON DATABASE restored FROM backup_login")
 	must(t, err)
-	legacy := plan
-	legacy.Evidence = nil
-	checkLoginError(t, postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, unexpected, unexpected, legacy, false), "manifest has no database evidence")
 	restore := func(ctx context.Context) error {
 		return archive.Restore(ctx, m, installation, key, identity, checkpointCredentialFreeRestore{target, credentialCanary})
 	}
-	assertRestoreEvidence(t, ctx, recovered, ownerDSN, ownerPass, plan, restore)
+	reader, err := url.Parse(dumpDSN)
+	must(t, err)
+	reader.Path = targetURL.Path
+	readerDSN, readerPass := postgresToolConnection(t, dir, reader.String())
+	assertRestoreEvidence(t, ctx, recovered, ownerDSN, ownerPass, plan, restore, readerDSN, readerPass)
+	legacy := plan
+	legacy.Evidence = nil
+	err = postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, unexpected, unexpected, legacy, false)
+	requireError(t, err, errcode.BACKUP001)
+	checkLoginError(t, errors.Unwrap(err), "manifest has no database evidence")
 	must(t, postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, restore, func(ctx context.Context) error {
 		if got := tableCounts(t, ctx, recovered); !maps.Equal(counts, got) {
 			t.Fatalf("restored table counts differ: %v != %v", got, counts)
@@ -170,7 +178,7 @@ func prepareExternalRestore(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 }
 
 func assertRestoreEvidence(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn, passfile string,
-	plan postgres.RestoreLoginPlan, restore func(context.Context) error,
+	plan postgres.RestoreLoginPlan, restore func(context.Context) error, readerDSN, readerPass string,
 ) {
 	t.Helper()
 	noLock := func(context.Context) error {
@@ -192,6 +200,7 @@ func assertRestoreEvidence(t *testing.T, ctx context.Context, admin *pgx.Conn, d
 			"ALTER POLICY local_scope ON codename.installations USING (true) WITH CHECK (true)", ""},
 		{"owner", "tenant table ownership", "ALTER TABLE codename.projects OWNER TO CURRENT_USER", ""},
 		{"RLS", "tenant table ownership", "ALTER TABLE codename.projects NO FORCE ROW LEVEL SECURITY", ""},
+		{"catalog digest", "schema or object ACLs", "", ""},
 		{"database privileges", "PUBLIC can create temporary objects", "GRANT TEMP ON DATABASE restored TO PUBLIC", "REVOKE TEMP ON DATABASE restored FROM PUBLIC"},
 		{"organizations", "organization row counts", `UPDATE codename.projects
 			SET org_id='00000000-0000-4000-8000-00000000000b', id='00000000-0000-4000-8000-000000000012', name='relocated-fixture'
@@ -206,17 +215,46 @@ func assertRestoreEvidence(t *testing.T, ctx context.Context, admin *pgx.Conn, d
 					must(t, err)
 				}
 			})
+			review := plan
+			if mismatch.name == "catalog digest" {
+				evidence := *plan.Evidence
+				evidence.Catalog[0] ^= 1
+				review.Evidence = &evidence
+			}
 			altered := func(ctx context.Context) error {
 				if err := restore(ctx); err != nil {
 					return err
 				}
-				_, err := admin.Exec(ctx, mismatch.change)
-				return err
+				if mismatch.change != "" {
+					if _, err := admin.Exec(ctx, mismatch.change); err != nil {
+						return err
+					}
+				}
+				if mismatch.undo == "" {
+					requireRehearsalEvidenceError(t, ctx, admin, dsn, readerDSN, readerPass, review.Evidence)
+				}
+				return nil
 			}
-			err := postgres.OnImportedBackupTarget(ctx, dsn, passfile, altered, noLock, plan, false)
+			err := postgres.OnImportedBackupTarget(ctx, dsn, passfile, altered, noLock, review, false)
+			if mismatch.undo == "" {
+				requireError(t, err, errcode.BACKUP001)
+				err = errors.Unwrap(err)
+			}
 			checkLoginError(t, err, mismatch.detail)
 		})
 	}
+}
+
+func requireRehearsalEvidenceError(t *testing.T, ctx context.Context, admin *pgx.Conn, writer, reader, passfile string,
+	expected *ports.BackupDatabaseEvidence,
+) {
+	t.Helper()
+	_, err := admin.Exec(ctx, "GRANT CONNECT ON DATABASE restored TO backup_login")
+	must(t, err)
+	_, verifyErr := postgres.VerifyRehearsedBackup(ctx, writer, reader, passfile, installation, nil, *expected)
+	_, err = admin.Exec(ctx, "REVOKE CONNECT ON DATABASE restored FROM backup_login")
+	must(t, err)
+	requireError(t, verifyErr, errcode.BACKUP001)
 }
 
 type checkpointCredentialFreeRestore struct {

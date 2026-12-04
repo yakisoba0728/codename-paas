@@ -144,7 +144,7 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 
 func verificationFailure(err error) error {
 	if errors.Is(err, backup.ErrManifest) || errors.Is(err, backup.ErrIntegrity) ||
-		errors.Is(err, postgres.ErrRestoreEvidence) || errors.Is(err, recovery.ErrCheckpoint) {
+		errors.Is(err, errcode.BACKUP001) || errors.Is(err, recovery.ErrCheckpoint) {
 		return errcode.BACKUP001
 	}
 	return errcode.WORK002

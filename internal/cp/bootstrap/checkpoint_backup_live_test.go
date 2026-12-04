@@ -132,6 +132,7 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 		{"missing-wrap", missing, root, errcode.BACKUP001},
 		{"wrong-generation", mismatched, root, errcode.BACKUP001},
 		{"wrong-rows", wrongRows, root, errcode.BACKUP001},
+		{"revoked-read-acl", valid, root, errcode.BACKUP001},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database := "checkpoint_" + strings.ReplaceAll(tc.name, "-", "_")
@@ -156,6 +157,9 @@ func TestBackupRehearsalVerifiesCheckpointArchiveLive(t *testing.T) {
 					return postgres.OnEmptyBackupTarget(ctx, dsn, passfile, restore)
 				},
 				checkpoint: func(ctx context.Context, installation work.ID, expected ports.BackupDatabaseEvidence) (postgres.CheckpointKeyRef, error) {
+					if tc.name == "revoked-read-acl" {
+						checkpointFixtureSQL(t, ctx, &target, "REVOKE SELECT ON codename.organizations FROM codename_backup;")
+					}
 					return postgres.VerifyRehearsedBackup(ctx, dsn, readerDSN, passfile, installation, tc.root, expected)
 				},
 				keys: func(context.Context, backup.KeyFiles) error {

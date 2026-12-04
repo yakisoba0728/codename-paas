@@ -8,12 +8,17 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 )
 
 var ErrRestoreEvidence = errors.New("restored database differs from the signed backup evidence")
+
+func restoreEvidenceMismatch(detail string) error {
+	return errcode.New(errcode.BACKUP001, fmt.Errorf("%w: %s", ErrRestoreEvidence, detail))
+}
 
 // CaptureBackupEvidence holds the same snapshot open for both the catalog checks and pg_dump.
 func CaptureBackupEvidence(ctx context.Context, connection string, dump func(context.Context, string) error) (ports.BackupDatabaseEvidence, error) {
@@ -63,15 +68,19 @@ func verifyRestoredDatabaseEvidence(ctx context.Context, tx pgx.Tx, expected por
 	if err := checkRestoredTenantBoundaries(ctx, tx); err != nil {
 		return err
 	}
-	actual, err := readDatabaseEvidence(ctx, tx)
+	catalog, err := archivedCatalogDigest(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if actual.Catalog != expected.Catalog {
-		return fmt.Errorf("%w: schema or object ACLs, RLS or FORCE RLS", ErrRestoreEvidence)
+	if catalog != expected.Catalog {
+		return restoreEvidenceMismatch("schema or object ACLs, RLS or FORCE RLS")
 	}
-	if actual.Rows != expected.Rows {
-		return fmt.Errorf("%w: organization row counts", ErrRestoreEvidence)
+	rows, err := archivedRowCounts(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if rows != expected.Rows {
+		return restoreEvidenceMismatch("organization row counts")
 	}
 	return nil
 }
@@ -87,7 +96,7 @@ func checkRestoredTenantBoundaries(ctx context.Context, tx pgx.Tx) error {
 		return databaseError("could not verify restored tenant RLS", err)
 	}
 	if !intact {
-		return fmt.Errorf("%w: tenant table ownership, RLS or FORCE RLS", ErrRestoreEvidence)
+		return restoreEvidenceMismatch("tenant table ownership, RLS or FORCE RLS")
 	}
 	return nil
 }
@@ -131,22 +140,28 @@ const archiveCatalog = `
 	) SELECT entry FROM entries ORDER BY entry COLLATE "C"`
 
 func readDatabaseEvidence(ctx context.Context, tx pgx.Tx) (ports.BackupDatabaseEvidence, error) {
-	var result ports.BackupDatabaseEvidence
+	catalog, err := archivedCatalogDigest(ctx, tx)
+	if err != nil {
+		return ports.BackupDatabaseEvidence{}, err
+	}
+	rows, err := archivedRowCounts(ctx, tx)
+	return ports.BackupDatabaseEvidence{Catalog: catalog, Rows: rows}, err
+}
+
+func archivedCatalogDigest(ctx context.Context, tx pgx.Tx) (work.Digest, error) {
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path=pg_catalog,pg_temp"); err != nil {
-		return result, databaseError("could not set the backup evidence search path", err)
+		return work.Digest{}, databaseError("could not set the backup evidence search path", err)
 	}
 	catalog, err := tx.Query(ctx, archiveCatalog)
 	if err != nil {
-		return result, databaseError("could not read archived ACL and row security state", err)
+		return work.Digest{}, databaseError("could not read archived ACL and row security state", err)
 	}
 	entries, err := pgx.CollectRows(catalog, pgx.RowTo[string])
 	if err != nil {
-		return result, databaseError("could not read archived ACL and row security state", err)
+		return work.Digest{}, databaseError("could not read archived ACL and row security state", err)
 	}
 	encoded, _ := json.Marshal(entries)
-	result.Catalog = sha256.Sum256(encoded)
-	result.Rows, err = archivedRowCounts(ctx, tx)
-	return result, err
+	return sha256.Sum256(encoded), nil
 }
 
 type archiveRelation struct {
