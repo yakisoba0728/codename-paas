@@ -256,8 +256,9 @@ func (f fleetFixture) checkKubernetesExplanation(t *testing.T, ids fleetIDs, clu
 	}
 	assertInventoryUnverified(t, result)
 	t.Run("E2E-25-j395-KubernetesServerRef", func(t *testing.T) { f.checkExplanationServerRef(t, ids.server, path, input) })
-	f.checkFleetNodeInventory(t, cluster, path, input)
+	revokeInventoryAgent := f.checkFleetNodeInventory(t, cluster, path, input)
 	f.checkKubernetesPlanConstraints(t, cluster, group, env, input)
+	t.Run("InventoryRevocation", revokeInventoryAgent)
 	input.Scheduling.ServerRef = new(server.UID(ids.server))
 	result = server.PlacementExplanation{}
 	f.call(t, false, "POST", path, f.human, input, 200, &result)

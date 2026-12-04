@@ -134,9 +134,6 @@ func TestConnectorResourceObservations(t *testing.T) {
 			lab.queue(report(), nil)
 			lab.exec(restore, lab.agent.String())
 		}
-		withAuthority(`UPDATE codename.agent_certificates SET revoked_at=now() WHERE agent_id=$1`,
-			`UPDATE codename.agent_certificates SET revoked_at=NULL WHERE agent_id=$1`,
-			func() *agentwire.Observation { return lab.report(checkpoint, lab.fenced, newFixtureID(t), at, 10) })
 		withAuthority(`UPDATE codename.agents SET approved_roles='{workload}' WHERE id=$1`,
 			`UPDATE codename.agents SET approved_roles='{cluster-connector}' WHERE id=$1`,
 			func() *agentwire.Observation { return lab.report(checkpoint, lab.fenced, newFixtureID(t), at, 11) })
@@ -156,6 +153,13 @@ func TestConnectorResourceObservations(t *testing.T) {
 		}
 		if queued := lab.pending(); queued != 0 {
 			t.Fatalf("the gateway queued %d frames signed by another key", queued)
+		}
+	})
+	t.Run("RevokedCertificateDoesNotRecordObservations", func(t *testing.T) {
+		lab.exec(`UPDATE codename.agent_certificates SET revoked_at=now() WHERE agent_id=$1`, lab.agent.String())
+		lab.queue(lab.report(checkpoint, lab.fenced, newFixtureID(t), first.Add(3*time.Second), 13), nil)
+		if lab.count(lab.fenced) != 1 || lab.storedCounter(t) != 4 {
+			t.Fatalf("a revoked certificate changed the stored observation: counter=%d", lab.storedCounter(t))
 		}
 	})
 }
