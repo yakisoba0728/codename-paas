@@ -160,10 +160,6 @@ func TestConnectorLedger(t *testing.T) {
 			"UPDATE codename.placements SET desired_replicas = 2 WHERE id = '" + connectorPlacement + "'",
 			"UPDATE codename.placements SET desired_replicas = 1 WHERE id = '" + connectorPlacement + "'",
 			errcode.WORK001, postgres.ErrNotFound},
-		{"a revoked connector",
-			"UPDATE codename.agents SET revoked_at = now() WHERE id = '" + connectorAgent + "'",
-			"UPDATE codename.agents SET revoked_at = NULL WHERE id = '" + connectorAgent + "'",
-			errcode.WORK001, postgres.ErrNotFound},
 		{"issuance locked after the proposal",
 			"UPDATE codename.installations SET issuance_locked = true", "UPDATE codename.installations SET issuance_locked = false",
 			nil, postgres.ErrNotFound},
@@ -190,24 +186,7 @@ func TestConnectorLedger(t *testing.T) {
 	}
 	t.Run("ApprovedRollback", func(t *testing.T) { lab.checkApprovedRollback(t) })
 
-	// A target has one live connector. When it is replaced after the proposal,
-	// the signer stays bound to the revoked connector the proposal named while
-	// a new proposal addresses the replacement.
-	var unique *pgconn.PgError
-	if _, err := lab.admin.Exec(lab.ctx, stranger("NULL")); !errors.As(err, &unique) || unique.Code != "23505" ||
-		unique.ConstraintName != "agents_one_live_connector_per_target" {
-		t.Fatalf("a second live connector on the target was stored: %v", err)
-	}
-	lab.exec("UPDATE codename.agents SET revoked_at = now() WHERE id = '" + connectorAgent + "'")
-	lab.exec(stranger("NULL"))
-	replacement, proposed := lab.probe()
-	signed := lab.signable(0)
-	lab.exec("DELETE FROM codename.agents WHERE id = '" + strangerAgent + "'")
-	lab.exec("UPDATE codename.agents SET revoked_at = NULL WHERE id = '" + connectorAgent + "'")
-	if proposed != nil || replacement.Agent != mustID(t, strangerAgent) || !errors.Is(signed, postgres.ErrNotFound) {
-		t.Fatalf("a replaced connector: worker %+v, %v; signer %v", replacement, proposed, signed)
-	}
-	require(t, lab.signable(0))
+	t.Run("ConnectorReplacement", testConnectorReplacement)
 
 	// The labels a placement requires come from the revision the API approved,
 	// in key order, to the worker and the signer alike. A require that is not
@@ -416,6 +395,31 @@ journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($
 	})
 	if len(keys) != 1 || keys[0] != [ed25519.PublicKeySize]byte(lab.public) {
 		t.Fatalf("certified keys = %x", keys)
+	}
+}
+
+func testConnectorReplacement(t *testing.T) {
+	lab := newConnectorLedger(t)
+	_, err := lab.propose(0, work.ActionEnsureRevision, []byte("connector prepare"))
+	require(t, err)
+	require(t, lab.signable(0))
+
+	var unique *pgconn.PgError
+	if _, err := lab.admin.Exec(lab.ctx, stranger("NULL")); !errors.As(err, &unique) || unique.Code != "23505" ||
+		unique.ConstraintName != "agents_one_live_connector_per_target" {
+		t.Fatalf("a second live connector on the target was stored: %v", err)
+	}
+	lab.exec("UPDATE codename.agents SET revoked_at = now() WHERE id = '" + connectorAgent + "'")
+	_, proposed := lab.probe()
+	signed := lab.signable(0)
+	if !errors.Is(proposed, errcode.WORK001) || !errors.Is(signed, postgres.ErrNotFound) {
+		t.Fatalf("a revoked connector: worker %v, signer %v", proposed, signed)
+	}
+	lab.exec(stranger("NULL"))
+	replacement, proposed := lab.probe()
+	signed = lab.signable(0)
+	if proposed != nil || replacement.Agent != mustID(t, strangerAgent) || !errors.Is(signed, postgres.ErrNotFound) {
+		t.Fatalf("a replaced connector: worker %+v, %v; signer %v", replacement, proposed, signed)
 	}
 }
 

@@ -1,5 +1,6 @@
 """Regression checks for the shared CI plan and evidence collector."""
 import json
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -7,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 CI = runpy.run_path("scripts/ci/parallel.py")
 
@@ -84,6 +86,45 @@ class ParallelTest(unittest.TestCase):
                 CI["aggregate"](args)
             CI["write"](lint, result)
             with self.assertRaisesRegex(RuntimeError, "산출물 누락"):
+                CI["aggregate"](args)
+
+    def test_partial_retry_reuses_only_the_same_run_and_plan(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        artifacts = root / "download"
+        jobs = CI["definitions"]("batch", 0)
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        plan = {
+            "jobs": jobs, "profile": "batch", "ir": 0, "commit": commit,
+            "definition": CI["digest"](Path("scripts/ci/jobs.json")),
+        }
+        CI["write"](root / "plan.json", plan)
+        for job in jobs:
+            name = job["id"]
+            directory = artifacts / f"ci-job-{name}-182638"
+            CI["write"](directory / "result.json", {
+                "job": name, "plan": CI["identify"](plan), "commit": commit,
+                "status": "failed" if name == "lint" else "passed", "duration_ms": 1,
+            })
+            for filename in job.get("files", ()):
+                (directory / filename).write_text("evidence\n")
+        args = SimpleNamespace(root=root, artifacts=artifacts)
+        lint_directory = artifacts / "ci-job-lint-182638"
+        lint = lint_directory / "result.json"
+        success = CI["read"](lint) | {"status": "passed"}
+        verifier = mock.Mock()
+        with mock.patch.dict(os.environ, GITHUB_RUN_ID="182638", GITHUB_RUN_ATTEMPT="3"), \
+                mock.patch.dict(CI["aggregate"].__globals__, {"verify_units": verifier}):
+            with self.assertRaisesRegex(RuntimeError, "실패 .*lint"):
+                CI["aggregate"](args)
+            CI["write"](lint, success)
+            CI["aggregate"](args)
+            verifier.assert_called_once()
+            CI["write"](lint, success | {"plan": "a different plan"})
+            with self.assertRaisesRegex(RuntimeError, "증거 중복 또는 불일치: lint"):
+                CI["aggregate"](args)
+            CI["write"](lint, success)
+            lint_directory.rename(artifacts / "ci-job-lint-182637")
+            with self.assertRaisesRegex(RuntimeError, "증거 중복 또는 불일치: lint"):
                 CI["aggregate"](args)
 
     def test_batch_preserves_all_lab_and_coverage_jobs(self):
