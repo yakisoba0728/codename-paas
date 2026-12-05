@@ -758,19 +758,20 @@ func TestCancelledNodeStepWaitsOnlyForUnconfirmedEffect(t *testing.T) {
 	ctx, worker := openWorkFixture(t)
 	_, api := openFixture(t, API)
 	for i, tc := range []struct {
-		name     string
-		age      time.Duration
-		report   string
-		want     sqlgen.OperationPhase
-		finished bool
-		proved   bool
+		name             string
+		age              time.Duration
+		report           string
+		want             sqlgen.OperationPhase
+		finished         bool
+		proofAfterExpiry time.Duration
 	}{
-		{"unsigned", 0, "", sqlgen.OperationPhaseCancelled, true, false},
-		{"before quiescence", time.Second, "ResultUnknown", sqlgen.OperationPhaseCancelling, false, false},
-		{"after quiescence", 66 * time.Second, "ResultUnknown", sqlgen.OperationPhaseHeld, false, false},
-		{"completed", time.Second, "Completed", sqlgen.OperationPhasePartiallyApplied, true, false},
-		{"rejected", time.Second, "Rejected", sqlgen.OperationPhaseCancelled, true, false},
-		{"proved unaccepted", 2 * time.Minute, "", sqlgen.OperationPhaseCancelled, true, true},
+		{"unsigned", 0, "", sqlgen.OperationPhaseCancelled, true, 0},
+		{"before quiescence", 63 * time.Second, "ResultUnknown", sqlgen.OperationPhaseCancelling, false, 0},
+		{"after quiescence", 67 * time.Second, "ResultUnknown", sqlgen.OperationPhaseHeld, false, 0},
+		{"completed", time.Second, "Completed", sqlgen.OperationPhasePartiallyApplied, true, 0},
+		{"rejected", time.Second, "Rejected", sqlgen.OperationPhaseCancelled, true, 0},
+		{"proof before expiry grace", 2 * time.Minute, "", sqlgen.OperationPhaseHeld, false, 5*time.Second - time.Microsecond},
+		{"proof after expiry grace", 2 * time.Minute, "", sqlgen.OperationPhaseCancelled, true, 5*time.Second + time.Microsecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n := createOperationFixture(t, ctx, api, byte(171+i), false, false)
@@ -780,9 +781,10 @@ func TestCancelledNodeStepWaitsOnlyForUnconfirmedEffect(t *testing.T) {
 			if tc.age != 0 {
 				var now time.Time
 				requireOK(t, worker.pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now))
-				signFixtureStep(t, ctx, worker, fence, now.Add(-tc.age))
-				if tc.proved {
-					setHeldFixtureJournalProof(t, ctx, now)
+				issued := now.Add(-tc.age)
+				signFixtureStep(t, ctx, worker, fence, issued)
+				if tc.proofAfterExpiry != 0 {
+					setHeldFixtureJournalProof(t, ctx, issued.Add(30*time.Second+tc.proofAfterExpiry))
 				}
 			}
 			op := postgresID(work.ID(n.OperationID))

@@ -268,6 +268,41 @@ WHERE (org_id,operation_id,step_no)=($1,$2,$3)`, n.OrganizationID, work.ID(n.Ope
 	if proof := read(3); proof.Plan != (work.ID{}) {
 		t.Fatal("the signer accepted attempt 3 under the applied review for attempt 2")
 	}
+	t.Run("WorkerQuiescenceBoundary", func(t *testing.T) {
+		checkAppliedHeldRetryBoundary(t, ctx, admin, worker, first.Key)
+	})
+}
+
+func checkAppliedHeldRetryBoundary(t *testing.T, ctx context.Context, admin *pgx.Conn, worker *Store, key ports.StepKey) {
+	t.Helper()
+	args := sqlgen.ReadAppliedHeldRetryParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(work.ID(key.OperationID)),
+		StepNo: int32(key.Step), Attempt: 1, Source: heldSource(key.OperationID),
+	}
+	for _, test := range []struct {
+		name       string
+		expiredFor string
+		ready      bool
+	}{
+		{"BeforeQuiescence", "33 seconds", false},
+		{"AfterQuiescence", "37 seconds", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := admin.Exec(ctx, `UPDATE codename.step_signing_intents
+SET issued_at=statement_timestamp()-$5::interval-interval '30 seconds',
+    expires_at=statement_timestamp()-$5::interval
+WHERE (org_id,operation_id,step_no,attempt)=($1,$2,$3,$4)`, args.OrgID, args.OperationID, args.StepNo, args.Attempt, test.expiredFor)
+			requireOK(t, err)
+			requireOK(t, worker.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+				_, err := q.ReadAppliedHeldRetry(ctx, args)
+				if !test.ready {
+					wantError(t, err, pgx.ErrNoRows)
+					return nil
+				}
+				return err
+			}))
+		})
+	}
 }
 
 func seedAppliedSignerRetry(t *testing.T, ctx context.Context, admin *pgx.Conn, n ports.DispatchNotice, binding work.Digest) {
@@ -279,10 +314,15 @@ func seedAppliedSignerRetry(t *testing.T, ctx context.Context, admin *pgx.Conn, 
   SELECT org_id,gen_random_uuid(),project_id,environment_id,actor_id,'human','planResolveHeldOperation','Operation',id,
     sha256('input'),$3,sha256('plan'),'{"resolution":"retry"}','[]',1,1,1,'sensitive','instant',1,'Applied',now()+interval '1 minute'
   FROM codename.operations WHERE (org_id,id)=($1,$2) RETURNING *
+), resolution AS (
+  INSERT INTO codename.operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,
+    action,scope_kind,authority,authority_ref,trust_generation,policy_generation,phase,finished_at)
+  SELECT org_id,gen_random_uuid(),project_id,environment_id,id,plan_digest,actor_id,subject_kind,subject_id,action,
+    'environment','managed',actor_id,1,1,'Succeeded',now() FROM reviewed
+  RETURNING org_id,id,project_id,environment_id
 )
-INSERT INTO codename.operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,
-  action,scope_kind,authority,authority_ref,trust_generation,policy_generation,phase,finished_at)
-SELECT org_id,gen_random_uuid(),project_id,environment_id,id,plan_digest,actor_id,subject_kind,subject_id,action,
-  'environment','managed',actor_id,1,1,'Succeeded',now() FROM reviewed`, n.OrganizationID, work.ID(n.OperationID), binding[:])
+INSERT INTO codename.domain_events (org_id,id,project_id,environment_id,event_type,source,occurred_at,payload)
+SELECT org_id,gen_random_uuid(),project_id,environment_id,'example.codename.deployment.retry',$4,now(),
+  jsonb_build_object('OperationRef',id) FROM resolution`, n.OrganizationID, work.ID(n.OperationID), binding[:], heldSource(n.OperationID))
 	requireOK(t, err)
 }

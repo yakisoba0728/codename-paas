@@ -823,14 +823,19 @@ func (s *fullStack) stopRole(role string) {
 
 func (s *fullStack) pauseWorker() func() {
 	s.t.Helper()
-	_, err := s.engine.ContainerPause(s.ctx, s.container("worker"), client.ContainerPauseOptions{})
+	return s.pauseRole("worker")
+}
+
+func (s *fullStack) pauseRole(role string) func() {
+	s.t.Helper()
+	_, err := s.engine.ContainerPause(s.ctx, s.container(role), client.ContainerPauseOptions{})
 	require(s.t, err)
 	paused := true
 	resume := func() {
 		if paused {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 10*time.Second)
 			defer cancel()
-			_, err := s.engine.ContainerUnpause(ctx, s.container("worker"), client.ContainerUnpauseOptions{})
+			_, err := s.engine.ContainerUnpause(ctx, s.container(role), client.ContainerUnpauseOptions{})
 			require(s.t, err)
 			paused = false
 		}

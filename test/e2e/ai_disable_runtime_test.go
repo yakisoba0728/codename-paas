@@ -27,7 +27,7 @@ func TestE2E25DisablesStartedAIDeployment(t *testing.T) {
 	credential := provider.registerCredential(t)
 	account, connected := provider.connect(t, "e2e25-provider", credential)
 	provider.requireReady(t, account, provider.waitOperation(t, connected))
-	treatment := s.prepareProviderControls(&provider, work.ID(provider.account(t, account).Metadata.Uid))
+	prepareTreatment := s.prepareProviderControls(&provider, work.ID(provider.account(t, account).Metadata.Uid))
 	tenant := prepareDeployTenant(t, s, "e2e/workload")
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require(t, err)
@@ -89,39 +89,23 @@ WHERE o.org_id=$1 AND o.id=$2 AND o.plan_id=$3 AND token.kind='ai'`,
 	s.succeeded("the AI control deployment", controlOperation.Metadata.Uid.String())
 
 	engine := node.engineState(t)
+	if !t.Run("UnsignedBeforeDisable", func(t *testing.T) {
+		s.in(t).checkUnsignedAIDeployment(tenant, project, environment, revision, token, base)
+	}) {
+		return
+	}
+	treatment := prepareTreatment()
 	plan, reviewed = s.runtimeAIPlan(tenant, project, environment, revision, token)
 	require(t, process.Signal(testkit.PauseSignal))
 	paused = true
 	operation := s.applyRuntimeAIPlan(plan, reviewed, token)
 	op := operation.Metadata.Uid.String()
 
-	var intents, signedAtStart int
-	s.wait("a leased AI deployment step and its signing intent", "worker", func() bool {
-		require(t, s.admin.QueryRow(s.ctx, `
-SELECT count(*), count(e.sequence_no) FROM codename.step_signing_intents i
-JOIN codename.operation_steps s USING (org_id, operation_id, step_no)
-JOIN codename.operations o ON (o.org_id,o.id)=(s.org_id,s.operation_id)
-JOIN codename.api_tokens tok ON (tok.org_id,tok.id)=(o.org_id,o.actor_id)
-LEFT JOIN codename.signed_envelopes e ON (e.org_id,e.operation_id,e.step_no,e.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no)
-WHERE i.org_id=$1 AND i.operation_id=$2 AND i.agent_id=$3 AND i.attempt=s.attempt AND i.lease_fence=s.lease_fence
-  AND s.lease_expires_at > clock_timestamp() AND s.completed_at IS NULL
-  AND tok.kind='ai' AND o.plan_id=$4 AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL`,
-			s.org, op, node.agent.String(), reviewed.Metadata.Uid.String()).Scan(&intents, &signedAtStart))
-		return intents > 0
-	})
-	t.Logf("중지 전 AI 작업 %s에서 실제 워커의 유효 리스와 서명 의도 %d건 확인. AI 서명 봉투 %d건, 사람 배포 대조군 서명 봉투 %d건",
-		op, intents, signedAtStart, controlSignatures)
+	s.waitForAIIntent(op, node.agent, work.ID(reviewed.Metadata.Uid), true)
 
 	s.stopProviderWorker()
 	tunnel := s.applyRuntimeAIPlan(treatment.reply, treatment.plan, treatment.token)
-	var disabled server.AIDisabled
-	reply := s.api.call(t, http.MethodPost, tenant.orgPath()+"/ai/disable", s.owner.session,
-		server.BaseGeneration{BaseGeneration: base}, idempotent())
-	acceptedAt := time.Now()
-	decode(t, reply, http.StatusOK, "disable AI writes", &disabled)
-	if !disabled.Disabled || disabled.PolicyGeneration != int64(base) {
-		t.Fatalf("unexpected AI disable response: %+v", disabled)
-	}
+	acceptedAt := s.disableRuntimeAI(tenant.orgPath(), base)
 	s.restartRole("worker")
 	var cancelling bool
 	require(t, s.admin.QueryRow(s.ctx, `
@@ -134,36 +118,8 @@ SELECT cancellation_reason='ai-disabled' AND EXISTS (
 	}
 	t.Log("중지 수락 뒤 작업 이력에서 Cancelling(ai-disabled) 확인")
 
-	// A lease with only an unsigned intent can settle under D-055. An envelope
-	// already signed for the paused node still has an unknown effect.
-	var signedBeforeDisable bool
-	require(t, s.admin.QueryRow(s.ctx, `
-SELECT EXISTS (
-    SELECT FROM codename.signed_envelopes e
-    WHERE (e.org_id,e.operation_id)=(o.org_id,o.id) AND e.signed_at < o.cancel_requested_at
-) FROM codename.operations o WHERE (o.org_id,o.id)=($1,$2)`, s.org, op).Scan(&signedBeforeDisable))
-
-	var phase, reason string
-	var finished bool
-	s.wait("the cancellation worker's audited settlement", "worker", func() bool {
-		var audited bool
-		require(t, s.admin.QueryRow(s.ctx, `
-SELECT o.phase::text, coalesce(o.reason,''), o.finished_at IS NOT NULL,
-    EXISTS (SELECT FROM codename.audit_events a
-        WHERE (a.org_id,a.operation_id)=(o.org_id,o.id) AND a.action='operation.cancel'
-          AND a.safe_fields->>'phase'=o.phase::text
-          AND a.safe_fields->>'reason' IS NOT DISTINCT FROM o.reason)
-FROM codename.operations o WHERE (o.org_id,o.id)=($1,$2)`, s.org, op).Scan(&phase, &reason, &finished, &audited))
-		return audited && (finished || phase == "Held")
-	})
-	if signedBeforeDisable {
-		if phase != "Held" || reason != "result-unknown" || finished {
-			t.Fatalf("a previously signed deployment with unknown effect settled as %s (%q, finished=%t)", phase, reason, finished)
-		}
-	} else if (phase != "Cancelled" && phase != "PartiallyApplied") || reason != "" || !finished {
-		t.Fatalf("an unsigned deployment settled as %s (%q, finished=%t)", phase, reason, finished)
-	}
-	t.Logf("실제 워커 취소 정산 %s, 중지 전 봉투 서명 %t", phase, signedBeforeDisable)
+	const phase, reason = "Held", "result-unknown"
+	s.requireAICancellation(op, phase, reason, false, true)
 
 	timer := time.NewTimer(time.Until(acceptedAt.Add(time.Minute)))
 	defer timer.Stop()
@@ -206,8 +162,7 @@ FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, s.org, op).Scan(&newI
 	}
 	decode(t, s.api.call(t, http.MethodGet, "/api/v1/operations/"+op, token, nil, nil), http.StatusOK, "read the settled AI deployment", &operation)
 	if operation.Status == nil || string(operation.Status.Phase) != phase ||
-		(reason == "" && operation.Status.Reason != nil) ||
-		(reason != "" && (operation.Status.Reason == nil || string(*operation.Status.Reason) != reason)) {
+		operation.Status.Reason == nil || string(*operation.Status.Reason) != reason {
 		t.Fatalf("unexpected AI deployment status after cancellation: %+v", operation.Status)
 	}
 	t.Run("ProviderWriteDisable", func(t *testing.T) {
@@ -228,6 +183,90 @@ WHERE (org_id,id)=($1,$2) AND phase='Held'`, s.org, op)
 	}
 	t.Logf("중지 수락 %s 뒤 조직 전체 AI 신규 서명 의도 및 서명 0건, 대상 작업 종료 영수증 0건, 노드 Docker 자원 불변",
 		time.Since(acceptedAt).Round(time.Second))
+}
+
+func (s *fullStack) checkUnsignedAIDeployment(tenant *deployTenant, project, environment, revision, token string, base int) {
+	t := s.t
+	t.Helper()
+	plan, reviewed := s.runtimeAIPlan(tenant, project, environment, revision, token)
+	resumeSigner := s.pauseRole("signer")
+	operation := s.applyRuntimeAIPlan(plan, reviewed, token)
+	op := operation.Metadata.Uid.String()
+	s.waitForAIIntent(op, tenant.node.agent, work.ID(reviewed.Metadata.Uid), false)
+	s.disableRuntimeAI(tenant.orgPath(), base)
+	s.requireAICancellation(op, "Cancelled", "", true, false)
+	resumeSigner()
+
+	body := server.BaseGeneration{BaseGeneration: base}
+	proof := s.stepUp(t, "enableAI", parseID(t, s.org), requestDigest(t, body))
+	var enabled server.AIDisabled
+	decode(t, s.api.call(t, http.MethodPost, tenant.orgPath()+"/ai/enable", s.owner.session, body, idempotentWith(proof)),
+		http.StatusOK, "re-enable AI writes for the signed deployment", &enabled)
+	if enabled.Disabled || enabled.PolicyGeneration != int64(base) {
+		t.Fatalf("unexpected AI enable response: %+v", enabled)
+	}
+}
+
+func (s *fullStack) waitForAIIntent(op string, agent, plan work.ID, signed bool) {
+	t := s.t
+	t.Helper()
+	var intents, signedAtStart int
+	s.wait("a leased AI deployment step and its signing intent", "worker", func() bool {
+		require(t, s.admin.QueryRow(s.ctx, `
+SELECT count(*), count(e.sequence_no) FROM codename.step_signing_intents i
+JOIN codename.operation_steps s USING (org_id, operation_id, step_no)
+JOIN codename.operations o ON (o.org_id,o.id)=(s.org_id,s.operation_id)
+JOIN codename.api_tokens tok ON (tok.org_id,tok.id)=(o.org_id,o.actor_id)
+LEFT JOIN codename.signed_envelopes e ON (e.org_id,e.operation_id,e.step_no,e.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no)
+WHERE i.org_id=$1 AND i.operation_id=$2 AND i.agent_id=$3 AND i.attempt=s.attempt AND i.lease_fence=s.lease_fence
+  AND s.lease_expires_at > clock_timestamp() AND s.completed_at IS NULL
+  AND tok.kind='ai' AND o.plan_id=$4 AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL`,
+			s.org, op, agent, plan).Scan(&intents, &signedAtStart))
+		return intents > 0 && (!signed || signedAtStart > 0)
+	})
+	if !signed && signedAtStart != 0 {
+		t.Fatalf("the paused signer issued %d envelopes", signedAtStart)
+	}
+	t.Logf("작업 %s의 유효 리스에서 서명 의도 %d건과 서명 봉투 %d건 관측", op, intents, signedAtStart)
+}
+
+func (s *fullStack) disableRuntimeAI(org string, base int) time.Time {
+	t := s.t
+	t.Helper()
+	var disabled server.AIDisabled
+	reply := s.api.call(t, http.MethodPost, org+"/ai/disable", s.owner.session,
+		server.BaseGeneration{BaseGeneration: base}, idempotent())
+	acceptedAt := time.Now()
+	decode(t, reply, http.StatusOK, "disable AI writes", &disabled)
+	if !disabled.Disabled || disabled.PolicyGeneration != int64(base) {
+		t.Fatalf("unexpected AI disable response: %+v", disabled)
+	}
+	return acceptedAt
+}
+
+func (s *fullStack) requireAICancellation(op, wantPhase, wantReason string, wantFinished, wantSigned bool) {
+	t := s.t
+	t.Helper()
+	var phase, reason string
+	var finished, signed bool
+	s.wait("the cancellation worker's audited settlement", "worker", func() bool {
+		var audited bool
+		require(t, s.admin.QueryRow(s.ctx, `
+SELECT o.phase::text, coalesce(o.reason,''), o.finished_at IS NOT NULL,
+    EXISTS (SELECT FROM codename.audit_events a
+        WHERE (a.org_id,a.operation_id)=(o.org_id,o.id) AND a.action='operation.cancel'
+          AND a.safe_fields->>'phase'=o.phase::text
+          AND a.safe_fields->>'reason' IS NOT DISTINCT FROM o.reason),
+    EXISTS (SELECT FROM codename.signed_envelopes e
+        WHERE (e.org_id,e.operation_id)=(o.org_id,o.id))
+FROM codename.operations o WHERE (o.org_id,o.id)=($1,$2)`, s.org, op).Scan(&phase, &reason, &finished, &audited, &signed))
+		return audited && (finished || phase == "Held")
+	})
+	t.Logf("AI 중지 정산 분기 phase=%s reason=%q finished=%t signed=%t", phase, reason, finished, signed)
+	if phase != wantPhase || reason != wantReason || finished != wantFinished || signed != wantSigned {
+		t.Fatalf("AI cancellation settled as (%s, %q, finished=%t, signed=%t), want (%s, %q, finished=%t, signed=%t)",
+			phase, reason, finished, signed, wantPhase, wantReason, wantFinished, wantSigned)
+	}
 }
 
 func (s *fullStack) runtimeAIPlan(tenant *deployTenant, project, environment, revision, token string) (apiReply, server.ChangePlan) {

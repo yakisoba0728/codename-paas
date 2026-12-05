@@ -16,7 +16,7 @@ func TestAcknowledgementWaitsForAcceptedEnvelopeToQuiesce(t *testing.T) {
 		age                        time.Duration
 		held                       bool
 	}{
-		{"accepted_apply_before_stop", "workload", "EnsureRevision", "Accepted", 61 * time.Second, false},
+		{"accepted_apply_before_stop", "workload", "EnsureRevision", "Accepted", 74 * time.Second, false},
 		{"accepted_apply_after_stop", "workload", "EnsureRevision", "Accepted", 76 * time.Second, true},
 		{"no_ack_at_sixty_seconds", "workload", "EnsureRevision", "", 61 * time.Second, true},
 		{"unknown_is_immediate", "workload", "EnsureRevision", "ResultUnknown", time.Second, true},
