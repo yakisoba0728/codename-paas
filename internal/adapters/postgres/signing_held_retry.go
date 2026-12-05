@@ -35,6 +35,12 @@ func (tx *SigningStepTx) HeldRetryEvidence(ctx context.Context, step ManagedStep
 	if err != nil {
 		return result, err
 	}
+	scope := model.ScopeRef{InstallationID: tx.installation, OrganizationID: key.OrganizationID}
+	if err := fenceQuarantinedHeldIntents(ctx, scope, intents, func(ctx context.Context, identity ports.IdentityQuarantineRef) (bool, error) {
+		return heldIdentityQuarantined(ctx, tx.tx, identity)
+	}); err != nil {
+		return result, err
+	}
 	hold, err := reviewHeldIntents(key.OperationID, intents, deploy.Retry)
 	if err != nil || hold.Step != key.Step || hold.Retry.WorkDigest != step.Lease.WorkDigest ||
 		step.Lease.Attempt != unsignedStepNumber(hold.Retry.Attempt)+1 || hold.Retry.Agent != step.Agent || hold.Retry.Target != step.Target {

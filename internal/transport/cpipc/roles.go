@@ -10,6 +10,7 @@ const (
 	signStep               = "/v1/steps/sign"
 	signConnector          = "/v1/steps/sign-connector"
 	signConnectorReconnect = "/v1/steps/sign-connector-reconnect"
+	heldIdentityQuarantine = "/v1/steps/check-held-identity-quarantine"
 	enroll                 = "/v1/agents/enroll"
 	rejoin                 = "/v1/agents/return"
 )
@@ -23,11 +24,11 @@ func StartSigner(ctx context.Context, endpoint Endpoint, sign func(context.Conte
 }
 
 func StartSignerWithLogGrants(ctx context.Context, endpoint Endpoint, sign func(context.Context, ports.ApprovedStepRef) (ports.SignedEnvelope, error), logs LogGrantSigner) (*Server, error) {
-	return StartWorkSigner(ctx, endpoint, sign, logs, ConnectorSigning{})
+	return StartWorkSigner(ctx, endpoint, sign, logs, ConnectorSigning{}, nil)
 }
 
 func StartWorkSigner(ctx context.Context, endpoint Endpoint, sign func(context.Context, ports.ApprovedStepRef) (ports.SignedEnvelope, error),
-	logs LogGrantSigner, connector ConnectorSigning) (*Server, error) {
+	logs LogGrantSigner, connector ConnectorSigning, quarantine ports.IdentityQuarantineChecker) (*Server, error) {
 	if sign == nil {
 		return nil, ErrConfig
 	}
@@ -46,6 +47,9 @@ func StartWorkSigner(ctx context.Context, endpoint Endpoint, sign func(context.C
 	}
 	if connector.Reconnect != nil {
 		handlers[signConnectorReconnect] = procedure(connector.Reconnect)
+	}
+	if quarantine != nil {
+		handlers[heldIdentityQuarantine] = procedure(quarantine)
 	}
 	return serve(ctx, endpoint, handlers)
 }
@@ -71,6 +75,10 @@ func NewSignerClient(endpoint Endpoint) (*SignerClient, error) {
 
 func (s *SignerClient) SignApprovedStep(ctx context.Context, ref ports.ApprovedStepRef) (ports.SignedEnvelope, error) {
 	return s.sign(ctx, signStep, ref)
+}
+
+func (s *SignerClient) HeldIdentityQuarantined(ctx context.Context, ref ports.IdentityQuarantineRef) (bool, error) {
+	return call[ports.IdentityQuarantineRef, bool](ctx, s.endpoint, heldIdentityQuarantine, ref)
 }
 
 func (s *SignerClient) SignTunnelConnector(ctx context.Context, ref ports.ApprovedStepRef) (ports.SignedEnvelope, error) {

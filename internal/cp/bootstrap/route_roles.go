@@ -186,7 +186,7 @@ func startEdgeSignerRole(ctx context.Context, endpoint cpipc.Endpoint, store *po
 }
 
 func startEdgeSigner(ctx context.Context, endpoint cpipc.Endpoint, signer EdgeSigner) (*cpipc.Server, error) {
-	return cpipc.StartWorkSigner(ctx, endpoint, signer.SignApprovedStep, signer.SignLogGrant, cpipc.ConnectorSigning{Sign: signer.SignTunnelConnector, Reconnect: signer.SignConnectorReconnect})
+	return cpipc.StartWorkSigner(ctx, endpoint, signer.SignApprovedStep, signer.SignLogGrant, cpipc.ConnectorSigning{Sign: signer.SignTunnelConnector, Reconnect: signer.SignConnectorReconnect}, nil)
 }
 
 func startRecoveryNodeRole(ctx context.Context, endpoint cpipc.Endpoint, store *postgres.Store, installation work.ID) (*cpipc.Server, error) {

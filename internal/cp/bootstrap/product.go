@@ -198,7 +198,9 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 	versions := &heldRetryHellos{}
 	evidence := workEvidenceStore{store: store, installation: c.Installation, keyID: c.SigningKeyID, retryVersions: versions}
 	edge := EdgeSigner{Store: store, Installation: c.Installation, Key: key}
-	workIPC, err := StartSigner(ctx, SignerConfig{Socket: c.WorkerSocket, key: key, connectors: cpipc.ConnectorSigning{Sign: edge.SignTunnelConnector, Reconnect: edge.SignConnectorReconnect}}, evidence)
+	workIPC, err := StartSigner(ctx, SignerConfig{Socket: c.WorkerSocket, key: key,
+		connectors: cpipc.ConnectorSigning{Sign: edge.SignTunnelConnector, Reconnect: edge.SignConnectorReconnect},
+		quarantine: store.HeldIdentityQuarantined(c.Installation)}, evidence)
 	if err != nil {
 		return err
 	}

@@ -93,11 +93,47 @@ ORDER BY i.step_no,i.sequence_no`, postgresID(org), postgresID(work.ID(op)))
 }
 
 func (db *tenantTx) reviewUnknownEffect(ctx context.Context, op model.OperationID, resolution deploy.Resolution) (deploymentHold, error) {
-	evidence, err := readHeldIntentEvidence(ctx, db.raw, db.org().Bytes, op)
+	ref := db.session.scope.Ref()
+	evidence, err := readHeldIntentEvidence(ctx, db.raw, ref.OrganizationID, op)
 	if err != nil {
 		return deploymentHold{}, err
 	}
+	checker := db.store.heldQuarantine
+	if db.store.role == API {
+		checker = func(ctx context.Context, identity ports.IdentityQuarantineRef) (bool, error) {
+			return heldIdentityQuarantined(ctx, db.raw, identity)
+		}
+	}
+	if err := fenceQuarantinedHeldIntents(ctx, ref, evidence, checker); err != nil {
+		return deploymentHold{}, err
+	}
 	return reviewHeldIntents(op, evidence, resolution)
+}
+
+func fenceQuarantinedHeldIntents(ctx context.Context, scope model.ScopeRef, evidence []heldIntentEvidence,
+	checker ports.IdentityQuarantineChecker) error {
+	if checker == nil {
+		return nil
+	}
+	for index := range evidence {
+		intent := &evidence[index]
+		if intent.Class == "confirmed" || !intent.CurrentIdentity || !intent.Quiescent {
+			continue
+		}
+		quarantined, err := checker(ctx, ports.IdentityQuarantineRef{InstallationID: scope.InstallationID, OrganizationID: scope.OrganizationID,
+			AgentID: intent.Agent, TrustGeneration: work.Generation(unsignedCounter(intent.Trust)),
+			EnrollmentGeneration: work.Generation(unsignedCounter(intent.Enrollment))})
+		if err != nil {
+			return err
+		}
+		if quarantined {
+			intent.CurrentIdentity = false
+			if intent.Class == "unknown" {
+				intent.Class = "fenced"
+			}
+		}
+	}
+	return nil
 }
 
 func reviewHeldIntents(op model.OperationID, evidence []heldIntentEvidence, resolution deploy.Resolution) (deploymentHold, error) {

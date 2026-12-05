@@ -13,6 +13,8 @@ type IdentityQuarantineRef struct {
 	EnrollmentGeneration, TrustGeneration   work.Generation
 }
 
+type IdentityQuarantineChecker func(context.Context, IdentityQuarantineRef) (bool, error)
+
 type IdentityConnection struct {
 	CertificateFingerprint Digest
 	Address                netip.Addr

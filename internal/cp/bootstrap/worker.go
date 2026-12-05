@@ -102,6 +102,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	defer store.Close()
+	if client, ok := signer.(*cpipc.SignerClient); ok && deps.productRollouts {
+		store.ConfigureHeldQuarantineChecker(client.HeldIdentityQuarantined)
+	}
 	keys := &workerSecretKeys{}
 	if err := loadWorkerSecretKeys(ctx, store, config.Installation, keys); err != nil {
 		return err

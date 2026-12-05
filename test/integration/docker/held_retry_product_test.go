@@ -17,7 +17,7 @@ import (
 )
 
 func TestProductDockerHeldRouteRetryPreservesEffect(t *testing.T) {
-	f, edge, incident := startUnknownEdgeResult(t, false)
+	f, edge, incident, _ := startUnknownEdgeResult(t, false)
 	prod := f.heldProductREST()
 	path := "/api/v1/operations/" + incident + "/resolve-held/plan"
 	for _, resolution := range []string{"skip", "rollback"} {
@@ -56,7 +56,7 @@ WHERE i.operation_id=$1 AND i.step_no=2`, &sameEffect, incident)
 }
 
 func TestProductDockerHeldRouteRejectsOlderEdgeRetry(t *testing.T) {
-	f, _, incident := startUnknownEdgeResult(t, true)
+	f, _, incident, _ := startUnknownEdgeResult(t, true)
 	f.waitHeldShiftQuiescent(incident)
 	prod := f.heldProductREST()
 	var denied server.Problem
@@ -68,7 +68,7 @@ func TestProductDockerHeldRouteRejectsOlderEdgeRetry(t *testing.T) {
 }
 
 func TestProductDockerHeldRouteReplacementAdmitsOnlyStop(t *testing.T) {
-	f, edge, incident := startUnknownEdgeResult(t, false)
+	f, edge, incident, _ := startUnknownEdgeResult(t, false)
 	const replacement = "00000000-0000-4000-8000-0000000000ab"
 	edge.replace(replacement)
 	prod := f.heldProductREST()
@@ -95,7 +95,36 @@ func TestProductDockerHeldRouteReplacementAdmitsOnlyStop(t *testing.T) {
 	}
 }
 
-func startUnknownEdgeResult(t *testing.T, configuredEdge bool) (*r2Fixture, r4Edge, string) {
+func TestProductDockerHeldRouteQuarantineAdmitsStop(t *testing.T) {
+	f, edge, incident, app := startUnknownEdgeResult(t, false)
+	edge.disconnect()
+	f.sql(`INSERT INTO agent_identity_quarantines (installation_id,org_id,agent_id,trust_generation,enrollment_generation,
+  previous_certificate_fingerprint,previous_remote_address,incoming_certificate_fingerprint,incoming_remote_address)
+SELECT $1,a.org_id,a.id,a.trust_generation,a.enrollment_generation,sha256('previous certificate'),
+  '192.0.2.1',sha256('incoming certificate'),'192.0.2.2' FROM agents a WHERE (a.org_id,a.id)=($2,$3)`, r2Installation, r2Org, r4EdgeAgent)
+	f.waitHeldShiftQuiescent(incident)
+	prod := f.heldProductREST()
+	path := "/api/v1/operations/" + incident + "/resolve-held/plan"
+	var denied server.Problem
+	prod.call(http.MethodPost, path, r2Config{"baseGeneration": 1, "resolution": "retry", "reason": "the old edge is quarantined"}, "", 422, &denied)
+	if denied.Code != "E-REQ-006" {
+		t.Fatalf("the quarantined edge retry returned %s", denied.Code)
+	}
+	plan := prod.plan(path, r2Config{"baseGeneration": 1, "resolution": "skip", "reason": "the old edge is quarantined"})
+	approval := approveHeldStop(t, f.restApprover(2), plan, app)
+	key := f.seedS3TOTP()
+	defer clear(key)
+	headers := prod.heldApplyHeaders(plan, incident, approval, func() string { return r2TOTP(key, time.Now().Unix()/r2TOTPPeriod) })
+	var accepted server.Operation
+	prod.callWithHeaders(http.MethodPost, s3ApplyPath(plan), r2Config{"approvalRef": approval}, strconv.Quote(plan.Status.Digest), 202, &accepted, headers)
+	f.waitWithin(25*time.Second, "the worker checks the quarantine with the signer and finishes the held operation", func() bool {
+		var stopped bool
+		f.query(`SELECT phase='PartiallyApplied' AND finished_at IS NOT NULL FROM operations WHERE id=$1`, &stopped, incident)
+		return stopped
+	})
+}
+
+func startUnknownEdgeResult(t *testing.T, configuredEdge bool) (*r2Fixture, r4Edge, string, server.Application) {
 	t.Helper()
 	f, edge, _, first, second := startR4DockerFixture(t, configuredEdge, false)
 	fixture, intake, artifactKey := f.startR4REST(first, second)
@@ -119,7 +148,7 @@ WHERE o.id=$1 AND o.phase='Held' AND o.reason='result-unknown' AND r.step_no=2 A
 	})
 	check(t, os.Rename(stage+"-held", stage))
 
-	return f, edge, incident
+	return f, edge, incident, app
 }
 
 func (f *r2Fixture) waitHeldShiftQuiescent(operation string) {
@@ -166,18 +195,36 @@ func TestProductDockerHeldRetrySettlesEarlierCompletion(t *testing.T) {
 			attempt := 1
 			if afterSigning {
 				attempt = 2
-				f.waitWithin(25*time.Second, "attempt 2 is signed while the edge is disconnected", func() bool {
-					var signed int
-					f.query(`SELECT count(*) FROM step_signing_intents i JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
-WHERE i.operation_id=$1 AND i.step_no=2 AND i.attempt=2`, &signed, operation)
-					return signed == 1
-				})
+				f.waitForHeldRetrySignature(operation)
 			}
 			f.allowEdgeCompletion()
 			edge.reconnect()
 			assertEarlierShiftCompleted(t, f, edge, operation, file, applied, attempt)
 		})
 	}
+}
+
+func (f *r2Fixture) waitForHeldRetrySignature(operation string) {
+	f.t.Helper()
+	defer func() {
+		if !f.t.Failed() || f.ctx.Err() != nil {
+			return
+		}
+		var state string
+		f.query(`SELECT concat_ws(' ',o.phase,o.reason,
+  (SELECT jsonb_agg(jsonb_build_object('attempt',i.attempt,'signed',e.signed_at IS NOT NULL)) FROM step_signing_intents i
+     LEFT JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no) WHERE i.operation_id=o.id AND i.step_no=2),
+  (SELECT jsonb_agg(jsonb_build_object('state',j.state,'errors',j.errors)) FROM codename_queue.river_job j
+     WHERE j.kind='operation.step' AND j.args->>'operation_id'=o.id::text AND j.args->>'step_no'='2'))
+FROM operations o WHERE o.id=$1`, &state, operation)
+		f.t.Logf("retry stage state: %s", state)
+	}()
+	f.waitWithin(45*time.Second, "attempt 2 is signed while the edge is disconnected", func() bool {
+		var signed int
+		f.query(`SELECT count(*) FROM step_signing_intents i JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+WHERE i.operation_id=$1 AND i.step_no=2 AND i.attempt=2`, &signed, operation)
+		return signed == 1
+	})
 }
 
 func startProductHeldShift(t *testing.T) (*r2Fixture, r4Edge, string, string, time.Time) {
@@ -332,6 +379,12 @@ WHERE s.operation_id=$1 AND s.step_no=0 AND s.completed_at IS NOT NULL AND r.pha
 }
 
 func TestProductDockerHeldRouteUsesConnectedJournalProof(t *testing.T) {
+	t.Run("matching", func(t *testing.T) { testHeldConnectedProof(t, false) })
+	t.Run("forged report", func(t *testing.T) { testHeldConnectedProof(t, true) })
+}
+
+func testHeldConnectedProof(t *testing.T, forged bool) {
+	t.Helper()
 	f, _, _, first, second := startR4DockerFixture(t, false, false)
 	fixture, intake, artifactKey := f.startR4REST(first, second)
 	app := fixture.declareApplication("held-connected-proof", 0)
@@ -346,6 +399,19 @@ func TestProductDockerHeldRouteUsesConnectedJournalProof(t *testing.T) {
 	held, _ := fixture.deploy(app, intake, artifactKey, second)
 	operation := held.Metadata.Uid.String()
 	f.waitUndeliveredShift(operation)
+	if forged {
+		f.sql(`DROP POLICY held_fixture_drop_delivery ON signed_envelopes`)
+		f.corruptEdgeAcceptance()
+		other := fixture.declareApplication("held-invalid-evidence", 0)
+		f.seedR4EdgeRoute(other.Metadata.Uid.String(), r4AliasRoute, r4AliasHost)
+		fixture.deploy(other, intake, artifactKey, second)
+		f.waitWithin(55*time.Second, "the worker audits the modified edge receipt", func() bool {
+			var denied bool
+			f.query(`SELECT EXISTS (SELECT FROM audit_events WHERE action='agent.receipt' AND result='denied'
+  AND safe_fields->>'code'='E-AGENT-003')`, &denied)
+			return denied
+		})
+	}
 	prod := f.heldProductREST()
 	path := "/api/v1/operations/" + operation + "/resolve-held/plan"
 	request := r2Config{"baseGeneration": 1, "resolution": "skip", "reason": "review the missing envelope"}
@@ -355,6 +421,10 @@ func TestProductDockerHeldRouteUsesConnectedJournalProof(t *testing.T) {
 		t.Fatalf("the missing journal proof returned %s", denied.Code)
 	}
 	f.sql(`DROP TRIGGER held_fixture_pause_proof ON agent_progress_checkpoints`)
+	if forged {
+		f.assertUnconfirmedEdgeJournal(t, prod, path, request, operation)
+		return
+	}
 	f.waitWithin(25*time.Second, "the same connection proves its journal after intent expiry", func() bool {
 		var proved bool
 		f.query(`SELECT EXISTS (SELECT FROM agent_progress_checkpoints c JOIN step_signing_intents i
@@ -363,6 +433,51 @@ WHERE i.operation_id=$1 AND i.step_no=2 AND c.active_session_id=$2 AND c.journal
 		return proved
 	})
 	prod.plan(path, request)
+}
+
+func (f *r2Fixture) corruptEdgeAcceptance() {
+	f.t.Helper()
+	// Corrupt the first byte of the digest covered by the node's signature.
+	f.sql(`CREATE FUNCTION held_fixture_corrupt_edge_acceptance() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path = pg_catalog, codename AS $$
+DECLARE digest_start integer;
+BEGIN
+    SELECT position(decode('2220','hex') || i.work_digest::bytea || decode('2801','hex') IN NEW.frame)+1
+    INTO digest_start FROM step_signing_intents i
+    WHERE (i.org_id,i.step_no,i.authorized_action)=(NEW.org_id,2,'ApplyRoute')
+      AND position(decode('2220','hex') || i.work_digest::bytea || decode('2801','hex') IN NEW.frame)>0
+    LIMIT 1;
+    IF digest_start IS NOT NULL THEN
+        NEW.frame=set_byte(NEW.frame,digest_start,get_byte(NEW.frame,digest_start)#1);
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER held_fixture_corrupt_edge_acceptance BEFORE INSERT ON receipt_inbox
+FOR EACH ROW EXECUTE FUNCTION held_fixture_corrupt_edge_acceptance();`)
+}
+
+func (f *r2Fixture) assertUnconfirmedEdgeJournal(t *testing.T, prod r4REST, path string, request r2Config, operation string) {
+	t.Helper()
+	var checkpoint int64
+	f.query(`SELECT counter::bigint FROM agent_progress_checkpoints WHERE agent_id=$1`, &checkpoint, r4EdgeAgent)
+	started := time.Now()
+	f.waitWithin(23*time.Second, "the unverified report still blocks confirmation after another heartbeat interval", func() bool {
+		return time.Since(started) >= 18*time.Second
+	})
+	var stillUnproved bool
+	f.query(`SELECT c.counter=$2 AND c.journal_proven_at<=i.expires_at+interval '5 seconds'
+FROM agent_progress_checkpoints c JOIN step_signing_intents i
+ON (i.org_id,i.agent_id,i.trust_generation,i.enrollment_generation)=(c.org_id,c.agent_id,c.trust_generation,c.enrollment_generation)
+WHERE i.operation_id=$1 AND i.step_no=2`, &stillUnproved, operation, checkpoint)
+	if !stillUnproved {
+		t.Fatal("the rejected report advanced the confirmation checkpoint")
+	}
+	var denied server.Problem
+	prod.call(http.MethodPost, path, request, "", 422, &denied)
+	if denied.Code != "E-REQ-006" {
+		t.Fatalf("the journal gap returned %s", denied.Code)
+	}
 }
 
 func (f *r2Fixture) pauseEdgeDeliveryAndProof() {
