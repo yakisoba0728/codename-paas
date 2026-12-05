@@ -384,3 +384,35 @@ func TestGatewayRouteRestoreConflictIsUnknown(t *testing.T) {
 		t.Fatalf("the change and its restore wrote %d PATCH", q-patches)
 	}
 }
+
+// T-KR15, R-KR13: an experimental Ingress connector proves no ingress
+// controller, as proveEvidence never does. Its first effect step, the revision
+// prepare, and a SHIFT are refused before any write with E-RUN-002 and the
+// ingress_controller diagnostic, and it writes no Deployment, Service or
+// Ingress.
+func TestExperimentalIngressConnectorRefusesEffects(t *testing.T) {
+	executor, server := fixtureExecutor(t, runtime.ProfileIngress)
+	executor.config.Evidence = func(context.Context, runtime.TargetRef) Evidence {
+		return Evidence{ExpiresAt: time.Now().Add(time.Hour), NetworkPolicyEnforced: true, SecretsEncrypted: true,
+			RestrictedRBAC: true, CertificateReady: true}
+	}
+	capabilities, err := executor.Capabilities(t.Context(), executor.config.Target)
+	if err != nil || !slices.Contains(capabilities.Diagnostics, runtime.Diagnostic{Code: "unverified", Field: "ingress_controller"}) {
+		t.Fatalf("the Ingress connector reports %+v %v", capabilities.Diagnostics, err)
+	}
+	ref := fixtureRef()
+	revision := runtime.KubernetesRevisionSpec{Ref: ref, RevisionID: work.ID{9}, Repository: "registry.example/app",
+		Digest: work.Digest{7}, Port: 8080, Replicas: 1}
+	shift := revision
+	shift.Stage = runtime.KubernetesShift
+	for _, spec := range []runtime.KubernetesRevisionSpec{revision, shift} {
+		receipt, err := executor.Apply(t.Context(), bound(t, executor, revisionAction(t, spec)))
+		if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected || receipt.Code != string(errcode.RUN002) ||
+			!strings.Contains(err.Error(), "ingress_controller") {
+			t.Fatalf("the Ingress connector applied stage %v: %+v %v", spec.Stage, receipt, err)
+		}
+	}
+	if posts, patches := server.counts(); posts != 0 || patches != 0 || server.deletes != 0 {
+		t.Fatalf("the Ingress connector wrote: %d POST, %d PATCH, %d DELETE", posts, patches, server.deletes)
+	}
+}

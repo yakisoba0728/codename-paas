@@ -263,3 +263,31 @@ func TestRegistrationCannotCarryClusterEvidence(t *testing.T) {
 		t.Fatalf("an evidence argument started the agent: %d, %q", code, output.String())
 	}
 }
+
+// T-KR15, R-KR13: Ingress stays read-only in v0.1. The product registration,
+// as the connector chart renders it, has no experimental Ingress switch, so
+// an Ingress profile there is a configuration error and the connector does
+// not start; with the gateway profile the same registration starts.
+func TestProductRegistrationRefusesIngressProfile(t *testing.T) {
+	fixture := serviceAccountFixture(t, false).ServiceAccount
+	register := func(profile string) {
+		t.Setenv(runtimeConfigEnv, fmt.Sprintf(`{"role":"cluster-connector","runtime":"kubernetes",`+
+			`"installationId":"01000000-0000-0000-0000-000000000000","targetId":"02000000-0000-0000-0000-000000000000",`+
+			`"agentId":"03000000-0000-0000-0000-000000000000","kubernetes":{"serviceAccount":{"server":%q,"caFile":%q,"tokenFile":%q},`+
+			`"routing":{"Namespace":"workloads","WorkloadServiceAccount":"codename-workload","Profile":%q,"Class":"fixture",`+
+			`"Controller":"fixture.example/controller","gatewayName":"edge","gatewayNamespace":"edge","gatewayListener":"websecure",`+
+			`"listener":"websecure","TLSSecret":"fixture-tls"}}}`, fixture.Server, fixture.CAFile, fixture.TokenFile, profile))
+	}
+	register(runtime.ProfileIngress)
+	components, err := openConfiguredRuntime(t.Context())
+	if err == nil || components != (RuntimeComponents{}) {
+		_ = components.Close()
+		t.Fatalf("a product registration with the Ingress profile started a connector: %v", err)
+	}
+	register(runtime.ProfileGateway)
+	components, err = openConfiguredRuntime(t.Context())
+	if err != nil {
+		t.Fatalf("the gateway registration did not start: %v", err)
+	}
+	_ = components.Close()
+}
