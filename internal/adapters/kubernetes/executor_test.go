@@ -15,6 +15,7 @@ import (
 
 	admission "k8s.io/api/admissionregistration/v1"
 	apps "k8s.io/api/apps/v1"
+	authorization "k8s.io/api/authorization/v1"
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -247,7 +248,7 @@ func fixtureExecutor(t *testing.T, profile string) (*Executor, *apiFixture) {
 			{"metadata":{"name":"fixture","uid":"fixture-uid"}},{"metadata":{"name":"operator","uid":"operator-uid"}}]}`,
 		nsPath: `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"fixture",
 			"labels":{"pod-security.kubernetes.io/enforce":"restricted","test":"true"}}}`,
-	}}
+	}, rbac: chartRBAC(profile)}
 	if profile == runtime.ProfileGateway {
 		api.objects[gatewayAPI+"/v1"] = `{"apiVersion":"v1","kind":"APIResourceList",
 			"groupVersion":"gateway.networking.k8s.io/v1","resources":[{"name":"gatewayclasses"},{"name":"gateways"},{"name":"httproutes"}]}`
@@ -301,6 +302,9 @@ type apiFixture struct {
 	statusAfterCreate int
 	permissions       bool
 	allowDryRun       bool
+	// rbac answers the connector's rules reviews, the chart's grants unless
+	// a test changes them.
+	rbac *rbacCluster
 }
 
 func (a *apiFixture) seedReadyEndpoint(t *testing.T, executor *Executor, revision runtime.KubernetesRevisionSpec) {
@@ -495,7 +499,12 @@ func (a *apiFixture) admissionRequest(response http.ResponseWriter, request *htt
 		_, _ = io.WriteString(response, `{"status":{"userInfo":{"username":"system:serviceaccount:fixture:connector"}}}`)
 		return true
 	case authAPIPath + "/selfsubjectrulesreviews":
-		_, _ = io.WriteString(response, `{"status":{"incomplete":false}}`)
+		var review authorization.SelfSubjectRulesReview
+		_ = json.NewDecoder(request.Body).Decode(&review)
+		review.Status = authorization.SubjectRulesReviewStatus{
+			ResourceRules: a.rbac.rules[review.Spec.Namespace], NonResourceRules: a.rbac.nonResource,
+		}
+		_ = json.NewEncoder(response).Encode(review)
 		return true
 	case authAPIPath + "/selfsubjectaccessreviews":
 		_ = json.NewEncoder(response).Encode(map[string]any{"status": map[string]bool{"allowed": a.permissions}})

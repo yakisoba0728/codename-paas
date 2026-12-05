@@ -53,7 +53,7 @@ func chartRBAC(profile string) *rbacCluster {
 		{APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"selfsubjectaccessreviews", "selfsubjectrulesreviews"}, Verbs: []string{"create"}},
 		rule("certificates.k8s.io", "clustertrustbundles", "get", "list", "watch"),
 	}
-	class, route := rule("gateway.networking.k8s.io", "gatewayclasses", "get"), rule("gateway.networking.k8s.io", "httproutes", "get", "create", "patch")
+	class, route := rule("gateway.networking.k8s.io", "gatewayclasses", "get"), rule("gateway.networking.k8s.io", "httproutes", "get", "list", "create", "patch", "delete")
 	if profile == runtime.ProfileIngress {
 		class, route = rule("networking.k8s.io", "ingressclasses", "get"), rule("networking.k8s.io", "ingresses", "get", "create", "patch")
 	}
@@ -138,6 +138,20 @@ func TestConnectorReviewsItsOwnRBAC(t *testing.T) {
 	extra := func(namespace string, added authorization.ResourceRule) func(*rbacCluster) {
 		return func(c *rbacCluster) { c.rules[namespace] = append(c.rules[namespace], added) }
 	}
+	without := func(namespace string, removed authorization.ResourceRule) func(*rbacCluster) {
+		return func(c *rbacCluster) {
+			c.rules[namespace] = slices.DeleteFunc(slices.Clone(c.rules[namespace]), func(r authorization.ResourceRule) bool {
+				return slices.Equal(r.APIGroups, removed.APIGroups) && slices.Equal(r.Resources, removed.Resources)
+			})
+		}
+	}
+	// withRule replaces the namespace's rules for a resource with a narrower one.
+	withRule := func(namespace string, narrowed authorization.ResourceRule) func(*rbacCluster) {
+		return func(c *rbacCluster) {
+			without(namespace, narrowed)(c)
+			c.rules[namespace] = append(c.rules[namespace], narrowed)
+		}
+	}
 	allow := func(key reviewKey) func(*rbacCluster) {
 		return func(c *rbacCluster) { c.allowed[key] = true }
 	}
@@ -200,6 +214,17 @@ func TestConnectorReviewsItsOwnRBAC(t *testing.T) {
 			extra("fixture", named(rule("networking.k8s.io", "ingressclasses", "get"), "other"))(c)
 			allow(reviewKey{"", "networking.k8s.io", "ingressclasses", "get", "other"})(c)
 		}},
+		// M5: a connector that cannot list or delete its routes cannot hand
+		// over or remove them, so its grants do not pass as the chart's.
+		{"route writes without list and delete", runtime.ProfileGateway,
+			withRule("fixture", rule("gateway.networking.k8s.io", "httproutes", "get", "create", "patch"))},
+		{"route writes without delete", runtime.ProfileGateway,
+			withRule("fixture", rule("gateway.networking.k8s.io", "httproutes", "get", "list", "create", "patch"))},
+		{"Ingress writes without patch", runtime.ProfileIngress,
+			withRule("fixture", rule("networking.k8s.io", "ingresses", "get", "create"))},
+		{"workload writes without delete", runtime.ProfileIngress,
+			withRule("fixture", rule("apps", "deployments", "get", "list", "create", "patch"))},
+		{"no rollout reads", runtime.ProfileGateway, without("fixture", rule("apps", "replicasets", "get", "list", "watch"))},
 		{"a connector outside the environment namespace", runtime.ProfileGateway, func(c *rbacCluster) {
 			c.user = "system:serviceaccount:operator:connector"
 		}},

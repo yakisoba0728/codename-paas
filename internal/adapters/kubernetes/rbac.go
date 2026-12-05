@@ -69,6 +69,9 @@ func (e *Executor) reviewNamespace(ctx context.Context, namespace string, cluste
 	if issue != "" {
 		return issue
 	}
+	if namespace == e.config.Namespace && slices.ContainsFunc(e.requiredGrants(), func(g grant) bool { return !slices.Contains(rules, g) }) {
+		return rbacPermissions
+	}
 	for _, g := range rules {
 		if slices.Contains(cluster, g) {
 			continue
@@ -140,6 +143,36 @@ func ruleGrants(rule authorization.ResourceRule) []grant {
 					grants = append(grants, grant{group, resource, verb, name})
 				}
 			}
+		}
+	}
+	return grants
+}
+
+// requiredGrants are the grants the connector's namespace must hold for its
+// profile: what the chart Role grants and the runtime uses. A Gateway
+// connector lists the owned HTTPRoutes of a Service in a SHIFT and deletes a
+// route resource's HTTPRoute (R-KR6), so a missing list or delete fails the
+// cluster verification instead of the rollout.
+func (e *Executor) requiredGrants() []grant {
+	group, route, routeVerbs := "gateway.networking.k8s.io", "httproutes", []string{"get", "list", "create", "patch", "delete"}
+	if e.config.Profile == runtime.ProfileIngress {
+		group, route, routeVerbs = "networking.k8s.io", "ingresses", []string{"get", "create", "patch"}
+	}
+	resources := []struct {
+		group, resource string
+		verbs           []string
+	}{
+		{"apps", "deployments", []string{"get", "list", "create", "patch", "delete"}},
+		{"", "services", []string{"get", "create", "update", "patch"}},
+		{group, route, routeVerbs},
+		{"", "pods", readVerbs},
+		{"apps", "replicasets", readVerbs},
+		{"discovery.k8s.io", "endpointslices", readVerbs},
+	}
+	var grants []grant
+	for _, r := range resources {
+		for _, verb := range r.verbs {
+			grants = append(grants, grant{r.group, r.resource, verb, ""})
 		}
 	}
 	return grants
