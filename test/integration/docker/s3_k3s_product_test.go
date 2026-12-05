@@ -91,10 +91,12 @@ AND NOT EXISTS (SELECT FROM step_signing_intents WHERE operation_id=$4 AND expir
 }
 
 func TestProductKubernetesHeldAuthorityResolutionMatrix(t *testing.T) {
-	for _, reason := range []string{"ai-disabled", "principal-revoked", "policy-changed"} {
-		t.Run(reason, func(t *testing.T) {
+	for _, test := range []struct{ reason, resolution string }{
+		{"ai-disabled", "retry"}, {"principal-revoked", "retry"}, {"principal-revoked", "skip"}, {"policy-changed", "skip"},
+	} {
+		t.Run(test.reason+"-"+test.resolution, func(t *testing.T) {
 			lab, human, initial := startHeldKubernetesFixture(t)
-			lab.checkHeldAuthorityResolution(lab.heldMatrixProductSession(), human, reason, initial.revision)
+			lab.checkHeldAuthorityResolution(lab.heldMatrixProductSession(), human, test.reason, test.resolution, initial.revision)
 		})
 	}
 }
@@ -168,7 +170,7 @@ WHERE i.operation_id=$1 AND i.step_no=2`, &sameEffect, held.operation)
 	}
 }
 
-func (lab *k3sLab) checkHeldAuthorityResolution(api r4REST, approver *r2RESTApprover, reason, healthy string) {
+func (lab *k3sLab) checkHeldAuthorityResolution(api r4REST, approver *r2RESTApprover, reason, resolution, healthy string) {
 	lab.t.Helper()
 	f := lab.r2Fixture
 	path, app, held := lab.nextHeldRelease(api)
@@ -182,11 +184,14 @@ func (lab *k3sLab) checkHeldAuthorityResolution(api r4REST, approver *r2RESTAppr
 	checkHeldChoice(api, held.operation, "retry", 422, "E-REQ-006")
 	skip := checkHeldChoice(api, held.operation, "skip", 201, "")
 	checkHeldChoice(api, held.operation, "rollback", 201, "")
-	if reason == "policy-changed" {
+	if resolution == "skip" {
 		approval := approveHeldStop(lab.t, approver, skip, app)
+		f.blockHeldStopProjection()
 		child := applyAuthorityResolution(lab.t, api, skip, held.operation, approval)
-		lab.waitSucceeded(k3sRelease{operation: child})
 		checkHeldChoice(api, held.operation, "skip", 409, "E-PLAN-005")
+		assertHeldMatrixAppBlocked(lab.t, api, &app, r2ID(healthy))
+		f.sql(`DROP TRIGGER held_fixture_block_stop_projection ON operations`)
+		lab.waitSucceeded(k3sRelease{operation: child})
 	} else {
 		restore()
 		assertStillHeld(lab.t, f, held.operation)
