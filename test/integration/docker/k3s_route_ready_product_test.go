@@ -50,16 +50,14 @@ func newK3sGatewayProbe(t *testing.T) runtime.DataPlaneProbe {
 		transport := &http.Transport{
 			DisableKeepAlives: true,
 			TLSClientConfig:   &tls.Config{ServerName: string(host), RootCAs: roots, MinVersion: tls.VersionTLS12},
-			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, address)
-			},
 		}
 		defer transport.CloseIdleConnections()
 		client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, (&url.URL{Scheme: "https", Host: string(host), Path: expect.Path}).String(), nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, (&url.URL{Scheme: "https", Host: address, Path: expect.Path}).String(), nil)
 		if err != nil {
 			return runtime.PublicProbe{}, err
 		}
+		request.Host = string(host)
 		response, err := client.Do(request)
 		if err != nil {
 			return runtime.PublicProbe{}, err
@@ -103,12 +101,14 @@ WHERE operation_id=$1 AND phase<>'Accepted'`, &receipts, operation)
 	})
 	var view server.Route
 	api.call(http.MethodGet, r4RESTEnv+"/routes/"+route, nil, "", http.StatusOK, &view)
-	if view.Status == nil || view.Status.Phase != server.CommonPhaseReady || view.Status.RouteGeneration == nil ||
-		view.Status.ObservedGeneration != *view.Status.RouteGeneration || view.Status.PendingOperationRef != nil {
+	// The API shows a Ready route as Reconciled: observed at its generation,
+	// with no pending change, after a probe.
+	if view.Status == nil || view.Status.Phase != server.CommonPhaseReconciled || view.Status.RouteGeneration == nil ||
+		view.Status.ObservedGeneration != *view.Status.RouteGeneration || view.Status.PendingOperationRef != nil || view.Status.LastProbeAt == nil {
 		lab.t.Fatalf("the confirmed K route is not Ready at its generation: %+v", view.Status)
 	}
 	lab.assertS3GatewayRevision(revision)
-	lab.t.Logf("T-KR1 제품 경로 종단: 계획 201 -> 적용 202 -> 서명 ApplyRoute -> 커넥터 HTTPRoute %s, Gateway Accepted·ResolvedRefs -> Host/SNI 탐침 확인 -> 작업 Succeeded, 라우트 %s(관측 세대 %d)",
+	lab.t.Logf("T-KR1 제품 경로 종단: 계획 201 -> 적용 202 -> 서명 ApplyRoute -> 커넥터 HTTPRoute %s, Gateway Accepted·ResolvedRefs -> Host/SNI 탐침 확인 -> 작업 Succeeded, 라우트 Ready(API %s, 관측 세대 %d)",
 		routes[0].Name, view.Status.Phase, view.Status.ObservedGeneration)
 	return route
 }
