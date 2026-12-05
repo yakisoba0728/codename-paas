@@ -4039,6 +4039,12 @@ GRANT SELECT (journal_proven_counter, journal_proven_at) ON agent_progress_check
 GRANT SELECT (attempt, expires_at, trust_generation, enrollment_generation) ON step_signing_intents TO codename_api;
 GRANT SELECT (org_id, operation_id, step_no, sequence_no, phase) ON work_receipts TO codename_api;
 
+-- 0157 · D-029 K Gateway 라우트 이력(B6-02 확장)
+-- 운영 이관은 새 색인을 트랜잭션 밖에서 CONCURRENTLY로 만들고, 유효해진 뒤 이전 색인을 지운다(12 §4.4).
+CREATE INDEX signing_route_history ON step_signing_intents (org_id, resource_id, resource_generation)
+    WHERE authorized_action = 'ApplyRoute' AND role IN ('edge', 'cluster-connector');
+DROP INDEX signing_edge_route_history;
+
 -- +goose Down
 -- 빈 DB 왕복과 폐기 가능한 시험 인스턴스에서만 사용한다. 운영 복귀는 보존 가능한 expand/contract를 따른다.
 DROP SCHEMA codename CASCADE;
