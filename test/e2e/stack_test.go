@@ -281,12 +281,29 @@ func (s *fullStack) reserveAddress() net.IP {
 	return nil
 }
 
+// build places the shipped binaries in the stack directory. CN_TEST_VM_BINARY_DIR names binaries built earlier, such as
+// a verified candidate installation or CI's build-boot output; CN_TEST_VM_BINARY_SHA256, when set, names the JSON object
+// of their SHA-256 digests, and a copy whose bytes do not match its digest stops the test before anything runs it.
 func (s *fullStack) build() {
 	s.t.Helper()
+	var digests map[string]string
+	if manifest := os.Getenv("CN_TEST_VM_BINARY_SHA256"); manifest != "" {
+		if os.Getenv("CN_TEST_VM_BINARY_DIR") == "" {
+			s.t.Fatal("CN_TEST_VM_BINARY_SHA256 needs CN_TEST_VM_BINARY_DIR")
+		}
+		data, err := os.ReadFile(manifest)
+		require(s.t, err)
+		require(s.t, json.Unmarshal(data, &digests))
+	}
 	for _, name := range []string{"codename-server", "codename-agent", "codename"} {
 		if binDir := os.Getenv("CN_TEST_VM_BINARY_DIR"); binDir != "" {
 			data, err := os.ReadFile(filepath.Join(binDir, name))
 			require(s.t, err)
+			if digests != nil {
+				if sum := sha256.Sum256(data); digests[name] == "" || fmt.Sprintf("%x", sum) != digests[name] {
+					s.t.Fatalf("prebuilt %s does not match its recorded SHA-256 digest", name)
+				}
+			}
 			require(s.t, os.WriteFile(s.binary(name), data, 0o755))
 			continue
 		}

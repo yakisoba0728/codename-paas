@@ -375,13 +375,22 @@ def product_e2e(evidence, name, suite, scratch):
         images = scratch / "images"
         subprocess.run(["./scripts/ci/prepare-runner", "dind-images", images, "docker"], check=True, timeout=180)
         env["CN_TEST_DIND_BUILDER_IMAGE_DIR"] = str(images)
-    # The runtime binary includes several complete stacks and the backup rehearsal.
-    runtime = product_advisories(evidence, name, suite["path"], "integration", suite["required"], suite["labs"],
-                                 env=env, timeout="18m")
-    deploy = True
-    if required := suite.get("deploy_required"):
-        deploy = product_advisories(evidence, f"{name}-deploy", suite["path"], "deploy,integration",
-                                    required, [*suite["labs"], "registry"], env=env)
+    # CI runs the harness's stack tests, the runtime advisory cells and the deploy cells as separate jobs; a suite with
+    # both runtime and deploy tests runs them in order on one runner.
+    runtime = deploy = True
+    if required := suite["required"]:
+        if suite.get("ledger_cells", True):
+            # The runtime binary includes several complete stacks and the backup rehearsal.
+            runtime = product_advisories(evidence, name, suite["path"], "integration", required, suite["labs"],
+                                         env=env, timeout="18m")
+        else:
+            runtime = execute(evidence, name, product_test(suite["path"], product_selection(required)),
+                              go_package(suite["path"]), suite["labs"], required, extra_env=env)
+    if deploy_required := suite.get("deploy_required"):
+        deploy = product_advisories(evidence, f"{name}-deploy" if required else name, suite["path"],
+                                    "deploy,integration", deploy_required, [*suite["labs"], "registry"], env=env)
+    if not required and not deploy_required:
+        raise RuntimeError(f"{name}: 실행할 출시 스택 시험이 없습니다.")
     return runtime and deploy
 
 

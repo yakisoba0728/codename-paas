@@ -10,6 +10,9 @@ inputs:
   node:
     description: Whether the gate needs Node.
     default: 'false'
+  binaries:
+    description: Whether the job runs build-boot's verified binaries.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -35,22 +38,23 @@ runs:
       with:
         name: ci-plan-${{ github.run_id }}
         path: dist/ci-parallel
-    - if: inputs.job == 'sbom'
+    # parallel.py checks build-boot's result and binary digests before a job uses these files.
+    - if: inputs.job == 'sbom' || inputs.binaries == 'true'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: ci-job-build-boot-${{ github.run_id }}
         path: dist/ci-parallel/jobs/build-boot
-    - if: inputs.job == 'sbom'
+    - if: inputs.job == 'sbom' || inputs.binaries == 'true'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: ci-binaries-${{ github.run_id }}
         path: dist/ci-parallel/jobs/build-boot/bin
-    - id: k3s-images
-      if: inputs.lab == 'isolated'
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+    # The run's k3s-images job prepared and verified these once; runner-labs verifies every blob again before use.
+    - if: inputs.lab == 'isolated'
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
-        path: dist/ci-k3s-images/
-        key: codename-hosted-k3s-oci-v2-${{ runner.arch }}-${{ hashFiles('tools/versions.lock') }}
+        name: ci-k3s-images-${{ github.run_id }}
+        path: dist/ci-k3s-images
     - shell: bash
       env:
         CI_K3S_ARCHIVES_CACHE_DIR: dist/ci-k3s-images
@@ -88,11 +92,3 @@ runs:
           ${{ steps.go.outputs.lint }}
           ${{ steps.go.outputs.static }}
         key: ${{ steps.go.outputs.lint-key }}
-    - if: |
-        always() && inputs.lab == 'isolated' && github.event_name != 'pull_request' &&
-        github.ref == 'refs/heads/main' &&
-        steps.k3s-images.outputs.cache-hit != 'true' && hashFiles('dist/ci-k3s-images/SHA256SUMS') != ''
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      with:
-        path: dist/ci-k3s-images/
-        key: ${{ steps.k3s-images.outputs.cache-primary-key }}

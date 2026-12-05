@@ -88,6 +88,21 @@ def shard_packages(packages, history, count=2):
     return groups
 
 
+MATRICES = ("plain", "lab", "isolated", "binaries")
+
+
+def matrix(job):
+    """Name the workflow matrix that starts a job, or None for jobs started on their own."""
+    if job.get("after") or job["id"] == "build-boot":
+        return None
+    if job["class"] == "plain":
+        return "plain"
+    # Disposable k3s jobs wait for the run's one verified image archive set; binary consumers wait for build-boot.
+    if job.get("binaries"):
+        return "binaries"
+    return "isolated" if job.get("lab") == "isolated" else "lab"
+
+
 def identify(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
 
@@ -114,14 +129,17 @@ def plan(args):
     write(args.root / "plan.json", value)
     if target := os.environ.get("GITHUB_OUTPUT"):
         with open(target, "a", encoding="utf-8") as stream:
-            for role in ("plain", "lab"):
+            for role in MATRICES:
                 rows = [
                     {"id": job["id"], "lab": job.get("lab", ""), "node": job.get("node", False)}
-                    | ({"timeout": job.get("timeout", 20)} if role == "lab" else {})
-                    for job in definitions_for_run if job["class"] == role and not job.get("after")
-                    and job["id"] != "build-boot"
+                    | ({"timeout": job.get("timeout", 20)} if job["class"] == "lab" else {})
+                    for job in definitions_for_run if matrix(job) == role
                 ]
                 stream.write(f"{role}={json.dumps({'include': rows}, separators=(',', ':'))}\n")
+
+
+def dependencies(description):
+    return [*description.get("after", ()), *(["build-boot"] if description.get("binaries") else [])]
 
 
 @contextmanager
@@ -146,12 +164,27 @@ def binaries_manifest(directory):
     return {binary: digest(directory / binary) for binary in BINARIES}
 
 
+def verified_binaries(root):
+    """Return build-boot's binaries after matching them to the digests build-boot recorded for this plan."""
+    source = root / "jobs" / "build-boot"
+    manifest = source / "binaries.sha256"
+    if binaries_manifest(source / "bin") != read(manifest):
+        raise RuntimeError("build-boot 바이너리 digest 불일치")
+    return source / "bin", manifest
+
+
 def perform(root, evidence, description, reference):
     env = {
         **os.environ, "CI_JOB_EVIDENCE_DIR": str(evidence),
         "CI_BASE": reference["base"], "GOWORK": "off", "GOTOOLCHAIN": "local",
         "GOFLAGS": "-mod=readonly",
     }
+    if part := description.get("r2_part"):
+        env["CN_R2_PART"] = part
+    if description.get("binaries"):
+        # The stack harness checks each copied binary against the same manifest before it runs it.
+        directory, manifest = verified_binaries(root)
+        env |= {"CN_TEST_VM_BINARY_DIR": str(directory), "CN_TEST_VM_BINARY_SHA256": str(manifest)}
     if "shard" in description:
         with (evidence / "unit.test.jsonl").open("w") as events:
             command("go", "test", "-race", "-count=1", "-p", "2", "-parallel", "2", "-json",
@@ -169,11 +202,8 @@ def perform(root, evidence, description, reference):
                     str(max(reference["ir"], description["suite_ir"])), suite,
                     env=env | {"CI_PROFILE": "protected"})
     elif description["id"] == "sbom":
-        source = root / "jobs" / "build-boot"
-        manifests = read(source / "binaries.sha256")
-        if binaries_manifest(source / "bin") != manifests:
-            raise RuntimeError("SBOM 대상 바이너리 digest 불일치")
-        command("scripts/ci/check", "sbom", env=env | {"CI_BIN_DIR": str(source / "bin")})
+        directory, _ = verified_binaries(root)
+        command("scripts/ci/check", "sbom", env=env | {"CI_BIN_DIR": str(directory)})
     else:
         command("scripts/ci/check", *description["gates"], env=env)
         if description["id"] == "build-boot":
@@ -197,7 +227,7 @@ def job(args):
             raise RuntimeError("CI 계획의 커밋이 실행 커밋과 다릅니다.")
         if reference["toolchain"] != output("go", "env", "GOVERSION") or reference["locks"] != digest(Path("tools/versions.lock")):
             raise RuntimeError("CI 계획의 툴체인 또는 도구 핀 불일치")
-        for dependency in description.get("after", ()):
+        for dependency in dependencies(description):
             result = read(root / "jobs" / dependency / "result.json")
             if result.get("status") != "passed" or result.get("plan") != identify(reference):
                 raise RuntimeError(f"필수 선행 잡 실패 또는 증거 불일치: {dependency}")
@@ -251,6 +281,27 @@ def verify_postgres_coverage(reference, results, destination):
     return coverage
 
 
+def verify_r2_agent_coverage(reference, results, destination):
+    """Merge the R2 parts' agent process profiles and require a hit in every instrumented agent package."""
+    parts = [results[job["id"]] for job in reference["jobs"] if job.get("r2_part")]
+    if not parts:
+        raise RuntimeError("R2 단계 묶음 잡이 없습니다.")
+    packages = {(part / "r2-agent-packages.txt").read_text() for part in parts}
+    if len(packages) != 1:
+        raise RuntimeError("R2 단계 묶음의 에이전트 계측 패키지가 서로 다릅니다.")
+    expected = set(packages.pop().split())
+    coverage = destination / "r2-agent-coverage.out"
+    combine_coverage(coverage, [], [part / "r2-agent-coverage.out" for part in parts])
+    hit = set()
+    for line in coverage.read_text().splitlines()[1:]:
+        block, _, hits = line.split()
+        if int(hits):
+            hit.add(block.rpartition(":")[0].rpartition("/")[0])
+    if not expected or expected - hit:
+        raise RuntimeError(f"R2 프로세스 커버리지 미수집: {sorted(expected - hit)}")
+    return coverage
+
+
 def verify_units(reference, results, destination):
     history = reference["history"]
     with (destination / "unit.test.jsonl").open("w") as combined:
@@ -276,7 +327,7 @@ def verify_units(reference, results, destination):
             destination / "unit.test.jsonl")
     units = [results[f"unit-race-{index}"] / "unit-coverage.out" for index in range(len(reference["shards"]))]
     live = [verify_postgres_coverage(reference, results, destination),
-            results["postgres-r2"] / "r2-agent-coverage.out",
+            verify_r2_agent_coverage(reference, results, destination),
             results["product-runbuild"] / "product-runbuild-coverage.out",
             results["postgres-routing"] / "routing-core-coverage.out",
             results["postgres-queue"] / "queue-core-coverage.out"]
