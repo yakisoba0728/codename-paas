@@ -171,39 +171,9 @@ func (s EdgeConfiguration) kubernetesRouteExecution(ctx context.Context, db *ten
 	if s.KubernetesRouteWork == nil || s.KubernetesRoute == nil {
 		return nil, errcode.RUN001
 	}
-	retired := false
-	if binding.Remove {
-		if retired, err = kubernetesRouteRetired(ctx, db, target); err != nil {
-			return nil, err
-		}
-	}
-	var cluster kubernetesRouteCluster
-	if retired {
-		// 판정 6 (retired targets, T-KR4): every connector that signed route
-		// work reached is revoked, so the removal asks for no signature and
-		// needs no live connector, fresh verification or route agreement. The
-		// worker closes it without node effect and the finalization audit
-		// leaves the HTTPRoute cleanup to the operator.
-		cluster, err = readRetiredKubernetesRouteCluster(ctx, db, binding.Group)
-	} else {
-		cluster, err = readKubernetesRouteCluster(ctx, db, binding.Group)
-	}
+	cluster, err := s.kubernetesRouteTarget(ctx, db, target, state, binding)
 	if err != nil {
 		return nil, err
-	}
-	if !retired {
-		if err := s.KubernetesRoute(ctx, ports.KubernetesRouteCapabilityCheck{Scope: db.session.scope.Ref(), Group: binding.Group}); err != nil {
-			return nil, errcode.New(errcode.RUN001, err)
-		}
-	}
-	if !binding.Remove {
-		bound, err := kubernetesFirstBinding(ctx, db, state.service, binding.Group, cluster.target)
-		if err != nil {
-			return nil, err
-		}
-		if !bound {
-			return nil, errcode.RUN002
-		}
 	}
 	binding.Namespace, binding.GatewayName, binding.GatewayNamespace, binding.GatewayListener =
 		cluster.namespace, cluster.gateway, cluster.gatewayNamespace, cluster.label
@@ -212,6 +182,44 @@ func (s EdgeConfiguration) kubernetesRouteExecution(ctx context.Context, db *ten
 		return nil, errcode.New(errcode.RUN002, err)
 	}
 	return execution, nil
+}
+
+// kubernetesRouteTarget reads the cluster binding the route work names and
+// checks that a live connector can take it.
+func (s EdgeConfiguration) kubernetesRouteTarget(ctx context.Context, db *tenantTx, target work.ID, state routePlanState,
+	binding runtime.KubernetesRouteWorkInput) (kubernetesRouteCluster, error) {
+	if binding.Remove {
+		retired, err := kubernetesRouteRetired(ctx, db, target)
+		if err != nil {
+			return kubernetesRouteCluster{}, err
+		}
+		if retired {
+			// 판정 6 (retired targets, T-KR4): every connector that signed
+			// route work reached is revoked, so the removal asks for no
+			// signature and needs no live connector, fresh verification or
+			// route agreement. The worker closes it without node effect and
+			// the finalization audit leaves the HTTPRoute cleanup to the
+			// operator.
+			return readRetiredKubernetesRouteCluster(ctx, db, binding.Group)
+		}
+	}
+	cluster, err := readKubernetesRouteCluster(ctx, db, binding.Group)
+	if err != nil {
+		return cluster, err
+	}
+	if err := s.KubernetesRoute(ctx, ports.KubernetesRouteCapabilityCheck{Scope: db.session.scope.Ref(), Group: binding.Group}); err != nil {
+		return cluster, errcode.New(errcode.RUN001, err)
+	}
+	if !binding.Remove {
+		bound, err := kubernetesFirstBinding(ctx, db, state.service, binding.Group, cluster.target)
+		if err != nil {
+			return cluster, err
+		}
+		if !bound {
+			return cluster, errcode.RUN002
+		}
+	}
+	return cluster, nil
 }
 
 // kubernetesRouteRequest checks the requested change and returns the route
