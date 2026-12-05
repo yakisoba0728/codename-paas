@@ -324,7 +324,11 @@ root로 `codename-server install rotate-db-logins --db-logins-file <file>`을 �
 
 에이전트 세션 파일의 `logSources`에는 `epoch`, `application`, 선택적인 `service`와 `operation`,
 `kind`, `directory`, `maxBytes`를 둡니다. 로컬 수집기를 연결할 때는 스풀 디렉터리 안의 `localSocket`도
-지정합니다. 수집기는 시간과 본문을 포함하는 JSON 배열(`At`, `Text`)을 한 번 보내고 `ok` 응답을 기다립니다.
+지정합니다. 수집기는 연결마다 시간과 본문 항목(`At`, `Text`)의 JSON 배열 하나를 한 줄로 보내고 줄 끝(`\n`)으로
+끝맺은 뒤, `ok\n` 응답을 연결이 닫힐 때까지 읽습니다. 에이전트는 줄 끝까지 읽은 뒤에만 디코드·스풀 기록·응답을
+하고 연결을 닫습니다. 2초 안에 줄 끝이 오지 않거나, 줄 끝 뒤에 바이트가 함께 오거나, 줄 끝까지 64 KiB를 넘거나,
+줄이 배열 하나로 디코드되지 않거나 항목이 0개이거나 64개를 넘으면 응답 없이 닫고 그 요청은 스풀에 남기지
+않습니다. 수집기는 `ok`를 받지 못한 요청을 기록되지 않은 것으로 보고 다시 보냅니다.
 
 worker의 `CODENAME_LOG_SOURCES_FILE`에는 같은 소스의 `organization`, `agent`, `epoch`, `application`,
 `service`, `operation`, `kind`를 등록합니다. `CODENAME_LOG_INTAKE_SOCKET`과 `CODENAME_LOG_GATEWAY_UID`가
