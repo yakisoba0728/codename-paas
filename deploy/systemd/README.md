@@ -51,7 +51,7 @@ API와 worker 각각의 환경에 `CODENAME_OCI_TRUST_KEYS_FILE`을 지정한다
     "channel": "stable",
     "keyless": {
       "executable": "/usr/local/bin/cosign",
-      "identity": "https://github.com/<조직>/<저장소>/.github/workflows/release.yml@refs/heads/<보호 릴리스 브랜치>",
+      "identity": "https://github.com/codename-dev/codename/.github/workflows/release.yml@refs/heads/main",
       "issuer": "https://token.actions.githubusercontent.com",
       "trustedRoot": "/etc/codename/sigstore-trusted-root.json"
     }
@@ -67,7 +67,7 @@ API와 worker 각각의 환경에 `CODENAME_OCI_TRUST_KEYS_FILE`을 지정한다
 ```
 
 - `codename-server upgrade`는 설치 호스트에서 실행한다. `/etc/codename/upgrade.env`의 `CODENAME_INSTALLATION_ID`와 `CODENAME_RECOVERY_DATABASE_DSN_FILE`은 로컬 복구 역할 자격을 지정한다. 수동 실행에서도 같은 환경을 사용한다.
-- `keyless.identity`와 `keyless.issuer`는 서명 인증서의 신원·OIDC 발급자와 정확히 같아야 하며 정규식은 쓰지 않는다. 신원은 보호 릴리스 브랜치의 `release.yml`(`https://github.com/<조직>/<저장소>/.github/workflows/release.yml@refs/heads/<보호 릴리스 브랜치>`)이고, 릴리스 워크플로는 그 브랜치에서 `workflow_dispatch`로만 실행해 서명한다(nightly만 `schedule`을 더한다). 태그 ref로 서명하면 릴리스마다 신원이 바뀌어 검증에 실패한다.
+- `keyless.identity`와 `keyless.issuer`는 서명 인증서의 신원·OIDC 발급자와 정확히 같아야 하며 정규식은 쓰지 않는다. 신원은 보호 릴리스 브랜치의 `release.yml`(`https://github.com/codename-dev/codename/.github/workflows/release.yml@refs/heads/main`, D-058 출시 기본값)이고, 릴리스 워크플로는 그 브랜치에서 `workflow_dispatch`로만 실행해 서명한다(nightly만 `schedule`을 더한다). 태그 ref로 서명하면 릴리스마다 신원이 바뀌어 검증에 실패한다.
 - 저장소 요청은 `Egress`를 거쳐 `repository`의 HTTPS 호스트·경로 범위 안에서만 공개 주소로 연결한다. 리디렉션과 프록시를 쓰지 않으므로 미러도 같은 조건을 지켜야 한다. 바이너리를 바꿀 폴더와 상태 폴더는 root나 실행 사용자만 바꿀 수 있어야 한다.
 - 훅은 root 소유 네이티브 실행 파일이고 단계 이름(`preflight`·`backup`·`health`)과 대상 릴리스 버전을 인수로 받는다. `preflight`는 시간·디스크·호환성을 점검한다. `backup`은 검증한 전체 설치 백업이 확보된 뒤 성공한다. `health`는 서비스 재시작 이후 API·DB·큐·노드와 앱 경로를 검증한다. 훅은 단계마다 다시 승인하므로, 훅이 없거나 실패하면 그 단계에서 절차를 멈춘다. 훅은 DDL을 실행하지 않는다.
 - expand는 검증한 후보 바이너리가 한다. 도구는 preflight 뒤 TUF와 keyless 검증을 마친 후보를 상태 폴더의 `candidate`(0500)로 두고, expand 직전에 다시 해시해 TUF digest와 같을 때만 후보의 `upgrade expand --version <버전>`을 고정 argv·빈 환경으로 실행한다. 다르면 DDL 없이 `verification` 실패로 닫고 쓰기 잠금을 남기지 않는다. 후보는 `migration.databaseDsnFile`(비공개 파일, 공백·따옴표·`#`·`$`·`\` 없는 `postgres://` URL)의 migrator 자격으로 실행기 잠금(`pg_try_advisory_lock`)을 잡고, 스키마가 자기 내장 이관 범위 안인지 확인한 뒤 `queue.Migrate`와 `migration.goose`로 내장 이관 SQL만 적용하고, 모든 이관이 한 번씩 기록됐는지 확인한다.

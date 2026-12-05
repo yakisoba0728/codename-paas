@@ -117,13 +117,26 @@ class TestReleaseAnchors(unittest.TestCase):
             self.assertEqual(healthy.returncode, 0, healthy.stderr)
             readme = Path(directory, "deploy/systemd/README.md")
             original = readme.read_text()
+            canonical = "https://github.com/codename-dev/codename/.github/workflows/release.yml@refs/heads/main\","
+            self.assertIn(canonical, original)
+            identities = {
+                "identity": f"https://ci.{lab}/agent/.github/workflows/release.yml@refs/heads/release",
+                "test name": "https://github.com/release.example.test/agent/.github/workflows/release.yml@refs/heads/main",
+                "other organization": "https://github.com/evil/codename/.github/workflows/release.yml@refs/heads/main",
+                "other repository": "https://github.com/codename-dev/fork/.github/workflows/release.yml@refs/heads/main",
+                "other workflow": "https://github.com/codename-dev/codename/.github/workflows/nightly.yml@refs/heads/main",
+                "other branch": "https://github.com/codename-dev/codename/.github/workflows/release.yml@refs/heads/feature-x",
+                "tag ref": "https://github.com/codename-dev/codename/.github/workflows/release.yml@refs/tags/v0.1.0",
+                "placeholder": "https://evil.example/<owner>/.github/workflows/release.yml@refs/heads/main",
+                "template": "https://github.com/<조직>/<저장소>/.github/workflows/release.yml@refs/heads/<보호 릴리스 브랜치>",
+                "suffix": "https://github.com/codename-dev/codename/.github/workflows/release.yml@refs/heads/main2",
+            }
             mutations = {
                 "issuer": original.replace('"issuer": "https://token.actions.githubusercontent.com"',
                                            f'"issuer": "https://oidc.{lab}"'),
-                "identity": original.replace("https://github.com/<조직>/<저장소>/.github/workflows/release.yml@refs/heads/<보호 릴리스 브랜치>\",",
-                                             f"https://ci.{lab}/agent/.github/workflows/release.yml@refs/heads/release\","),
-                "test name": original.replace("https://github.com/<조직>/<저장소>/.github/workflows/release.yml@refs/heads/<보호 릴리스 브랜치>\",",
-                                              "https://github.com/release.example.test/agent/.github/workflows/release.yml@refs/heads/main\","),
+                "issuer suffix": original.replace('"issuer": "https://token.actions.githubusercontent.com"',
+                                                  '"issuer": "https://token.actions.githubusercontent.com/"'),
+                **{name: original.replace(canonical, identity + '",') for name, identity in identities.items()},
             }
             for name, mutated in mutations.items():
                 with self.subTest(mutation=name):

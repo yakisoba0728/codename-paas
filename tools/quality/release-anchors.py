@@ -2,8 +2,9 @@
 
 The agent upgrade journey (test/integration/agentupgrade) signs with run-scoped anchors under `.test` names. Until an
 installer writes `agent-upgrade.json` or `upgrade.json` (rulings/agent-upgrade-keyless-cell.md S4), this gate checks
-what the repository ships for those files: every `keyless` block in the deployment examples names the D-058 issuer and a
-`release.yml` workflow on a protected branch without `.test` names or lab markers, every trusted root document among
+what the repository ships for those files: every `keyless` block in the deployment examples names exactly the D-058
+issuer and the D-058 identity (organization, repository, workflow and protected release branch of the release
+defaults) without `.test` names or lab markers, every trusted root document among
 the packaging inputs is the pinned public good root, and the lab's identity markers appear only in the journey's tests.
 """
 
@@ -20,7 +21,10 @@ SHIPPED = ("deploy/", "RELEASE", "dist/v0.1/")
 EXCLUDED = ("deploy/lab/",)
 JOURNEY = "test/integration/agentupgrade/"
 ISSUER = "https://token.actions.githubusercontent.com"
-IDENTITY = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/\.github/workflows/release\.yml@refs/heads/[^\s\"]+")
+# The exact D-058 identity of the release defaults that the installer fixes (S4): no pattern and no placeholder passes.
+# The agent upgrade journey's T2-10 compares the same value (test/integration/agentupgrade/journey_test.go).
+ORGANIZATION, REPOSITORY, WORKFLOW, REF = "codename-dev", "codename", "release.yml", "refs/heads/main"
+IDENTITY = f"https://github.com/{ORGANIZATION}/{REPOSITORY}/.github/workflows/{WORKFLOW}@{REF}"
 TEST_NAME = re.compile(r"(?i)(?<![\w-])(?:[a-z0-9-]+\.)+test(?![\w.-])")
 # Built from parts so that this gate does not carry the markers itself.
 LAB_MARKERS = tuple("codename-lab" + suffix for suffix in (".test", "/agent", "-foreign"))
@@ -58,8 +62,8 @@ def keyless_problems(block):
     identity = re.search(r'"identity"\s*:\s*"([^"]*)"', block)
     if not issuer or issuer.group(1) != ISSUER:
         problems.append(f"issuer가 {ISSUER}가 아닙니다")
-    if not identity or not (IDENTITY.fullmatch(identity.group(1)) or "<" in identity.group(1)):
-        problems.append("identity가 보호 브랜치의 release.yml 신원이 아닙니다")
+    if not identity or identity.group(1) != IDENTITY:
+        problems.append(f"identity가 D-058 신원 {IDENTITY}가 아닙니다")
     if TEST_NAME.search(block) or any(marker in block for marker in LAB_MARKERS):
         problems.append(".test 이름이나 실험 표식이 있습니다")
     return problems
