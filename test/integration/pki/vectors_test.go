@@ -42,7 +42,7 @@ func TestEd25519AdapterMatchesContractVectors(t *testing.T) {
 			}
 		})
 	}
-	if len(vectors) != 50 || checked != 39 {
+	if len(vectors) != 51 || checked != 39 {
 		t.Fatalf("found %d vectors and %d signatures", len(vectors), checked)
 	}
 }

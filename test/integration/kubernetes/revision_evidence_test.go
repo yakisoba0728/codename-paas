@@ -337,10 +337,7 @@ func (d delayedEndpoints) RoundTrip(request *http.Request) (*http.Response, erro
 
 func testDelayedEndpointObservation(t *testing.T, credentials *rest.Config, config adapter.Config, placement runtime.ResolvedPlacement) {
 	t.Helper()
-	if _, routed := routedPlacements.Load(placement.Resource.ID); !routed {
-		// Only a routed placement reports public serving from EndpointSlice evidence.
-		return
-	}
+	_, routed := routedPlacements.Load(placement.Resource.ID)
 	t.Run("DelayedEndpointObservation", func(t *testing.T) {
 		var blocked atomic.Bool
 		blocked.Store(true)
@@ -356,6 +353,10 @@ func testDelayedEndpointObservation(t *testing.T, credentials *rest.Config, conf
 			t.Fatal("missing EndpointSlice evidence was confirmed")
 		}
 		blocked.Store(false)
-		waitForRollout(t, executor, placement)
+		observed := waitForRollout(t, executor, placement)
+		if !routed && observed.Ready {
+			// Only a routed placement reports public serving (D-029 supplement).
+			t.Fatal("a placement without a route reported public serving")
+		}
 	})
 }
