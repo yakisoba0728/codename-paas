@@ -144,47 +144,46 @@ func TestUnknownWaitsForFreshBoundEvidence(t *testing.T) {
 	}
 }
 
-func TestStopSettledPreservesConfirmedEffects(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		applied bool
-		want    Status
-	}{
-		{name: "unsigned", want: Unsuccessful},
-		{name: "confirmed earlier effect", applied: true, want: PartiallyApplied},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var state State
-			request := plan(7, revision(1))
-			start(t, &state, request)
-			if test.applied {
-				step(t, &state, Prepare, Succeeded)
-				step(t, &state, Verify, Unknown)
-			}
-			run := state.Run
-			if err := state.StopSettled(work.ID{8}, test.applied); !errors.Is(err, errcode.WORK002) {
-				t.Fatalf("stopping another operation returned %v", err)
-			}
-			if err := state.StopSettled(request.OperationID, test.applied); err != nil {
-				t.Fatal(err)
-			}
-			if run.Status != test.want || run.Current != nil || !run.UncertainAt.IsZero() {
-				t.Fatalf("stopped rollout has unexpected progress: %+v", run)
-			}
-			if test.applied {
-				if len(run.Results) != 1 || run.Results[0].Token.Phase != Prepare || run.Results[0].Effect != Succeeded {
-					t.Fatalf("settlement discarded the confirmed Prepare result: %+v", run.Results)
-				}
-				if !state.ProtectsDigest(request.Deployments[0].Revision.Digest) {
-					t.Fatal("settlement discarded the prepared revision")
-				}
-			}
-			if err := state.StopSettled(request.OperationID, test.applied); !errors.Is(err, errcode.WORK002) {
-				t.Fatalf("stopping an already settled rollout returned %v", err)
-			}
-			start(t, &state, plan(8, revision(2)))
-		})
+func TestStopSettledClosesUnsignedRun(t *testing.T) {
+	var state State
+	request := plan(7, revision(1))
+	start(t, &state, request)
+	if err := state.StopSettled(request.OperationID, false); err != nil {
+		t.Fatal(err)
 	}
+	if run := state.Run; run.Status != Unsuccessful || run.Current != nil || !run.UncertainAt.IsZero() {
+		t.Fatalf("stopped unsigned rollout has unexpected progress: %+v", run)
+	}
+	start(t, &state, plan(8, revision(2)))
+}
+
+func TestStopSettledPreservesConfirmedEffects(t *testing.T) {
+	var state State
+	request := plan(7, revision(1))
+	start(t, &state, request)
+	step(t, &state, Prepare, Succeeded)
+	step(t, &state, Verify, Unknown)
+
+	run := state.Run
+	if err := state.StopSettled(work.ID{8}, true); !errors.Is(err, errcode.WORK002) {
+		t.Fatalf("stopping another operation returned %v", err)
+	}
+	if err := state.StopSettled(request.OperationID, true); err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != PartiallyApplied || run.Current != nil || !run.UncertainAt.IsZero() {
+		t.Fatalf("stopped rollout has unexpected progress: %+v", run)
+	}
+	if len(run.Results) != 1 || run.Results[0].Token.Phase != Prepare || run.Results[0].Effect != Succeeded {
+		t.Fatalf("settlement discarded the confirmed Prepare result: %+v", run.Results)
+	}
+	if !state.ProtectsDigest(request.Deployments[0].Revision.Digest) {
+		t.Fatal("settlement discarded the prepared revision")
+	}
+	if err := state.StopSettled(request.OperationID, true); !errors.Is(err, errcode.WORK002) {
+		t.Fatalf("stopping an already settled rollout returned %v", err)
+	}
+	start(t, &state, plan(8, revision(2)))
 }
 
 func TestStartRejectsStaleOrUnsupportedPlans(t *testing.T) {
