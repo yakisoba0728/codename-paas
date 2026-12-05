@@ -386,6 +386,35 @@ FROM operations o WHERE (o.org_id,o.id)=($1,$2)`,
 	}))
 }
 
+func TestLateRejectedReceiptMatchesOnTimeSettlement(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		fixture byte
+		age     time.Duration
+	}{{"OnTime", 49, 0}, {"AfterHold", 50, 2 * time.Minute}} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, worker := openWorkFixture(t)
+			_, api := openFixture(t, API)
+			n := operationFixture(t, test.fixture, false)
+			insertFixtureStep(t, ctx, worker, n, true)
+			fence, err := worker.Acquire(ctx, fixtureStepKey(n))
+			requireOK(t, err)
+			signFixtureStep(t, ctx, worker, fence, time.Now().Add(-test.age))
+			requireOK(t, worker.HoldUnacknowledged(ctx, n.OrganizationID))
+			requireOK(t, worker.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+				return fixtureNodeReceipt(ctx, tx, fence, "Rejected", []byte("verified rejection"))
+			}))
+			requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
+				result, err := tx.Operations().Get(ctx, n.OperationID)
+				if err == nil && result.Status.Phase != model.OperationFailed {
+					t.Errorf("the signed rejection settled as %s, want Failed", result.Status.Phase)
+				}
+				return err
+			}))
+		})
+	}
+}
+
 func TestHeldRetrySettlesCompletionStoredDuringHistoryLock(t *testing.T) {
 	ctx, worker := openWorkFixture(t)
 	n := operationFixture(t, 46, false)
@@ -581,9 +610,13 @@ WHERE (org_id,operation_id,step_no)=($1,$2,$3)`, n.OrganizationID, work.ID(n.Ope
 		})
 	}
 	requireOK(t, apply(first, "Completed"))
-	for _, phase := range []string{"Accepted", "Rejected", "ResultUnknown", "Completed"} {
+	for _, phase := range []string{"Rejected", "ResultUnknown", "Completed"} {
 		requireOK(t, apply(first, phase))
 	}
+	requireOK(t, worker.inWorkerTx(ctx, n.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		return settleStep(ctx, q, next.Key, sqlgen.OperationPhaseSucceeded, "")
+	}))
+	requireOK(t, apply(first, "Accepted"))
 	requireOK(t, gateway.InsertReceipt(ctx, n.OrganizationID, []byte("duplicate completion")))
 	processed, err := worker.WithReceipt(ctx, scopeA, func(ctx context.Context, tx ports.TenantTx, frame []byte) error {
 		return fixtureNodeReceipt(ctx, tx, next, "Completed", frame)
@@ -610,14 +643,15 @@ WHERE (org_id,operation_id,step_no)=($1,$2,$3)`, n.OrganizationID, work.ID(n.Ope
 		var settled bool
 		var completed, receipts, confirmations, denials int
 		err := tx.(*tenantTx).raw.QueryRow(ctx, `
-SELECT s.completed_at IS NOT NULL AND s.attempt=2 AND s.lease_holder IS NULL,
+SELECT s.completed_at IS NOT NULL AND s.attempt=2 AND s.lease_holder IS NULL AND o.phase='Succeeded',
     (SELECT count(*) FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no)=(s.org_id,s.operation_id,s.step_no) AND phase='Completed'),
     (SELECT count(*) FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no)=(s.org_id,s.operation_id,s.step_no)),
     (SELECT count(*) FROM audit_events a WHERE (a.org_id,a.operation_id)=(s.org_id,s.operation_id) AND a.action='operation.result-confirmed'
         AND a.safe_fields->>'receipt_attempt'='1' AND a.safe_fields->>'settled_attempt'='2'),
     (SELECT count(*) FROM audit_events a WHERE a.org_id=s.org_id AND a.action='agent.receipt' AND a.result='denied'
         AND a.occurred_at >= s.completed_at)
-FROM operation_steps s WHERE (s.org_id,s.operation_id,s.step_no)=($1,$2,$3)`,
+FROM operation_steps s JOIN operations o ON (o.org_id,o.id)=(s.org_id,s.operation_id)
+WHERE (s.org_id,s.operation_id,s.step_no)=($1,$2,$3)`,
 			n.OrganizationID, work.ID(n.OperationID), int32(first.Key.Step)).Scan(&settled, &completed, &receipts, &confirmations, &denials)
 		if err == nil && (!settled || completed != 1 || receipts != 4 || confirmations != 1 || denials != 1) {
 			t.Fatalf("settled=%t completed=%d receipts=%d confirmations=%d denials=%d", settled, completed, receipts, confirmations, denials)
