@@ -7,10 +7,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/codename-dev/codename/internal/platform/execargv"
 )
 
 // TestReleaseBuildFromCandidate is the stale bundle case of the journey: a release build whose SOURCE_COMMIT is not the
@@ -85,9 +86,8 @@ func TestReleaseBuildSignedSource(t *testing.T) {
 
 func signingKey(t *testing.T, cosign, dir, name string) string {
 	t.Helper()
-	generate := exec.Command(cosign, "generate-key-pair", "--output-key-prefix", name)
-	generate.Dir, generate.Env = dir, append(os.Environ(), "COSIGN_PASSWORD=")
-	if out, err := generate.CombinedOutput(); err != nil {
+	if out, err := execargv.RunAgentUpgradeFixtureCosign(t.Context(), cosign, dir, "generate-key-pair",
+		"--output-key-prefix", name); err != nil {
 		t.Fatalf("cosign generate-key-pair: %v %s", err, out)
 	}
 	return filepath.Join(dir, name)
@@ -104,10 +104,9 @@ func signedBuild(t *testing.T, cosign, key, source string, after func(dir string
 	write(t, dir, "linux-amd64/codename-agent", agent)
 	write(t, dir, "BOM.tsv", fmt.Sprintf("platform\tartifact\tdigest\nlinux/amd64\tcodename-agent\tsha256:%x\n", sum))
 	write(t, dir, "SHA256SUMS", sums(t, dir))
-	sign := exec.Command(cosign, "sign-blob", "--key", key+".key", "--use-signing-config=false", "--tlog-upload=false",
-		"--yes", "--bundle", "SHA256SUMS.sigstore.json", "SHA256SUMS")
-	sign.Dir, sign.Env = dir, append(os.Environ(), "COSIGN_PASSWORD=")
-	if out, err := sign.CombinedOutput(); err != nil {
+	if out, err := execargv.RunAgentUpgradeFixtureCosign(t.Context(), cosign, dir, "sign-blob", "--key", key+".key",
+		"--use-signing-config=false", "--tlog-upload=false", "--yes", "--bundle", "SHA256SUMS.sigstore.json",
+		"SHA256SUMS"); err != nil {
 		t.Fatalf("cosign sign-blob: %v %s", err, out)
 	}
 	if after != nil {

@@ -180,15 +180,6 @@ linters:
         path: '^internal/transport/cpipc/socket_linux\.go$'
         text: '원시 파일 호출은 지정 파일 경계'
         source: 'syscall\.Flock\(int\(dir\.Fd\(\)\), syscall\.LOCK_EX\|syscall\.LOCK_NB\)'
-      # The agent upgrade journey drives a disposable systemd container, the host's route and resolver probes and the
-      # pinned cosign from the test side, and runs as that container's health program (rulings/agent-upgrade-keyless-cell.md).
-      # These are test-harness processes outside any product binary; the product's own runs stay behind execargv.
-      - linters: [depguard]
-        path: '^test/integration/agentupgrade/[a-z_]+_test\.go$'
-        text: '고정 실행 경계만 사용한다'
-      - linters: [forbidigo]
-        path: '^test/integration/agentupgrade/[a-z_]+_test\.go$'
-        text: '고정 argv 래퍼의 context 경계'
       - linters: [forbidigo]
         path: '^internal/cp/bootstrap/secret_keys_test\.go$'
         text: '원시 파일 호출은 지정 파일 경계'

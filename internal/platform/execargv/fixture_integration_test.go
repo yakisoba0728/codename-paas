@@ -16,6 +16,10 @@ func TestMain(m *testing.M) {
 		_, _ = os.Stderr.WriteString("pull diagnostics\n")
 		os.Exit(0)
 	}
+	if slices.Contains([]string{"cosign", "docker", "ip"}, filepath.Base(os.Args[0])) {
+		echoAgentUpgradeFixture()
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 

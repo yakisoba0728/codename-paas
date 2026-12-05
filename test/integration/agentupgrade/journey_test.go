@@ -5,6 +5,7 @@ package agentupgrade
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -14,12 +15,13 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/codename-dev/codename/internal/platform/execargv"
 )
 
 // Inputs of the journey. Both bundles come from the release build path (scripts/release/local-candidate.sh); the
@@ -91,8 +93,8 @@ func (b releaseBuild) signedFrom(candidate, key, cosign string) error {
 		return fmt.Errorf("the RC ledger names the candidate %s but %s is not set", candidate, candidateKeyEnv)
 	}
 	sums := filepath.Join(b.dir, "SHA256SUMS")
-	verify := exec.Command(cosign, "verify-blob", "--insecure-ignore-tlog", "--key", key, "--bundle", sums+".sigstore.json", sums)
-	if out, err := verify.CombinedOutput(); err != nil {
+	if out, err := execargv.RunAgentUpgradeFixtureCosign(context.Background(), cosign, b.dir, "verify-blob",
+		"--insecure-ignore-tlog", "--key", key, "--bundle", sums+".sigstore.json", sums); err != nil {
 		return fmt.Errorf("%s: SHA256SUMS does not verify with %s: %v %s", b.dir, key, err, out)
 	}
 	listed, err := os.ReadFile(sums)
@@ -559,7 +561,7 @@ func buildHostImage(t *testing.T) string {
 		t.Fatal(err)
 	}
 	image := fmt.Sprintf("codename-lab/agent-upgrade-host:%x", sum(dockerfile)[:6])
-	if _, err := docker(t, nil, "image", "inspect", image); err == nil {
+	if _, code := docker(t, nil, "image", "inspect", image); code == 0 {
 		return image
 	}
 	mustDocker(t, nil, "build", "-q", "-t", image, hostImageDir)
@@ -571,14 +573,14 @@ func buildHostImage(t *testing.T) string {
 // Other labs may add Docker bridges meanwhile, so the whole route table is not compared.
 func hostNetwork(t *testing.T) (string, string) {
 	t.Helper()
-	addresses, err := exec.Command("ip", "-o", "addr", "show").Output()
+	addresses, err := execargv.RunAgentUpgradeFixtureIP(t.Context(), "-o", "addr", "show")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(addresses), " "+mirrorAddress+"/") {
 		t.Fatalf("the test machine holds the mirror address %s", mirrorAddress)
 	}
-	route, err := exec.Command("ip", "route", "get", mirrorAddress).Output()
+	route, err := execargv.RunAgentUpgradeFixtureIP(t.Context(), "route", "get", mirrorAddress)
 	if err != nil {
 		t.Fatal(err)
 	}

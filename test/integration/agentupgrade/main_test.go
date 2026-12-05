@@ -5,19 +5,20 @@
 package agentupgrade
 
 import (
-	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/codename-dev/codename/internal/platform/execargv"
 )
 
 // The test binary doubles as the two host programs the journey needs, chosen by the name it runs under: the node
@@ -46,7 +47,9 @@ func TestMain(m *testing.M) {
 func health() int {
 	var last string
 	for range 40 {
-		out, err := exec.Command("/usr/bin/systemctl", "show", "-p", "ActiveState", "-p", "MainPID", agentUnit).Output()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		out, err := execargv.AgentUpgradeFixtureUnit(ctx, agentUnit)
+		cancel()
 		fields := map[string]string{}
 		for line := range strings.Lines(string(out)) {
 			key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
@@ -100,21 +103,22 @@ type host struct {
 	name string
 }
 
-func docker(t *testing.T, stdin []byte, args ...string) (string, error) {
+// docker runs docker through the journey's approved fixture argv (execargv) and returns its output and exit code. The
+// context outlives the test's own, so that cleanups still remove the host.
+func docker(t *testing.T, stdin []byte, args ...string) (string, int) {
 	t.Helper()
-	cmd := exec.Command("docker", args...)
-	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
+	out, code, err := execargv.RunAgentUpgradeFixtureDocker(context.WithoutCancel(t.Context()), stdin, args...)
+	if err != nil {
+		t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return string(out), code
 }
 
 func mustDocker(t *testing.T, stdin []byte, args ...string) string {
 	t.Helper()
-	out, err := docker(t, stdin, args...)
-	if err != nil {
-		t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
+	out, code := docker(t, stdin, args...)
+	if code != 0 {
+		t.Fatalf("docker %s exited %d\n%s", strings.Join(args, " "), code, out)
 	}
 	return out
 }
@@ -145,13 +149,7 @@ func startHost(t *testing.T, image, name, mirrorRoot string) *host {
 
 func (h *host) run(args ...string) (string, int) {
 	h.t.Helper()
-	out, err := docker(h.t, nil, append([]string{"exec", h.name}, args...)...)
-	if exit, ok := err.(*exec.ExitError); ok {
-		return out, exit.ExitCode()
-	} else if err != nil {
-		h.t.Fatalf("docker exec %v: %v", args, err)
-	}
-	return out, 0
+	return docker(h.t, nil, append([]string{"exec", h.name}, args...)...)
 }
 
 func (h *host) must(args ...string) string {
