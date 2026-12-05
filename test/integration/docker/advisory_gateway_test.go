@@ -487,7 +487,7 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 			}), http.StatusNotFound, "E-RES-001")
 		}, nil},
 	{"CT-EDGE-01", "GHSA-h8q2-p3w4-m3mr",
-		"CP 내장 OpenAPI 명세 라우트 이름 패턴(server.GetSpec RoutePlan.name → Name ^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$) = 첫 권고 고유 검사(경로 탈출 이름); (나) CP: 이름은 요청 입력",
+		"CP 내장 OpenAPI 명세 라우트 이름 패턴(server.GetSpec RoutePlan.name → Name ^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$, rest/register.go 검증) = 첫 권고 고유 검사이자 유일한 판별 검사(경로 탈출 이름; 패턴을 끄면 같은 계획이 201로 수락됨); (나) CP: 이름은 요청 입력",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, runtime.LastKnownRoute{}, func(intent *runtime.RouteIntent) {
 				intent.Resource = runtime.ResourceRef{ID: work.ID{0x41}, Generation: 1, Fence: 1}
@@ -497,7 +497,7 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 				http.StatusUnprocessableEntity, "E-REQ-006")
 		}, nil},
 	{"CT-EDGE-01", "GHSA-xmmr-fhf3-cwwj",
-		"CP 내장 OpenAPI 명세 라우트 서비스 이름 패턴(server.GetSpec RouteSpec.service → Name) → RoutePlanServicePort(선언된 서비스만) = 첫 권고 고유 검사(백엔드는 선언된 서비스); (나) CP",
+		"CP 내장 OpenAPI 명세 라우트 서비스 이름 패턴(server.GetSpec RouteSpec.service → Name: 점·콜론 없는 DNS 레이블) = 첫 권고 고유 검사(백엔드는 선언된 서비스 이름; 패턴을 끄면 422 대신 뒤 단계에서 404); 뒤 단계 RoutePlanServicePort의 서비스 이름 조건(route_plans.sql:12, 선언된 서비스만)은 심층 방어이고 판별 검사가 아님; (나) CP",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, d.edge.last, func(intent *runtime.RouteIntent) { intent.Backends[0].Host = "web.default.svc" })
 		}, func(t *testing.T, g *gatewayLab) string {
@@ -505,7 +505,7 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 				http.StatusUnprocessableEntity, "E-REQ-006")
 		}, nil},
 	{"CT-POL-01", "GHSA-xmmr-fhf3-cwwj",
-		"CP 내장 OpenAPI 명세 라우트 서비스 이름 패턴(server.GetSpec RouteSpec.service → Name) → RoutePlanServicePort(선언된 서비스만) = 첫 권고 고유 검사(백엔드는 선언된 서비스); (나) CP",
+		"CP 내장 OpenAPI 명세 라우트 서비스 이름 패턴(server.GetSpec RouteSpec.service → Name: 점·콜론 없는 DNS 레이블) = 첫 권고 고유 검사(백엔드는 선언된 서비스 이름; 패턴을 끄면 422 대신 뒤 단계에서 404); 뒤 단계 RoutePlanServicePort의 서비스 이름 조건(route_plans.sql:12, 선언된 서비스만)은 심층 방어이고 판별 검사가 아님; (나) CP",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, d.edge.last, func(intent *runtime.RouteIntent) { intent.Backends[0].Host = "127.0.0.1" })
 		}, func(t *testing.T, g *gatewayLab) string {
@@ -513,7 +513,7 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 				http.StatusUnprocessableEntity, "E-REQ-006")
 		}, nil},
 	{"CT-EDGE-01", "GHSA-q7rg-2j7p-83gp",
-		"CP RoutePlanServicePort의 그룹 조건(route_plans.sql: 요청 그룹마다 서비스 배치 존재) + RLS tenant_scope(0001_init.sql: 조직 경계) = 첫 권고 고유 검사(승인된 그룹); (나) CP: 그룹은 피해 조직의 실제 그룹",
+		"CP RoutePlanServicePort의 그룹 조건(route_plans.sql:14-17 NOT EXISTS: 요청 그룹마다 이 서비스의 배치가 있어야 함) = 첫 권고 고유 검사이자 유일한 판별 검사(승인된 그룹; 조건을 끄면 같은 계획이 201로 수락됨); 조직 범위(RLS tenant_scope)는 이 공격을 판별하지 않음; (나) CP: 그룹은 피해 조직의 실제 그룹",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, runtime.LastKnownRoute{}, func(*runtime.RouteIntent) {})
 		}, func(t *testing.T, g *gatewayLab) string {

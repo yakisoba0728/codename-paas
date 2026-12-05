@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/testkit"
@@ -30,6 +31,13 @@ type deployCase struct {
 	id              string
 	control, denied func(*testing.T)
 }
+
+// recorded holds, per running cell, a control that must run after the runner has recorded the refusal's unchanged
+// state, because it changes that state itself.
+var recorded sync.Map
+
+// afterRecord registers control to run once the cell's unchanged state and effect lines are recorded.
+func afterRecord(t *testing.T, control func(*testing.T)) { recorded.Store(t, control) }
 
 func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare testkit.DinDNode) {
 	t.Helper()
@@ -85,6 +93,9 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 					t.Log(dispatchLine(before.issued, after.issued))
 					t.Log(effectLine([]any{before, files}, []any{after.asserted(before), written},
 						"거부 뒤 발급·세 엔진·두 배포·자기 컨테이너의 쓰기 계층 경로·피해 조직 비밀 불변, 자격 노출 0"))
+					if control, ok := recorded.LoadAndDelete(t); ok {
+						control.(func(*testing.T))(t)
+					}
 				})
 			}
 		})

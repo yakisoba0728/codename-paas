@@ -208,7 +208,7 @@ func deployedGenerationCases(own, victim *deployTenant) []deployCase {
 			refused(t, owner.send(t, "apply the reviewed restart against the digest of an earlier reviewed plan", http.MethodPost,
 				"/api/v1/change-plans/"+plan.Metadata.UID+"/apply", map[string]any{}, headers), http.StatusPreconditionFailed, "E-PLAN-001")
 			// The runner records the unchanged state when this function returns; the control runs after that.
-			t.Cleanup(func() { applyOwnDigest(t, own, plan.Metadata.UID, plan.Status.Digest) })
+			afterRecord(t, func(t *testing.T) { applyOwnDigest(t, own, plan.Metadata.UID, plan.Status.Digest) })
 		}},
 		{"GHSA-2jv8-39rp-cqqr", func(t *testing.T) { restartOwn(t) }, func(t *testing.T) {
 			anonymous := caller{"anonymous", "", owner.api}
