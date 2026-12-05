@@ -373,7 +373,8 @@ def product_e2e(evidence, name, suite, scratch):
     env = {"CN_TEST_GOOSE": str(source)}
     if "TestStackEnrollsABuilder" in suite["required"]:
         images = scratch / "images"
-        subprocess.run(["./scripts/ci/prepare-runner", "dind-images", images, "docker"], check=True, timeout=180)
+        # The builder's startup check requires both pinned images on its dedicated engine.
+        subprocess.run(["./scripts/ci/prepare-runner", "dind-images", images, "docker", "buildkit"], check=True, timeout=300)
         env["CN_TEST_DIND_BUILDER_IMAGE_DIR"] = str(images)
     # The runtime binary includes several complete stacks and the backup rehearsal.
     runtime = product_advisories(evidence, name, suite["path"], "integration", suite["required"], suite["labs"],

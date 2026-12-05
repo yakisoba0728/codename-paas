@@ -30,7 +30,13 @@ const (
 	OCIImage   = "docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
 	dindImage  = "docker.io/library/docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679"
 	maxArchive = 32 << 20
+	// buildkitImage is the builder's pinned BuildKit, which the builder's startup check requires on its engine.
+	buildkitImage = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be"
 )
+
+// builderArchives names the OCI archives that `scripts/ci/prepare-runner dind-images`
+// stages in CN_TEST_DIND_BUILDER_IMAGE_DIR for the builder's pinned images.
+var builderArchives = map[string]string{dindImage: "docker.tar", buildkitImage: "buildkit.tar"}
 
 type DinDOptions struct {
 	Prefix      string
@@ -62,10 +68,16 @@ func (node DinDNode) NewClient() (*client.Client, error) {
 func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) error {
 	limit := int64(maxArchive)
 	var prepared string
-	if reference == dindImage {
+	archiveName, builder := builderArchives[reference]
+	if builder {
 		prepared = os.Getenv("CN_TEST_DIND_BUILDER_IMAGE_DIR")
-		// The builder firewall helper uses the full DinD image.
-		reference = strings.Replace(reference, ":29.10.1-dind@", "@", 1)
+		// The builder uses the full DinD firewall helper and the rootless BuildKit image.
+		// Prepared archives name them by digest alone, which the pinned reference resolves to.
+		repository, digest, _ := strings.Cut(reference, "@")
+		if name, _, tagged := strings.Cut(repository[strings.LastIndex(repository, "/")+1:], ":"); tagged {
+			repository = repository[:strings.LastIndex(repository, "/")+1] + name
+		}
+		reference = repository + "@" + digest
 		limit = 512 << 20
 	}
 	if !pinnedOCI.MatchString(reference) {
@@ -77,7 +89,7 @@ func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) erro
 	}
 	defer nested.Close()
 	if prepared != "" {
-		return loadPreparedBuilderImage(ctx, nested, prepared, reference, limit)
+		return loadPreparedBuilderImage(ctx, nested, prepared, archiveName, reference, limit)
 	}
 	if _, err := node.host.client.ImageInspect(ctx, reference); err != nil {
 		if err := node.host.provider.PullImage(ctx, reference); err != nil {
@@ -87,13 +99,13 @@ func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) erro
 	return loadPinnedImage(ctx, node.host.client, nested, reference, limit)
 }
 
-func loadPreparedBuilderImage(ctx context.Context, nested *client.Client, directory, reference string, maxSize int64) error {
+func loadPreparedBuilderImage(ctx context.Context, nested *client.Client, directory, name, reference string, maxSize int64) error {
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	archive, err := root.Open("docker.tar")
+	archive, err := root.Open(name)
 	if err != nil {
 		return err
 	}
