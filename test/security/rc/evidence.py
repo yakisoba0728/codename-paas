@@ -117,10 +117,10 @@ UNLISTED_NETWORKS = 4
 DOCKER_POOLS = [{"Base": f"172.{octet}.0.0/16", "Size": 16} for octet in range(17, 32)] + [
     {"Base": "192.168.0.0/16", "Size": 20}]
 GIB = 1 << 30
-# Free space the run needs: the export, the test binaries and the profile copies under the temporary directory, and
-# the DinD, k3s and fixture images under Docker's root.
-MIN_FREE_TEMP = 10 * GIB
-MIN_FREE_DOCKER = 20 * GIB
+# Free space the run needs: the export, the test binaries and the profile copies under the temporary directory (about
+# 1 GiB at three lanes), and the DinD, k3s and fixture images and layers under Docker's root.
+MIN_FREE_TEMP = 4 * GIB
+MIN_FREE_DOCKER = 10 * GIB
 
 
 def require(condition, reason):
