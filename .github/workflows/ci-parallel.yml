@@ -108,7 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.plain) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.id == 'ir6-agentupgrade' && format('runquill-{0}-{1}-{2}{3}', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '', matrix.id) || 'ubuntu-24.04' }}
     # Cold lint installs and analyzes tools before the tagged and staticcheck passes.
     timeout-minutes: ${{ matrix.id == 'lint' && 30 || 15 }}
     steps:

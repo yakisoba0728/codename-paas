@@ -170,13 +170,25 @@ class ParallelTest(unittest.TestCase):
     def test_batch_preserves_all_lab_and_coverage_jobs(self):
         full = CI["definitions"]("pr", 0)
         self.assertEqual(CI["definitions"]("batch", 0),
-                         [job for job in full if job["id"] not in {"vuln", "sbom"}])
+                         [job for job in full if job["id"] not in {"vuln", "sbom"}]
+                         + [next(job for job in CI["definitions"]("round", 6) if job["id"] == "ir6-agentupgrade")])
         self.assertEqual(CI["definitions"]("nightly", 0), full)
         jobs = {job["id"]: job for job in CI["definitions"]("batch", 0)}
         equivalence = jobs["postgres-equivalence"]
         self.assertEqual((equivalence["class"], equivalence["lab"]), ("lab", "docker"))
         self.assertEqual(equivalence["gates"], ["test-migrations-equivalence"])
         self.assertEqual(equivalence["files"], ["postgres-equivalence.log"])
+
+    def test_batch_runs_the_signed_source_suite_at_its_round(self):
+        job = next(job for job in CI["definitions"]("batch", 0) if job["id"] == "ir6-agentupgrade")
+        self.assertEqual(job["class"], "plain")
+        self.assertEqual(job["files"], ["round-suites.json"])
+        suite = next(suite for suite in CI["read"](CI["SUITES"]) if suite["path"] == job["suite"])
+        self.assertEqual(suite["runner"], "cosign")
+        self.assertIn("TestReleaseBuildSignedSource", suite["tests"])
+        with mock.patch.dict(CI["perform"].__globals__, {"command": mock.Mock()}) as scope:
+            CI["perform"](Path("plan"), Path("evidence"), job, {"ir": 0, "base": ""})
+            self.assertEqual(scope["command"].call_args.args[-2:], ("6", "test/integration/agentupgrade"))
 
     def test_presubmit_includes_isolated_product_jobs(self):
         jobs = {job["id"]: job for job in CI["definitions"]("pr", 0) if "product" in job}

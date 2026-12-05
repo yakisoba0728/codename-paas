@@ -50,9 +50,11 @@ def definitions(profile, round_number):
     jobs = read(MANIFEST)
     if profile == "batch":
         jobs = [job for job in jobs if job["id"] not in ("vuln", "sbom")]
-    if profile not in ("pr", "batch") and round_number:
+    if profile != "pr":
         for suite in read(SUITES):
-            if suite["ir"] > round_number:
+            if profile == "batch" and not suite.get("batch"):
+                continue
+            if profile != "batch" and suite["ir"] > round_number:
                 continue
             path = suite["path"]
             name = f"ir{suite['ir']}-{Path(path).name}"
@@ -61,6 +63,7 @@ def definitions(profile, round_number):
                 "id": name, "class": "lab" if labs else "plain",
                 "lab": "host" if "k3s" in labs else "docker" if labs else "",
                 "suite": path,
+                "suite_ir": suite["ir"],
                 "timeout": suite.get("job_timeout", 20),
                 "files": ([f"{name}-host.lab.json", "k3s-runtime-host-coverage.out", "k3s.lab.json", "round-suites.json"]
                           if path == K3S else ["round-suites.json"]),
@@ -162,7 +165,8 @@ def perform(root, evidence, description, reference):
         if suite == K3S:
             command("make", "--no-print-directory", "ci-k3s-profile", env=env | {"CI_K3S_PROFILE": "host"})
         else:
-            command(sys.executable, "-I", "scripts/ci/round-suites.py", evidence, str(reference["ir"]), suite,
+            command(sys.executable, "-I", "scripts/ci/round-suites.py", evidence,
+                    str(max(reference["ir"], description["suite_ir"])), suite,
                     env=env | {"CI_PROFILE": "protected"})
     elif description["id"] == "sbom":
         source = root / "jobs" / "build-boot"

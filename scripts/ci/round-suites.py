@@ -282,6 +282,10 @@ def run_suite(evidence, name, suite):
             subprocess.run(["go", "test", "-race", "-c", "-o", checkpoint, "./internal/cp/local/recovery"], check=True)
             return execute(evidence, name, command, go_package(path), labs, required,
                            extra_env={"CN_TEST_CHECKPOINT_CREDENTIAL_BINARY": str(checkpoint)})
+    if runner == "cosign":
+        cosign = subprocess.check_output(["./scripts/ci/install-tool", "cosign"], text=True).strip()
+        return execute(evidence, name, command, go_package(path), labs, required,
+                       extra_env={"CODENAME_TEST_COSIGN": cosign})
 
     if path == "test/integration/docker":
         with docker_fixtures() as env:

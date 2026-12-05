@@ -1,4 +1,6 @@
 # tool-release|name|version|platform|official URL|SHA-256|archive member or - for a standalone binary
+tool-release|cosign|v3.1.6|linux-amd64|https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64|318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6|-
+tool-release|cosign|v3.1.6|linux-arm64|https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-arm64|bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334|-
 tool-release|goose|v3.30.2|linux-amd64|https://github.com/pressly/goose/releases/download/v3.30.2/goose_linux_x86_64|82d5818c1f33a28396822ce6bbaa18d05ee1c4591ed4b2257a2395743f2d12b5|-
 tool-release|goose|v3.30.2|linux-arm64|https://github.com/pressly/goose/releases/download/v3.30.2/goose_linux_arm64|405956e6af9cfc4d585423eadccdce74c337b51d632986c83bbeeb763d235730|-
 tool-release|gosec|v2.30.0|linux-amd64|https://github.com/securego/gosec/releases/download/v2.30.0/gosec_2.30.0_linux_amd64.tar.gz|3fcce2c4e802ff4169217874602a7df355e9a37bcb6ffaa34b08f3d5f336cdfb|gosec

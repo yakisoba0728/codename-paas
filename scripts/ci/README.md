@@ -31,9 +31,9 @@ Presubmit의 Go 잡은 변경된 파일을 현재 Go 패키지에 대응시켜 �
 
 `*.lab.json`은 실행 시간, 핀 이미지, 필수 시험 결과 및 실행 라벨로 조회한 잔여 개수를 기록한다. Docker에서는 cgroup 익명 RSS, CPU 사용 시간·표본 간 최대 사용률, 쓰기 계층·볼륨 크기 표본의 최댓값을 보존한다. 공용 k3s에서는 시험 프로세스 자원과 임시 디스크 피크를 잰다. 세 랩의 Go 시험 이벤트와 프로세스 계측 원본도 같은 디렉터리에 남긴다. 시험 skip, 환경·계측 실패, 잔여 자원은 모두 회차 실패다.
 
-원격 CI는 잡마다 새 GitHub-hosted Ubuntu 24.04 VM을 사용한다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 직렬 비교 게이트도 IR-0에서 Helm과 호스트 Gateway API 번들을 핀으로 검증해 준비한다. CI는 읽기 전용 토큰으로 체크아웃하고 자격 증명을 파일에 남기지 않는다.
+원격 CI는 기본으로 잡마다 새 GitHub-hosted Ubuntu 24.04 VM을 사용한다. `ir6-agentupgrade`는 실행 ID와 시도 번호를 포함한 라벨로 일회용 Runquill 러너를 요청한다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 직렬 비교 게이트도 IR-0에서 Helm과 호스트 Gateway API 번들을 핀으로 검증해 준비한다. CI는 읽기 전용 토큰으로 체크아웃하고 자격 증명을 파일에 남기지 않는다.
 
-도구 버전은 `tools/versions.lock`에서 선택한다. Goose, Syft, oasdiff의 Linux 릴리스는 `tools/runner-tool-releases.lock`의 SHA-256과 Go 빌드 정보를 검증한 뒤 설치한다. gosec는 잠근 소스 모듈을 Go 체크섬 DB로 확인하고 `tools/quality/gosec-package-loading.patch`를 적용해 고정 Go 버전으로 빌드한다. 바이너리의 자체 버전 표시는 `dev`이며, `sec` 로그에는 패치의 SHA-256을 남긴다.
+도구 버전은 `tools/versions.lock`에서 선택한다. Goose, Syft, oasdiff, cosign의 Linux 릴리스는 `tools/runner-tool-releases.lock`의 SHA-256과 Go 빌드 정보를 검증한 뒤 설치한다. gosec는 잠근 소스 모듈을 Go 체크섬 DB로 확인하고 `tools/quality/gosec-package-loading.patch`를 적용해 고정 Go 버전으로 빌드한다. 바이너리의 자체 버전 표시는 `dev`이며, `sec` 로그에는 패치의 SHA-256을 남긴다.
 
 `sec`는 전체 규칙의 진단과 억제를 `gosec-full.json`에 보존한다. CI는 이 파일을 `sec` 잡의 필수 산출물로 업로드한다. 전체 보고에서 스캐너 오류를 검사하며, 차단 기준은 전체 규칙의 고위험 진단과 G107·G204·G304·G402의 모든 심각도다.
 
@@ -89,6 +89,8 @@ IR-3 이상 보호 후보의 참조 호스트는 `CI_PROFILE=protected make test
 `make ci-round IR=N`은 IR-0 공통 게이트에 IR-1부터 지정 회차까지의 통합 시험을 추가한다. `round-suites.json`은 청사진 시험 ID, 소유 경로, 필요한 실환경을 연결한다. 등록된 경로에 시험 파일이 없으면 `미구현`으로 보고하고 해당 회차를 실패시킨다. `required`에 지정한 시험과 하위 시험은 통과 이벤트를 남겨야 한다. PostgreSQL 배정에는 IR6-B-01 패리티와 승인 만료·자기 승인 거부 검사가 포함된다. 새 `test/integration` 패키지가 배정 없이 추가되어도 실패한다. 통합 배치는 IR-0을 유지하고 야간 예약 실행은 매일 03:42 KST에 IR-6까지의 선언된 시험을 검사한다. 수동 야간 실행은 회차를 직접 선택하거나 `auto`로 시험 경로가 모두 있는 최고 연속 회차를 진단한다. RC는 필요한 회차를 직접 지정한다. RC에서 지정한 회차의 미구현 셀도 실패한다.
 
 병렬 증거의 `jobs/<잡 ID>/round-suites.json`에서 배정별 상태와 소요 시간을 확인한다. 각 시험의 출력, Go 이벤트, 프로세스·임시 디스크 계측은 같은 디렉터리에 둔다. PostgreSQL과 DinD는 testkit의 실행 라벨로 컨테이너 계측과 잔여 자원도 확인한다. 호스트와 일회용 k3s, Traefik은 각 픽스처의 정리 검사를 사용한다. k3s 프로필 실행에는 Helm, jq, curl, OpenSSL도 필요하다.
+
+통합 배치는 IR-0 잡과 함께 `round-suites.json`에서 `batch`로 지정한 회차 잡을 실행한다. `ir6-agentupgrade`는 고정 cosign과 시험 임시 키로 출시 빌드의 서명된 소스 증거를 검증한다. 서명과 검증은 로컬 파일만 사용하며, 필수 시험 또는 하위 시험을 건너뛰면 잡이 실패한다.
 
 큐의 `TestCrashedConsumerChild`는 `TestDispatcherConformance`가 직접 띄우고 종료를 관측하는 자식 프로세스 진입점이다. 독립 실행 목록에서 이 진입점 하나를 제외하며, 상위 시험과 하위 단언의 skip은 모두 실패로 처리한다.
 
