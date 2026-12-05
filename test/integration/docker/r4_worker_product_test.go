@@ -181,7 +181,10 @@ SELECT org_id, project_id, environment_id, application_id, $1, id, 'Pending'
 FROM revisions WHERE origin_operation_id=$2`, release, r2Operation)
 	f.sql(`INSERT INTO release_placements(org_id, project_id, environment_id, application_id, release_id, placement_id)
 SELECT org_id, project_id, environment_id, application_id, $1, id FROM placements WHERE application_id=$2`, release, r2App)
-	f.sql("UPDATE operations SET release_id=$1 WHERE id=$2", release, r2Operation)
+	// The shared QA seed predates the product resource kind spelling.
+	f.sql(`UPDATE change_plans p SET subject_kind='Application'
+FROM operations o WHERE (o.org_id,o.plan_id)=(p.org_id,p.id) AND o.id=$1`, r2Operation)
+	f.sql("UPDATE operations SET release_id=$1, subject_kind='Application' WHERE id=$2", release, r2Operation)
 }
 
 func (f *r2Fixture) seedR4GitHubDeliveries(secret []byte) {
