@@ -909,6 +909,9 @@ deps:
     - openapi
     - jsonschema
     - yaml
+    # The agent upgrade journey signs its run-scoped TUF repository (test/integration/agentupgrade).
+    - tuf
+    - sigstore-signature
   domain-audit:
     mayDependOn:
     - domain-audit
