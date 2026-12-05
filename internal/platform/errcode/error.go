@@ -34,7 +34,17 @@ type Error struct {
 	detail            string
 	fields            []FieldIssue
 	blockingOperation work.ID
+	routeScope        RouteScope
+	dependentRoutes   []work.ID
 }
+
+// RouteScope is the environment whose routes a removal conflict names.
+type RouteScope struct {
+	Organization, Project, Environment work.ID
+}
+
+// maxDependentRoutes is the contract limit of Problem.remedies.
+const maxDependentRoutes = 8
 
 // FieldIssue locates one rejected request field by JSON pointer.
 type FieldIssue struct {
@@ -103,6 +113,24 @@ func heldOperationGuidance(reason string, adopted, transition bool) string {
 	default:
 		return "codename operation resolve-held에서 재시도·건너뛰기·되돌리기 전제를 확인하세요."
 	}
+}
+
+// RouteDependency refuses removing a placement or service that routes still
+// point to (R-KR9). No operation blocks it, so the problem names the routes
+// to delete first instead of an operation.
+func RouteDependency(scope RouteScope, routes []work.ID) *Error {
+	routes = routes[:min(len(routes), maxDependentRoutes)]
+	return &Error{code: RES002, detail: "이 배치를 가리키는 라우트를 먼저 지우세요.", routeScope: scope,
+		dependentRoutes: append([]work.ID(nil), routes...)}
+}
+
+// DependentRoutes returns the routes a RouteDependency conflict names.
+func DependentRoutes(err error) (RouteScope, []work.ID) {
+	var coded *Error
+	if errors.As(err, &coded) && coded != nil && coded.Code() == RES002 && len(coded.dependentRoutes) > 0 {
+		return coded.routeScope, append([]work.ID(nil), coded.dependentRoutes...)
+	}
+	return RouteScope{}, nil
 }
 
 func BlockingOperation(err error) work.ID {

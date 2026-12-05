@@ -432,8 +432,8 @@ func retainsSpecPlacement(placements []specPlacement, known specPlacement) bool 
 
 func validateSpecServiceChange(ctx context.Context, tx *tenantTx, app pgtype.UUID, name string, before, after specService, keep bool) error {
 	if !keep {
-		referenced, err := tx.queries.SpecServiceHasRoute(ctx, sqlgen.SpecServiceHasRouteParams{OrgID: tx.org(), ApplicationID: app, Name: name})
-		if err := specDependency(referenced, err); err != nil {
+		routes, err := tx.queries.SpecServiceRoutes(ctx, sqlgen.SpecServiceRoutesParams{OrgID: tx.org(), ApplicationID: app, Name: name})
+		if err := tx.routeDependency(routes, err); err != nil {
 			return err
 		}
 	}
@@ -458,7 +458,7 @@ func validateSpecPlacementChanges(ctx context.Context, tx *tenantTx, app pgtype.
 		if !slices.ContainsFunc(after, func(next specPlacement) bool {
 			return next.Service == placement.Service && next.GroupRef == placement.GroupRef && next.Replicas > 0
 		}) {
-			if err := specDependency(tx.queries.SpecPlacementHasRoute(ctx, sqlgen.SpecPlacementHasRouteParams{
+			if err := tx.routeDependency(tx.queries.SpecPlacementRoutes(ctx, sqlgen.SpecPlacementRoutesParams{
 				OrgID: tx.org(), ApplicationID: app, Name: placement.Name,
 			})); err != nil {
 				return err
@@ -466,6 +466,24 @@ func validateSpecPlacementChanges(ctx context.Context, tx *tenantTx, app pgtype.
 		}
 	}
 	return nil
+}
+
+// routeDependency refuses a removal that routes point to and names them, so
+// the problem asks for planRouteDelete instead of an operation (R-KR9).
+func (tx *tenantTx) routeDependency(routes []pgtype.UUID, err error) error {
+	if err != nil {
+		return databaseError("could not verify specification dependencies", err)
+	}
+	if len(routes) == 0 {
+		return nil
+	}
+	ref := tx.session.scope.Ref()
+	ids := make([]work.ID, 0, len(routes))
+	for _, route := range routes {
+		ids = append(ids, route.Bytes)
+	}
+	return errcode.RouteDependency(errcode.RouteScope{Organization: ref.OrganizationID, Project: ref.ProjectID,
+		Environment: ref.EnvironmentID}, ids)
 }
 
 func specDependency(referenced bool, err error) error {

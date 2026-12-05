@@ -95,9 +95,10 @@ ON CONFLICT (org_id,service_id,mount_path) DO UPDATE SET claim_id=excluded.claim
 SELECT EXISTS (SELECT FROM placements p JOIN assignments a ON (a.org_id,a.placement_id)=(p.org_id,p.id)
     WHERE p.org_id=$1 AND p.application_id=$2 AND p.name::text=sqlc.arg(name)::text AND a.retired_at IS NULL) AS active;
 
--- name: SpecServiceHasRoute :one
-SELECT EXISTS (SELECT FROM services s JOIN routes r ON (r.org_id,r.service_id)=(s.org_id,s.id)
-    WHERE s.org_id=$1 AND s.application_id=$2 AND s.name::text=sqlc.arg(name)::text) AS active;
+-- name: SpecServiceRoutes :many
+SELECT r.id FROM services s JOIN routes r ON (r.org_id,r.service_id)=(s.org_id,s.id)
+    WHERE s.org_id=$1 AND s.application_id=$2 AND s.name::text=sqlc.arg(name)::text
+    ORDER BY r.id LIMIT 8;
 
 -- name: SpecServiceHasAssignment :one
 SELECT EXISTS (SELECT FROM services s JOIN placements p ON (p.org_id,p.service_id)=(s.org_id,s.id)
@@ -121,14 +122,13 @@ WHERE o.org_id=$1 AND o.plan_id=$2 AND o.actor_id=codename.tenant_subject() AND 
 DELETE FROM service_volume_mounts
 WHERE org_id=$1 AND service_id=$2 AND NOT (mount_path=ANY(sqlc.arg(keep)::text[]));
 
--- name: SpecPlacementHasRoute :one
-SELECT EXISTS (
-    SELECT FROM placements p
+-- name: SpecPlacementRoutes :many
+SELECT r.id FROM placements p
     JOIN routes r ON (r.org_id,r.service_id)=(p.org_id,p.service_id)
-    LEFT JOIN route_groups g ON (g.org_id,g.route_id,g.group_id)=(r.org_id,r.id,p.group_id)
     WHERE p.org_id=$1 AND p.application_id=$2 AND p.name::text=sqlc.arg(name)::text
-      AND (r.selected_group_id=p.group_id OR g.group_id IS NOT NULL)
-) AS referenced;
+      AND (r.selected_group_id=p.group_id OR EXISTS (SELECT FROM route_groups g
+          WHERE (g.org_id,g.route_id,g.group_id)=(r.org_id,r.id,p.group_id)))
+    ORDER BY r.id LIMIT 8;
 
 -- name: SpecApplicationHasReleaseWork :one
 SELECT EXISTS (SELECT FROM operations o

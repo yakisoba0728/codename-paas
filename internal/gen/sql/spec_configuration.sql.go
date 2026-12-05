@@ -484,27 +484,39 @@ func (q *Queries) SpecApplicationHasReleaseWork(ctx context.Context, arg SpecApp
 	return active, err
 }
 
-const specPlacementHasRoute = `-- name: SpecPlacementHasRoute :one
-SELECT EXISTS (
-    SELECT FROM placements p
+const specPlacementRoutes = `-- name: SpecPlacementRoutes :many
+SELECT r.id FROM placements p
     JOIN routes r ON (r.org_id,r.service_id)=(p.org_id,p.service_id)
-    LEFT JOIN route_groups g ON (g.org_id,g.route_id,g.group_id)=(r.org_id,r.id,p.group_id)
     WHERE p.org_id=$1 AND p.application_id=$2 AND p.name::text=$3::text
-      AND (r.selected_group_id=p.group_id OR g.group_id IS NOT NULL)
-) AS referenced
+      AND (r.selected_group_id=p.group_id OR EXISTS (SELECT FROM route_groups g
+          WHERE (g.org_id,g.route_id,g.group_id)=(r.org_id,r.id,p.group_id)))
+    ORDER BY r.id LIMIT 8
 `
 
-type SpecPlacementHasRouteParams struct {
+type SpecPlacementRoutesParams struct {
 	OrgID         pgtype.UUID
 	ApplicationID pgtype.UUID
 	Name          string
 }
 
-func (q *Queries) SpecPlacementHasRoute(ctx context.Context, arg SpecPlacementHasRouteParams) (bool, error) {
-	row := q.db.QueryRow(ctx, specPlacementHasRoute, arg.OrgID, arg.ApplicationID, arg.Name)
-	var referenced bool
-	err := row.Scan(&referenced)
-	return referenced, err
+func (q *Queries) SpecPlacementRoutes(ctx context.Context, arg SpecPlacementRoutesParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, specPlacementRoutes, arg.OrgID, arg.ApplicationID, arg.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const specReferenceExists = `-- name: SpecReferenceExists :one
@@ -570,20 +582,34 @@ func (q *Queries) SpecServiceHasAssignment(ctx context.Context, arg SpecServiceH
 	return active, err
 }
 
-const specServiceHasRoute = `-- name: SpecServiceHasRoute :one
-SELECT EXISTS (SELECT FROM services s JOIN routes r ON (r.org_id,r.service_id)=(s.org_id,s.id)
-    WHERE s.org_id=$1 AND s.application_id=$2 AND s.name::text=$3::text) AS active
+const specServiceRoutes = `-- name: SpecServiceRoutes :many
+SELECT r.id FROM services s JOIN routes r ON (r.org_id,r.service_id)=(s.org_id,s.id)
+    WHERE s.org_id=$1 AND s.application_id=$2 AND s.name::text=$3::text
+    ORDER BY r.id LIMIT 8
 `
 
-type SpecServiceHasRouteParams struct {
+type SpecServiceRoutesParams struct {
 	OrgID         pgtype.UUID
 	ApplicationID pgtype.UUID
 	Name          string
 }
 
-func (q *Queries) SpecServiceHasRoute(ctx context.Context, arg SpecServiceHasRouteParams) (bool, error) {
-	row := q.db.QueryRow(ctx, specServiceHasRoute, arg.OrgID, arg.ApplicationID, arg.Name)
-	var active bool
-	err := row.Scan(&active)
-	return active, err
+func (q *Queries) SpecServiceRoutes(ctx context.Context, arg SpecServiceRoutesParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, specServiceRoutes, arg.OrgID, arg.ApplicationID, arg.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

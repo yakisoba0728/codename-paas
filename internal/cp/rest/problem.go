@@ -83,5 +83,30 @@ func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
 		}{problem, uid, []server.Remedy{{Action: "getOperation", ResourceRef: &uid}}})
 		return
 	}
+	if writeRouteDependency(w, problem, err) {
+		return
+	}
 	_ = json.NewEncoder(w).Encode(problem)
+}
+
+// writeRouteDependency writes R-KR9's removal conflict. No operation blocks
+// the removal, so operationRef stays empty and each remedy is the
+// planRouteDelete of a route that still points to it.
+func writeRouteDependency(w http.ResponseWriter, problem errcode.Problem, err error) bool {
+	scope, routes := errcode.DependentRoutes(err)
+	if len(routes) == 0 || problem.Code != errcode.RES002 {
+		return false
+	}
+	remedies := make([]server.Remedy, 0, len(routes))
+	for _, route := range routes {
+		uid := server.UID(route)
+		url := "/api/v1/organizations/" + scope.Organization.String() + "/projects/" + scope.Project.String() +
+			"/environments/" + scope.Environment.String() + "/routes/" + route.String() + "/delete/plan"
+		remedies = append(remedies, server.Remedy{Action: server.RemedyActionReplan, ResourceRef: &uid, Url: &url})
+	}
+	_ = json.NewEncoder(w).Encode(struct {
+		errcode.Problem
+		Remedies []server.Remedy `json:"remedies"`
+	}{problem, remedies})
+	return true
 }
