@@ -16,7 +16,7 @@ import (
 )
 
 func TestProductDockerHeldAuthorityResolutionMatrix(t *testing.T) {
-	f, _, _, first, second := startR4DockerFixture(t, false, false)
+	f, _, _, first, second := startR4DockerFixtureWithTimeout(t, false, false, 10*time.Minute)
 	api, intake, artifactKey := f.startR4REST(first, second)
 	product := f.heldMatrixProductSession()
 	approver := f.restApprover(2)

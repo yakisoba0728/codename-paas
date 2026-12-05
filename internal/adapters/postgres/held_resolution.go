@@ -305,20 +305,9 @@ WHERE (s.org_id,s.operation_id) = ($1,$2) AND s.completed_at IS NULL
   )`, db.org(), postgresID(work.ID(parent.OperationID))); err != nil {
 		return databaseError("could not reset unsigned held leases", err)
 	}
-	phase := sqlgen.OperationPhaseQueued
-	if rollout != nil && rollout.state.Run.Current != nil {
-		phase = sqlgen.OperationPhase(operationPhase(rollout.state.Run.Current.Token.Phase))
-	}
-	if hold.Retry.Attempt != 0 && rollout != nil && rollout.state.Run.Current != nil {
-		run := rollout.state.Run
-		run.Status = releases.Pending
-		payload, err := json.Marshal(rollout.state)
-		if err != nil {
-			return err
-		}
-		if err := db.saveRolloutCheckpoint(ctx, rollout.position, payload); err != nil {
-			return err
-		}
+	phase, err := db.resumeHeldRollout(ctx, rollout, hold.Retry.Attempt != 0)
+	if err != nil {
+		return err
 	}
 	if err := settleStep(ctx, db.queries, parent, phase, ""); err != nil {
 		return err
@@ -334,6 +323,23 @@ WHERE (s.org_id,s.operation_id) = ($1,$2) AND s.completed_at IS NULL
 		DispatchRef: ports.DispatchRef{OrganizationID: parent.OrganizationID, OutboxID: notice},
 		OperationID: parent.OperationID, Step: parent.Step, TrustGeneration: parent.TrustGeneration,
 	}))
+}
+
+func (db *tenantTx) resumeHeldRollout(ctx context.Context, rollout *rolloutReceipt, retrySigned bool) (sqlgen.OperationPhase, error) {
+	if rollout == nil || rollout.state.Run.Current == nil {
+		return sqlgen.OperationPhaseQueued, nil
+	}
+	run := rollout.state.Run
+	phase := sqlgen.OperationPhase(operationPhase(run.Current.Token.Phase))
+	if !retrySigned {
+		return phase, nil
+	}
+	run.Status = releases.Pending
+	payload, err := json.Marshal(rollout.state)
+	if err != nil {
+		return phase, err
+	}
+	return phase, db.saveRolloutCheckpoint(ctx, rollout.position, payload)
 }
 
 func (db *tenantTx) finishHeldParent(ctx context.Context, hold deploymentHold, child ports.StepKey, resolution deploy.Resolution) error {
