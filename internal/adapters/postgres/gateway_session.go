@@ -184,6 +184,12 @@ func (s *GatewaySessionTx) Confirm(ctx context.Context, session, instance work.I
 		  edge_route_binding_capable=excluded.edge_route_binding_capable,
 		  journal_instance=excluded.journal_instance, enrollment_generation=excluded.enrollment_generation,
 		  trust_generation=excluded.trust_generation,journal_schema_version=excluded.journal_schema_version,
+          journal_proven_counter=CASE WHEN (agent_progress_checkpoints.trust_generation,
+            agent_progress_checkpoints.enrollment_generation,agent_progress_checkpoints.journal_instance)=($4,$3,$5)
+            THEN agent_progress_checkpoints.journal_proven_counter END,
+          journal_proven_at=CASE WHEN (agent_progress_checkpoints.trust_generation,
+            agent_progress_checkpoints.enrollment_generation,agent_progress_checkpoints.journal_instance)=($4,$3,$5)
+            THEN agent_progress_checkpoints.journal_proven_at END,
 		  counter=CASE WHEN agent_progress_checkpoints.trust_generation=$4 AND agent_progress_checkpoints.enrollment_generation=$3
 		    THEN agent_progress_checkpoints.counter ELSE excluded.counter END,
 		  journal_digest=CASE WHEN agent_progress_checkpoints.trust_generation=$4 AND agent_progress_checkpoints.enrollment_generation=$3

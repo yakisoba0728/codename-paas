@@ -31,6 +31,9 @@ func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, prin
 ) {
 	dispatch := productReleaseDispatch{store: store, issuer: NewDeploymentIssuer(store, signer, config.Installation), signer: signer, holder: ports.ID(config.Principal), keys: keys}
 	return func(ctx context.Context, worker rollout.Worker, notice ports.DispatchNotice) (bool, error) {
+		if handled, err := dispatch.dispatchHeld(ctx, principal, notice); handled || err != nil {
+			return handled, err
+		}
 		ref, appID, err := store.ProductRolloutApplication(ctx, notice)
 		if err != nil || appID == (work.ID{}) {
 			return false, err
@@ -40,6 +43,9 @@ func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, prin
 			return true, err
 		}
 		app := rollout.Application{Scope: scope, ID: appID}
+		if err := store.CheckProductRolloutStart(ctx, scope, appID, notice); err != nil {
+			return true, err
+		}
 		op := model.OperationID(notice.OperationID)
 		if err := store.EnsureDockerRolloutReservations(ctx, scope, appID, op); err != nil {
 			if errors.Is(err, errcode.RUN002) {
@@ -53,6 +59,17 @@ func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, prin
 		_, err = worker.Advance(context.WithValue(ctx, releaseDispatchNotice{}, notice), app, op)
 		return true, err
 	}, dispatch
+}
+
+func (d productReleaseDispatch) dispatchHeld(ctx context.Context, principal ports.Principal, notice ports.DispatchNotice) (bool, error) {
+	held, err := d.store.ChangedHeldShift(ctx, principal, notice)
+	if err != nil {
+		return true, err
+	}
+	if held.Application != (work.ID{}) {
+		return true, d.submitChangedHeldShift(ctx, principal, notice, held)
+	}
+	return d.store.DispatchHeldResolution(ctx, principal, notice)
 }
 
 type releaseDispatchNotice struct{}
@@ -89,6 +106,11 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	if notice.Step+1 != token.Sequence {
 		// The stage this notice names has settled.
 		return nil
+	}
+	if token.Phase == releases.Shift {
+		if err := d.store.CheckProductRolloutShift(ctx, app.Scope, app.ID, notice, cmd); err != nil {
+			return err
+		}
 	}
 	if token.Target.Kind == work.RuntimeKubernetes {
 		return d.submitKubernetes(ctx, app, cmd, notice)

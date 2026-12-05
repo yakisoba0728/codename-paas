@@ -72,7 +72,7 @@ JOIN revisions AS revision ON (revision.org_id,revision.application_id)=(applica
   AND (revision.id=restart.revision_id
     OR (o.action='planAppDeploy' AND (revision.id::text=p.typed_input->>'revisionRef'
          OR (revision.origin_operation_id=o.id AND revision.origin_plan_id=p.id AND p.typed_input ? 'oci')))
-    OR (o.action='planReleaseRollback' AND revision.id=release.revision_id))`
+    OR (o.action IN ('planReleaseRollback','planResolveHeldOperation') AND revision.id=release.revision_id))`
 
 const connectorReleaseApproval = `
   AND ((o.action='planAppDeploy' AND (
@@ -93,6 +93,7 @@ const connectorReleaseApproval = `
             SELECT FROM release_placements approved
             WHERE (approved.org_id,approved.release_id,approved.placement_id)=(o.org_id,release.id,placement.id)
         ))
+    OR ` + heldRollbackRuntimeApproval + `
     OR (o.action='planAppRestart' AND o.release_id IS NULL AND NOT restart.interrupts
         AND restart.issued_ordinal=placement.issued_restart_ordinal AND EXISTS (
             SELECT FROM agent_progress_checkpoints c
@@ -110,7 +111,7 @@ SELECT o.project_id, o.environment_id, application.id, service.id, revision.id, 
        coalesce(rollout.min_ready,-1), coalesce(rollout.drain,-1), revision_placement.require
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)` + approvedRolloutReleaseJoin + `
-JOIN applications AS application ON (application.org_id, application.id) = (o.org_id, o.subject_id)
+JOIN applications AS application ON (application.org_id, application.id) = (o.org_id, ` + approvedRolloutApplication + `)
 JOIN placements AS placement ON (placement.org_id, placement.application_id) = (application.org_id, application.id)
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
 JOIN placement_group_targets AS member ON (member.org_id, member.group_id) = (placement.org_id, placement.group_id)
@@ -325,6 +326,9 @@ func insertStepIntent(ctx context.Context, tx pgx.Tx, fence ports.LeaseFence, in
 	if err := lockTransitionResource(ctx, tx, key.OrganizationID, intent.Target, intent.Resource); err != nil {
 		return err
 	}
+	if handled, err := insertHeldRetryIntent(ctx, tx, fence, intent, raw); handled || err != nil {
+		return err
+	}
 	var resourceFence int64
 	err := tx.QueryRow(ctx, `
 INSERT INTO resource_fences (org_id, target_id, resource_id, resource_generation, fence_token, work_digest)
@@ -404,7 +408,7 @@ func (db *tenantTx) awaitConnectorDrain(ctx context.Context, key ports.StepKey, 
 SELECT coalesce(rollout.min_ready,-1), coalesce(rollout.drain,-1)
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)`+approvedRolloutReleaseJoin+`
-JOIN applications AS application ON (application.org_id,application.id)=(o.org_id,o.subject_id)
+JOIN applications AS application ON (application.org_id,application.id)=(o.org_id,`+approvedRolloutApplication+`)
 JOIN release_placements AS chosen ON (chosen.org_id,chosen.release_id,chosen.placement_id)=(o.org_id,release.id,$4)
 JOIN placements AS placement ON (placement.org_id,placement.application_id,placement.id)=(application.org_id,application.id,chosen.placement_id)`+rolloutLimitsJoin+`
 WHERE (o.org_id,o.id,o.trust_generation)=($1,$2,$3) AND p.phase='Applied'`+approvedRolloutGeneration,

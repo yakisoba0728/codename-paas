@@ -76,7 +76,7 @@ func CheckStep(ctx context.Context, tx ports.TenantTx, rows StepRows, fence port
 	}
 	change := model.PhaseChange{Phase: model.OperationHeld, Reason: reason}
 	if reason == model.ReasonRiskEscalated {
-		change.Detail = escalationDetail(boundary.Approved, current)
+		change.Detail = EscalationDetail(boundary.Approved, current)
 	}
 	return false, tx.Operations().SetPhase(ctx, op.ID, fence, change)
 }
@@ -96,7 +96,7 @@ func stepHoldReason(boundary StepBoundary, current RatedStep) model.OperationRea
 		{model.ReasonAIDisabled, boundary.AIDisabled},
 		{model.ReasonPrincipalRevoked, boundary.PrincipalRevoked},
 		{model.ReasonPolicyChanged, boundary.AcceptedPolicyGeneration != boundary.CurrentPolicyGeneration},
-		{model.ReasonRiskEscalated, !stepCovered(boundary.Approved, current)},
+		{model.ReasonRiskEscalated, !CoversStep(boundary.Approved, current)},
 	}
 	for _, candidate := range candidates {
 		if candidate.applies {
@@ -106,7 +106,8 @@ func stepHoldReason(boundary StepBoundary, current RatedStep) model.OperationRea
 	return ""
 }
 
-func escalationDetail(approved, current RatedStep) string {
+// EscalationDetail describes which parts of the live effect raised the risk.
+func EscalationDetail(approved, current RatedStep) string {
 	changes := []string{fmt.Sprintf("승인 등급 %s → 현재 등급 %s", approved.Risk, current.Risk)}
 	if current.ChangesPublicExposure && !approved.ChangesPublicExposure {
 		changes = append(changes, "공개 노출")
@@ -123,7 +124,8 @@ func escalationDetail(approved, current RatedStep) string {
 	return strings.Join(changes, ", ")
 }
 
-func stepCovered(approved, current RatedStep) bool {
+// CoversStep reports whether an approved effect covers the current assessed risk.
+func CoversStep(approved, current RatedStep) bool {
 	return approved.Stage == current.Stage && approved.EffectDigest == current.EffectDigest &&
 		policy.RiskRank(current.Risk) <= policy.RiskRank(approved.Risk) &&
 		(!current.ChangesPublicExposure || approved.ChangesPublicExposure) &&
@@ -168,8 +170,9 @@ func (r *rows) heldBoundary(ctx context.Context, base plans.Boundary, input json
 		return plans.Boundary{}, err
 	}
 	if request.Resolution == Retry {
-		if snapshot.Current.Risk == "" || snapshot.Current.Risk != classify(snapshot.Current.Step) ||
-			snapshot.Current.EffectDigest == (work.Digest{}) {
+		if snapshot.Operation.Status.Reason == model.ReasonRiskEscalated &&
+			(snapshot.Current.Risk == "" || snapshot.Current.Risk != classify(snapshot.Current.Step) ||
+				snapshot.Current.EffectDigest == (work.Digest{})) {
 			return plans.Boundary{}, errcode.REQ006
 		}
 		if policy.RiskRank(snapshot.Current.Risk) > policy.RiskRank(base.Policy.Risk) {
@@ -178,7 +181,7 @@ func (r *rows) heldBoundary(ctx context.Context, base plans.Boundary, input json
 		base.Irreversible = snapshot.Current.Irreversible
 	}
 	base.RequireApproval = request.Resolution == Skip || request.Resolution == Rollback
-	base.DiffDigest, err = digest("deploy-held-resolution", snapshot)
+	base.DiffDigest, err = HeldReviewDigest(snapshot)
 	base.Changes = []plans.ChangeUnit{{Target: base.Resource.Resource.ID, Transition: ResolveHeldAction}}
 	r.held, r.expectedGeneration = &snapshot, request.BaseGeneration
 	return base, err
@@ -197,14 +200,18 @@ func (s Store) resolveHeld(ctx context.Context, tx ports.TenantTx, resource port
 		return ResolveRequest{}, HeldSnapshot{}, err
 	}
 	op := snapshot.Operation
-	if op.Scope != resource.Scope || work.ID(op.ID) != resource.Resource.ID ||
-		(op.Action != Action && op.Action != RestartAction) || op.ID == (model.OperationID{}) {
+	if op.Scope != resource.Scope || work.ID(op.ID) != resource.Resource.ID || op.ID == (model.OperationID{}) {
 		return ResolveRequest{}, HeldSnapshot{}, errcode.RES001
 	}
 	if op.Generation != resource.Resource.Generation {
 		return ResolveRequest{}, HeldSnapshot{}, errcode.PLAN003
 	}
 	return request, snapshot, nil
+}
+
+// HeldReviewDigest binds the resolution to the operation and its observed effects.
+func HeldReviewDigest(snapshot HeldSnapshot) (work.Digest, error) {
+	return digest("deploy-held-resolution", snapshot)
 }
 
 func (s Store) applyResolution(ctx context.Context, tx ports.TenantTx, plan model.ChangePlan) error {
@@ -220,7 +227,7 @@ func (s Store) applyResolution(ctx context.Context, tx ports.TenantTx, plan mode
 	if err != nil {
 		return err
 	}
-	fingerprint, err := digest("deploy-held-resolution", snapshot)
+	fingerprint, err := HeldReviewDigest(snapshot)
 	if err != nil {
 		return err
 	}

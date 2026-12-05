@@ -2,7 +2,7 @@ agent_certificates|조직|codename_api:SELECT:*;codename_api:UPDATE:revoked_at;c
 agent_enrollment_challenges|조직|codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*;codename_signer:UPDATE:consumed_at
 agent_identity_quarantines|조직|codename_api:SELECT:*;codename_api:UPDATE:release_mfa_challenge_id,release_operation_id,released_at,released_by;codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*
 agent_observation_watermarks|조직|codename_backup:SELECT:*;codename_signer:DELETE:*;codename_signer:INSERT:*;codename_signer:SELECT:*;codename_signer:UPDATE:*
-agent_progress_checkpoints|조직|codename_api:SELECT:agent_id,cluster_binding_capability,cluster_verified_at,docker_workload_capable,docker_workload_lease_until,enrollment_generation,org_id,restart_capable,trust_generation;codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*;codename_signer:UPDATE:*;codename_worker:SELECT:*
+agent_progress_checkpoints|조직|codename_api:SELECT:agent_id,cluster_binding_capability,cluster_verified_at,docker_workload_capable,docker_workload_lease_until,enrollment_generation,journal_proven_at,journal_proven_counter,org_id,restart_capable,trust_generation;codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*;codename_signer:UPDATE:*;codename_worker:SELECT:*
 agent_receipt_watermarks|조직|codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*;codename_signer:UPDATE:*
 agent_replacement_approvals|조직|codename_api:INSERT:agent_id,approver_id,approver_session_id,csr_digest,enrollment_generation,enrollment_id,expires_at,id,intent_digest,mfa_challenge_id,new_key_id,org_id,previous_certificate,previous_key_id,purpose,quarantine_incident_id,trust_generation;codename_api:SELECT:*;codename_api:UPDATE:revoked_at;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_signer:UPDATE:consumed_at
 agent_return_challenges|조직|codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*;codename_signer:UPDATE:*
@@ -119,7 +119,7 @@ source_connections|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_a
 source_hook_index|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*
 spec_route_work|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 staged_secret_values|조직|codename_api:INSERT:ciphertext,expires_at,id,key_id,org_id,plan_id,request_mac;codename_api:SELECT:ciphertext,consumed_at,expires_at,id,key_id,org_id,plan_id,request_mac;codename_api:UPDATE:ciphertext,consumed_at,key_id;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:SELECT:consumed_at,expires_at,id,org_id,plan_id
-step_signing_intents|조직|codename_api:SELECT:agent_id,authorized_action,delivery_key_id,delivery_secret_id,delivery_secret_version_id,operation_id,org_id,resource_generation,resource_id,role,sequence_no,step_no,target_id;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
+step_signing_intents|조직|codename_api:SELECT:agent_id,attempt,authorized_action,delivery_key_id,delivery_secret_id,delivery_secret_version_id,enrollment_generation,expires_at,operation_id,org_id,resource_generation,resource_id,role,sequence_no,step_no,target_id,trust_generation;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
 step_up_challenges|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
 storage_key_history|3|codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
 tailnet_join_admissions|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*
@@ -138,4 +138,4 @@ users|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codena
 verified_builder_evidence|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*
 volume_claims|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:access_mode,environment_id,generation,id,name,org_id,project_id,server_id,size_bytes;codename_worker:SELECT:*
 webhook_deliveries|조직|codename_api:INSERT:delivery_id,event_type,org_id,raw_body,signature_header,source_id;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:SELECT:*;codename_worker:UPDATE:processed_at,verified
-work_receipts|조직|codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
+work_receipts|조직|codename_api:SELECT:operation_id,org_id,phase,sequence_no,step_no;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*

@@ -18,9 +18,10 @@ import (
 )
 
 type workEvidenceStore struct {
-	store        *postgres.Store
-	installation work.ID
-	keyID        string
+	store         *postgres.Store
+	installation  work.ID
+	keyID         string
+	retryVersions *heldRetryHellos
 }
 
 func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run func(context.Context, signer.WorkTx) error) error {
@@ -53,6 +54,7 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 		if err != nil {
 			return err
 		}
+		view.retryVersions = s.retryVersions
 		return run(ctx, view)
 	})
 	if errors.Is(err, postgres.ErrNotFound) || errors.Is(err, postgres.ErrTenantScope) {
@@ -156,17 +158,19 @@ func (s workEvidenceStore) retiring(ctx context.Context, tx *postgres.SigningSte
 }
 
 type workEvidence struct {
-	tx               *postgres.SigningStepTx
-	evidence         postgres.ManagedStepEvidence
-	node             trust.Identity
-	key              postgres.WorkSigningKeyRow
-	scope            model.ScopeRef
-	resource         work.ResourceRef
-	role             work.AgentRole
-	action           work.ActionKind
-	approvedInput    agentwire.SignerInput
-	approvedBytes    []byte
-	restoringRestart bool
+	retryVersions     *heldRetryHellos
+	heldRetryEvidence *postgres.HeldRetrySigningEvidence
+	tx                *postgres.SigningStepTx
+	evidence          postgres.ManagedStepEvidence
+	node              trust.Identity
+	key               postgres.WorkSigningKeyRow
+	scope             model.ScopeRef
+	resource          work.ResourceRef
+	role              work.AgentRole
+	action            work.ActionKind
+	approvedInput     agentwire.SignerInput
+	approvedBytes     []byte
+	restoringRestart  bool
 }
 
 func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence, row postgres.AgentIdentityRow,
@@ -287,12 +291,41 @@ func (e *workEvidence) Proposal(context.Context) (signer.Proposal, error) {
 	}, nil
 }
 
-func (e *workEvidence) Attempts(context.Context) (signer.Attempts, error) {
-	if len(e.evidence.Signature) == 0 {
-		return signer.Attempts{UnsignedPredecessors: e.evidence.UnsignedPredecessors}, nil
+func (e *workEvidence) Attempts(ctx context.Context) (signer.Attempts, error) {
+	if len(e.evidence.Signature) != 0 {
+		raw, err := e.restore(time.Now())
+		return signer.Attempts{Latest: ports.SignedEnvelope(ports.NewWirePayload(raw))}, err
 	}
-	raw, err := e.restore(time.Now())
-	return signer.Attempts{Latest: ports.SignedEnvelope(ports.NewWirePayload(raw))}, err
+	prior, err := e.readHeldRetry(ctx)
+	if err != nil || prior.PriorAttempt == 0 {
+		return signer.Attempts{UnsignedPredecessors: e.evidence.UnsignedPredecessors}, err
+	}
+	request := ports.HeldRetryAgentRequest{Scope: e.scope, Target: e.evidence.Target, Agent: e.evidence.Agent,
+		Trust: e.node.TrustGeneration, Enrollment: e.node.EnrollmentGeneration, Action: e.action}
+	session, err := e.tx.HeldRetryCheckpointSession(ctx, request)
+	if err != nil || !e.retryVersions.allows(request.Scope.OrganizationID, request.Agent, session, request.Action) {
+		return signer.Attempts{}, trust.ErrDenied
+	}
+	row := e.evidence
+	row.Lease.Attempt, row.Lease.Token = prior.PriorAttempt, prior.PriorLeaseFence
+	row.Issued, row.Expires, row.Nonce = prior.Issued, prior.Expires, prior.Nonce
+	row.Signature, row.SigningKeyID = prior.Signature, prior.KeyID
+	raw, err := e.restoreWork(row)
+	if err != nil {
+		return signer.Attempts{}, err
+	}
+	return signer.Attempts{Latest: ports.SignedEnvelope(ports.NewWirePayload(raw)), HeldRetry: signer.HeldRetryProof{
+		Org: e.scope.OrganizationID, Parent: work.ID(row.Lease.Key.OperationID), Step: row.Lease.Key.Step,
+		Digest: row.Lease.WorkDigest, PriorAttempt: prior.PriorAttempt, Plan: prior.Plan, Resolution: prior.Resolution,
+		Applied: true, Human: true, Retry: true,
+	}}, nil
+}
+
+func (e *workEvidence) readHeldRetry(ctx context.Context) (postgres.HeldRetrySigningEvidence, error) {
+	if e.heldRetryEvidence != nil {
+		return *e.heldRetryEvidence, nil
+	}
+	return e.tx.HeldRetryEvidence(ctx, e.evidence)
 }
 
 func (e *workEvidence) StoreEnvelope(ctx context.Context, raw ports.SignedEnvelope) error {
@@ -306,8 +339,14 @@ func (e *workEvidence) StoreEnvelope(ctx context.Context, raw ports.SignedEnvelo
 
 func (e *workEvidence) restore(now time.Time) ([]byte, error) {
 	row := e.evidence
-	if row.SigningKeyID != e.key.ID || len(row.Signature) != ed25519.SignatureSize ||
-		!now.Before(row.Expires) || !now.Before(row.Lease.ExpiresAt) {
+	if !now.Before(row.Expires) || !now.Before(row.Lease.ExpiresAt) {
+		return nil, trust.ErrDenied
+	}
+	return e.restoreWork(row)
+}
+
+func (e *workEvidence) restoreWork(row postgres.ManagedStepEvidence) ([]byte, error) {
+	if row.SigningKeyID != e.key.ID || len(row.Signature) != ed25519.SignatureSize {
 		return nil, trust.ErrDenied
 	}
 	envelope, err := agentwire.PrepareSignerEnvelope(agentwire.SignerEnvelope{

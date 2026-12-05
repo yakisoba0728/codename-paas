@@ -10,15 +10,17 @@ const (
 	transitionReviewPath     = "/v1/transitions/review"
 	routeTransitionCheckPath = "/v1/transitions/check-route"
 	transitionConfirmPath    = "/v1/transitions/confirm"
+	heldRetryAgentPath       = "/v1/transitions/check-retry-agent"
 )
 
 func StartTransitionReview(ctx context.Context, endpoint Endpoint, review ports.TransitionAdoptionReviewer,
-	confirm ports.TransitionAdoptionConfirmer, check ports.RouteTransitionChecker) (*Server, error) {
-	if review == nil || confirm == nil || check == nil {
+	confirm ports.TransitionAdoptionConfirmer, check ports.RouteTransitionChecker, retry ports.HeldRetryAgentChecker) (*Server, error) {
+	if review == nil || confirm == nil || check == nil || retry == nil {
 		return nil, ErrConfig
 	}
 	return serve(ctx, endpoint, map[string]handler{
 		transitionReviewPath: procedure(review),
+		heldRetryAgentPath:   procedure(retry),
 		routeTransitionCheckPath: procedure(func(ctx context.Context, req ports.RouteTransitionCheck) (struct{}, error) {
 			return struct{}{}, check(ctx, req)
 		}),
@@ -45,5 +47,11 @@ func NewRouteTransitionChecker(endpoint Endpoint) ports.RouteTransitionChecker {
 	return func(ctx context.Context, request ports.RouteTransitionCheck) error {
 		_, err := call[ports.RouteTransitionCheck, struct{}](ctx, endpoint, routeTransitionCheckPath, request)
 		return err
+	}
+}
+
+func NewHeldRetryAgentChecker(endpoint Endpoint) ports.HeldRetryAgentChecker {
+	return func(ctx context.Context, request ports.HeldRetryAgentRequest) (bool, error) {
+		return call[ports.HeldRetryAgentRequest, bool](ctx, endpoint, heldRetryAgentPath, request)
 	}
 }

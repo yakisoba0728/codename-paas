@@ -102,6 +102,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	defer store.Close()
+	if client, ok := signer.(*cpipc.SignerClient); ok && deps.productRollouts {
+		store.ConfigureHeldQuarantineChecker(client.HeldIdentityQuarantined)
+	}
 	keys := &workerSecretKeys{}
 	if err := loadWorkerSecretKeys(ctx, store, config.Installation, keys); err != nil {
 		return err
@@ -160,13 +163,9 @@ func runWorkerSession(ctx context.Context, config WorkerConfig, deps WorkerDepen
 	loop := worker.Worker{
 		Dispatcher: dispatcher, Outbox: store, Handle: handle, Interval: config.ScanInterval, Retryable: postgres.RetryableScanError,
 		ProcessReceipts: func(ctx context.Context, org ports.ID) error {
-			scope, err := model.NewTenantScope(principal, work.ScopeOrganization, model.ScopeRef{
+			return processWorkerReceipts(ctx, store, processor, principal, model.ScopeRef{
 				InstallationID: config.Installation, OrganizationID: org,
 			})
-			if err != nil {
-				return err
-			}
-			return drainReceiptInbox(ctx, processor, scope)
 		},
 	}
 	run := loop.Run
@@ -174,6 +173,18 @@ func runWorkerSession(ctx context.Context, config WorkerConfig, deps WorkerDepen
 		run = func(ctx context.Context) error { return connector.reconcile(ctx, loop.Run) }
 	}
 	return runWorkerIntakes(ctx, config, deps, store, keys, tailnet, run)
+}
+
+func processWorkerReceipts(ctx context.Context, store *postgres.Store, processor operations.ReceiptProcessor,
+	principal ports.Principal, ref model.ScopeRef) error {
+	scope, err := model.NewTenantScope(principal, work.ScopeOrganization, ref)
+	if err != nil {
+		return err
+	}
+	if err := drainReceiptInbox(ctx, processor, scope); err != nil {
+		return err
+	}
+	return store.ReconcileHeldReceipts(ctx, scope)
 }
 
 func runWorkerIntakes(ctx context.Context, config WorkerConfig, deps WorkerDependencies, store *postgres.Store,

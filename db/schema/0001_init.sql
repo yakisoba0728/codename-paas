@@ -4027,6 +4027,18 @@ CREATE POLICY tenant_scope ON deferred_github_triggers TO codename_api
 GRANT SELECT, INSERT, UPDATE, DELETE ON deferred_github_triggers TO codename_api;
 GRANT SELECT ON deferred_github_triggers TO codename_backup;
 
+-- 0156 · D-055 미수락 입증의 저널 일치 기록
+ALTER TABLE agent_progress_checkpoints
+    ADD COLUMN journal_proven_counter seq_no,
+    ADD COLUMN journal_proven_at timestamptz,
+    ADD CONSTRAINT agent_journal_proof CHECK (
+        num_nonnulls(journal_proven_counter, journal_proven_at) IN (0, 2)
+        AND journal_proven_counter <= counter
+    );
+GRANT SELECT (journal_proven_counter, journal_proven_at) ON agent_progress_checkpoints TO codename_api;
+GRANT SELECT (attempt, expires_at, trust_generation, enrollment_generation) ON step_signing_intents TO codename_api;
+GRANT SELECT (org_id, operation_id, step_no, sequence_no, phase) ON work_receipts TO codename_api;
+
 -- +goose Down
 -- 빈 DB 왕복과 폐기 가능한 시험 인스턴스에서만 사용한다. 운영 복귀는 보존 가능한 expand/contract를 따른다.
 DROP SCHEMA codename CASCADE;

@@ -104,7 +104,7 @@ func (g *Gateway) handshake(ctx context.Context, s stream, peer Peer, hello *age
 		compatibility = agentwire.KubernetesCompatibility(compatibility)
 	case slices.Equal(hello.Roles, []agentwire.AgentRole{agentwire.EdgeRole}) &&
 		slices.Contains(compatibility.Capabilities, agentwire.EdgeRouteCapability):
-		compatibility.Version = agentwire.EdgeRouteRequirement().Version
+		compatibility.Version = agentwire.HeldRetryEdgeVersion
 	}
 	version, capabilities, _ := compatibility.Negotiate(hello)
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)

@@ -59,23 +59,45 @@ func (q *Queries) AppendDeploymentRetry(ctx context.Context, arg AppendDeploymen
 	return err
 }
 
+const hasAppliedHeldResolution = `-- name: HasAppliedHeldResolution :one
+SELECT EXISTS (
+    SELECT FROM operations o JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+    WHERE (o.org_id,o.subject_id)=($1,$2)
+      AND o.subject_kind='Operation' AND o.action='planResolveHeldOperation'
+      AND p.phase='Applied' AND p.actor_kind='human'
+      AND p.id IS DISTINCT FROM $3::uuid
+)
+`
+
+type HasAppliedHeldResolutionParams struct {
+	OrgID       pgtype.UUID
+	ParentID    pgtype.UUID
+	ExcludePlan pgtype.UUID
+}
+
+func (q *Queries) HasAppliedHeldResolution(ctx context.Context, arg HasAppliedHeldResolutionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasAppliedHeldResolution, arg.OrgID, arg.ParentID, arg.ExcludePlan)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const heldStepEffects = `-- name: HeldStepEffects :one
 SELECT EXISTS (
-    SELECT FROM step_signing_intents i
-    WHERE i.org_id = $1 AND i.operation_id = $2
-        AND i.step_no >= $3
+    SELECT FROM signed_envelopes e JOIN operation_steps s USING (org_id, operation_id, step_no)
+    WHERE e.org_id = $1 AND e.operation_id = $2
+        AND s.completed_at IS NULL
 )::boolean AS unconfirmed,
 EXISTS (
     SELECT FROM operation_steps s
     WHERE s.org_id = $1 AND s.operation_id = $2
-        AND s.step_no < $3 AND s.completed_at IS NOT NULL
+        AND s.completed_at IS NOT NULL
 )::boolean AS earlier
 `
 
 type HeldStepEffectsParams struct {
 	OrgID       pgtype.UUID
 	OperationID pgtype.UUID
-	HeldStep    int32
 }
 
 type HeldStepEffectsRow struct {
@@ -84,10 +106,30 @@ type HeldStepEffectsRow struct {
 }
 
 func (q *Queries) HeldStepEffects(ctx context.Context, arg HeldStepEffectsParams) (HeldStepEffectsRow, error) {
-	row := q.db.QueryRow(ctx, heldStepEffects, arg.OrgID, arg.OperationID, arg.HeldStep)
+	row := q.db.QueryRow(ctx, heldStepEffects, arg.OrgID, arg.OperationID)
 	var i HeldStepEffectsRow
 	err := row.Scan(&i.Unconfirmed, &i.Earlier)
 	return i, err
+}
+
+const heldUnsignedBoundary = `-- name: HeldUnsignedBoundary :one
+SELECT coalesce(min(step_no) FILTER (WHERE completed_at IS NULL),
+         max(step_no)+1, $1::integer)::integer AS step_no
+FROM operation_steps
+WHERE (org_id, operation_id) = ($2, $3)
+`
+
+type HeldUnsignedBoundaryParams struct {
+	FirstStep   int32
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+}
+
+func (q *Queries) HeldUnsignedBoundary(ctx context.Context, arg HeldUnsignedBoundaryParams) (int32, error) {
+	row := q.db.QueryRow(ctx, heldUnsignedBoundary, arg.FirstStep, arg.OrgID, arg.OperationID)
+	var step_no int32
+	err := row.Scan(&step_no)
+	return step_no, err
 }
 
 const holdRevokedRollout = `-- name: HoldRevokedRollout :exec
@@ -117,6 +159,7 @@ SELECT op.id, op.plan_id, op.subject_id, op.project_id, op.environment_id,
         s.revoked_at IS NOT NULL OR token.revoked_at IS NOT NULL OR
         coalesce(s.credential_generation, token.credential_generation, u.credential_generation) <> u.credential_generation
     ))::boolean AS principal_revoked,
+    ((op.authority = 'managed' AND coalesce(s.expires_at,token.expires_at) <= statement_timestamp()) IS TRUE)::boolean AS retry_credential_expired,
     EXISTS (SELECT FROM approvals a WHERE (a.org_id, a.plan_id, a.plan_digest) = (plan.org_id, plan.id, plan.plan_digest)
         AND a.phase = 'Consumed') AS approval_consumed,
     (plan.phase = 'Applied' AND plan.plan_digest = op.plan_digest)::boolean AS applied_review
@@ -131,8 +174,9 @@ LEFT JOIN users u ON u.id = CASE WHEN plan.actor_kind = 'human' THEN op.actor_id
 LEFT JOIN memberships m ON (m.org_id, m.user_id) = (op.org_id, u.id)
 WHERE op.org_id = $1 AND op.id = $2 AND org.installation_id = $3
   AND op.project_id = $4 AND op.environment_id = $5 AND
-    (op.action IN ('planResolveHeldOperation', 'planAppDeploy', 'planAppRestart') OR
-        (op.action IN ('planAppScale', 'planReleaseRollback') AND op.release_id IS NOT NULL))
+    (op.action = 'planResolveHeldOperation' OR
+     (op.subject_kind = 'Application' AND op.action IN ('planAppDeploy','planAppRestart','planAppScale',
+        'planReleaseRollback','planAppDelete','planSecretBind','planSpecApply')))
 `
 
 type LoadScopedHeldDeploymentParams struct {
@@ -144,24 +188,25 @@ type LoadScopedHeldDeploymentParams struct {
 }
 
 type LoadScopedHeldDeploymentRow struct {
-	ID               pgtype.UUID
-	PlanID           pgtype.UUID
-	SubjectID        pgtype.UUID
-	ProjectID        pgtype.UUID
-	EnvironmentID    pgtype.UUID
-	AcceptedPolicy   int64
-	CurrentPolicy    int64
-	Phase            OperationPhase
-	Reason           pgtype.Text
-	Action           string
-	ReleaseID        pgtype.UUID
-	AiWriteDisabled  bool
-	ActorKind        string
-	SanitizedDiff    []byte
-	TypedInput       []byte
-	PrincipalRevoked bool
-	ApprovalConsumed bool
-	AppliedReview    bool
+	ID                     pgtype.UUID
+	PlanID                 pgtype.UUID
+	SubjectID              pgtype.UUID
+	ProjectID              pgtype.UUID
+	EnvironmentID          pgtype.UUID
+	AcceptedPolicy         int64
+	CurrentPolicy          int64
+	Phase                  OperationPhase
+	Reason                 pgtype.Text
+	Action                 string
+	ReleaseID              pgtype.UUID
+	AiWriteDisabled        bool
+	ActorKind              string
+	SanitizedDiff          []byte
+	TypedInput             []byte
+	PrincipalRevoked       bool
+	RetryCredentialExpired bool
+	ApprovalConsumed       bool
+	AppliedReview          bool
 }
 
 func (q *Queries) LoadScopedHeldDeployment(ctx context.Context, arg LoadScopedHeldDeploymentParams) (LoadScopedHeldDeploymentRow, error) {
@@ -190,10 +235,54 @@ func (q *Queries) LoadScopedHeldDeployment(ctx context.Context, arg LoadScopedHe
 		&i.SanitizedDiff,
 		&i.TypedInput,
 		&i.PrincipalRevoked,
+		&i.RetryCredentialExpired,
 		&i.ApprovalConsumed,
 		&i.AppliedReview,
 	)
 	return i, err
+}
+
+const readAppliedHeldRetry = `-- name: ReadAppliedHeldRetry :one
+SELECT plan.sanitized_diff
+FROM operations parent
+JOIN domain_events event ON (event.org_id,event.project_id,event.environment_id)=
+    (parent.org_id,parent.project_id,parent.environment_id)
+JOIN operations child ON child.org_id=event.org_id AND child.id::text=event.payload->>'OperationRef'
+JOIN change_plans plan ON (plan.org_id,plan.id,plan.plan_digest)=(child.org_id,child.plan_id,child.plan_digest)
+JOIN step_signing_intents i ON (i.org_id,i.operation_id)=(parent.org_id,parent.id)
+JOIN signed_envelopes e ON (e.org_id,e.operation_id,e.step_no,e.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no)
+JOIN agents a ON (a.org_id,a.id)=(i.org_id,i.agent_id)
+WHERE (parent.org_id,parent.id)=($1::uuid,$2::uuid)
+  AND (i.step_no,i.attempt)=($3::integer,$4::integer)
+  AND (child.subject_kind,child.subject_id,child.action)=('Operation',parent.id,'planResolveHeldOperation')
+  AND child.cancel_requested_at IS NULL AND child.phase IN ('Queued','Succeeded')
+  AND plan.phase='Applied' AND plan.actor_kind='human' AND plan.typed_input->>'resolution'='retry'
+  AND event.source=$5::text AND event.event_type='example.codename.deployment.retry'
+  AND i.expires_at + interval '35 seconds' <= statement_timestamp()
+  AND a.revoked_at IS NULL AND a.approved_at IS NOT NULL
+  AND (a.trust_generation,a.enrollment_generation)=(i.trust_generation,i.enrollment_generation)
+LIMIT 1
+`
+
+type ReadAppliedHeldRetryParams struct {
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+	StepNo      int32
+	Attempt     int32
+	Source      string
+}
+
+func (q *Queries) ReadAppliedHeldRetry(ctx context.Context, arg ReadAppliedHeldRetryParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, readAppliedHeldRetry,
+		arg.OrgID,
+		arg.OperationID,
+		arg.StepNo,
+		arg.Attempt,
+		arg.Source,
+	)
+	var sanitized_diff []byte
+	err := row.Scan(&sanitized_diff)
+	return sanitized_diff, err
 }
 
 const readDeploymentHold = `-- name: ReadDeploymentHold :one
@@ -277,7 +366,8 @@ func (q *Queries) ReadDeploymentRetry(ctx context.Context, arg ReadDeploymentRet
 
 const readHeldParentApplication = `-- name: ReadHeldParentApplication :one
 SELECT subject_id FROM operations
-WHERE org_id = $1 AND id = $2 AND action = 'planAppDeploy' AND release_id IS NOT NULL
+WHERE org_id = $1 AND id = $2 AND subject_kind = 'Application'
+  AND action IN ('planAppDeploy','planAppRestart','planAppScale','planReleaseRollback','planAppDelete','planSecretBind','planSpecApply')
 `
 
 type ReadHeldParentApplicationParams struct {

@@ -94,8 +94,7 @@ func (tx *tenantTx) finishRoutePathReceipt(ctx context.Context, fence ports.Leas
 	}
 	result := receipt.Result
 	// The parent owns compensation and outcome. Preserve the signed child report first.
-	receipt.Result.Outcome = runtime.OutcomeObserved
-	if err := finishStep(ctx, tx.queries, fence, receipt, false); err != nil {
+	if err := tx.finishVerifiedStep(ctx, fence, true); err != nil {
 		return true, err
 	}
 	_, err = tx.raw.Exec(ctx, `INSERT INTO audit_events (org_id,public_id,operation_id,request_id,action,result,safe_fields)

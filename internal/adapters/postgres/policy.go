@@ -110,7 +110,7 @@ func (r *planRows) access(ctx context.Context, principal ports.Principal, resour
 		if err != nil {
 			return policy.Access{}, 0, unknownOperation(err)
 		}
-		access.Generation = work.Generation(unsignedCounter(env.PolicyGeneration))
+		access.Generation = max(access.Generation, work.Generation(unsignedCounter(env.PolicyGeneration)))
 		access.AllowUnprotectedChange = !env.Protected
 		for _, risk := range env.ConfirmationRisks {
 			access.ConfirmationRisks = append(access.ConfirmationRisks, model.Risk(risk))

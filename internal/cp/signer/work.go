@@ -142,6 +142,17 @@ type Attempts struct {
 	// the prior signed intent, signer-owned session, and current node key.
 	Receipt       ports.SignedReport
 	ReportSession ReportSession
+	// HeldRetry is read from applied human review by the signer transaction.
+	HeldRetry HeldRetryProof
+}
+
+type HeldRetryProof struct {
+	Plan, Resolution      work.ID
+	Org, Parent           work.ID
+	Step                  work.StepNumber
+	Digest                work.Digest
+	PriorAttempt          uint32
+	Applied, Human, Retry bool
 }
 
 type ReportSession struct {

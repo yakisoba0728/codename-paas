@@ -393,6 +393,7 @@ func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) e
 	if endpoint != nil {
 		review, confirm := cpipc.NewTransitionReviewer(*endpoint), cpipc.NewTransitionConfirmer(*endpoint)
 		checkRoute := cpipc.NewRouteTransitionChecker(*endpoint)
+		releases.Held = postgres.DeploymentHolds{CheckRetryAgent: cpipc.NewHeldRetryAgentChecker(*endpoint)}
 		releases.RouteTransition = func(ctx context.Context, request ports.RouteTransitionCheck) error {
 			if err := checkRoute(ctx, request); err != nil {
 				return errcode.RUN002

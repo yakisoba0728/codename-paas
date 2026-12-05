@@ -237,12 +237,12 @@ func TestStepCoverageRequiresRiskAndExposureIndependently(t *testing.T) {
 	approved.Risk = model.RiskSafe
 	current := approved
 	current.Risk = model.RiskSensitive
-	if stepCovered(approved, current) {
+	if CoversStep(approved, current) {
 		t.Fatal("same effect was allowed after its risk increased")
 	}
 	current = approved
 	current.ChangesPublicExposure = true
-	if stepCovered(approved, current) {
+	if CoversStep(approved, current) {
 		t.Fatal("same risk and effect were allowed after public exposure appeared")
 	}
 }

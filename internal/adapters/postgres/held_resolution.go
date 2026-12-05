@@ -10,9 +10,12 @@ import (
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type heldRollback struct {
@@ -31,7 +34,7 @@ func (db *tenantTx) reviewHeldRollback(ctx context.Context, hold deploymentHold)
 		return heldRollback{}, lookupError(err)
 	}
 	if !parent.ReleaseID.Valid {
-		return heldRollback{}, errcode.RUN002
+		return heldRollback{}, errcode.WithDetail(errcode.REQ006, "릴리스가 없는 작업은 되돌릴 수 없습니다.")
 	}
 	placements, err := db.queries.ReadReleasePlacements(ctx, sqlgen.ReadReleasePlacementsParams{
 		OrgID: db.org(), ReleaseID: parent.ReleaseID,
@@ -40,6 +43,9 @@ func (db *tenantTx) reviewHeldRollback(ctx context.Context, hold deploymentHold)
 		return heldRollback{}, databaseError("could not load held release placements", err)
 	}
 	app := parent.SubjectID.Bytes
+	if _, err := db.lockApplicationGeneration(ctx, app); err != nil {
+		return heldRollback{}, err
+	}
 	activePlacement, err := db.heldRolloutPlacement(ctx, app, hold.Parent)
 	if err != nil {
 		return heldRollback{}, err
@@ -116,29 +122,26 @@ func (store *Store) DispatchHeldResolution(ctx context.Context, principal ports.
 		if json.Unmarshal(candidate.TypedInput, &request) != nil {
 			return errcode.PLAN003
 		}
-		if request.Resolution != deploy.Skip && request.Resolution != deploy.Rollback {
-			return nil
-		}
-		handled = request.Resolution == deploy.Skip
-		return store.applyHeldResolution(ctx, tx, q, principal, key, candidate, request.Resolution)
+		handled, err = store.applyHeldResolution(ctx, tx, q, principal, key, candidate, request.Resolution)
+		return err
 	})
 	return handled, err
 }
 
 func (store *Store) applyHeldResolution(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, principal ports.Principal,
-	key ports.StepKey, candidate sqlgen.ReadHeldResolutionOperationRow, resolution deploy.Resolution) error {
+	key ports.StepKey, candidate sqlgen.ReadHeldResolutionOperationRow, resolution deploy.Resolution) (bool, error) {
 	state, err := store.lockOperation(ctx, q, key)
 	if err != nil || state.Phase == sqlgen.OperationPhaseSucceeded {
-		return err
+		return true, err
 	}
 	if err := runnableOperation(state); err != nil {
-		return errcode.PLAN003
+		return true, errcode.PLAN003
 	}
 	ref := model.ScopeRef{InstallationID: store.installation, OrganizationID: key.OrganizationID,
 		ProjectID: candidate.ProjectID.Bytes, EnvironmentID: candidate.EnvironmentID.Bytes}
 	scope, err := model.NewTenantScope(principal, work.ScopeEnvironment, ref)
 	if err != nil {
-		return err
+		return true, err
 	}
 	db := &tenantTx{store: store, raw: tx, queries: q, session: session{scope: scope}}
 	row, err := db.loadScopedDeployment(ctx, sqlgen.LoadScopedHeldDeploymentParams{
@@ -146,19 +149,197 @@ func (store *Store) applyHeldResolution(ctx context.Context, tx pgx.Tx, q *sqlge
 		ProjectID: candidate.ProjectID, EnvironmentID: candidate.EnvironmentID,
 	})
 	if err != nil {
-		return lookupError(err)
+		return true, lookupError(err)
 	}
 	if !approvedHeldResolution(row, resolution) || (resolution == deploy.Rollback && !row.ReleaseID.Valid) {
-		return errcode.PLAN003
+		return true, errcode.PLAN003
 	}
 	hold, err := db.loadReviewedHold(ctx, row)
 	if err != nil {
+		return true, db.finishAppliedRetryIfConfirmed(ctx, key, row, resolution, err)
+	}
+
+	switch resolution {
+	case deploy.Retry:
+		if hold.reason() == model.ReasonRiskEscalated &&
+			(store.rolloutEnqueue == nil || hold.Approved.EffectDigest != hold.Current.EffectDigest) {
+			return false, nil
+		}
+		err = db.resumeHeldParent(ctx, hold, key)
+	case deploy.Skip, deploy.Rollback:
+		err = db.finishHeldParent(ctx, hold, key, resolution)
+	default:
+		return true, errcode.PLAN003
+	}
+	if err != nil || resolution == deploy.Rollback {
+		return resolution != deploy.Rollback, err
+	}
+	return true, settleStep(ctx, q, key, sqlgen.OperationPhaseSucceeded, "")
+}
+
+func (db *tenantTx) finishAppliedRetryIfConfirmed(ctx context.Context, key ports.StepKey, row sqlgen.LoadScopedHeldDeploymentRow,
+	resolution deploy.Resolution, reviewErr error) error {
+	if resolution != deploy.Retry || !errors.Is(reviewErr, errcode.PLAN003) {
+		return reviewErr
+	}
+	completed, err := db.settleReviewedRetry(ctx, key, row)
+	if err != nil {
 		return err
 	}
-	if err := db.finishHeldParent(ctx, hold, key, resolution); err != nil || resolution == deploy.Rollback {
+	if !completed {
+		return reviewErr
+	}
+	return settleStep(ctx, db.queries, key, sqlgen.OperationPhaseSucceeded, "")
+}
+
+func (db *tenantTx) settleReviewedRetry(ctx context.Context, child ports.StepKey, row sqlgen.LoadScopedHeldDeploymentRow) (bool, error) {
+	var reviewed []deploymentHold
+	if json.Unmarshal(row.SanitizedDiff, &reviewed) != nil || len(reviewed) != 1 ||
+		reviewed[0].Parent != model.OperationID(row.SubjectID.Bytes) || reviewed[0].Retry.Attempt == 0 {
+		return false, nil
+	}
+	hold := reviewed[0]
+	parent := child
+	parent.OperationID, parent.Step = hold.Parent, hold.Step
+	return db.settleStoredHeldCompletion(ctx, parent, hold.Retry)
+}
+
+func (db *tenantTx) settleStoredHeldCompletion(ctx context.Context, key ports.StepKey, retry heldRetryBinding) (bool, error) {
+	return db.settleStoredHeldReceipt(ctx, key, retry, "Completed")
+}
+
+func (db *tenantTx) settleStoredHeldReceipt(ctx context.Context, key ports.StepKey, retry heldRetryBinding, phase string) (bool, error) {
+	rollout, err := db.lockRolloutReceipt(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	state, err := db.store.lockOperation(ctx, db.queries, key)
+	if err != nil {
+		return false, err
+	}
+	step, _, _, err := lockStepWithOperation(ctx, db.queries, key, state, true, true)
+	if err != nil && !errors.Is(err, ErrAlreadyDone) {
+		return false, err
+	}
+	fence, receipt, params, err := db.readStoredHeldReceipt(ctx, key, retry, phase)
+	if err != nil || fence.Token == 0 {
+		return false, err
+	}
+	if step.CompletedAt.Valid {
+		return true, nil
+	}
+	if state.Phase != sqlgen.OperationPhaseHeld || state.Reason.String != string(model.ReasonResultUnknown) {
+		return false, nil
+	}
+	if rollout != nil && rollout.state.Run.Current != nil {
+		if binding := rollout.state.Run.Current.Receipt; binding != nil && binding.Step != key.Step {
+			return false, nil
+		}
+	}
+	if err := db.settleRecordedNodeReceipt(ctx, rollout, state, step, fence, receipt, params, false); err != nil {
+		return false, err
+	}
+	step, err = db.queries.LockStep(ctx, stepParams(key))
+	return step.CompletedAt.Valid, databaseError("could not read settled retry step", err)
+}
+
+func (db *tenantTx) readStoredHeldReceipt(ctx context.Context, key ports.StepKey, retry heldRetryBinding, phase string) (ports.LeaseFence,
+	ports.StepReceipt, sqlgen.RecordVerifiedReceiptParams, error) {
+	var resource pgtype.UUID
+	var leaseFence, resourceFence, generation int64
+	var code pgtype.Text
+	params := sqlgen.RecordVerifiedReceiptParams{Attempt: retry.Attempt, Phase: phase, AgentID: postgresID(retry.Agent), TargetID: postgresID(retry.Target)}
+	err := db.raw.QueryRow(ctx, `
+SELECT r.sequence_no::bigint,r.result_code,r.observed_generation::bigint,i.resource_id,i.resource_fence::bigint,i.lease_fence::bigint
+FROM work_receipts r JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
+WHERE (r.org_id,r.operation_id,r.step_no,r.attempt,r.work_digest,r.agent_id,r.target_id)=($1,$2,$3,$4,$5,$6,$7)
+  AND r.phase=$8 AND i.trust_generation=$9`, db.org(), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step)),
+		retry.Attempt, retry.WorkDigest[:], params.AgentID, params.TargetID, phase, signedStepGeneration(uint64(key.TrustGeneration))).Scan(&params.EnvelopeSequence, &code, &generation, &resource, &resourceFence, &leaseFence)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ports.LeaseFence{}, ports.StepReceipt{}, params, nil
+	}
+	fence := ports.LeaseFence{Key: key, Token: work.ResourceFence(unsignedCounter(leaseFence)), Attempt: unsignedStepNumber(retry.Attempt), WorkDigest: retry.WorkDigest}
+	outcome := runtime.OutcomeObserved
+	if phase == "Rejected" {
+		outcome = runtime.OutcomeRejected
+	}
+	receipt := ports.StepReceipt{WorkDigest: retry.WorkDigest, Result: runtime.Receipt{Outcome: outcome, Code: code.String,
+		Resource: work.ResourceRef{ID: resource.Bytes, Generation: work.Generation(unsignedCounter(generation)), Fence: work.ResourceFence(unsignedCounter(resourceFence))}}}
+	params.Fence = leaseFence
+	return fence, receipt, params, databaseError("could not read confirmed held retry", err)
+}
+
+func (db *tenantTx) resumeHeldParent(ctx context.Context, hold deploymentHold, child ports.StepKey) error {
+	parent := child
+	parent.OperationID, parent.Step = hold.Parent, hold.Step
+	rollout, err := db.lockOperationRollout(ctx, parent, db.store.installation)
+	if err != nil {
 		return err
 	}
-	return settleStep(ctx, q, key, sqlgen.OperationPhaseSucceeded, "")
+	state, err := db.store.lockOperation(ctx, db.queries, parent)
+	if err != nil {
+		return err
+	}
+	if state.Phase != sqlgen.OperationPhaseHeld || model.OperationReason(state.Reason.String) != hold.reason() ||
+		state.CancelRequestedAt.Valid || db.store.rolloutEnqueue == nil {
+		return errcode.PLAN003
+	}
+	row, err := db.heldParent(ctx, parent.OperationID)
+	if err != nil {
+		return err
+	}
+	if _, err := db.reviewHeldBoundary(ctx, row, hold.reason(), deploy.Retry); err != nil {
+		return errcode.New(errcode.PLAN003, err)
+	}
+	if rollout != nil && rollout.state.Run.Current != nil {
+		parent.Step = rollout.state.Run.Current.Token.Sequence - 1
+	}
+	if err := db.claimHeldResolution(ctx, hold, child.OperationID); err != nil {
+		return err
+	}
+	if _, err := db.raw.Exec(ctx, `
+UPDATE operation_steps s SET lease_holder=NULL,lease_expires_at=NULL
+WHERE (s.org_id,s.operation_id) = ($1,$2) AND s.completed_at IS NULL
+  AND NOT EXISTS (
+    SELECT FROM step_signing_intents i WHERE (i.org_id,i.operation_id,i.step_no,i.attempt)=(s.org_id,s.operation_id,s.step_no,s.attempt)
+  )`, db.org(), postgresID(work.ID(parent.OperationID))); err != nil {
+		return databaseError("could not reset unsigned held leases", err)
+	}
+	phase, err := db.resumeHeldRollout(ctx, rollout, hold.Retry.Attempt != 0)
+	if err != nil {
+		return err
+	}
+	if err := settleStep(ctx, db.queries, parent, phase, ""); err != nil {
+		return err
+	}
+	notice, err := (id.Random{}).New()
+	if err != nil {
+		return err
+	}
+	if rollout != nil && parent.Step == 0 {
+		parent.Step = 1
+	}
+	return databaseError("could not resume held operation", db.store.rolloutEnqueue(ctx, db.raw, ports.DispatchNotice{
+		DispatchRef: ports.DispatchRef{OrganizationID: parent.OrganizationID, OutboxID: notice},
+		OperationID: parent.OperationID, Step: parent.Step, TrustGeneration: parent.TrustGeneration,
+	}))
+}
+
+func (db *tenantTx) resumeHeldRollout(ctx context.Context, rollout *rolloutReceipt, retrySigned bool) (sqlgen.OperationPhase, error) {
+	if rollout == nil || rollout.state.Run.Current == nil {
+		return sqlgen.OperationPhaseQueued, nil
+	}
+	run := rollout.state.Run
+	phase := sqlgen.OperationPhase(operationPhase(run.Current.Token.Phase))
+	if !retrySigned {
+		return phase, nil
+	}
+	run.Status = releases.Pending
+	payload, err := json.Marshal(rollout.state)
+	if err != nil {
+		return phase, err
+	}
+	return phase, db.saveRolloutCheckpoint(ctx, rollout.position, payload)
 }
 
 func (db *tenantTx) finishHeldParent(ctx context.Context, hold deploymentHold, child ports.StepKey, resolution deploy.Resolution) error {
@@ -186,23 +367,19 @@ func (db *tenantTx) finishHeldParent(ctx context.Context, hold deploymentHold, c
 		}
 		return nil
 	}
-	if state.Phase != sqlgen.OperationPhaseHeld || state.Reason.String != string(model.ReasonRiskEscalated) {
+	if state.Phase != sqlgen.OperationPhaseHeld || model.OperationReason(state.Reason.String) != hold.reason() {
 		return errcode.PLAN003
 	}
-	effects, err := db.queries.HeldStepEffects(ctx, sqlgen.HeldStepEffectsParams{
-		OrgID: db.org(), OperationID: postgresID(work.ID(hold.Parent)), HeldStep: signedStepNumber(uint32(hold.Step)),
-	})
+	earlier, err := db.checkHeldStopEvidence(ctx, hold, resolution)
 	if err != nil {
-		return databaseError("could not verify held deployment effects", err)
+		return err
 	}
-	if effects.Unconfirmed {
-		return errcode.WORK002
-	}
+
 	if err := db.claimHeldResolution(ctx, hold, child.OperationID); err != nil {
 		return err
 	}
 	phase := sqlgen.OperationPhaseCancelled
-	if effects.Earlier {
+	if earlier {
 		phase = sqlgen.OperationPhasePartiallyApplied
 	}
 	if err := settleStep(ctx, db.queries, parent, phase, ""); err != nil {
@@ -218,6 +395,38 @@ func (db *tenantTx) finishHeldParent(ctx context.Context, hold deploymentHold, c
 	}))
 }
 
+func (db *tenantTx) checkHeldStopEvidence(ctx context.Context, hold deploymentHold, resolution deploy.Resolution) (bool, error) {
+	effects, err := db.queries.HeldStepEffects(ctx, sqlgen.HeldStepEffectsParams{
+		OrgID: db.org(), OperationID: postgresID(work.ID(hold.Parent)),
+	})
+	if err != nil {
+		return false, databaseError("could not verify held deployment effects", err)
+	}
+	if effects.Unconfirmed && hold.reason() != model.ReasonResultUnknown {
+		return false, errcode.PLAN003
+	}
+	if hold.reason() != model.ReasonResultUnknown {
+		return effects.Earlier, nil
+	}
+	if _, err := db.reviewUnknownEffect(ctx, hold.Parent, resolution); err != nil {
+		return false, errcode.New(errcode.PLAN003, err)
+	}
+	if effects.Earlier {
+		return true, nil
+	}
+	var completed bool
+	err = db.raw.QueryRow(ctx, `SELECT EXISTS (SELECT FROM work_receipts
+WHERE (org_id,operation_id)=($1,$2) AND phase='Completed')`, db.org(), postgresID(work.ID(hold.Parent))).Scan(&completed)
+	return completed, databaseError("could not check completed effects before stopping", err)
+}
+
+func (h deploymentHold) reason() model.OperationReason {
+	if h.Reason == "" {
+		return model.ReasonRiskEscalated
+	}
+	return h.Reason
+}
+
 func heldParentFinished(phase sqlgen.OperationPhase) bool {
 	return phase == sqlgen.OperationPhaseCancelled || phase == sqlgen.OperationPhasePartiallyApplied
 }
@@ -227,15 +436,5 @@ func (db *tenantTx) stopHeldRollout(ctx context.Context, position sqlgen.ReadRol
 	if rollout.Run == nil || rollout.Run.Plan.OperationID != work.ID(parent) {
 		return nil
 	}
-	if err := rollout.StopBeforeEffect(work.ID(parent)); err != nil {
-		return err
-	}
-	if rollout.Run.Status == releases.PartiallyApplied && phase != sqlgen.OperationPhasePartiallyApplied {
-		return errcode.WORK002
-	}
-	payload, err := json.Marshal(rollout)
-	if err != nil {
-		return err
-	}
-	return db.writeRollout(ctx, position, app, rollout, payload)
+	return db.finishStoppedRollout(ctx, position, app, &rollout, parent, phase == sqlgen.OperationPhasePartiallyApplied)
 }

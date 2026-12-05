@@ -81,7 +81,43 @@ LEFT JOIN LATERAL (
 ) AS rollout ON true`
 
 const approvedRolloutReleaseJoin = `
-LEFT JOIN releases AS release ON (release.org_id,release.application_id,release.id)=(o.org_id,o.subject_id,o.release_id)`
+LEFT JOIN releases AS release ON (release.org_id,release.id)=(o.org_id,o.release_id)
+  AND (release.application_id=o.subject_id OR o.action='planResolveHeldOperation')`
+
+const approvedRolloutApplication = `(CASE WHEN o.action='planResolveHeldOperation' THEN release.application_id ELSE o.subject_id END)`
+
+const heldRollbackRuntimeApproval = `
+  (o.action='planResolveHeldOperation' AND p.actor_kind='human' AND p.typed_input->>'resolution'='rollback'
+    AND o.release_id IS NOT NULL AND o.subject_kind='Operation'
+    AND EXISTS (
+      SELECT FROM operations parent
+      WHERE (parent.org_id,parent.id,parent.project_id,parent.environment_id,parent.subject_id)=
+            (o.org_id,o.subject_id,o.project_id,o.environment_id,application.id)
+        AND parent.subject_kind='Application' AND parent.release_id IS NOT NULL
+        AND parent.phase IN ('PartiallyApplied','Cancelled')
+    )
+    AND EXISTS (
+      SELECT FROM release_placements rp JOIN release_placement_states healthy USING (org_id,placement_id)
+      WHERE (rp.org_id,rp.release_id,rp.placement_id)=(o.org_id,release.id,placement.id)
+        AND healthy.last_healthy_revision_id=release.revision_id
+    )
+    AND NOT EXISTS (
+      SELECT FROM revision_secrets rs JOIN secret_versions sv ON (sv.org_id,sv.id)=(rs.org_id,rs.version_id)
+      WHERE (rs.org_id,rs.revision_id)=(o.org_id,release.revision_id) AND sv.revoked_at IS NOT NULL
+    ))`
+
+// A changed shift is authorized by its applied human plan and the route rows
+// reserved for that operation. Only the incident's release is shared.
+const heldChangedShiftRuntimeApproval = `
+  (o.action='planResolveHeldOperation' AND p.actor_kind='human' AND p.typed_input->>'resolution'='retry'
+    AND o.release_id IS NOT NULL AND o.subject_kind='Operation' AND stage.phase=2 AND shift.id IS NOT NULL
+    AND EXISTS (
+      SELECT FROM operations parent
+      WHERE (parent.org_id,parent.id,parent.project_id,parent.environment_id,parent.subject_id,parent.release_id,parent.trust_generation)=
+            (o.org_id,o.subject_id,o.project_id,o.environment_id,application.id,o.release_id,o.trust_generation)
+        AND parent.subject_kind='Application' AND parent.action='planAppDeploy'
+        AND parent.phase='Held' AND parent.reason='risk-escalated' AND parent.cancel_requested_at IS NULL
+    ))`
 
 // Release acceptance advances the application and release to the same generation.
 // A restart keeps the application generation that its plan reviewed.
@@ -179,7 +215,7 @@ LEFT JOIN LATERAL (
     WHERE (chosen.org_id, chosen.release_id) = (o.org_id, o.release_id)
     ORDER BY chosen.placement_id OFFSET stage.target_index LIMIT 1
 ) AS released ON true
-JOIN applications AS application ON (application.org_id, application.id) = (o.org_id, o.subject_id)
+JOIN applications AS application ON (application.org_id, application.id) = (o.org_id, ` + approvedRolloutApplication + `)
 JOIN placements AS placement ON (placement.org_id, placement.application_id) = (application.org_id, application.id)
     AND placement.id::text = CASE WHEN o.action = 'planAppRestart' THEN restart.change->>'Placement'
                                   WHEN o.release_id IS NOT NULL THEN released.placement_id::text
@@ -193,7 +229,7 @@ JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (appl
        OR (o.action = 'planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
            OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')
            OR (` + approvedGitRevision + `)))
-       OR (o.action = 'planReleaseRollback' AND revision.id = release.revision_id))
+       OR (o.action IN ('planReleaseRollback','planResolveHeldOperation') AND revision.id = release.revision_id))
 LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
@@ -205,7 +241,7 @@ LEFT JOIN agent_sealing_keys seal
 ` + rolloutLimitsJoin + revisionImageJoin + dockerRouteShiftJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3
   AND (o.authority = 'managed' OR (o.authority = 'github-trigger' AND p.actor_kind = 'trigger' AND (` + approvedGitArtifact + `)))
-  AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment' AND p.phase = 'Applied'
+  AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback','planResolveHeldOperation') AND o.scope_kind = 'environment' AND p.phase = 'Applied'
 ` + dockerRevisionImage + approvedRolloutGeneration + registryPullApprovalPredicate + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
@@ -220,6 +256,8 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3
     OR (o.action = 'planReleaseRollback' AND o.release_id IS NOT NULL
       AND p.typed_input->>'placementRef' = placement.id::text
       AND coalesce(p.typed_input->>'revisionRef', revision.id::text) = revision.id::text)
+    OR ` + heldRollbackRuntimeApproval + `
+    OR ` + heldChangedShiftRuntimeApproval + `
   )
   AND assignment.retired_at IS NULL AND assignment.slot = 1 AND placement.desired_replicas = 1
   AND target.runtime = 'docker' AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL
@@ -356,6 +394,11 @@ func (store *Store) insertDockerIntent(ctx context.Context, tx pgx.Tx, fence por
 	role := "workload"
 	if source.Stage == StageShift {
 		role = "edge"
+	}
+	if handled, err := insertHeldRetryIntent(ctx, tx, fence, stepIntent{Target: source.Target, Agent: source.Agent,
+		Resource: source.Resource, Generation: source.Generation, Policy: source.Policy,
+		Enrollment: source.Enrollment, Role: role, Action: action}, raw); handled || err != nil {
+		return err
 	}
 	// A lifecycle step takes over the fence once the work that held it has ended or was never sent.
 	err = tx.QueryRow(ctx, `

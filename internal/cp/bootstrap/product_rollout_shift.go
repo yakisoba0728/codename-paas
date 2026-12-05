@@ -8,6 +8,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
 	"github.com/codename-dev/codename/internal/domain/releases"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -18,22 +19,46 @@ import (
 
 func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,
 	step postgres.DockerStep) error {
+	return d.shiftWithWork(ctx, app, cmd, key, key, step)
+}
+
+func (d productReleaseDispatch) submitChangedHeldShift(ctx context.Context, principal ports.Principal,
+	notice ports.DispatchNotice, effect postgres.ChangedHeldShift) error {
+	scope, err := model.NewTenantScope(principal, work.ScopeEnvironment, effect.Scope)
+	if err != nil {
+		return err
+	}
+	app := rollout.Application{Scope: scope, ID: effect.Application}
+	child := effect.Parent
+	child.OperationID, child.HolderID = notice.OperationID, d.holder
+	step, err := d.store.DockerStepSource(ctx, child)
+	if err != nil {
+		return err
+	}
+	if !approvedCandidate(app, effect.Command, step) || step.Stage != postgres.StageShift {
+		return errcode.WORK001
+	}
+	return d.shiftWithWork(ctx, app, effect.Command, effect.Parent, child, step)
+}
+
+func (d productReleaseDispatch) shiftWithWork(ctx context.Context, app rollout.Application, cmd releases.Command,
+	parent, key ports.StepKey, step postgres.DockerStep) error {
 	shifts, err := d.store.DockerRouteShiftsForStep(ctx, key, cmd.PlacementID)
 	if err != nil && !errors.Is(err, errcode.RUN002) {
 		return err
 	}
 	if err != nil || uint64(len(shifts)) != uint64(step.Routes) || cmd.RouteShiftIndex >= step.Routes {
-		return d.settle(ctx, app, cmd, key, shiftFailure(cmd))
+		return d.settleShiftFailure(ctx, app, cmd, parent, key)
 	}
 	shift := shifts[cmd.RouteShiftIndex]
 	scope := app.Scope.Ref()
-	uplink, ready, preparedAt, err := d.ready(ctx, scope.InstallationID, key, step)
+	uplink, ready, preparedAt, err := d.ready(ctx, scope.InstallationID, parent, step)
 	if err != nil {
 		return err
 	}
 	if !ready {
 		if time.Since(preparedAt) > step.Limits.MinReady+readinessDeadline {
-			return d.settle(ctx, app, cmd, key, shiftFailure(cmd))
+			return d.settleShiftFailure(ctx, app, cmd, parent, key)
 		}
 		return stagePending(2 * time.Second)
 	}
@@ -54,7 +79,7 @@ func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Applicati
 	}
 	raw, input, err := dockerRouteInput(shift, backend, expected)
 	if err != nil {
-		return d.settle(ctx, app, cmd, key, shiftFailure(cmd))
+		return d.settleShiftFailure(ctx, app, cmd, parent, key)
 	}
 	key.Step = shift.Step
 	envelope, err := agentwire.PrepareSignerEnvelope(agentwire.SignerEnvelope{
@@ -80,17 +105,29 @@ func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Applicati
 	if err != nil {
 		return err
 	}
-	if fence.Attempt != 1 || fence.WorkDigest != envelope.WorkDigest {
+	if fence.WorkDigest != envelope.WorkDigest {
 		return errcode.WORK001
 	}
+	var receiptOperation work.ID
+	if key.OperationID != parent.OperationID {
+		receiptOperation = work.ID(key.OperationID)
+	}
 	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, cmd, releases.ReceiptBinding{
-		Target: shift.Target, Agent: shift.Agent, Step: key.Step, ResourceID: shift.ID,
+		Operation: receiptOperation, Target: shift.Target, Agent: shift.Agent, Step: key.Step, ResourceID: shift.ID,
 		Generation: work.Generation(shift.Generation), RestartOrdinal: cmd.Ordinal, Digest: envelope.WorkDigest,
 	}); err != nil {
 		return err
 	}
 	_, err = d.signer.SignApprovedStep(ctx, ports.ApprovedStepRef{Key: key, Fence: fence})
 	return err
+}
+
+func (d productReleaseDispatch) settleShiftFailure(ctx context.Context, app rollout.Application, cmd releases.Command,
+	parent, key ports.StepKey) error {
+	if parent.OperationID != key.OperationID {
+		return errcode.RUN002
+	}
+	return d.settle(ctx, app, cmd, parent, shiftFailure(cmd))
 }
 
 func dockerRouteInput(shift postgres.DockerRouteShift, backend runtime.RouteWorkBackend, expected work.Digest) ([]byte, agentwire.SignerInput, error) {

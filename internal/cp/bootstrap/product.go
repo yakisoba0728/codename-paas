@@ -195,13 +195,16 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	evidence := workEvidenceStore{store: store, installation: c.Installation, keyID: c.SigningKeyID}
+	versions := &heldRetryHellos{}
+	evidence := workEvidenceStore{store: store, installation: c.Installation, keyID: c.SigningKeyID, retryVersions: versions}
 	edge := EdgeSigner{Store: store, Installation: c.Installation, Key: key}
-	workIPC, err := StartSigner(ctx, SignerConfig{Socket: c.WorkerSocket, key: key, connectors: cpipc.ConnectorSigning{Sign: edge.SignTunnelConnector, Reconnect: edge.SignConnectorReconnect}}, evidence)
+	workIPC, err := StartSigner(ctx, SignerConfig{Socket: c.WorkerSocket, key: key,
+		connectors: cpipc.ConnectorSigning{Sign: edge.SignTunnelConnector, Reconnect: edge.SignConnectorReconnect},
+		quarantine: store.HeldIdentityQuarantined(c.Installation)}, evidence)
 	if err != nil {
 		return err
 	}
-	authority := agentAuthority{store: store, installation: c.Installation, key: key, keyID: c.SigningKeyID, nodeCA: root.Raw, issuer: ca, replacement: replacement}
+	authority := agentAuthority{store: store, installation: c.Installation, key: key, keyID: c.SigningKeyID, nodeCA: root.Raw, issuer: ca, replacement: replacement, retryVersions: versions}
 	if err := authority.configureRegistry(c.EnrollmentTokenKey, c.EnrollmentLookupSocket); err != nil {
 		cancel()
 		return errors.Join(err, workIPC.Wait())
@@ -221,7 +224,7 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 	}
 	servers := []*cpipc.Server{workIPC, agentIPC}
 	if endpoint != nil {
-		review, err := startTransitionReview(ctx, *endpoint, store, c.Installation)
+		review, err := startTransitionReview(ctx, *endpoint, store, c.Installation, versions)
 		if err != nil {
 			cancel()
 			return waitSignerServers(cancel, servers, err)

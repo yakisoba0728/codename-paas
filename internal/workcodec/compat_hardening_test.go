@@ -3,6 +3,8 @@ package workcodec
 import (
 	"slices"
 	"testing"
+
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 func TestCompatibilityNegotiatesOnlyOverlappingProtocolsAndCapabilities(t *testing.T) {
@@ -63,6 +65,24 @@ func TestActionRequirementNeedsCapabilityAndMinimumProductVersion(t *testing.T) 
 	} {
 		if got := required.Allows(tc.version, tc.capabilities); got != tc.want {
 			t.Errorf("Allows(%q, %v) = %v, want %v", tc.version, tc.capabilities, got, tc.want)
+		}
+	}
+}
+
+func TestHeldRetryRequiresNewProductMinor(t *testing.T) {
+	for _, tc := range []struct {
+		action         work.ActionKind
+		old, supported string
+		capabilities   []string
+	}{
+		{work.ActionEnsureRevision, "0.1.9", "0.2.0", nil},
+		{work.ActionSetReplicas, "0.1.9", "0.2.0", nil},
+		{work.ActionRetireRevision, "0.1.9", "0.2.0", nil},
+		{work.ActionApplyRoute, "0.3.9", "0.4.0", []string{EdgeRouteCapability}},
+	} {
+		requirement, ok := HeldRetryRequirement(tc.action)
+		if !ok || requirement.Allows(tc.old, tc.capabilities) || !requirement.Allows(tc.supported, tc.capabilities) {
+			t.Errorf("held retry requirement for %d = %+v", tc.action, requirement)
 		}
 	}
 }

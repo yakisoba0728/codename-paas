@@ -287,8 +287,16 @@ func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRec
 		if json.Unmarshal(raw, &reviewed) != nil || len(reviewed) != 1 {
 			return nil, errcode.PLATFORM001
 		}
-		return []ports.PlanDifferenceRecord{{Component: "step-risk", Change: "replace",
-			Before: string(reviewed[0].Approved.Risk), After: string(reviewed[0].Current.Risk)}}, nil
+		hold := reviewed[0]
+		var differences []ports.PlanDifferenceRecord
+		if hold.Approved.Risk != "" || hold.Current.Risk != "" {
+			differences = append(differences, ports.PlanDifferenceRecord{Component: "step-risk", Change: "replace",
+				Before: string(hold.Approved.Risk), After: string(hold.Current.Risk)})
+		}
+		if hold.Review != "" {
+			differences = append(differences, ports.PlanDifferenceRecord{Component: "held-evidence", Change: "add", After: hold.Review})
+		}
+		return differences, nil
 	case IsBackupJob(action):
 		return presentBackupJobDiff(action, raw)
 	default:

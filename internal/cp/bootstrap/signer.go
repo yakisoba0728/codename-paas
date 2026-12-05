@@ -25,6 +25,7 @@ type SignerConfig struct {
 	Socket     cpipc.Endpoint
 	key        signer.SigningKey
 	connectors cpipc.ConnectorSigning
+	quarantine ports.IdentityQuarantineChecker
 }
 
 func StartSigner(ctx context.Context, config SignerConfig, evidence signer.WorkStore) (*cpipc.Server, error) {
@@ -46,7 +47,7 @@ func StartSigner(ctx context.Context, config SignerConfig, evidence signer.WorkS
 	if err != nil {
 		return nil, err
 	}
-	return cpipc.StartWorkSigner(ctx, config.Socket, approval.SignApprovedStep, nil, config.connectors)
+	return cpipc.StartWorkSigner(ctx, config.Socket, approval.SignApprovedStep, nil, config.connectors, config.quarantine)
 }
 
 type approvedSigner struct{ service *signer.Service }

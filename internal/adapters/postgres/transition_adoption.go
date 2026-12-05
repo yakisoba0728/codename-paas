@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -62,6 +63,9 @@ func (a TransitionAdoptions) Evaluate(ctx context.Context, tx ports.TenantTx, re
 	if op.Status.Phase != model.OperationHeld ||
 		(op.Status.Reason != model.ReasonResultUnknown && op.Status.Reason != model.ReasonCPHistoryRegressed) {
 		return PlanEvaluation{}, errcode.RES002
+	}
+	if err := db.checkAdoptionResolution(ctx, work.ID(op.ID)); err != nil {
+		return PlanEvaluation{}, err
 	}
 	req := ports.TransitionAdoptionRequest{Scope: resource.Scope, Operation: work.ID(op.ID), Resource: input.Resource, Target: input.Target}
 	var adopted bool
@@ -200,6 +204,19 @@ FROM operations WHERE (org_id,id)=($1,$2) FOR UPDATE`, db.org(), postgresID(oper
 		return rowError("could not lock the adoption incident", err)
 	}
 	if !held {
+		return errcode.RES002
+	}
+	return db.checkAdoptionResolution(ctx, operation)
+}
+
+func (db *tenantTx) checkAdoptionResolution(ctx context.Context, operation work.ID) error {
+	applied, err := db.queries.HasAppliedHeldResolution(ctx, sqlgen.HasAppliedHeldResolutionParams{
+		OrgID: db.org(), ParentID: postgresID(operation),
+	})
+	if err != nil {
+		return databaseError("could not check applied resolution before adoption", err)
+	}
+	if applied {
 		return errcode.RES002
 	}
 	return nil

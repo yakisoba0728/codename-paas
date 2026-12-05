@@ -13,6 +13,8 @@ const (
 	EdgeRole            = workcodec.EdgeRole
 )
 
+const HeldRetryEdgeVersion = workcodec.HeldRetryEdgeVersion
+
 func EdgeRouteRequirement() ActionRequirement { return workcodec.EdgeRouteRequirement() }
 func BindEdgeRoute(w *SignedEnvelope) (runtime.VerifiedEnvelope, error) {
 	return workcodec.BindEdgeRoute(w)
@@ -42,3 +44,7 @@ func AllowsRouteTransitionInput(envelope *SignedEnvelope, capabilities []string)
 }
 
 const EdgeRouteBindingCapability = workcodec.EdgeRouteBindingCapability
+
+func HeldRetryRequirement(action work.ActionKind) (workcodec.ActionRequirement, bool) {
+	return workcodec.HeldRetryRequirement(action)
+}

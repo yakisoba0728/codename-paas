@@ -37,6 +37,7 @@ type Store struct {
 	installation   ports.ID
 	leaseTTL       time.Duration
 	rolloutEnqueue func(context.Context, pgx.Tx, ports.DispatchNotice) error
+	heldQuarantine ports.IdentityQuarantineChecker
 }
 
 // Open verifies a dedicated PostgreSQL 18 login before returning a role-bound pool.

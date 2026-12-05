@@ -46,7 +46,15 @@ func (s workEvidenceStore) kubernetesStep(ctx context.Context, tx *postgres.Sign
 	if err != nil {
 		return err
 	}
-	history := connectorHistory{ctx: ctx, ledger: tx, installation: s.installation, step: step, keys: map[connectorSigner][][ed25519.PublicKeySize]byte{}}
+	var retry postgres.HeldRetrySigningEvidence
+	if len(step.Signature) == 0 {
+		retry, err = tx.HeldRetryEvidence(ctx, step.ManagedStepEvidence)
+		if err != nil {
+			return err
+		}
+	}
+	history := connectorHistory{ctx: ctx, ledger: tx, installation: s.installation, step: step,
+		keys: map[connectorSigner][][ed25519.PublicKeySize]byte{}, approvedHeldRetry: retry.PriorAttempt != 0}
 	input, raw, err := history.approvedInput()
 	if err != nil {
 		return err
@@ -55,6 +63,8 @@ func (s workEvidenceStore) kubernetesStep(ctx context.Context, tx *postgres.Sign
 	if err != nil {
 		return err
 	}
+	view.retryVersions = s.retryVersions
+	view.heldRetryEvidence = &retry
 	return run(ctx, view)
 }
 
@@ -104,11 +114,12 @@ type connectorLedger interface {
 // connectorHistory reads what a connector resource serves from the node's own
 // signed reports. Rows the worker can write only locate those reports.
 type connectorHistory struct {
-	ctx          context.Context
-	ledger       connectorLedger
-	installation work.ID
-	step         postgres.KubernetesStepEvidence
-	keys         map[connectorSigner][][ed25519.PublicKeySize]byte
+	ctx               context.Context
+	ledger            connectorLedger
+	installation      work.ID
+	step              postgres.KubernetesStepEvidence
+	keys              map[connectorSigner][][ed25519.PublicKeySize]byte
+	approvedHeldRetry bool
 }
 
 type connectorReport uint8
@@ -146,7 +157,9 @@ func (h connectorHistory) approvedInput() (agentwire.SignerInput, []byte, error)
 	selected := postgres.PlacedRevision{ID: step.Revision, Repository: step.Repository, ImageDigest: step.ImageDigest,
 		Port: checkedEvidencePort(step.Port), RequiredNodeLabels: step.RequiredNodeLabels}
 	if own.prepared.Operation != (work.ID{}) {
-		if !own.selected && len(step.Signature) == 0 && step.Limits.MinReady > 0 {
+		// The prior signed input already passed readiness. The retry proof in
+		// Attempts binds that input and its resource fence to this exact step.
+		if !own.selected && !h.approvedHeldRetry && len(step.Signature) == 0 && step.Limits.MinReady > 0 {
 			if err := h.checkCandidateReadiness(own.prepared); err != nil {
 				return agentwire.SignerInput{}, nil, err
 			}

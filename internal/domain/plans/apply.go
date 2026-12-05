@@ -236,6 +236,14 @@ func parseApply(secret work.Digest, request ApplyRequest) (application, error) {
 	}, err
 }
 
+type applyReviewPlan struct{}
+
+// ReviewPlanForApply identifies the plan whose current evidence is being reviewed.
+func ReviewPlanForApply(ctx context.Context) model.PlanID {
+	plan, _ := ctx.Value(applyReviewPlan{}).(model.PlanID)
+	return plan
+}
+
 func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows Rows, input *application) error {
 	plan, metadata, err := readPlan(ctx, tx, rows, input.request.PlanID, input.ref.Scope)
 	if err != nil {
@@ -254,9 +262,11 @@ func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows R
 	}
 	typedInput := metadata.Input
 	if plan.Phase == model.PlanApplied && (ports.IsSupplyPlan(plan.Action) ||
-		plan.Action == model.PlanAgentRevoke || model.CheckpointRevocationPlan(plan.Action) || plan.Action == model.PlanTransitionAdoption || model.FleetRemovalPlan(plan.Action)) {
+		plan.Action == model.PlanAgentRevoke || model.CheckpointRevocationPlan(plan.Action) || plan.Action == model.PlanTransitionAdoption ||
+		plan.Action == "planResolveHeldOperation" || model.FleetRemovalPlan(plan.Action)) {
 		typedInput = nil
 	}
+	ctx = context.WithValue(ctx, applyReviewPlan{}, plan.ID)
 	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, typedInput)
 	if err != nil {
 		if plan.Action == model.PlanTransitionAdoption && errors.Is(err, errcode.RUN002) {
@@ -461,7 +471,7 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if model.CheckpointRevocationPlan(input.plan.Action) {
 		ctx = context.WithValue(ctx, appliedRevocationKey{}, AppliedRevocation{Operation: op.ID, MFA: input.stepUp.ChallengeID})
 	}
-	if err := handler(ctx, tx, input.plan); err != nil {
+	if err := handler(context.WithValue(ctx, applyReviewPlan{}, input.plan.ID), tx, input.plan); err != nil {
 		return ApplyResult{}, err
 	}
 	if tailnet != (work.ID{}) {

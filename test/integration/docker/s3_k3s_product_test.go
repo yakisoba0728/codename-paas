@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
@@ -83,7 +84,127 @@ AND NOT EXISTS (SELECT FROM step_signing_intents WHERE operation_id=$4 AND expir
 	apply := api.s3ApplyHeaders(adoption, held.operation, human.code)
 	var applied server.Operation
 	api.callWithHeaders(http.MethodPost, s3ApplyPath(adoption), r2Config{}, strconv.Quote(adoption.Status.Digest), 202, &applied, apply)
+	for _, choice := range []string{"retry", "skip", "rollback"} {
+		checkHeldChoice(api, held.operation, choice, 409, "E-RES-002")
+	}
 	lab.assertS3ConnectorSuccessor(api, held, first, applied, replacementID)
+}
+
+func TestProductKubernetesHeldAuthorityResolutionMatrix(t *testing.T) {
+	for _, test := range []struct{ reason, resolution string }{
+		{"ai-disabled", "retry"}, {"principal-revoked", "retry"}, {"principal-revoked", "skip"}, {"policy-changed", "skip"},
+	} {
+		t.Run(test.reason+"-"+test.resolution, func(t *testing.T) {
+			lab, human, initial := startHeldKubernetesFixture(t)
+			lab.checkHeldAuthorityResolution(lab.heldMatrixProductSession(), human, test.reason, test.resolution, initial.revision)
+		})
+	}
+}
+
+func TestProductKubernetesHeldUnknownRetryPreservesEffect(t *testing.T) {
+	lab, _, _ := startHeldKubernetesFixture(t)
+	lab.checkHeldUnknownRetry(lab.heldMatrixProductSession())
+}
+
+func startHeldKubernetesFixture(t *testing.T) (*k3sLab, *r2RESTApprover, k3sRelease) {
+	t.Helper()
+	namespace, gatewayNamespace := os.Getenv("R3B_NAMESPACE"), os.Getenv("R3B_GATEWAY_NAMESPACE")
+	if os.Getenv("CODENAME_TEST_K3S_PRODUCT") != "1" || namespace == "" || gatewayNamespace == "" {
+		t.Skip("CODENAME_TEST_K3S_PRODUCT=1 test/integration/kubernetes/run.sh isolated gateway")
+	}
+	root := buildR2(t)
+	_, dsn := testkit.PostgresWithTimeout(t, 10*time.Minute)
+	f := r2SetupDatabase(t, t.Context(), root, work.Digest(must(hex.DecodeString(k3sImage))), dsn, 13*time.Hour)
+	f.startConnectorEnrollmentRoles()
+	human := f.restApprover(8)
+	cluster, target := human.connectCluster(namespace, gatewayNamespace)
+	f.attestEncryption(target, namespace)
+	node, agent, enrollment := human.requestConnector(cluster, target, "held-matrix")
+	human.decideConnector(agent, enrollment, http.StatusOK, "")
+	if code := enrollment.exit(); code != 0 {
+		t.Fatalf("connector enrollment returned %d: %s", code, enrollment.output())
+	}
+	f.serveEnrolledConnector(node, target, namespace, gatewayNamespace)
+	human.waitClusterVerifiedWithin(cluster, 90*time.Second)
+	lab, initial := f.deployUsingEnrolledConnector(t, namespace, gatewayNamespace, target, agent)
+	return lab, human, initial
+}
+
+func (lab *k3sLab) nextHeldRelease(api r4REST) (string, server.Application, k3sRelease) {
+	lab.t.Helper()
+	path := r4RESTEnv + "/applications/" + k3sApp
+	var app server.Application
+	api.call(http.MethodGet, path, nil, "", 200, &app)
+	ids := id.Random{}
+	held := k3sRelease{plan: must(ids.New()).String(), operation: must(ids.New()).String(), revision: must(ids.New()).String(),
+		outbox: must(ids.New()).String(), generation: int(app.Metadata.Generation) + 1}
+	lab.seedRelease(held)
+	return path, app, held
+}
+
+func (lab *k3sLab) checkHeldUnknownRetry(api r4REST) {
+	lab.t.Helper()
+	_, _, held := lab.nextHeldRelease(api)
+	lab.interruptS3Shift(held)
+	checkHeldChoice(api, held.operation, "skip", 422, "E-REQ-006")
+	checkHeldChoice(api, held.operation, "rollback", 422, "E-REQ-006")
+	lab.wait("the connector's original signed intent becomes quiescent", 100*time.Second, func() bool {
+		var expired bool
+		lab.query(`SELECT expires_at+interval '35 seconds'<=now() FROM step_signing_intents
+WHERE operation_id=$1 AND step_no=2 AND attempt=1`, &expired, held.operation)
+		return expired
+	})
+	plan := checkHeldChoice(api, held.operation, "retry", 201, "")
+	child := applyAuthorityResolution(lab.t, api, plan, held.operation, "")
+	lab.waitSucceeded(k3sRelease{operation: child})
+	lab.waitSucceeded(held)
+	lab.assertServing(held.revision)
+	var sameEffect bool
+	lab.query(`SELECT count(*)=2 AND count(DISTINCT i.attempt)=2 AND count(DISTINCT i.work_digest)=1
+    AND count(DISTINCT i.resource_fence)=1 AND count(DISTINCT i.resource_generation)=1
+FROM step_signing_intents i JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+WHERE i.operation_id=$1 AND i.step_no=2`, &sameEffect, held.operation)
+	if !sameEffect {
+		lab.t.Fatal("the recovered connector Shift changed the step's digest or resource fence")
+	}
+}
+
+func (lab *k3sLab) checkHeldAuthorityResolution(api r4REST, approver *r2RESTApprover, reason, resolution, healthy string) {
+	lab.t.Helper()
+	f := lab.r2Fixture
+	path, app, held := lab.nextHeldRelease(api)
+	restore := f.changeHeldAuthority(held.operation, reason)
+	f.publishOperationStep(held.operation, held.outbox, 0)
+	lab.wait("the connector rollout is held before the next effect", 30*time.Second, func() bool {
+		var matched bool
+		f.query(`SELECT phase='Held' AND reason=$2 FROM operations WHERE id=$1`, &matched, held.operation, reason)
+		return matched
+	})
+	checkHeldChoice(api, held.operation, "retry", 422, "E-REQ-006")
+	skip := checkHeldChoice(api, held.operation, "skip", 201, "")
+	checkHeldChoice(api, held.operation, "rollback", 201, "")
+	if resolution == "skip" {
+		approval := approveHeldStop(lab.t, approver, skip, app)
+		f.blockHeldStopProjection()
+		child := applyAuthorityResolution(lab.t, api, skip, held.operation, approval)
+		checkHeldChoice(api, held.operation, "skip", 409, "E-PLAN-005")
+		assertHeldMatrixAppBlocked(lab.t, api, &app, r2ID(healthy))
+		f.sql(`DROP TRIGGER held_fixture_block_stop_projection ON operations`)
+		lab.waitSucceeded(k3sRelease{operation: child})
+	} else {
+		restore()
+		assertStillHeld(lab.t, f, held.operation)
+		child := applyAuthorityResolution(lab.t, api, checkHeldChoice(api, held.operation, "retry", 201, ""), held.operation, "")
+		lab.waitSucceeded(k3sRelease{operation: child})
+		lab.waitSucceeded(held)
+		lab.assertServing(held.revision)
+		healthy = held.revision
+	}
+	api.call(http.MethodGet, path, nil, "", 200, &app)
+	next := api.apply(api.plan(path+"/releases/plan", r2Config{"baseGeneration": app.Metadata.Generation, "revisionRef": healthy}))
+	if reason != "policy-changed" {
+		lab.waitSucceeded(k3sRelease{operation: next.Metadata.Uid.String()})
+	}
 }
 
 func (lab *k3sLab) interruptS3Shift(held k3sRelease) {
@@ -216,7 +337,12 @@ func s3ApplyPath(plan server.ChangePlan) string {
 
 func (api r4REST) s3ApplyHeaders(plan server.ChangePlan, incident string, code func() string) map[string]string {
 	api.f.t.Helper()
-	intent := must(requestproof.ApplyDigest(plan.Status.Digest, ""))
+	return api.heldApplyHeaders(plan, incident, "", code)
+}
+
+func (api r4REST) heldApplyHeaders(plan server.ChangePlan, incident, approval string, code func() string) map[string]string {
+	api.f.t.Helper()
+	intent := must(requestproof.ApplyDigest(plan.Status.Digest, approval))
 	var challenge server.StepUpChallenge
 	api.call(http.MethodPost, "/api/v1/auth/step-up/challenge", r2Config{
 		"operation": "applyChangePlan", "orgRef": r2Org, "projectRef": "00000000-0000-4000-8000-0000000000a2",

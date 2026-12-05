@@ -177,10 +177,14 @@ func lockStepWithOperation(ctx context.Context, q *sqlgen.Queries, key ports.Ste
 		return step, false, false, errcode.RES001
 	case err != nil:
 		return step, false, false, databaseError("could not lock work step", err)
+	case report && (state.ReportsOnly ||
+		(state.Phase == sqlgen.OperationPhaseHeld && state.Reason.String == "result-unknown") ||
+		(state.FinishedAt.Valid && (state.Phase == sqlgen.OperationPhaseCancelled || state.Phase == sqlgen.OperationPhasePartiallyApplied))):
+		return step, cancelling, state.ReportsOnly || state.FinishedAt.Valid, nil
 	case step.CompletedAt.Valid:
 		return step, false, false, ErrAlreadyDone
-	case (cancelling && receipt) || (report && state.ReportsOnly):
-		return step, cancelling, report && state.ReportsOnly, nil
+	case cancelling && receipt:
+		return step, true, false, nil
 	default:
 		return step, false, false, runnableOperation(state)
 	}
@@ -250,10 +254,23 @@ func (store *Store) acquireLockedStep(ctx context.Context, q *sqlgen.Queries, ke
 	}
 	// An envelope may already have caused an effect even if its receipt was lost.
 	if step.SignedExists {
-		if err := settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown"); err != nil {
+		completed, err := q.HasCompletedWorkStep(ctx, sqlgen.HasCompletedWorkStepParams(stepParams(key)))
+		if err != nil {
+			return ports.LeaseFence{}, databaseError("could not check completed work before leasing", err)
+		}
+		if completed {
+			return ports.LeaseFence{}, ErrAlreadyDone
+		}
+		retry, err := appliedHeldRetry(ctx, q, key, step.Attempt, work.Digest(step.WorkDigest))
+		if err != nil {
 			return ports.LeaseFence{}, err
 		}
-		return ports.LeaseFence{}, errcode.WORK002
+		if retry.Attempt == 0 || retry.Agent != step.AgentID.Bytes || retry.Target != step.TargetID.Bytes {
+			if err := settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown"); err != nil {
+				return ports.LeaseFence{}, err
+			}
+			return ports.LeaseFence{}, errcode.WORK002
+		}
 	}
 	row, err := q.AcquireStep(ctx, sqlgen.AcquireStepParams{
 		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
@@ -333,6 +350,10 @@ func finishStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, 
 	if err := clearStepLease(ctx, q, fence, outcome == runtime.OutcomeObserved); err != nil {
 		return err
 	}
+	return settleStepResult(ctx, q, key, outcome, cancelling)
+}
+
+func settleStepResult(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, outcome runtime.Outcome, cancelling bool) error {
 	switch {
 	case cancelling:
 		return nil

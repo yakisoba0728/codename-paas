@@ -31,12 +31,20 @@ FROM operation_steps AS s
 WHERE s.org_id = sqlc.arg(org_id) AND s.operation_id = sqlc.arg(operation_id) AND s.step_no = sqlc.arg(step_no)
 FOR UPDATE;
 
+-- name: HasCompletedWorkStep :one
+SELECT EXISTS (SELECT FROM work_receipts r
+    WHERE (r.org_id,r.operation_id,r.step_no)=(sqlc.arg(org_id)::uuid,sqlc.arg(operation_id)::uuid,sqlc.arg(step_no)::integer)
+      AND r.phase='Completed');
+
 -- name: AcquireStep :one
-UPDATE operation_steps
+UPDATE operation_steps AS s
 SET lease_holder = sqlc.arg(holder_id), lease_fence = lease_fence + 1, attempt = attempt + 1,
     lease_expires_at = clock_timestamp() + interval '1 microsecond' * sqlc.arg(ttl_micros)::double precision
-WHERE org_id = sqlc.arg(org_id) AND operation_id = sqlc.arg(operation_id) AND step_no = sqlc.arg(step_no)
+WHERE s.org_id = sqlc.arg(org_id) AND s.operation_id = sqlc.arg(operation_id) AND s.step_no = sqlc.arg(step_no)
     AND completed_at IS NULL AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
+    AND NOT EXISTS (SELECT FROM work_receipts r
+      WHERE (r.org_id,r.operation_id,r.step_no)=(sqlc.arg(org_id)::uuid,sqlc.arg(operation_id)::uuid,sqlc.arg(step_no)::integer)
+        AND r.phase='Completed')
 RETURNING lease_fence::bigint, attempt, lease_expires_at, work_digest::bytea;
 
 -- name: RenewStep :one
@@ -137,7 +145,7 @@ WHERE org_id = sqlc.arg(org_id) AND operation_id = sqlc.arg(operation_id) AND st
     AND sequence_no = sqlc.arg(envelope_sequence)::bigint AND phase = sqlc.arg(phase);
 
 -- name: ExpiredAcknowledgements :many
-SELECT DISTINCT o.id, o.trust_generation::bigint AS trust_generation
+SELECT o.id, o.trust_generation::bigint AS trust_generation, s.step_no, s.attempt, s.work_digest::bytea AS work_digest
 FROM operations AS o
 JOIN operation_steps AS s ON (s.org_id, s.operation_id) = (o.org_id, o.id)
 JOIN step_signing_intents AS i ON (i.org_id, i.operation_id, i.step_no, i.attempt, i.lease_fence)
@@ -147,11 +155,27 @@ WHERE o.org_id = sqlc.arg(org_id) AND (sqlc.narg(operation_id)::uuid IS NULL OR 
     AND o.phase NOT IN ('Held', 'Cancelling') AND o.cancel_requested_at IS NULL AND o.finished_at IS NULL
     AND s.completed_at IS NULL AND e.signed_at <= clock_timestamp() - interval '60 seconds'
     AND NOT EXISTS (SELECT FROM work_receipts AS r
-        WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no))
-ORDER BY o.id LIMIT 16;
+        WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no)
+          AND (r.phase <> 'Accepted' OR clock_timestamp() < i.expires_at + CASE WHEN i.authorized_action = 'RunBuild'
+            THEN interval '20 minutes 5 seconds' ELSE interval '35 seconds' END))
+ORDER BY o.id, s.step_no LIMIT 16;
 
 -- name: InsertWorkStep :exec
 INSERT INTO operation_steps (org_id, operation_id, step_no, work_digest, target_id, agent_id)
 VALUES (sqlc.arg(org_id), sqlc.arg(operation_id), sqlc.arg(step_no), sqlc.arg(digest)::bytea,
     sqlc.narg(target_id), sqlc.narg(agent_id))
 ON CONFLICT (org_id, operation_id, step_no) DO NOTHING;
+
+-- name: FinishVerifiedStep :execrows
+UPDATE operation_steps AS s
+SET completed_at = CASE WHEN sqlc.arg(finished)::boolean THEN clock_timestamp() END,
+    lease_holder = NULL, lease_expires_at = NULL
+WHERE s.org_id = sqlc.arg(org_id) AND s.operation_id = sqlc.arg(operation_id) AND s.step_no = sqlc.arg(step_no)
+    AND s.lease_fence = sqlc.arg(fence)::bigint AND s.attempt = sqlc.arg(attempt)
+    AND s.work_digest = sqlc.arg(digest)::bytea AND s.completed_at IS NULL
+    AND (s.lease_expires_at IS NOT NULL OR EXISTS (
+        SELECT FROM work_receipts r
+        WHERE (r.org_id, r.operation_id, r.step_no, r.work_digest)
+            = (s.org_id, s.operation_id, s.step_no, s.work_digest)
+            AND (r.phase='Completed' OR (r.phase='Rejected' AND r.attempt=s.attempt))
+    ));

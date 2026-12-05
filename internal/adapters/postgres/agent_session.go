@@ -283,6 +283,14 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,statement_timestamp())
 ON CONFLICT (org_id, agent_id) DO UPDATE SET
   enrollment_generation = excluded.enrollment_generation, trust_generation = excluded.trust_generation,
   journal_instance = excluded.journal_instance, counter = excluded.counter, journal_digest = excluded.journal_digest,
+  journal_proven_counter = CASE WHEN (agent_progress_checkpoints.trust_generation,
+      agent_progress_checkpoints.enrollment_generation, agent_progress_checkpoints.journal_instance) =
+      (excluded.trust_generation, excluded.enrollment_generation, excluded.journal_instance)
+      THEN agent_progress_checkpoints.journal_proven_counter END,
+  journal_proven_at = CASE WHEN (agent_progress_checkpoints.trust_generation,
+      agent_progress_checkpoints.enrollment_generation, agent_progress_checkpoints.journal_instance) =
+      (excluded.trust_generation, excluded.enrollment_generation, excluded.journal_instance)
+      THEN agent_progress_checkpoints.journal_proven_at END,
   active_session_id = excluded.active_session_id, observed_at = excluded.observed_at,
   session_live_until = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
       THEN agent_progress_checkpoints.session_live_until END,
@@ -325,6 +333,23 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Enrollment), signedStepGeneration(identity.Trust),
 		postgresID(checkpoint.Instance), signedStepGeneration(checkpoint.Counter), checkpoint.Digest[:], postgresID(checkpoint.Session))
 	return databaseError("could not save agent checkpoint", err)
+}
+
+// RecordJournalProof is called by the signer inside the verified heartbeat transaction.
+func (tx *AgentTx) RecordJournalProof(ctx context.Context, session work.ID, trust, enrollment, counter uint64) error {
+	rows, err := tx.tx.Exec(ctx, `
+UPDATE agent_progress_checkpoints
+SET journal_proven_counter=counter, journal_proven_at=statement_timestamp()
+WHERE (org_id,agent_id,active_session_id,trust_generation,enrollment_generation,counter)=($1,$2,$3,$4,$5,$6)`,
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session),
+		signedStepGeneration(trust), signedStepGeneration(enrollment), signedStepGeneration(counter))
+	if err != nil {
+		return databaseError("could not record verified agent journal", err)
+	}
+	if rows.RowsAffected() != 1 {
+		return errcode.AGENT003
+	}
+	return nil
 }
 
 func (tx *AgentTx) ConfirmWorkloadCapabilities(ctx context.Context, session work.ID, docker, restart, serving bool) error {
@@ -483,4 +508,24 @@ ORDER BY signed.signed_at, intent.operation_id, intent.step_no LIMIT 1`, postgre
 	return &SigningStepTx{tx: tx.tx, installation: tx.scope.Installation, key: ports.StepKey{
 		OrganizationID: tx.scope.Org, OperationID: operation.Bytes, Step: work.StepNumber(unsignedStepNumber(step)), TrustGeneration: work.Generation(identity.Trust),
 	}}, nil
+}
+
+// HeldRetryAgentSession checks that a signer-observed hello is still associated
+// with this enrolled identity. A disconnected agent can retain its session ID.
+func (s *Store) HeldRetryAgentSession(ctx context.Context, request ports.HeldRetryAgentRequest) (work.ID, error) {
+	var session work.ID
+	ref := request.Scope
+	err := s.InAgentTx(ctx, AgentScope{Installation: ref.InstallationID, Org: ref.OrganizationID, Agent: request.Agent}, false, func(tx *AgentTx) error {
+		row, err := tx.Identity(ctx)
+		if err != nil {
+			return err
+		}
+		if row.Target != request.Target || row.Trust != uint64(request.Trust) || row.Enrollment != uint64(request.Enrollment) {
+			return errcode.AGENT002
+		}
+		checkpoint, err := tx.Checkpoint(ctx, row)
+		session = checkpoint.Session
+		return err
+	})
+	return session, err
 }

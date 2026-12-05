@@ -140,9 +140,10 @@ WHERE org_id = $1 AND id = $2 AND release_id = $2 AND finished_at IS NULL
     AND cancel_requested_at IS NULL;
 
 -- name: ReadProductRolloutApplication :one
-SELECT op.subject_id, op.project_id, op.environment_id
+SELECT coalesce(r.application_id, op.subject_id)::uuid AS subject_id, op.project_id, op.environment_id
 FROM operations op JOIN organizations org ON org.id = op.org_id
+LEFT JOIN releases r ON (r.org_id,r.id)=(op.org_id,op.release_id) AND op.action='planResolveHeldOperation'
 WHERE op.org_id = $1 AND op.id = $2 AND org.installation_id = $3 AND op.trust_generation = sqlc.arg(trust_generation)::bigint
   AND op.scope_kind = 'environment'
   AND ((op.action IN ('planAppDeploy', 'planReleaseRollback') AND op.release_id IS NOT NULL)
-       OR (op.action = 'planAppRestart' AND op.release_id IS NULL));
+       OR (op.action = 'planAppRestart' AND op.release_id IS NULL) OR r.id IS NOT NULL);

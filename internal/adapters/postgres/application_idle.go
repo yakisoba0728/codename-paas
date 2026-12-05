@@ -64,11 +64,17 @@ func (db *tenantTx) checkApplicationIdle(ctx context.Context, app work.ID, allow
 		excluded = append(excluded, postgresID(operation))
 	}
 	var blocker pgtype.UUID
-	var action, phase string
-	var adopted bool
+	var action, phase, reason string
+	var adopted, transition bool
 	err := db.raw.QueryRow(ctx, `
-SELECT o.id,o.action,o.phase::text, o.phase='Held' AND EXISTS (SELECT FROM transition_adoptions a
-  WHERE (a.org_id,a.previous_operation_id)=(o.org_id,o.id))
+SELECT o.id,o.action,o.phase::text,coalesce(o.reason,''), o.phase='Held' AND EXISTS (SELECT FROM transition_adoptions a
+  WHERE (a.org_id,a.previous_operation_id)=(o.org_id,o.id)),
+  o.phase='Held' AND o.reason='result-unknown' AND EXISTS (
+    SELECT FROM operation_steps s JOIN step_signing_intents i USING (org_id,operation_id,step_no)
+    JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+    WHERE (s.org_id,s.operation_id)=(o.org_id,o.id) AND s.completed_at IS NULL
+      AND (i.role::text,i.authorized_action) IN (('edge','ApplyRoute'),('cluster-connector','EnsureRevision'))
+  )
 FROM operations o
 LEFT JOIN operations parent ON o.subject_kind='Operation'
     AND (parent.org_id,parent.id,parent.scope_key)=(o.org_id,o.subject_id,o.scope_key)
@@ -78,12 +84,12 @@ WHERE o.org_id=$1 AND o.finished_at IS NULL AND o.action<>'planOperationCancel'
   AND o.id<>ALL($3::uuid[])
   AND NOT ($4::boolean AND `+adoptableApplicationHold+`
     AND (SELECT coverage.complete FROM (`+adoptionCoverage+`) coverage))
-ORDER BY o.created_at,o.id LIMIT 1`, db.org(), postgresID(app), excluded, allowAdoption).Scan(&blocker, &action, &phase, &adopted)
+ORDER BY o.created_at,o.id LIMIT 1`, db.org(), postgresID(app), excluded, allowAdoption).Scan(&blocker, &action, &phase, &reason, &adopted, &transition)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return databaseError("could not check active application operations", err)
 	}
-	return errcode.ApplicationOperationInProgress(blocker.Bytes, action, phase, adopted)
+	return errcode.ApplicationOperationInProgress(blocker.Bytes, action, phase, reason, adopted, transition)
 }

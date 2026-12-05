@@ -3,12 +3,55 @@ package postgres
 import (
 	"context"
 	"errors"
+	"math"
 
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+// ConfigureHeldQuarantineChecker installs the worker's signer-backed read before dispatch starts.
+func (store *Store) ConfigureHeldQuarantineChecker(checker ports.IdentityQuarantineChecker) {
+	store.heldQuarantine = checker
+}
+
+// HeldIdentityQuarantined exposes only the active state of the named identity generation.
+func (store *Store) HeldIdentityQuarantined(installation work.ID) ports.IdentityQuarantineChecker {
+	return func(ctx context.Context, identity ports.IdentityQuarantineRef) (bool, error) {
+		if store.role != Signer || identity.InstallationID != installation || !validHeldQuarantineIdentity(identity) {
+			return false, ErrTenantScope
+		}
+		var active bool
+		err := store.inTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			if err := sqlgen.New(tx).BindWorkerScope(ctx, sqlgen.BindWorkerScopeParams{
+				OrgID: postgresID(identity.OrganizationID), InstallationID: postgresID(installation),
+			}); err != nil {
+				return err
+			}
+			var err error
+			active, err = heldIdentityQuarantined(ctx, tx, identity)
+			return err
+		})
+		return active, err
+	}
+}
+
+func validHeldQuarantineIdentity(identity ports.IdentityQuarantineRef) bool {
+	return identity.InstallationID != (work.ID{}) && identity.OrganizationID != (work.ID{}) && identity.AgentID != (work.ID{}) &&
+		identity.TrustGeneration > 0 && identity.TrustGeneration <= math.MaxInt64 &&
+		identity.EnrollmentGeneration > 0 && identity.EnrollmentGeneration <= math.MaxInt64
+}
+
+func heldIdentityQuarantined(ctx context.Context, tx pgx.Tx, identity ports.IdentityQuarantineRef) (bool, error) {
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM agent_identity_quarantines q
+WHERE (q.installation_id,q.org_id,q.agent_id,q.trust_generation,q.enrollment_generation)=($1,$2,$3,$4,$5) AND q.released_at IS NULL)`,
+		postgresID(identity.InstallationID), postgresID(identity.OrganizationID), postgresID(identity.AgentID),
+		signedStepGeneration(uint64(identity.TrustGeneration)), signedStepGeneration(uint64(identity.EnrollmentGeneration))).Scan(&active)
+	return active, databaseError("could not check held agent quarantine", err)
+}
 
 func (tx *AgentTx) ActiveQuarantine(ctx context.Context, ref ports.IdentityQuarantineRef) (ports.IdentityQuarantine, bool, error) {
 	if !tx.matchesQuarantineScope(ref) {

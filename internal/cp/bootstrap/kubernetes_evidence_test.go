@@ -488,6 +488,24 @@ func TestConnectorStageFollowsOwnCompletedWork(t *testing.T) {
 	}
 }
 
+func TestConnectorHeldRetryKeepsThePreviouslyApprovedShift(t *testing.T) {
+	lab := newConnectorLab(t)
+	first, next := restartEvidenceID(0x70), lab.step.Revision
+	lab.step.Limits.MinReady = 10 * time.Second
+	lab.step.Lease.Attempt = 2
+	lab.shift(0x11, first, work.ID{}, completed, "")
+	lab.add(connectorWork{operation: restartEvidenceID(0x20), step: 0, stage: runtime.KubernetesPrepare, revision: next, phase: completed})
+	prior := lab.shift(0x20, next, first, unanswered, "")
+	history := lab.history()
+	if _, _, err := history.approvedInput(); !errors.Is(err, errConnectorReadiness) {
+		t.Fatalf("no approved retry and no fresh readiness: %v", err)
+	}
+	history.approvedHeldRetry = true
+	if _, raw, err := history.approvedInput(); err != nil || !slices.Equal(raw, prior.Input) {
+		t.Fatalf("the approved retry must preserve the prior Shift: %v", err)
+	}
+}
+
 // The signer takes the node labels a placement requires from the revision the
 // API approved and signs them into every revision stage. A proposal that drops
 // or alters one is not the input it signs.

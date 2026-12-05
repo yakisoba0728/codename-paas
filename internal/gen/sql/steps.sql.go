@@ -12,11 +12,14 @@ import (
 )
 
 const acquireStep = `-- name: AcquireStep :one
-UPDATE operation_steps
+UPDATE operation_steps AS s
 SET lease_holder = $1, lease_fence = lease_fence + 1, attempt = attempt + 1,
     lease_expires_at = clock_timestamp() + interval '1 microsecond' * $2::double precision
-WHERE org_id = $3 AND operation_id = $4 AND step_no = $5
+WHERE s.org_id = $3 AND s.operation_id = $4 AND s.step_no = $5
     AND completed_at IS NULL AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
+    AND NOT EXISTS (SELECT FROM work_receipts r
+      WHERE (r.org_id,r.operation_id,r.step_no)=($3::uuid,$4::uuid,$5::integer)
+        AND r.phase='Completed')
 RETURNING lease_fence::bigint, attempt, lease_expires_at, work_digest::bytea
 `
 
@@ -72,7 +75,7 @@ func (q *Queries) ExecutorWaitInFlight(ctx context.Context, arg ExecutorWaitInFl
 }
 
 const expiredAcknowledgements = `-- name: ExpiredAcknowledgements :many
-SELECT DISTINCT o.id, o.trust_generation::bigint AS trust_generation
+SELECT o.id, o.trust_generation::bigint AS trust_generation, s.step_no, s.attempt, s.work_digest::bytea AS work_digest
 FROM operations AS o
 JOIN operation_steps AS s ON (s.org_id, s.operation_id) = (o.org_id, o.id)
 JOIN step_signing_intents AS i ON (i.org_id, i.operation_id, i.step_no, i.attempt, i.lease_fence)
@@ -82,8 +85,10 @@ WHERE o.org_id = $1 AND ($2::uuid IS NULL OR o.id = $2::uuid)
     AND o.phase NOT IN ('Held', 'Cancelling') AND o.cancel_requested_at IS NULL AND o.finished_at IS NULL
     AND s.completed_at IS NULL AND e.signed_at <= clock_timestamp() - interval '60 seconds'
     AND NOT EXISTS (SELECT FROM work_receipts AS r
-        WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no))
-ORDER BY o.id LIMIT 16
+        WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no)
+          AND (r.phase <> 'Accepted' OR clock_timestamp() < i.expires_at + CASE WHEN i.authorized_action = 'RunBuild'
+            THEN interval '20 minutes 5 seconds' ELSE interval '35 seconds' END))
+ORDER BY o.id, s.step_no LIMIT 16
 `
 
 type ExpiredAcknowledgementsParams struct {
@@ -94,6 +99,9 @@ type ExpiredAcknowledgementsParams struct {
 type ExpiredAcknowledgementsRow struct {
 	ID              pgtype.UUID
 	TrustGeneration int64
+	StepNo          int32
+	Attempt         int32
+	WorkDigest      []byte
 }
 
 func (q *Queries) ExpiredAcknowledgements(ctx context.Context, arg ExpiredAcknowledgementsParams) ([]ExpiredAcknowledgementsRow, error) {
@@ -105,7 +113,13 @@ func (q *Queries) ExpiredAcknowledgements(ctx context.Context, arg ExpiredAcknow
 	var items []ExpiredAcknowledgementsRow
 	for rows.Next() {
 		var i ExpiredAcknowledgementsRow
-		if err := rows.Scan(&i.ID, &i.TrustGeneration); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.TrustGeneration,
+			&i.StepNo,
+			&i.Attempt,
+			&i.WorkDigest,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -182,6 +196,66 @@ func (q *Queries) FinishStep(ctx context.Context, arg FinishStepParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const finishVerifiedStep = `-- name: FinishVerifiedStep :execrows
+UPDATE operation_steps AS s
+SET completed_at = CASE WHEN $1::boolean THEN clock_timestamp() END,
+    lease_holder = NULL, lease_expires_at = NULL
+WHERE s.org_id = $2 AND s.operation_id = $3 AND s.step_no = $4
+    AND s.lease_fence = $5::bigint AND s.attempt = $6
+    AND s.work_digest = $7::bytea AND s.completed_at IS NULL
+    AND (s.lease_expires_at IS NOT NULL OR EXISTS (
+        SELECT FROM work_receipts r
+        WHERE (r.org_id, r.operation_id, r.step_no, r.work_digest)
+            = (s.org_id, s.operation_id, s.step_no, s.work_digest)
+            AND (r.phase='Completed' OR (r.phase='Rejected' AND r.attempt=s.attempt))
+    ))
+`
+
+type FinishVerifiedStepParams struct {
+	Finished    bool
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+	StepNo      int32
+	Fence       int64
+	Attempt     int32
+	Digest      []byte
+}
+
+func (q *Queries) FinishVerifiedStep(ctx context.Context, arg FinishVerifiedStepParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishVerifiedStep,
+		arg.Finished,
+		arg.OrgID,
+		arg.OperationID,
+		arg.StepNo,
+		arg.Fence,
+		arg.Attempt,
+		arg.Digest,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const hasCompletedWorkStep = `-- name: HasCompletedWorkStep :one
+SELECT EXISTS (SELECT FROM work_receipts r
+    WHERE (r.org_id,r.operation_id,r.step_no)=($1::uuid,$2::uuid,$3::integer)
+      AND r.phase='Completed')
+`
+
+type HasCompletedWorkStepParams struct {
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+	StepNo      int32
+}
+
+func (q *Queries) HasCompletedWorkStep(ctx context.Context, arg HasCompletedWorkStepParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasCompletedWorkStep, arg.OrgID, arg.OperationID, arg.StepNo)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const incrementExecutorWait = `-- name: IncrementExecutorWait :exec

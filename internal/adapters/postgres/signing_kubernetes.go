@@ -33,7 +33,9 @@ SELECT intent.role::text
 FROM operation_steps AS step
 JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, intent.step_no, intent.attempt)
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
-WHERE (step.org_id, step.operation_id, step.step_no) = ($1,$2,$3)`, postgresID(tx.key.OrganizationID),
+WHERE (step.org_id, step.operation_id, step.step_no) = ($1,$2,$3)
+  AND NOT EXISTS (SELECT FROM work_receipts r
+      WHERE (r.org_id,r.operation_id,r.step_no)=(step.org_id,step.operation_id,step.step_no) AND r.phase='Completed')`, postgresID(tx.key.OrganizationID),
 		postgresID(ports.ID(tx.key.OperationID)), signedStepNumber(uint32(tx.key.Step))).Scan(&role)
 	return role, rowError("could not read the signing intent role", err)
 }
@@ -63,7 +65,7 @@ JOIN organizations AS org ON org.id = o.org_id
 JOIN installations AS i ON i.id = $4
 JOIN environments AS env ON (env.org_id, env.id) = (o.org_id, o.environment_id)
 ` + signingPrincipalJoins + `JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
-  = (o.org_id, o.project_id, o.environment_id, o.subject_id)
+  = (o.org_id, o.project_id, o.environment_id, ` + approvedRolloutApplication + `)
 JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, intent.step_no, intent.attempt)
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
 JOIN services AS service ON (service.org_id, service.application_id, service.id)

@@ -304,7 +304,7 @@ const requestDisabledAICancellation = `-- name: RequestDisabledAICancellation :e
 UPDATE operations AS o SET cancel_requested_at = clock_timestamp()
 FROM api_tokens t
 WHERE o.org_id = $1 AND t.org_id = o.org_id AND t.id = o.actor_id AND t.kind = 'ai'
-AND o.authority = 'managed' AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL
+AND o.authority = 'managed' AND o.phase <> 'Held' AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL
 `
 
 func (q *Queries) RequestDisabledAICancellation(ctx context.Context, orgID pgtype.UUID) error {
