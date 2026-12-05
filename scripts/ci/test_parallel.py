@@ -190,6 +190,18 @@ class ParallelTest(unittest.TestCase):
             CI["perform"](Path("plan"), Path("evidence"), job, {"ir": 0, "base": ""})
             self.assertEqual(scope["command"].call_args.args[-2:], ("6", "test/integration/agentupgrade"))
 
+    def test_every_job_runs_on_a_hosted_runner(self):
+        # The signed source suite needs only the pinned cosign and local files, so it runs on the same GitHub-hosted
+        # runner as every other job instead of waiting for a self-hosted label.
+        job = next(job for job in CI["definitions"]("batch", 0) if job["id"] == "ir6-agentupgrade")
+        suite = next(suite for suite in CI["read"](CI["SUITES"]) if suite["path"] == job["suite"])
+        self.assertEqual(suite["labs"], [])
+        for workflow in sorted(Path(".github/workflows").glob("*.yml")):
+            runners = [line.split(":", 1)[1].strip() for line in workflow.read_text().splitlines()
+                       if line.strip().startswith("runs-on:")]
+            self.assertTrue(runners, workflow)
+            self.assertEqual(set(runners), {"ubuntu-24.04"}, workflow)
+
     def test_presubmit_includes_isolated_product_jobs(self):
         jobs = {job["id"]: job for job in CI["definitions"]("pr", 0) if "product" in job}
         expected = {

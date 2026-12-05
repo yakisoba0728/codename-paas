@@ -31,7 +31,7 @@ Presubmit의 Go 잡은 변경된 파일을 현재 Go 패키지에 대응시켜 �
 
 `*.lab.json`은 실행 시간, 핀 이미지, 필수 시험 결과 및 실행 라벨로 조회한 잔여 개수를 기록한다. Docker에서는 cgroup 익명 RSS, CPU 사용 시간·표본 간 최대 사용률, 쓰기 계층·볼륨 크기 표본의 최댓값을 보존한다. 공용 k3s에서는 시험 프로세스 자원과 임시 디스크 피크를 잰다. 세 랩의 Go 시험 이벤트와 프로세스 계측 원본도 같은 디렉터리에 남긴다. 시험 skip, 환경·계측 실패, 잔여 자원은 모두 회차 실패다.
 
-원격 CI는 기본으로 잡마다 새 GitHub-hosted Ubuntu 24.04 VM을 사용한다. `ir6-agentupgrade`는 실행 ID와 시도 번호를 포함한 라벨로 일회용 Runquill 러너를 요청한다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 직렬 비교 게이트도 IR-0에서 Helm과 호스트 Gateway API 번들을 핀으로 검증해 준비한다. CI는 읽기 전용 토큰으로 체크아웃하고 자격 증명을 파일에 남기지 않는다.
+원격 CI는 잡마다 새 GitHub-hosted Ubuntu 24.04 VM을 사용한다. `ir6-agentupgrade`도 고정 cosign과 로컬 파일만 쓰므로 같은 러너에서 실행한다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 직렬 비교 게이트도 IR-0에서 Helm과 호스트 Gateway API 번들을 핀으로 검증해 준비한다. CI는 읽기 전용 토큰으로 체크아웃하고 자격 증명을 파일에 남기지 않는다.
 
 도구 버전은 `tools/versions.lock`에서 선택한다. Goose, Syft, oasdiff, cosign의 Linux 릴리스는 `tools/runner-tool-releases.lock`의 SHA-256과 Go 빌드 정보를 검증한 뒤 설치한다. gosec는 잠근 소스 모듈을 Go 체크섬 DB로 확인하고 `tools/quality/gosec-package-loading.patch`를 적용해 고정 Go 버전으로 빌드한다. 바이너리의 자체 버전 표시는 `dev`이며, `sec` 로그에는 패치의 SHA-256을 남긴다.
 
