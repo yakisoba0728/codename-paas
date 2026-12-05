@@ -522,9 +522,20 @@ func (g *Gateway) dispatch(ctx context.Context, s stream, l live, envelope *agen
 }
 
 func (g *Gateway) handle(ctx context.Context, s stream, l live, frame agentwire.Message, leaseSequence *uint64) error {
-	bounded, cancel := context.WithTimeout(ctx, 2*checkTimeout)
+	bounded, cancel := context.WithTimeout(ctx, frameBound(frame))
 	defer cancel()
 	return g.handleFrame(bounded, s, l, frame, leaseSequence)
+}
+
+// frameBound is how long the gateway handles one frame. A receipt inserts
+// within checkTimeout, waits for its ack as long as the node does
+// (agentwire.ReceiptAckWait, D-055 2항) and checks the session again within
+// checkTimeout before it relays the ack; every other frame keeps 2*checkTimeout.
+func frameBound(frame agentwire.Message) time.Duration {
+	if _, ok := frame.(*agentwire.Receipt); ok {
+		return 2*checkTimeout + agentwire.ReceiptAckWait
+	}
+	return 2 * checkTimeout
 }
 
 func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agentwire.Message, leaseSequence *uint64) error {

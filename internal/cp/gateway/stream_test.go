@@ -118,6 +118,9 @@ func (i *receiptInbox) Insert(ctx context.Context, _ Scope, _ []byte) error {
 // its check timeout, but waits for the worker to commit the receipt as long
 // as the node waits for the ack (agentwire.ReceiptAckWait), so a slow commit
 // does not end the node's session before the node would.
+// The receipt frame reaches the ack wait through handle(), as the stream
+// delivers it, with the node's ReceiptAckWait left: other frames keep
+// 2*checkTimeout, which would cut an ack committed after 10 s.
 func TestReceiptAckWaitsAsLongAsTheNode(t *testing.T) {
 	peer := testPeer()
 	cp := &agentwire.HelloResult{SessionId: "00000000-0000-4000-8000-000000000005"}
@@ -139,17 +142,49 @@ func TestReceiptAckWaitsAsLongAsTheNode(t *testing.T) {
 		AgentId: peer.Identity.AgentId, TargetId: peer.Identity.TargetId, EnrollmentGeneration: 1, TrustGeneration: 1,
 		ReportProof: &agentwire.ReportProof{AgentId: peer.Identity.AgentId, SessionId: cp.SessionId},
 	}
-	if err := g.receipt(t.Context(), s, l, r); err != nil || len(wire.out) != 1 || wire.out[0] != ack {
+	var sequence uint64
+	if err := g.handle(t.Context(), s, l, r, &sequence); err != nil || len(wire.out) != 1 || wire.out[0] != ack {
 		t.Fatalf("receipt ack was not relayed: %v", err)
 	}
-	if inbox.left > checkTimeout || left <= checkTimeout || left < agentwire.ReceiptAckWait-time.Second || left > agentwire.ReceiptAckWait {
+	if inbox.left > checkTimeout || left <= 2*checkTimeout || left < agentwire.ReceiptAckWait-time.Second || left > agentwire.ReceiptAckWait {
 		t.Fatalf("receipt waits: insert %v, ack %v; want the check timeout and the node's %v", inbox.left, left, agentwire.ReceiptAckWait)
+	}
+	if frameBound(&agentwire.Heartbeat{}) != 2*checkTimeout {
+		t.Fatal("frames other than receipts lost their bound")
 	}
 	// An ack that does not come in that time still ends the session; the
 	// node sends the receipt again on the next one.
 	authority.await = func(context.Context) (*agentwire.ReceiptAck, error) { return nil, context.DeadlineExceeded }
-	if err := g.receipt(t.Context(), s, l, r); err == nil || len(wire.out) != 1 {
+	if err := g.handle(t.Context(), s, l, r, &sequence); err == nil || len(wire.out) != 1 {
 		t.Fatalf("a receipt without an ack was answered: %v", err)
+	}
+}
+
+// R1: a worker commit that takes 11 s, longer than the other frames' bound
+// but within the node's wait, still gets its ack relayed and keeps the session.
+func TestReceiptAckCommittedAfterTenSeconds(t *testing.T) {
+	peer := testPeer()
+	cp := &agentwire.HelloResult{SessionId: "00000000-0000-4000-8000-000000000005"}
+	l := live{peer: peer, hello: peer.Identity, checkpoint: cp}
+	ack := &agentwire.ReceiptAck{}
+	commit := 2*checkTimeout + time.Second
+	authority := &gatewayAuthority{await: func(ctx context.Context) (*agentwire.ReceiptAck, error) {
+		select {
+		case <-time.After(commit):
+			return ack, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	g := &Gateway{Authority: authority, Inbox: &receiptInbox{}}
+	s, wire := testStream()
+	r := &agentwire.Receipt{
+		AgentId: peer.Identity.AgentId, TargetId: peer.Identity.TargetId, EnrollmentGeneration: 1, TrustGeneration: 1,
+		ReportProof: &agentwire.ReportProof{AgentId: peer.Identity.AgentId, SessionId: cp.SessionId},
+	}
+	var sequence uint64
+	if err := g.handle(t.Context(), s, l, r, &sequence); err != nil || len(wire.out) != 1 || wire.out[0] != ack {
+		t.Fatalf("an ack committed after %v was not relayed: %v", commit, err)
 	}
 }
 
