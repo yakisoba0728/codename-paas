@@ -38,7 +38,12 @@ type PostgresStandby struct {
 // when connections move to a separately promoted physical standby.
 func NewPostgresFailover(t testing.TB) (*PostgresFailover, string) {
 	t.Helper()
-	run := newLiveRun(t, "CODENAME_TEST_POSTGRES")
+	return NewPostgresFailoverWithTimeout(t, liveTimeout)
+}
+
+func NewPostgresFailoverWithTimeout(t testing.TB, timeout time.Duration) (*PostgresFailover, string) {
+	t.Helper()
+	run := newLiveRunWithTimeout(t, "CODENAME_TEST_POSTGRES", timeout)
 	run.name = "cn-r2i-pg-" + strings.ToLower(rand.Text())
 	lab, err := newDockerRun(run)
 	if err != nil {

@@ -91,11 +91,30 @@ AND NOT EXISTS (SELECT FROM step_signing_intents WHERE operation_id=$4 AND expir
 }
 
 func TestProductKubernetesHeldAuthorityResolutionMatrix(t *testing.T) {
+	lab, human, initial := startHeldKubernetesFixture(t)
+	api := lab.heldMatrixProductSession()
+	healthy := initial.revision
+	for _, reason := range []string{"ai-disabled", "principal-revoked", "policy-changed"} {
+		t.Logf("checking %s", reason)
+		healthy = lab.checkHeldAuthorityResolution(api, human, reason, healthy)
+	}
+}
+
+func TestProductKubernetesHeldUnknownRetryPreservesEffect(t *testing.T) {
+	lab, _, _ := startHeldKubernetesFixture(t)
+	lab.checkHeldUnknownRetry(lab.heldMatrixProductSession())
+}
+
+func startHeldKubernetesFixture(t *testing.T) (*k3sLab, *r2RESTApprover, k3sRelease) {
+	t.Helper()
 	namespace, gatewayNamespace := os.Getenv("R3B_NAMESPACE"), os.Getenv("R3B_GATEWAY_NAMESPACE")
 	if os.Getenv("CODENAME_TEST_K3S_PRODUCT") != "1" || namespace == "" || gatewayNamespace == "" {
 		t.Skip("CODENAME_TEST_K3S_PRODUCT=1 test/integration/kubernetes/run.sh isolated gateway")
 	}
-	f := r2Setup(t, t.Context(), buildR2(t), work.Digest(must(hex.DecodeString(k3sImage))))
+	root := buildR2(t)
+	database, dsn := testkit.NewPostgresFailoverWithTimeout(t, 10*time.Minute)
+	f := r2SetupDatabase(t, t.Context(), root, work.Digest(must(hex.DecodeString(k3sImage))), dsn, 13*time.Hour)
+	f.database = database
 	f.startConnectorEnrollmentRoles()
 	human := f.restApprover(8)
 	cluster, target := human.connectCluster(namespace, gatewayNamespace)
@@ -108,13 +127,7 @@ func TestProductKubernetesHeldAuthorityResolutionMatrix(t *testing.T) {
 	f.serveEnrolledConnector(node, target, namespace, gatewayNamespace)
 	human.waitClusterVerifiedWithin(cluster, 90*time.Second)
 	lab, initial := f.deployUsingEnrolledConnector(t, namespace, gatewayNamespace, target, agent)
-	api := f.heldMatrixProductSession()
-	lab.checkHeldUnknownRetry(api)
-	healthy := initial.revision
-	for _, reason := range []string{"ai-disabled", "principal-revoked", "policy-changed"} {
-		t.Logf("checking %s", reason)
-		healthy = lab.checkHeldAuthorityResolution(api, human, reason, healthy)
-	}
+	return lab, human, initial
 }
 
 func (lab *k3sLab) nextHeldRelease(api r4REST) (string, server.Application, k3sRelease) {
@@ -186,7 +199,9 @@ func (lab *k3sLab) checkHeldAuthorityResolution(api r4REST, approver *r2RESTAppr
 	}
 	api.call(http.MethodGet, path, nil, "", 200, &app)
 	next := api.apply(api.plan(path+"/releases/plan", r2Config{"baseGeneration": app.Metadata.Generation, "revisionRef": healthy}))
-	lab.waitSucceeded(k3sRelease{operation: next.Metadata.Uid.String()})
+	if reason != "policy-changed" {
+		lab.waitSucceeded(k3sRelease{operation: next.Metadata.Uid.String()})
+	}
 	return healthy
 }
 

@@ -115,7 +115,7 @@ FROM operations c JOIN operations p ON (p.org_id,p.id)=(c.org_id,c.subject_id) W
 		t.Fatal("the changed effect did not settle on a separate first-attempt step")
 	}
 	f.assertR4Shift(edge, childID, r4EdgeRoute, r4AliasHost, 2, 5)
-	f.deployHeldMatrixRevision(prod, &app, healthy)
+	f.waitR4Rollout(applyHeldMatrixRevision(prod, &app, healthy))
 }
 
 func TestProductDockerHeldRouteRejectsOlderEdgeRetry(t *testing.T) {

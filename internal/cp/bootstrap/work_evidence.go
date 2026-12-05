@@ -158,18 +158,19 @@ func (s workEvidenceStore) retiring(ctx context.Context, tx *postgres.SigningSte
 }
 
 type workEvidence struct {
-	retryVersions    *heldRetryHellos
-	tx               *postgres.SigningStepTx
-	evidence         postgres.ManagedStepEvidence
-	node             trust.Identity
-	key              postgres.WorkSigningKeyRow
-	scope            model.ScopeRef
-	resource         work.ResourceRef
-	role             work.AgentRole
-	action           work.ActionKind
-	approvedInput    agentwire.SignerInput
-	approvedBytes    []byte
-	restoringRestart bool
+	retryVersions     *heldRetryHellos
+	heldRetryEvidence *postgres.HeldRetrySigningEvidence
+	tx                *postgres.SigningStepTx
+	evidence          postgres.ManagedStepEvidence
+	node              trust.Identity
+	key               postgres.WorkSigningKeyRow
+	scope             model.ScopeRef
+	resource          work.ResourceRef
+	role              work.AgentRole
+	action            work.ActionKind
+	approvedInput     agentwire.SignerInput
+	approvedBytes     []byte
+	restoringRestart  bool
 }
 
 func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence, row postgres.AgentIdentityRow,
@@ -295,7 +296,7 @@ func (e *workEvidence) Attempts(ctx context.Context) (signer.Attempts, error) {
 		raw, err := e.restore(time.Now())
 		return signer.Attempts{Latest: ports.SignedEnvelope(ports.NewWirePayload(raw))}, err
 	}
-	prior, err := e.tx.HeldRetryEvidence(ctx, e.evidence)
+	prior, err := e.readHeldRetry(ctx)
 	if err != nil || prior.PriorAttempt == 0 {
 		return signer.Attempts{UnsignedPredecessors: e.evidence.UnsignedPredecessors}, err
 	}
@@ -318,6 +319,13 @@ func (e *workEvidence) Attempts(ctx context.Context) (signer.Attempts, error) {
 		Digest: row.Lease.WorkDigest, PriorAttempt: prior.PriorAttempt, Plan: prior.Plan, Resolution: prior.Resolution,
 		Applied: true, Human: true, Retry: true,
 	}}, nil
+}
+
+func (e *workEvidence) readHeldRetry(ctx context.Context) (postgres.HeldRetrySigningEvidence, error) {
+	if e.heldRetryEvidence != nil {
+		return *e.heldRetryEvidence, nil
+	}
+	return e.tx.HeldRetryEvidence(ctx, e.evidence)
 }
 
 func (e *workEvidence) StoreEnvelope(ctx context.Context, raw ports.SignedEnvelope) error {

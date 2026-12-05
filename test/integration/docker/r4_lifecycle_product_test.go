@@ -103,17 +103,12 @@ func startR4DockerRollout(t *testing.T, configuredEdge bool) (*r2Fixture, r4Edge
 
 func startR4DockerFixture(t *testing.T, configuredEdge, directRoute bool) (*r2Fixture, r4Edge, *client.Client, work.Digest, work.Digest) {
 	t.Helper()
-	return startR4DockerFixtureWithTimeout(t, configuredEdge, directRoute, 0)
-}
-
-func startR4DockerFixtureWithTimeout(t *testing.T, configuredEdge, directRoute bool, timeout time.Duration) (*r2Fixture, r4Edge, *client.Client, work.Digest, work.Digest) {
-	t.Helper()
 	if os.Getenv("CODENAME_TEST_R4_WORKER") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
 		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
 	}
 	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, "r4life"), Timeout: timeout, UnixSocket: true})
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, "r4life"), UnixSocket: true})
 	var nodes [3]node
 	for i, lab := range labs {
 		nodes[i] = newNode(t, ctx, lab, byte(i))

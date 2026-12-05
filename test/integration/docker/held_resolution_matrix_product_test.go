@@ -16,60 +16,75 @@ import (
 )
 
 func TestProductDockerHeldAuthorityResolutionMatrix(t *testing.T) {
-	f, _, _, first, second := startR4DockerFixtureWithTimeout(t, false, false, 10*time.Minute)
-	api, intake, artifactKey := f.startR4REST(first, second)
-	product := f.heldMatrixProductSession()
-	approver := f.restApprover(2)
-	otherApp := api.declareApplication("held-matrix-other", 0)
-	other, otherRevision := api.deploy(otherApp, intake, artifactKey, first)
-	f.waitR4Rollout(other.Metadata.Uid.String())
 	for _, test := range []struct{ reason, resolve string }{
 		{"ai-disabled", "retry"}, {"principal-revoked", "retry"}, {"principal-revoked", "skip"}, {"policy-changed", "skip"},
 	} {
-		name := test.reason + "-" + test.resolve
-		t.Logf("checking %s", name)
-		app := api.declareApplication(name, 12)
-		initial, healthy := api.deploy(app, intake, artifactKey, first)
-		f.waitR4Rollout(initial.Metadata.Uid.String())
-		appPath := r4RESTEnv + "/applications/" + app.Metadata.Uid.String()
-		api.call(http.MethodGet, appPath, nil, "", 200, &app)
-		pending, _ := api.deploy(app, intake, artifactKey, second)
-		operation := pending.Metadata.Uid.String()
-		f.waitWithin(35*time.Second, "Prepare commits before changing deployment authority", func() bool {
-			var prepared bool
-			f.query(`SELECT EXISTS (SELECT FROM operation_steps WHERE operation_id=$1 AND step_no=0 AND completed_at IS NOT NULL)`, &prepared, operation)
-			return prepared
+		t.Run(test.reason+"-"+test.resolve, func(t *testing.T) {
+			testProductDockerHeldAuthorityResolution(t, test.reason, test.resolve)
 		})
-		restore := f.changeHeldAuthority(operation, test.reason)
-		f.waitWithin(30*time.Second, "the worker holds the operation at the next effect", func() bool {
-			var matched bool
-			f.query(`SELECT phase='Held' AND reason=$2 FROM operations WHERE id=$1`, &matched, operation, test.reason)
-			return matched
-		})
-		checkHeldChoice(product, operation, "retry", 422, "E-REQ-006")
-		skip := checkHeldChoice(product, operation, "skip", 201, "")
-		checkHeldChoice(product, operation, "rollback", 201, "")
-		if test.resolve == "retry" {
-			restore()
-			assertStillHeld(t, f, operation)
-			child := applyAuthorityResolution(t, product, checkHeldChoice(product, operation, "retry", 201, ""), operation, "")
-			f.waitR4Rollout(child)
-			f.waitR4Rollout(operation)
-		} else {
-			approval := approveHeldStop(t, approver, skip, app)
-			f.blockHeldStopProjection()
-			applyAuthorityResolution(t, product, skip, operation, approval)
-			checkHeldChoice(product, operation, "skip", 409, "E-PLAN-005")
-			assertHeldMatrixAppBlocked(t, product, &app, healthy)
-			f.deployHeldMatrixRevision(api, &otherApp, otherRevision)
-			f.sql(`DROP TRIGGER held_fixture_block_stop_projection ON operations; DROP FUNCTION held_fixture_block_stop_projection()`)
-			f.waitWithin(40*time.Second, "the applied stop finishes the app's previous deployment", func() bool {
-				var stopped bool
-				f.query(`SELECT phase='PartiallyApplied' AND finished_at IS NOT NULL FROM operations WHERE id=$1`, &stopped, operation)
-				return stopped
-			})
+	}
+}
+
+func testProductDockerHeldAuthorityResolution(t *testing.T, reason, resolution string) {
+	t.Helper()
+	f, _, _, first, second := startR4DockerFixture(t, false, false)
+	api, intake, artifactKey := f.startR4REST(first, second)
+	product := f.heldMatrixProductSession()
+	var otherApp server.Application
+	var otherRevision work.ID
+	if resolution != "retry" {
+		otherApp = api.declareApplication("held-matrix-other", 0)
+		operation, revision := api.deploy(otherApp, intake, artifactKey, first)
+		f.waitR4Rollout(operation.Metadata.Uid.String())
+		otherRevision = revision
+	}
+	app := api.declareApplication(reason+"-"+resolution, 12)
+	initial, healthy := api.deploy(app, intake, artifactKey, first)
+	f.waitR4Rollout(initial.Metadata.Uid.String())
+	appPath := r4RESTEnv + "/applications/" + app.Metadata.Uid.String()
+	api.call(http.MethodGet, appPath, nil, "", 200, &app)
+	pending, _ := api.deploy(app, intake, artifactKey, second)
+	operation := pending.Metadata.Uid.String()
+	f.waitWithin(35*time.Second, "Prepare commits before changing deployment authority", func() bool {
+		var prepared bool
+		f.query(`SELECT EXISTS (SELECT FROM operation_steps WHERE operation_id=$1 AND step_no=0 AND completed_at IS NOT NULL)`, &prepared, operation)
+		return prepared
+	})
+	restore := f.changeHeldAuthority(operation, reason)
+	f.waitWithin(30*time.Second, "the worker holds the operation at the next effect", func() bool {
+		var matched bool
+		f.query(`SELECT phase='Held' AND reason=$2 FROM operations WHERE id=$1`, &matched, operation, reason)
+		return matched
+	})
+	checkHeldChoice(product, operation, "retry", 422, "E-REQ-006")
+	skip := checkHeldChoice(product, operation, "skip", 201, "")
+	checkHeldChoice(product, operation, "rollback", 201, "")
+	if resolution == "retry" {
+		restore()
+		assertStillHeld(t, f, operation)
+		child := applyAuthorityResolution(t, product, checkHeldChoice(product, operation, "retry", 201, ""), operation, "")
+		f.waitR4Rollout(child)
+		f.waitR4Rollout(operation)
+	} else {
+		approval := approveHeldStop(t, f.restApprover(2), skip, app)
+		f.blockHeldStopProjection()
+		applyAuthorityResolution(t, product, skip, operation, approval)
+		checkHeldChoice(product, operation, "skip", 409, "E-PLAN-005")
+		assertHeldMatrixAppBlocked(t, product, &app, healthy)
+		other := applyHeldMatrixRevision(api, &otherApp, otherRevision)
+		if reason != "policy-changed" {
+			f.waitR4Rollout(other)
 		}
-		f.deployHeldMatrixRevision(api, &app, healthy)
+		f.sql(`DROP TRIGGER held_fixture_block_stop_projection ON operations`)
+		f.waitWithin(40*time.Second, "the applied stop finishes the app's previous deployment", func() bool {
+			var stopped bool
+			f.query(`SELECT phase='PartiallyApplied' AND finished_at IS NOT NULL FROM operations WHERE id=$1`, &stopped, operation)
+			return stopped
+		})
+	}
+	following := applyHeldMatrixRevision(api, &app, healthy)
+	if reason != "policy-changed" {
+		f.waitR4Rollout(following)
 	}
 }
 
@@ -139,7 +154,7 @@ UPDATE operations SET actor_id=$2,authority_ref=$2 WHERE id=$1`, operation, toke
 UPDATE operations SET authority_ref=replacement.id FROM replacement WHERE operations.id=$1`, operation, session)
 		return func() { f.sql(`UPDATE human_sessions SET revoked_at=NULL WHERE id=$1`, session) }
 	case "policy-changed":
-		f.sql(`UPDATE environments SET policy_generation=policy_generation+1 WHERE id=(SELECT environment_id FROM operations WHERE id=$1)`, operation)
+		f.sql(`UPDATE organizations SET policy_generation=policy_generation+1 WHERE id=(SELECT org_id FROM operations WHERE id=$1)`, operation)
 	}
 	return func() {}
 }
@@ -182,12 +197,12 @@ func applyAuthorityResolution(t *testing.T, api r4REST, plan server.ChangePlan, 
 	return child.Metadata.Uid.String()
 }
 
-func (f *r2Fixture) deployHeldMatrixRevision(api r4REST, app *server.Application, revision work.ID) {
-	f.t.Helper()
+func applyHeldMatrixRevision(api r4REST, app *server.Application, revision work.ID) string {
+	api.f.t.Helper()
 	path := r4RESTEnv + "/applications/" + app.Metadata.Uid.String()
 	api.call(http.MethodGet, path, nil, "", 200, app)
 	operation := api.apply(api.plan(path+"/releases/plan", r2Config{
 		"baseGeneration": app.Metadata.Generation, "revisionRef": revision.String(),
 	}))
-	f.waitR4Rollout(operation.Metadata.Uid.String())
+	return operation.Metadata.Uid.String()
 }

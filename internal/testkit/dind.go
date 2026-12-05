@@ -34,7 +34,6 @@ const (
 
 type DinDOptions struct {
 	Prefix      string
-	Timeout     time.Duration
 	UnixSocket  bool
 	RelayBinary string
 	SingleNode  bool
@@ -323,11 +322,7 @@ func ShortUnixSocketDir(t testing.TB) string {
 // DinDWithOptions provisions the shared lab with an optional name prefix and per-node socket.
 func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinDNode) {
 	t.Helper()
-	timeout := options.Timeout
-	if timeout <= 0 {
-		timeout = liveTimeout
-	}
-	run := newLiveRunWithTimeout(t, "CODENAME_TEST_DIND", timeout)
+	run := newLiveRun(t, "CODENAME_TEST_DIND")
 	if options.Prefix != "" {
 		if !dindPrefix.MatchString(options.Prefix) {
 			t.Fatal("invalid DinD resource prefix")
