@@ -16,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -117,6 +118,18 @@ VALUES ($1,$2,$3,$4,now()+interval '1 minute') ON CONFLICT DO NOTHING`,
 	if _, err := service.Apply(ctx, wrongPlan); !errors.Is(err, errcode.AUTH003) {
 		t.Fatalf("an action token applied a different plan: %v", err)
 	}
+	t.Run("AppliedResolutionExcludesAdoption", func(t *testing.T) {
+		markAppliedHeldStop(t, ctx, admin, scope, parent)
+		if _, err := service.Apply(ctx, apply); !errors.Is(err, errcode.RES002) {
+			t.Fatalf("adoption after resolution Apply: %v, want E-RES-002", err)
+		}
+		err := api.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+			return tx.(*tenantTx).lockAdoptionIncident(ctx, parent)
+		})
+		if !errors.Is(err, errcode.RES002) {
+			t.Fatalf("adoption lock after resolution Apply: %v, want E-RES-002", err)
+		}
+	})
 	result, err := service.Apply(ctx, apply)
 	requirePlanSQL(t, err)
 	same, err := service.Apply(ctx, apply)
@@ -137,6 +150,74 @@ VALUES ($1,$2,$3,$4,now()+interval '1 minute') ON CONFLICT DO NOTHING`,
 	t.Run("SuccessorSignature", func(t *testing.T) {
 		checkAdoptionUse(t, ctx, admin, scope, session, evidence, work.ID(result.Operation.ID))
 	})
+	t.Run("LateCompletionAfterAdoption", func(t *testing.T) {
+		assertAdoptedHoldRecordsCompletion(t, ctx, admin, scope, evidence)
+	})
+}
+
+func markAppliedHeldStop(t *testing.T, ctx context.Context, admin *pgx.Conn, scope ports.TenantScope, parent work.ID) {
+	t.Helper()
+	plan, err := (id.Random{}).New()
+	requireOK(t, err)
+	child, err := (id.Random{}).New()
+	requireOK(t, err)
+	_, err = admin.Exec(ctx, `WITH accepted AS (
+    SELECT o.org_id,o.project_id,o.environment_id,o.actor_id,o.authority_ref,o.policy_generation,o.trust_generation
+    FROM codename.operations o WHERE (o.org_id,o.id)=($1,$2)
+), reviewed AS (
+    INSERT INTO codename.change_plans(org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
+      input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,
+      risk_level,impact,change_count,phase,expires_at)
+    SELECT org_id,$3,project_id,environment_id,actor_id,'human','planResolveHeldOperation','Operation',$2,
+      sha256('resolve input'),sha256('resolve diff'),sha256('resolve plan'),' {"resolution":"skip"}','[]',1,
+      policy_generation,trust_generation,'sensitive','instant',1,'Applied',now()+interval '1 minute' FROM accepted
+    RETURNING id,plan_digest
+)
+INSERT INTO codename.operations(org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,
+    action,scope_kind,authority,authority_ref,trust_generation,policy_generation)
+SELECT a.org_id,$4,a.project_id,a.environment_id,r.id,r.plan_digest,a.actor_id,'Operation',$2,'planResolveHeldOperation',
+    'environment','managed',a.authority_ref,a.trust_generation,a.policy_generation FROM accepted a,reviewed r`,
+		scope.Ref().OrganizationID, parent, plan, child)
+	requireOK(t, err)
+	t.Cleanup(func() {
+		_, err := admin.Exec(ctx, `WITH removed AS (DELETE FROM codename.operations WHERE id=$1)
+DELETE FROM codename.change_plans WHERE id=$2`, child, plan)
+		requireOK(t, err)
+	})
+}
+
+func assertAdoptedHoldRecordsCompletion(t *testing.T, ctx context.Context, admin *pgx.Conn, scope ports.TenantScope,
+	evidence ports.TransitionAdoptionEvidence) {
+	t.Helper()
+	_, worker := openWorkFixture(t)
+	org, parent := scope.Ref().OrganizationID, evidence.Operation
+	_, err := admin.Exec(ctx, `UPDATE codename.operation_steps SET lease_fence=1
+WHERE (org_id,operation_id,step_no)=($1,$2,2)`, org, parent)
+	requireOK(t, err)
+	key := ports.StepKey{OrganizationID: org, OperationID: model.OperationID(parent), Step: 2, TrustGeneration: 1}
+	fence := ports.LeaseFence{Key: key, Attempt: 1, Token: 1, WorkDigest: sha256.Sum256([]byte("fixture"))}
+	frame := []byte("verified completion after adoption")
+	report := ports.VerifiedReport{Session: ports.AgentSessionRef{
+		AgentID: workID("00000000-0000-4000-8000-0000000000a6"), SessionID: workID("00000000-0000-4000-8000-0000000000c2"),
+		TrustGeneration: 1, EnrollmentGeneration: 1,
+	}, Sequence: 1, Digest: sha256.Sum256(frame)}
+	receipt := ports.StepReceipt{WorkDigest: fence.WorkDigest, Result: runtime.Receipt{
+		Outcome: runtime.OutcomeObserved, Resource: work.ResourceRef{ID: evidence.Resource,
+			Generation: work.Generation(evidence.Generation), Fence: work.ResourceFence(evidence.Fence)},
+	}}
+	requireOK(t, worker.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		return tx.(*tenantTx).RecordNodeReceipt(ctx, fence, receipt, report, evidence.Target, "Completed", 1, 7, "fixture-key", frame, make([]byte, 64))
+	}))
+	var recorded, settled bool
+	requireOK(t, admin.QueryRow(ctx, `SELECT EXISTS (SELECT FROM codename.work_receipts r
+    WHERE (r.org_id,r.operation_id,r.step_no)=(o.org_id,o.id,2) AND r.phase='Completed'),
+    o.phase <> 'Held' OR s.completed_at IS NOT NULL OR EXISTS (SELECT FROM codename.audit_events a
+    WHERE (a.org_id,a.operation_id)=(o.org_id,o.id) AND a.action='operation.result-confirmed')
+FROM codename.operations o JOIN codename.operation_steps s ON (s.org_id,s.operation_id)=(o.org_id,o.id)
+WHERE (o.org_id,o.id,s.step_no)=($1,$2,2)`, org, parent).Scan(&recorded, &settled))
+	if !recorded || settled {
+		t.Fatalf("after adoption: receipt recorded=%v, parent advanced=%v", recorded, settled)
+	}
 }
 
 func signAdoptionIntent(t *testing.T, ctx context.Context, admin *pgx.Conn, org, operation work.ID, step int) {
