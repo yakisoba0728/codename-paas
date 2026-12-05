@@ -18,7 +18,7 @@ import (
 const liveReceiptAuthority = `
 SELECT i.resource_id, i.resource_generation::bigint, i.resource_fence::bigint,
        c.certificate_chain_der, a.public_key_fingerprint::bytea,
-       (i.role = 'edge' AND i.authorized_action = 'ApplyRoute'), (i.authorized_action = 'RunBuild'),
+       (i.role IN ('edge', 'cluster-connector') AND i.authorized_action = 'ApplyRoute'), (i.authorized_action = 'RunBuild'),
        p.active_session_id <> $14
 FROM step_signing_intents AS i
 JOIN signed_envelopes AS e USING (org_id, operation_id, step_no, sequence_no)

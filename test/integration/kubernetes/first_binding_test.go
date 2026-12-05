@@ -21,7 +21,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
 )
 
 // TestFirstBindingRollbackOnK3s fails a first SHIFT under the connector Role,
@@ -38,7 +37,6 @@ func TestFirstBindingRollbackOnK3s(t *testing.T) {
 	check(t, err)
 	app := fixturePlacement(config.Target)
 	app.Resource.ID, app.ApplicationID, app.RevisionID = work.ID{93}, work.ID{93}, work.ID{94}
-	app.Kubernetes.Hostname = ""
 	plan := stage(t, executor, config, app)
 	waitForCandidatePods(t, admin, namespace, app.RevisionID)
 	shift := signedRevision(t, config, plan.Actions[1].(runtime.KubernetesRevision).Spec())
@@ -78,17 +76,15 @@ func TestFirstBindingRollbackOnK3s(t *testing.T) {
 
 func assertParkedRouteRejected(t *testing.T, executor *adapter.Executor, config adapter.Config, app runtime.ResolvedPlacement, observation runtime.Observation) {
 	t.Helper()
-	settings := *app.Kubernetes
-	settings.Hostname = hostname
-	app.Kubernetes = &settings
-	plan, err := (planner.Planner{}).Plan(app, observation)
-	check(t, err)
-	route := plan.Actions[len(plan.Actions)-1]
-	if route.Kind() != work.ActionApplyRoute {
-		t.Fatalf("expected a route action, got %v", route.Kind())
-	}
+	// A placement before its first binding cannot back a route resource.
+	_ = observation
+	route := gatewayRouteAction(t, executor, app, hostname)
 	receipt, err := executor.Apply(t.Context(), envelope(t, config.Target, route))
-	if !errors.Is(err, adapter.ErrBackend) || receipt.Outcome != runtime.OutcomeRejected {
+	var want error = adapter.ErrBackend
+	if config.Profile != runtime.ProfileGateway {
+		want = errcode.RUN001 // an ingress connector issues no route
+	}
+	if !errors.Is(err, want) || receipt.Outcome != runtime.OutcomeRejected {
 		t.Fatalf("route to a parked Service: %+v %v", receipt, err)
 	}
 }

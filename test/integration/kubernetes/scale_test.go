@@ -30,7 +30,6 @@ func TestScaleServingRevisionOnK3s(t *testing.T) {
 	check(t, err)
 	app := fixturePlacement(config.Target)
 	app.Resource.ID, app.ApplicationID, app.RevisionID = work.ID{91}, work.ID{91}, work.ID{92}
-	app.Kubernetes.Hostname = ""
 	shiftPlan(t, executor, config, app, runtime.ID{})
 	stable := readService(t, connector, namespace, app.Resource)
 	if stable.Spec.Selector[revisionLabel] != app.RevisionID.String() {

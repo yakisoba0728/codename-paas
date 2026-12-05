@@ -22,10 +22,22 @@ func PrepareEdgeWork(binding ports.EdgeWorkBinding, raw []byte) (EdgeWork, error
 		return EdgeWork{}, errcode.ROUTE002
 	}
 	resource := work.ResourceRef{ID: binding.Route, Generation: binding.Generation, Fence: binding.Fence}
-	route, err := workcodec.DecodeEdgeRoute(message, resource)
-	if err != nil || string(route.Intent.Hostname) != binding.Host || message.GetApplyRoute().GroupId != binding.Group.String() ||
-		route.Remove != binding.Remove || route.Profile != binding.Profile {
-		return EdgeWork{}, errcode.ROUTE002
+	role := work.RoleEdge
+	if binding.Kubernetes {
+		// A K Gateway route goes to the cluster connector of the group's only
+		// cluster target. The connector checks the signed Gateway binding.
+		route, err := workcodec.DecodeKubernetesRoute(message, resource)
+		if err != nil || route.Hostname != binding.Host || route.Group != binding.Group || route.Remove != binding.Remove ||
+			binding.Profile != "gateway" {
+			return EdgeWork{}, errcode.ROUTE002
+		}
+		role = work.RoleClusterConnector
+	} else {
+		route, err := workcodec.DecodeEdgeRoute(message, resource)
+		if err != nil || string(route.Intent.Hostname) != binding.Host || message.GetApplyRoute().GroupId != binding.Group.String() ||
+			route.Remove != binding.Remove || route.Profile != binding.Profile {
+			return EdgeWork{}, errcode.ROUTE002
+		}
 	}
 	input, err := workcodec.DecodeSignerInput(raw)
 	if err != nil {
@@ -41,8 +53,8 @@ func PrepareEdgeWork(binding ports.EdgeWorkBinding, raw []byte) (EdgeWork, error
 			InputDigest: input.Digest, PolicyGeneration: binding.Policy,
 		},
 		InstallationID: binding.Installation, OrganizationID: binding.Organization, ProjectID: binding.Project,
-		EnvironmentID: binding.Environment, ResourceID: binding.Route,
-		Role: work.RoleEdge, Scope: work.ScopeEnvironment, Input: input,
+		EnvironmentID: binding.Environment, ResourceID: binding.Route, ClusterTarget: binding.Kubernetes,
+		Role: role, Scope: work.ScopeEnvironment, Input: input,
 	})
 	if err != nil {
 		return EdgeWork{}, errcode.ROUTE002

@@ -98,10 +98,11 @@ func assertGatewayPolicyDenied(t *testing.T, executor *Executor, server *apiFixt
 
 func TestGatewayRouteParentNamespace(t *testing.T) {
 	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
-	action := runtime.KubernetesRouteSpec{Ref: fixtureRef(), Profile: runtime.ProfileGateway, Hostname: "app.test", Port: 80}
+	action := gatewayRoute(fixtureRef().ID, "http")
 	for _, ns := range []string{"fixture", "operator"} {
 		executor.config.GatewayNamespace = ns
-		route := executor.httpRoute(executor.metadata(action.Ref), action)
+		action.Parent.Namespace = ns
+		route := httpRoute(executor.metadata(action.Ref), action, "cn-backend", 8080)
 		route.Generation = 1
 		parent := route.Spec.ParentRefs[0]
 		if route.Namespace != "fixture" || parent.Namespace == nil || string(*parent.Namespace) != ns {

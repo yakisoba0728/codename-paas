@@ -106,10 +106,14 @@ func assertNamespaceWriteRejected(t *testing.T, executor *adapter.Executor, conf
 	configureReferenceFixture(t, &placement)
 	plan, err := (planner.Planner{}).Plan(placement, observationWithCapability(config.Target, config.Profile))
 	check(t, err)
-	if len(plan.Actions) != 3 {
-		t.Fatalf("expected prepare, shift and route: %v", plan.Actions)
+	if len(plan.Actions) != 2 {
+		t.Fatalf("expected prepare and shift: %v", plan.Actions)
 	}
-	for _, action := range plan.Actions {
+	actions := plan.Actions
+	if config.Profile == runtime.ProfileGateway {
+		actions = append(actions, gatewayRouteAction(t, executor, placement, hostname))
+	}
+	for _, action := range actions {
 		receipt, err := executor.Apply(t.Context(), envelope(t, config.Target, action))
 		if !errors.Is(err, runtime.ErrObservationOnly) || errcode.Of(err) != errcode.RUN002 ||
 			receipt.Outcome != runtime.OutcomeRejected || !strings.Contains(err.Error(), "rbac_permissions") {

@@ -139,10 +139,6 @@ func testKubernetesTLS(t *testing.T, now time.Time) {
 		if err != nil || plan.Certificate() != CertManager {
 			t.Fatalf("%s 인증서 소유=%q, 오류=%v", profile, plan.Certificate(), err)
 		}
-		action, err := plan.KubernetesAction()
-		if err != nil || action.Spec().Profile != profile || action.Spec().Hostname != spec.Host || action.Spec().Ref != spec.Resource || action.Spec().Port != 8080 {
-			t.Fatalf("Kubernetes 동작=%+v, 오류=%v", action, err)
-		}
 	}
 	testGatewayCertificateNamespace(t, spec, auth, now)
 	verified := auth.backend.TLS

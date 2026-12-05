@@ -64,9 +64,6 @@ func TestPlacementProfiles(t *testing.T) {
 		{name: "tagged repository", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			p.Kubernetes.Repository = "registry.example/app:tag"
 		}, wantErr: runtime.ErrInvalidPlacement, code: string(errcode.REQ006)},
-		{name: "invalid host", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
-			p.Kubernetes.Hostname = "*.foo.example"
-		}, wantErr: runtime.ErrInvalidPlacement, code: string(errcode.REQ006)},
 		{name: "unsupported node label operator", configure: func(p *runtime.ResolvedPlacement, o *runtime.Observation) {
 			p.Kubernetes.NodeRequirements = []runtime.KubernetesNodeRequirement{{Key: "zone", Value: "test", Operator: "In"}}
 			o.Kubernetes.Capabilities.KubernetesNodeLabels = []map[string]string{{"zone": "test"}}
@@ -125,7 +122,7 @@ func assertRejected(t *testing.T, result runtime.RuntimePlan, diagnostics runtim
 
 func assertEffects(t *testing.T, result runtime.RuntimePlan, placement runtime.ResolvedPlacement, profile string) {
 	t.Helper()
-	if len(result.Actions) != 3 || result.Resource != placement.Resource || result.Target != placement.Target {
+	if len(result.Actions) != 2 || result.Resource != placement.Resource || result.Target != placement.Target {
 		t.Fatalf("unexpected plan: %+v", result)
 	}
 	revision, ok := result.Actions[0].(runtime.KubernetesRevision)
@@ -134,11 +131,10 @@ func assertEffects(t *testing.T, result runtime.RuntimePlan, placement runtime.R
 		rollout.Stage != runtime.KubernetesPrepare || rollout.RevisionID != placement.RevisionID || rollout.Replicas != placement.Kubernetes.Replicas {
 		t.Fatalf("unexpected rollout: %+v", result.Actions[0])
 	}
-	action, ok := result.Actions[2].(runtime.KubernetesRoute)
-	route := action.Spec()
-	if !ok || route.Ref != placement.Resource || route.Profile != profile || route.Hostname != placement.Kubernetes.Hostname ||
-		route.Port != rollout.Port {
-		t.Fatalf("unexpected route: %+v", result.Actions[2])
+	for _, action := range result.Actions {
+		if _, route := action.(runtime.KubernetesRoute); route || action.Kind() == work.ActionApplyRoute {
+			t.Fatalf("%s deployment plan changed a route: %+v", profile, action)
+		}
 	}
 }
 
@@ -151,7 +147,7 @@ func placementFixture(profile string) (runtime.ResolvedPlacement, runtime.Observ
 		Target: target, Resource: work.ResourceRef{ID: work.ID{3}, Generation: 1, Fence: 1},
 		RevisionID: work.ID{4}, ImageDigest: work.Digest{5},
 		Kubernetes: &runtime.KubernetesPlacement{
-			Repository: "registry.example/app", Replicas: 2, Port: 8080, Hostname: "app.test",
+			Repository: "registry.example/app", Replicas: 2, Port: 8080,
 		},
 	}
 	observation := runtime.Observation{Target: target, Kubernetes: &runtime.KubernetesObservation{
@@ -160,21 +156,18 @@ func placementFixture(profile string) (runtime.ResolvedPlacement, runtime.Observ
 	return placement, observation
 }
 
-func TestNamedServicePortKeptAcrossRevisions(t *testing.T) {
+func TestNamedPortsReachTheRevision(t *testing.T) {
 	placement, observation := placementFixture(runtime.ProfileGateway)
 	placement.Kubernetes.Port = 0
 	placement.Kubernetes.Ports = []runtime.KubernetesPort{{Name: "app", Port: 8081}}
-	placement.Kubernetes.RoutePort = "app"
 	observation.Kubernetes.ServicePorts = []runtime.KubernetesPort{{Name: "app", Port: 80}}
 	result, err := (Planner{}).Plan(placement, observation)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if route := result.Actions[2].(runtime.KubernetesRoute).Spec(); route.PortName != "app" || route.Port != 80 {
-		t.Fatalf("route moved from its stable named port: %+v", route)
-	}
-	placement.Kubernetes.Ports = []runtime.KubernetesPort{{Name: "metrics", Port: 8082}}
-	if _, err := (Planner{}).Plan(placement, observation); !errors.Is(err, errcode.REQ006) {
-		t.Fatalf("routed name removal: %v", err)
+	// The stable Service keeps port numbers by name; the connector checks the
+	// names owned routes use when it switches (D-029 supplement).
+	if len(result.Actions) != 2 || !reflect.DeepEqual(result.Actions[0].(runtime.KubernetesRevision).Spec().Ports, placement.Kubernetes.Ports) {
+		t.Fatalf("unexpected named-port plan: %+v", result.Actions)
 	}
 }

@@ -11,11 +11,13 @@ const (
 	routeTransitionCheckPath = "/v1/transitions/check-route"
 	transitionConfirmPath    = "/v1/transitions/confirm"
 	heldRetryAgentPath       = "/v1/transitions/check-retry-agent"
+	kubernetesRouteCheckPath = "/v1/transitions/check-kubernetes-route"
 )
 
 func StartTransitionReview(ctx context.Context, endpoint Endpoint, review ports.TransitionAdoptionReviewer,
-	confirm ports.TransitionAdoptionConfirmer, check ports.RouteTransitionChecker, retry ports.HeldRetryAgentChecker) (*Server, error) {
-	if review == nil || confirm == nil || check == nil || retry == nil {
+	confirm ports.TransitionAdoptionConfirmer, check ports.RouteTransitionChecker, retry ports.HeldRetryAgentChecker,
+	kubernetes ports.KubernetesRouteCapabilityChecker) (*Server, error) {
+	if review == nil || confirm == nil || check == nil || retry == nil || kubernetes == nil {
 		return nil, ErrConfig
 	}
 	return serve(ctx, endpoint, map[string]handler{
@@ -26,6 +28,9 @@ func StartTransitionReview(ctx context.Context, endpoint Endpoint, review ports.
 		}),
 		transitionConfirmPath: procedure(func(ctx context.Context, req ports.TransitionAdoptionConfirmation) (struct{}, error) {
 			return struct{}{}, confirm(ctx, req)
+		}),
+		kubernetesRouteCheckPath: procedure(func(ctx context.Context, req ports.KubernetesRouteCapabilityCheck) (struct{}, error) {
+			return struct{}{}, kubernetes(ctx, req)
 		}),
 	})
 }
@@ -53,5 +58,12 @@ func NewRouteTransitionChecker(endpoint Endpoint) ports.RouteTransitionChecker {
 func NewHeldRetryAgentChecker(endpoint Endpoint) ports.HeldRetryAgentChecker {
 	return func(ctx context.Context, request ports.HeldRetryAgentRequest) (bool, error) {
 		return call[ports.HeldRetryAgentRequest, bool](ctx, endpoint, heldRetryAgentPath, request)
+	}
+}
+
+func NewKubernetesRouteCapabilityChecker(endpoint Endpoint) ports.KubernetesRouteCapabilityChecker {
+	return func(ctx context.Context, request ports.KubernetesRouteCapabilityCheck) error {
+		_, err := call[ports.KubernetesRouteCapabilityCheck, struct{}](ctx, endpoint, kubernetesRouteCheckPath, request)
+		return err
 	}
 }

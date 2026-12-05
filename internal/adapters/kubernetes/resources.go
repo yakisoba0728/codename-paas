@@ -12,7 +12,6 @@ import (
 
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
-	networking "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -21,7 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/util/csaupgrade"
-	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -354,93 +352,5 @@ func service(stamp meta.ObjectMeta, deployment *apps.Deployment, ports []core.Se
 	return &core.Service{
 		TypeMeta: meta.TypeMeta{APIVersion: "v1", Kind: "Service"}, ObjectMeta: stamp,
 		Spec: core.ServiceSpec{Type: core.ServiceTypeClusterIP, Selector: deployment.Spec.Selector.MatchLabels, Ports: ports},
-	}
-}
-
-func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRouteSpec) error {
-	stamp := e.metadata(action.Ref)
-	backend, exists, err := readOwned(ctx, e.kube.CoreV1().Services(e.config.Namespace), stamp)
-	if err != nil {
-		return err
-	}
-	if !exists || !allowedService(&backend.Spec) || backend.Annotations[initialBindingKey] != "" {
-		return ErrBackend
-	}
-	if action.RevisionID != (runtime.ID{}) && (backend.Spec.Selector[revisionKey] != action.RevisionID.String() ||
-		backend.Annotations[switchKey] != "" || backend.Annotations[failedSwitchKey] == action.RevisionID.String()) {
-		return ErrStaleResource
-	}
-	if action.RevisionID != (runtime.ID{}) && e.sameRoute(ctx, stamp, backend, action) {
-		return nil
-	}
-	if action.Port, err = servicePort(backend.Spec.Ports, action); err != nil {
-		return err
-	}
-	if action.Profile == runtime.ProfileIngress {
-		return applyRouteObject(ctx, e.kube.NetworkingV1().Ingresses(e.config.Namespace), e.ingress(stamp, action), stamp)
-	}
-	return applyRouteObject(ctx, e.gateway.HTTPRoutes(e.config.Namespace), e.httpRoute(stamp, action), stamp)
-}
-
-func servicePort(ports []core.ServicePort, action runtime.KubernetesRouteSpec) (uint16, error) {
-	name := action.PortName
-	if name == "" {
-		name = "http"
-	}
-	for _, port := range ports {
-		if port.Name == name && port.Port > 0 && port.Port <= 65535 {
-			return uint16(port.Port), nil
-		}
-	}
-	return 0, errcode.REQ006
-}
-
-func applyRouteObject[T object](ctx context.Context, client resourceClient[T], desired T, stamp meta.ObjectMeta) error {
-	current, exists, err := readOwned(ctx, client, stamp)
-	if err != nil {
-		return err
-	}
-	return applyObject(ctx, client, desired, current, exists)
-}
-
-func (e *Executor) httpRoute(stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) *gateway.HTTPRoute {
-	return &gateway.HTTPRoute{
-		TypeMeta:   meta.TypeMeta{APIVersion: gateway.GroupVersion.String(), Kind: "HTTPRoute"},
-		ObjectMeta: stamp,
-		Spec: gateway.HTTPRouteSpec{
-			CommonRouteSpec: gateway.CommonRouteSpec{ParentRefs: []gateway.ParentReference{{
-				Name:        gateway.ObjectName(e.config.GatewayName),
-				Namespace:   new(gateway.Namespace(e.config.GatewayNamespace)),
-				SectionName: new(gateway.SectionName(e.config.Listener)),
-			}}},
-			Hostnames: []gateway.Hostname{gateway.Hostname(action.Hostname)},
-			Rules: []gateway.HTTPRouteRule{{BackendRefs: []gateway.HTTPBackendRef{{
-				BackendRef: gateway.BackendRef{BackendObjectReference: gateway.BackendObjectReference{
-					Name: gateway.ObjectName(stamp.Name), Port: new(gateway.PortNumber(action.Port)),
-				}},
-			}}}},
-		},
-	}
-}
-
-func (e *Executor) ingress(stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) *networking.Ingress {
-	host := string(action.Hostname)
-	return &networking.Ingress{
-		TypeMeta:   meta.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"},
-		ObjectMeta: stamp,
-		Spec: networking.IngressSpec{
-			IngressClassName: new(e.config.Class),
-			TLS:              []networking.IngressTLS{{Hosts: []string{host}, SecretName: e.config.TLSSecret}},
-			Rules: []networking.IngressRule{{
-				Host: host, IngressRuleValue: networking.IngressRuleValue{HTTP: &networking.HTTPIngressRuleValue{
-					Paths: []networking.HTTPIngressPath{{
-						Path: "/", PathType: new(networking.PathTypePrefix),
-						Backend: networking.IngressBackend{Service: &networking.IngressServiceBackend{
-							Name: stamp.Name, Port: networking.ServiceBackendPort{Number: int32(action.Port)},
-						}},
-					}},
-				}},
-			}},
-		},
 	}
 }

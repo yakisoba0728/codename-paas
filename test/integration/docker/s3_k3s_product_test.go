@@ -35,6 +35,7 @@ func TestS3ProductKubernetesTransitionAdoption(t *testing.T) {
 		t.Skip("CODENAME_TEST_K3S_PRODUCT=1 test/integration/kubernetes/run.sh isolated gateway")
 	}
 	f := r2Setup(t, t.Context(), buildR2(t), work.Digest(must(hex.DecodeString(k3sImage))))
+	f.directRoutes, f.routeCompletion = true, true
 	f.startConnectorEnrollmentRoles()
 	human := f.restApprover(8)
 	cluster, target := human.connectCluster(namespace, gatewayNamespace)
@@ -48,8 +49,14 @@ func TestS3ProductKubernetesTransitionAdoption(t *testing.T) {
 	// The connector proves NetworkPolicy enforcement before signing its first observation.
 	human.waitClusterVerifiedWithin(cluster, 90*time.Second)
 	lab, first := f.deployUsingEnrolledConnector(t, namespace, gatewayNamespace, target, agent)
-	lab.publishS3FixtureRoute()
+	api := r4REST{f: f, address: "http://" + f.api, bearer: human.sessions[0], client: human.client}
+	route := lab.planK3sProductRoute(api, target, agent)
+	// The test serves the host through the connector's HTTPRoute.
 	lab.assertS3GatewayRevision(first.revision)
+	lab.deleteK3sProductRoute(api, route, routeGeneration(api, route))
+	// The rollouts below confirm their SHIFT with EndpointSlices only: an owned
+	// route would need the public probe the lab lacks.
+	lab.publishS3FixtureRoute()
 
 	held := k3sRelease{plan: "00000000-0000-4000-8000-0000000001f0", operation: "00000000-0000-4000-8000-0000000001f1",
 		revision: "00000000-0000-4000-8000-0000000001f2", outbox: "00000000-0000-4000-8000-0000000001f3", generation: 2}
@@ -79,7 +86,6 @@ AND NOT EXISTS (SELECT FROM step_signing_intents WHERE operation_id=$4 AND expir
 	})
 	lab.assertS3GatewayRevision(first.revision)
 
-	api := r4REST{f: f, address: "http://" + f.api, bearer: human.sessions[0], client: human.client}
 	adoption := api.planS3Adoption(held.operation, k3sService, target.String())
 	apply := api.s3ApplyHeaders(adoption, held.operation, human.code)
 	var applied server.Operation
@@ -88,6 +94,11 @@ AND NOT EXISTS (SELECT FROM step_signing_intents WHERE operation_id=$4 AND expir
 		checkHeldChoice(api, held.operation, choice, 409, "E-RES-002")
 	}
 	lab.assertS3ConnectorSuccessor(api, held, first, applied, replacementID)
+	// Last: the narrowed listener leaves the connector's periodic evidence
+	// degraded until its next recheck. A signed removal still deletes the
+	// route the narrowed listener refused.
+	outside := lab.assertK3sOutsideListener(api)
+	lab.deleteK3sProductRoute(api, outside, routeGeneration(api, outside))
 }
 
 func TestProductKubernetesHeldAuthorityResolutionMatrix(t *testing.T) {

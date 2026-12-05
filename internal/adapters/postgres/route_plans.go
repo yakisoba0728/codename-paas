@@ -340,7 +340,19 @@ func (s EdgeConfiguration) applyRouteSet(ctx context.Context, tx ports.TenantTx,
 	base := signedStepGeneration(uint64(plan.BaseGeneration))
 	direct := s.RouteWork != nil && simpleManualRoute(input, state.subject)
 	profileChange := state.subject.ExposureMode != input.Spec.Exposure.Mode
-	if err := s.checkRouteSet(ctx, db, target, base, profileChange, direct); err != nil {
+	kubernetes, err := routeOnKubernetes(ctx, db, "planRouteSet", input, state.subject)
+	if err != nil {
+		return err
+	}
+	if kubernetes {
+		// The plan admitted only an unchanged K group, edge and manual DNS. The
+		// Docker route transition review does not apply to a cluster target.
+		direct = true
+		err = checkRouteChange(ctx, db, target, base, false, nil)
+	} else {
+		err = s.checkRouteSet(ctx, db, target, base, profileChange, direct)
+	}
+	if err != nil {
 		return err
 	}
 	if direct {
@@ -404,7 +416,7 @@ func createApprovedRoute(ctx context.Context, db *tenantTx, target work.ID, inpu
 }
 
 func (s EdgeConfiguration) applyRouteDelete(ctx context.Context, tx ports.TenantTx, plan model.ChangePlan) error {
-	db, meta, _, err := configurationInput[routeChangeInput](ctx, s, tx, plan)
+	db, meta, input, err := configurationInput[routeChangeInput](ctx, s, tx, plan)
 	if err != nil {
 		return err
 	}
@@ -413,6 +425,26 @@ func (s EdgeConfiguration) applyRouteDelete(ctx context.Context, tx ports.Tenant
 	}
 	if err := checkRouteChange(ctx, db, meta.Resource.Resource.ID, signedStepGeneration(uint64(plan.BaseGeneration)), false, nil); err != nil {
 		return err
+	}
+	state, err := loadRoutePlanState(ctx, db, "planRouteDelete", meta.Resource.Resource.ID, input)
+	if err != nil {
+		return err
+	}
+	kubernetes, err := routeOnKubernetes(ctx, db, "planRouteDelete", input, state.subject)
+	if err != nil {
+		return err
+	}
+	if kubernetes {
+		execution, err := s.kubernetesRouteExecution(ctx, db, "planRouteDelete", meta.Resource.Resource.ID, input, state)
+		if err != nil {
+			return err
+		}
+		if !validRouteExecution(meta.Input, execution) {
+			return errcode.PLAN003
+		}
+		if len(execution.CanonicalInput) == 0 {
+			return deleteUnissuedKubernetesRoute(ctx, db, plan, meta.Resource.Resource.ID)
+		}
 	}
 	return configurationWrite(db.queries.StageApprovedRouteChange(ctx, sqlgen.StageApprovedRouteChangeParams{
 		OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: signedStepGeneration(uint64(plan.BaseGeneration)),

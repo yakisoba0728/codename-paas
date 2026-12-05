@@ -47,19 +47,31 @@ func TestConnectorRollout(t *testing.T) {
 				Ref: ref, RevisionID: work.ID{9}, Repository: "registry.example/app",
 				Digest: work.Digest{7}, Port: 8080, Replicas: 1,
 			}
-			route := runtime.KubernetesRouteSpec{Ref: ref, Hostname: "app.test", Profile: profile, Port: 8080}
+			route := gatewayRoute(ref.ID, "http")
 			checkApply(t, executor, revisionAction(t, revision))
-			checkApply(t, executor, routeAction(t, route))
 			checkApply(t, executor, revisionAction(t, revision))
-			if posts, patches := server.counts(); posts != 3 || patches != 3 {
+			if posts, patches := server.counts(); posts != 2 || patches != 2 {
 				t.Fatalf("expected race-safe create and repeated apply: %d POST, %d PATCH", posts, patches)
 			}
-			name := "/" + executor.metadata(ref).Name
 			server.setStatus(t, appPath+"/"+revisionDeploymentName(ref.ID, revision.RevisionID), `{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1,"availableReplicas":1}`)
 			server.seedReadyEndpoint(t, executor, revision)
-			if profile == runtime.ProfileGateway {
-				exerciseRouteStatus(t, executor, server, routePath+name, ref)
+			if profile != runtime.ProfileGateway {
+				// An ingress connector issues no route (D-029 supplement).
+				receipt, err := executor.Apply(t.Context(), bound(t, executor, routeAction(t, route)))
+				if !errors.Is(err, errcode.RUN001) || receipt.Outcome != runtime.OutcomeRejected {
+					t.Fatalf("ingress connector applied a route: %+v %v", receipt, err)
+				}
+				// Without a route the stable Service is reported by
+				// ObserveOwnedResource, never as publicly served.
+				requireReadiness(t, executor, ref, false)
+				return
 			}
+			checkApply(t, executor, routeAction(t, route))
+			checkApply(t, executor, routeAction(t, route))
+			if posts, patches := server.counts(); posts != 3 || patches != 4 {
+				t.Fatalf("expected one race-safe route create and a repeated route apply: %d POST, %d PATCH", posts, patches)
+			}
+			exerciseRouteStatus(t, executor, server, routePath+"/"+executor.metadata(route.Ref).Name, ref)
 			exercisePublicHealth(t, executor, ref)
 		})
 	}
@@ -84,7 +96,8 @@ func exerciseRouteStatus(t *testing.T, executor *Executor, server *apiFixture, p
 		"controllerName":"example.test/controller","conditions":[
 		{"type":"Accepted","status":"True","observedGeneration":1},
 		{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}`
-	requireReadiness(t, executor, ref, false)
+	// The confirmed route is served; each stale or foreign status withdraws it.
+	requireReadiness(t, executor, ref, true)
 	for _, stage := range []struct{ old, value string }{
 		{`"observedGeneration":1`, `"observedGeneration":2`},
 		{`"sectionName":"https"`, `"sectionName":"other"`},
@@ -135,13 +148,16 @@ func TestGuardedApply(t *testing.T) {
 }
 
 func TestRouteChecksBackendAndProfile(t *testing.T) {
-	executor, server := fixtureExecutor(t, runtime.ProfileGateway)
-	route := runtime.KubernetesRouteSpec{Ref: fixtureRef(), Hostname: "app.test", Port: 80, Profile: runtime.ProfileIngress}
-	receipt, err := executor.Apply(t.Context(), bound(t, executor, routeAction(t, route)))
-	if !errors.Is(err, runtime.ErrUnsupported) || receipt.Outcome != runtime.OutcomeRejected {
+	ingress, server := fixtureExecutor(t, runtime.ProfileIngress)
+	route := gatewayRoute(fixtureRef().ID, "http")
+	receipt, err := ingress.Apply(t.Context(), bound(t, ingress, routeAction(t, route)))
+	if !errors.Is(err, runtime.ErrUnsupported) || !errors.Is(err, errcode.RUN001) || receipt.Outcome != runtime.OutcomeRejected {
 		t.Fatalf("profile mismatch: %+v %v", receipt, err)
 	}
-	route.Profile = runtime.ProfileGateway
+	if posts, patches := server.counts(); posts != 0 || patches != 0 {
+		t.Fatal("ingress connector attempted route writes")
+	}
+	executor, server := fixtureExecutor(t, runtime.ProfileGateway)
 	_, err = executor.Apply(t.Context(), bound(t, executor, routeAction(t, route)))
 	if !errors.Is(err, ErrBackend) {
 		t.Fatalf("route without backend: %v", err)
@@ -275,6 +291,7 @@ type apiFixture struct {
 	mu             sync.Mutex
 	objects        map[string]string
 	posts, patches int
+	deletes        int
 	permissions    bool
 	allowDryRun    bool
 }
@@ -368,29 +385,49 @@ func (a *apiFixture) ServeHTTP(response http.ResponseWriter, request *http.Reque
 	response.Header().Set("Content-Type", "application/json")
 	switch request.Method {
 	case http.MethodGet:
-		if request.URL.Path == appPath {
-			var items []json.RawMessage
-			for path, body := range a.objects {
-				if body != "" && strings.HasPrefix(path, appPath+"/") {
-					items = append(items, json.RawMessage(body))
-				}
-			}
-			_ = json.NewEncoder(response).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "DeploymentList", "items": items})
-			return
-		}
-		if body := a.objects[request.URL.Path]; body != "" {
-			_, _ = io.WriteString(response, body)
-		} else {
-			http.NotFound(response, request)
-		}
+		a.serveGet(response, request)
 	case http.MethodPost, http.MethodPatch:
 		if a.admissionRequest(response, request) {
 			return
 		}
 		a.writeResource(response, request)
+	case http.MethodDelete:
+		a.serveDelete(response, request)
 	default:
 		response.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+func (a *apiFixture) serveGet(response http.ResponseWriter, request *http.Request) {
+	switch request.URL.Path {
+	case appPath:
+		var items []json.RawMessage
+		for path, body := range a.objects {
+			if body != "" && strings.HasPrefix(path, appPath+"/") {
+				items = append(items, json.RawMessage(body))
+			}
+		}
+		_ = json.NewEncoder(response).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "DeploymentList", "items": items})
+	case routePath:
+		_ = json.NewEncoder(response).Encode(map[string]any{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRouteList",
+			"metadata": map[string]string{}, "items": a.selected(routePath, request.URL.Query().Get("labelSelector"))})
+	default:
+		if body := a.objects[request.URL.Path]; body != "" {
+			_, _ = io.WriteString(response, body)
+		} else {
+			http.NotFound(response, request)
+		}
+	}
+}
+
+func (a *apiFixture) serveDelete(response http.ResponseWriter, request *http.Request) {
+	if a.objects[request.URL.Path] == "" {
+		http.NotFound(response, request)
+		return
+	}
+	delete(a.objects, request.URL.Path)
+	a.deletes++
+	_, _ = io.WriteString(response, `{"kind":"Status","apiVersion":"v1","status":"Success"}`)
 }
 
 const (
@@ -516,6 +553,10 @@ func (a *apiFixture) writeResource(response http.ResponseWriter, request *http.R
 	}
 	fields["generation"], fields["resourceVersion"], fields["uid"] = metadata.Generation, metadata.Version, metadata.Name
 	body["metadata"], _ = json.Marshal(fields)
+	if strings.HasPrefix(path, routePath+"/") {
+		// The fixture controller accepts every written route on the listener.
+		body["status"] = json.RawMessage(acceptedRouteStatus)
+	}
 	serialized, _ := json.Marshal(body)
 	a.objects[path] = string(serialized)
 	_, _ = response.Write(serialized)
@@ -566,4 +607,52 @@ func routeAction(t *testing.T, spec runtime.KubernetesRouteSpec) runtime.Kuberne
 		t.Fatal(err)
 	}
 	return action
+}
+
+const acceptedRouteStatus = `{"parents":[{"parentRef":{"name":"fixture","namespace":"operator","sectionName":"https"},
+	"controllerName":"example.test/controller","conditions":[
+	{"type":"Accepted","status":"True","observedGeneration":1},
+	{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}`
+
+// selected lists the stored objects under prefix whose labels match an
+// equality selector, as the API server's label filter does.
+func (a *apiFixture) selected(prefix, selector string) []json.RawMessage {
+	want := map[string]string{}
+	for _, term := range strings.Split(selector, ",") {
+		if key, value, ok := strings.Cut(term, "="); ok {
+			want[key] = value
+		}
+	}
+	var items []json.RawMessage
+	for path, body := range a.objects {
+		if body == "" || !strings.HasPrefix(path, prefix+"/") {
+			continue
+		}
+		var object struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+		}
+		if json.Unmarshal([]byte(body), &object) != nil {
+			continue
+		}
+		matched := true
+		for key, value := range want {
+			matched = matched && object.Metadata.Labels[key] == value
+		}
+		if matched {
+			items = append(items, json.RawMessage(body))
+		}
+	}
+	return items
+}
+
+// gatewayRoute is a K Gateway route of the fixture route resource to the
+// placement's stable Service, on the fixture connector's binding.
+func gatewayRoute(placement runtime.ID, port string) runtime.KubernetesRouteSpec {
+	return runtime.KubernetesRouteSpec{
+		Ref: work.ResourceRef{ID: work.ID{0x52}, Generation: 1, Fence: 1}, Placement: placement, PortName: port,
+		Hostname: "app.test", Namespace: "fixture",
+		Parent: runtime.KubernetesGatewayParent{Name: "fixture", Namespace: "operator", Listener: "https"},
+	}
 }

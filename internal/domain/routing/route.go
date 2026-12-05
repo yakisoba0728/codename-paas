@@ -174,9 +174,8 @@ func certificateOwner(spec RouteSpec, backend BackendBinding, now time.Time) (Ce
 		if spec.Path != DirectEdge {
 			break
 		}
-		_, actionErr := kubernetesAction(spec, backend)
 		tls := backend.TLS
-		if actionErr != nil || !validLabel(spec.Namespace) || !backend.matchesTLSNamespace(spec.Namespace) ||
+		if !validHost(spec.Host) || !validLabel(spec.Namespace) || !backend.matchesTLSNamespace(spec.Namespace) ||
 			tls.Host != spec.Host || tls.Issuer == "" || tls.Secret == "" || !tls.ExpiresAt.After(now) {
 			return "", errcode.ROUTE002
 		}
@@ -193,19 +192,6 @@ func (b BackendBinding) matchesTLSNamespace(applicationNamespace string) bool {
 		expected = b.GatewayNamespace
 	}
 	return validLabel(expected) && b.TLS.Namespace == expected
-}
-
-func kubernetesAction(spec RouteSpec, backend BackendBinding) (runtime.KubernetesRoute, error) {
-	return runtime.NewKubernetesRoute(runtime.KubernetesRouteSpec{
-		Ref: spec.Resource, Hostname: spec.Host, Profile: backend.Capabilities.RoutingProfile, Port: backend.ServicePort,
-	})
-}
-
-func (p RoutePlan) KubernetesAction() (runtime.KubernetesRoute, error) {
-	if p.owner != CertManager {
-		return runtime.KubernetesRoute{}, runtime.ErrUnsupported
-	}
-	return kubernetesAction(p.spec, p.backend)
 }
 
 // ValidPublicHost checks an application hostname without resolving ownership.

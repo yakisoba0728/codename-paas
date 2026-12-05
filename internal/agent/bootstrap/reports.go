@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -22,24 +23,41 @@ type runtimeReportSource struct {
 	target   runtime.TargetRef
 }
 
+// reportInterval is the cadence of both report loops.
+const reportInterval = 5 * time.Second
+
+// start runs the resource sweep and the candidate readiness polls on separate
+// cadences. Every applied resource, K route resources included, costs the
+// sweep an observation, so a candidate poll that waited for the sweep would
+// stretch the readiness interval past the gap the control plane accepts.
 func (s runtimeReportSource) start(ctx context.Context) <-chan *workcodec.Observation {
 	reports := make(chan *workcodec.Observation)
-	go func() {
-		defer close(reports)
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
+	var loops sync.WaitGroup
+	loops.Go(func() {
+		every(ctx, func() { s.collect(ctx, reports) })
+	})
+	loops.Go(func() {
 		var previous map[work.Digest]work.Digest
-		for ctx.Err() == nil {
-			s.collect(ctx, reports)
-			previous = s.collectCandidates(ctx, reports, previous)
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
+		every(ctx, func() { previous = s.collectCandidates(ctx, reports, previous) })
+	})
+	go func() {
+		loops.Wait()
+		close(reports)
 	}()
 	return reports
+}
+
+func every(ctx context.Context, poll func()) {
+	ticker := time.NewTicker(reportInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		poll()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func (s runtimeReportSource) collect(ctx context.Context, reports chan<- *workcodec.Observation) {

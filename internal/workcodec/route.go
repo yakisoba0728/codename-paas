@@ -13,6 +13,9 @@ import (
 const (
 	EdgeRouteCapability        = "apply-route"
 	EdgeRouteBindingCapability = "route-backend-binding"
+	// KubernetesGatewayRouteCapability is agreed by a cluster connector that
+	// applies signed Gateway profile routes (D-029 supplement).
+	KubernetesGatewayRouteCapability = "kubernetes-gateway-route"
 )
 
 func EdgeRouteRequirement() ActionRequirement {
@@ -68,7 +71,7 @@ func edgeRouteIDs(envelope *SignedEnvelope) (work.WorkKey, work.ID, work.Resourc
 func DecodeEdgeRoute(input *agentv1.WorkInput, resource work.ResourceRef) (work.EdgeRouteAction, error) {
 	route := input.GetApplyRoute()
 	if route == nil || !work.ValidResource(resource) || route.RouteId != resource.ID.String() ||
-		route.Namespace != "" ||
+		route.Namespace != "" || route.GatewayListener != "" ||
 		route.GatewayName != "" || route.GatewayNamespace != "" || route.TlsSecretName != "" ||
 		route.Remove != (len(route.Backends) == 0) || len(route.Backends) > 32 {
 		return work.EdgeRouteAction{}, ErrWorkDenied
@@ -122,7 +125,7 @@ func DecodeEdgeRoute(input *agentv1.WorkInput, resource work.ResourceRef) (work.
 }
 
 func edgeRouteBackend(backend *agentv1.BackendEndpoint) (work.ApprovedEndpoint, error) {
-	if backend == nil || backend.Port == 0 || backend.Port > 65535 || backend.ServiceName != "" {
+	if backend == nil || backend.Port == 0 || backend.Port > 65535 || backend.ServiceName != "" || backend.PortName != "" {
 		return work.ApprovedEndpoint{}, ErrWorkDenied
 	}
 	id, err := work.ParseID(backend.Uid)

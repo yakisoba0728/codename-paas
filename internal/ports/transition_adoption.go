@@ -50,3 +50,13 @@ type RouteTransitionCheck struct {
 }
 
 type RouteTransitionChecker func(context.Context, RouteTransitionCheck) error
+
+// KubernetesRouteCapabilityCheck asks the signer whether the group's only
+// cluster connector agreed kubernetes-gateway-route in its current session.
+// The API cannot read the agreement column.
+type KubernetesRouteCapabilityCheck struct {
+	Scope model.ScopeRef
+	Group work.ID
+}
+
+type KubernetesRouteCapabilityChecker func(context.Context, KubernetesRouteCapabilityCheck) error

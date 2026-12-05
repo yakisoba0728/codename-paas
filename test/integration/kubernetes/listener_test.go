@@ -33,7 +33,7 @@ func testSingleListener(t *testing.T, admin gatewayclient.Interface, restricted 
 	}
 	placement.Resource, placement.RevisionID = observed.Resource, observed.RevisionID
 	routes := admin.GatewayV1().HTTPRoutes(config.Namespace)
-	name := objectName(placement.Resource)
+	name := objectName(routeResource(placement))
 	approved := gateway.SectionName(config.GatewayListener)
 	check(t, awaitListenerBinding(t.Context(), routes, name, approved))
 	verifyListenerTraffic(t, config, placement, false)

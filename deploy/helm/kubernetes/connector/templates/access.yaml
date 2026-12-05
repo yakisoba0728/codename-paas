@@ -36,7 +36,7 @@ rules:
   {{- if eq $profile "gateway" }}
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes"]
-    verbs: ["get", "create", "patch"]
+    verbs: ["get", "list", "create", "patch", "delete"]
   {{- else }}
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]

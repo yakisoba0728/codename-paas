@@ -57,10 +57,17 @@ func simpleManualRoute(input routeChangeInput, row sqlgen.RoutePlanSubjectRow) b
 
 func (s EdgeConfiguration) manualRouteExecution(ctx context.Context, db *tenantTx, action model.Action, target work.ID,
 	input routeChangeInput, state routePlanState) (*routeExecutionInput, error) {
+	row := state.subject
+	kubernetes, err := routeOnKubernetes(ctx, db, action, input, row)
+	if err != nil {
+		return nil, err
+	}
+	if kubernetes {
+		return s.kubernetesRouteExecution(ctx, db, action, target, input, state)
+	}
 	if s.RouteWork == nil {
 		return nil, nil
 	}
-	row := state.subject
 	binding := runtime.RouteWorkInput{Route: target, Host: row.Host, Group: row.SelectedGroupID.Bytes, Profile: "edge"}
 	if action == "planRouteDelete" {
 		if row.ExposureMode != "edge" || row.DnsMode != "manual" {

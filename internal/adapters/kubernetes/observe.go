@@ -58,23 +58,33 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 	if backend != nil {
 		observation.Kubernetes.ServicePorts = observedServicePorts(backend.Spec.Ports)
 	}
+	err = e.observeServing(ctx, ref.ID, stamp, capabilities, gw, backend, deployment, &observation)
+	return observation, err
+}
+
+// observeServing reports a ready revision and, when the stable Service serves
+// it, the conditions of the HTTPRoutes the connector owns for it.
+func (e *Executor) observeServing(ctx context.Context, resource work.ID, stamp meta.ObjectMeta, capabilities runtime.CapabilitySet,
+	gw *gateway.Gateway, backend *core.Service, deployment *apps.Deployment, observation *runtime.Observation) error {
 	if !deploymentReady(deployment) {
-		return observation, nil
+		return nil
 	}
 	observation.Conditions = append(observation.Conditions, work.ResourceReady)
 	if backend == nil {
 		observation.Ready = len(portsForDeployment(deployment)) == 0 && len(capabilities.Diagnostics) == 0
-		return observation, nil
+		return nil
 	}
-	if len(capabilities.Diagnostics) == 0 && backend.Annotations[switchKey] == "" {
-		backendStamp, err := ownedStamp(backend, &stamp)
-		if err != nil {
-			return observation, err
-		}
-		err = e.observeRoute(ctx, e.metadata(backendStamp), gw, backend, deployment, &observation)
-		return observation, err
+	if len(capabilities.Diagnostics) != 0 || backend.Annotations[switchKey] != "" {
+		return nil
 	}
-	return observation, nil
+	if _, err := ownedStamp(backend, &stamp); err != nil {
+		return err
+	}
+	routes, err := e.ownedRoutes(ctx, backend.Name, resource, backend.Spec.Ports)
+	if err != nil || len(routes) == 0 {
+		return err
+	}
+	return e.observeRoutes(ctx, routes, gw, backend, deployment, observation)
 }
 
 func observedServicePorts(ports []core.ServicePort) []runtime.KubernetesPort {
@@ -129,27 +139,39 @@ func deploymentReady(deployment *apps.Deployment) bool {
 		status.Replicas == *replicas && status.ReadyReplicas == *replicas && status.UpdatedReplicas == *replicas && status.AvailableReplicas == *replicas
 }
 
-func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, gw *gateway.Gateway, backend *core.Service, deployment *apps.Deployment, observation *runtime.Observation) error {
-	host, addresses, err := e.routeStatus(ctx, stamp, gw, backend)
-	if err != nil || !runtime.ValidKubernetesHostname(host) {
-		return err
+// observeRoutes reports the placement serving only when every owned route is
+// accepted on the listener, inside the listener hostname and probed.
+func (e *Executor) observeRoutes(ctx context.Context, routes []servingRoute, gw *gateway.Gateway, backend *core.Service, deployment *apps.Deployment, observation *runtime.Observation) error {
+	served := true
+	for _, route := range routes {
+		host, addresses, err := e.routeStatus(ctx, route.stamp, gw, backend)
+		if err != nil || host != route.host || !runtime.ValidKubernetesHostname(host) {
+			return err
+		}
+		if capabilities := &observation.Kubernetes.Capabilities; !capabilities.AllowsKubernetesHostname(host) {
+			unverified(capabilities, "gateway_hostname")
+			observation.Conditions = append(observation.Conditions, work.ResourceIsolationDegraded)
+			return nil
+		}
+		if observation.RouteAddress == nil {
+			observation.RouteAddress = addresses
+		}
+		if e.config.Probe == nil {
+			served = false
+			continue
+		}
+		ready, err := e.serving(ctx, backend, deploymentTarget(deployment, *deployment.Spec.Replicas), host, runtime.ExpectedService{Resource: observation.Resource, Revision: observation.RevisionID, Path: "/"})
+		if err != nil {
+			return err
+		}
+		served = served && ready
 	}
-	if capabilities := &observation.Kubernetes.Capabilities; !capabilities.AllowsKubernetesHostname(host) {
-		unverified(capabilities, "gateway_hostname")
-		observation.Conditions = append(observation.Conditions, work.ResourceIsolationDegraded)
-		return nil
-	}
-	observation.RouteAddress = addresses
-	if e.config.Probe == nil {
-		return nil
-	}
-	ready, err := e.serving(ctx, backend, deploymentTarget(deployment, *deployment.Spec.Replicas), host, runtime.ExpectedService{Resource: observation.Resource, Revision: observation.RevisionID, Path: "/"})
 	observation.ObservedAt = time.Now().UTC()
-	if ready {
+	if served {
 		observation.Ready = true
 		observation.Conditions = append(observation.Conditions, work.ResourceServing)
 	}
-	return err
+	return nil
 }
 
 func (e *Executor) routeStatus(ctx context.Context, stamp meta.ObjectMeta, gw *gateway.Gateway, service *core.Service) (runtime.ApprovedHostname, *runtime.RouteAddressEvidence, error) {

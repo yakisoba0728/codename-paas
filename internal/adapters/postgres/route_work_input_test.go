@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -39,6 +40,9 @@ func TestRouteExecutionBindsApprovedInput(t *testing.T) {
 }
 
 func TestRouteExecutionGenerationRejectsOverflowBeforeEncoding(t *testing.T) {
+	// The route plan reads the group's runtime first; this group is Docker.
+	t.Cleanup(func() { routeGroupRuntime = routeGroupsKubernetes })
+	routeGroupRuntime = func(context.Context, *tenantTx, []work.ID) (bool, error) { return false, nil }
 	route, group := work.ID{1}, work.ID{2}
 	encoded := false
 	config := EdgeConfiguration{RouteWork: func(input runtime.RouteWorkInput) ([]byte, error) {

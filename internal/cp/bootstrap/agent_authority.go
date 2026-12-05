@@ -364,14 +364,7 @@ func (a agentAuthorityTx) confirmWritable(ctx context.Context, state postgres.Ag
 		return err
 	}
 	if a.isConnector() {
-		binding, err := approvedConnectorBinding(ctx, a.tx, a.scope.Org, a.row.Target, capabilities)
-		if err != nil {
-			return err
-		}
-		if binding == "" {
-			return cpipc.ErrDenied
-		}
-		if err := a.tx.ConfirmClusterBinding(ctx, state.Session, binding); err != nil {
+		if err := a.confirmConnector(ctx, state.Session, capabilities); err != nil {
 			return err
 		}
 	}
@@ -387,6 +380,23 @@ func (a agentAuthorityTx) confirmWritable(ctx context.Context, state postgres.Ag
 			docker && slices.Contains(capabilities, agentwire.DockerServingCapability))
 	}
 	return nil
+}
+
+// confirmConnector records the Gateway binding the connector session tested
+// and its kubernetes-gateway-route agreement, in the per-session route
+// capability flag that edge sessions also use.
+func (a agentAuthorityTx) confirmConnector(ctx context.Context, session work.ID, capabilities []string) error {
+	binding, err := approvedConnectorBinding(ctx, a.tx, a.scope.Org, a.row.Target, capabilities)
+	if err != nil {
+		return err
+	}
+	if binding == "" {
+		return cpipc.ErrDenied
+	}
+	if err := a.tx.ConfirmClusterBinding(ctx, session, binding); err != nil {
+		return err
+	}
+	return a.tx.ConfirmEdgeRouteBinding(ctx, session, slices.Contains(capabilities, agentwire.KubernetesGatewayRouteCapability))
 }
 
 func (a agentAuthorityTx) validCheckpoint(cp *agentwire.HelloResult, session work.ID) bool {

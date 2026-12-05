@@ -7,10 +7,11 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 func KubernetesCompatibility(base Compatibility) Compatibility {
-	base.Capabilities = []string{KubernetesInventoryCapability, work.CapabilityRestart}
+	base.Capabilities = []string{KubernetesInventoryCapability, work.CapabilityRestart, KubernetesGatewayRouteCapability}
 	return base
 }
 
@@ -97,7 +98,8 @@ func ReadConnectorRevision(raw []byte) (ConnectorRevision, error) {
 // KubernetesActions lists the works a cluster connector session accepts.
 func KubernetesActions() map[work.ActionKind]ActionRequirement {
 	requirement := ActionRequirement{Version: "0.1.0"}
-	return map[work.ActionKind]ActionRequirement{work.ActionEnsureRevision: requirement, work.ActionRetireRevision: requirement}
+	return map[work.ActionKind]ActionRequirement{work.ActionEnsureRevision: requirement, work.ActionRetireRevision: requirement,
+		work.ActionApplyRoute: workcodec.KubernetesGatewayRouteRequirement()}
 }
 
 func canonicalSignerInput(message *agentv1.WorkInput) (SignerInput, []byte, error) {

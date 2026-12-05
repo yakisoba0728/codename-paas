@@ -107,6 +107,9 @@ func confirmRestoredShift(t *testing.T, executor *adapter.Executor, failed runti
 
 func testEmptySlicesDuringShift(t *testing.T, limited *rest.Config, admin client.Interface, config adapter.Config, current runtime.ResolvedPlacement) {
 	t.Helper()
+	if config.Profile != runtime.ProfileGateway {
+		return // the public probe runs only for routed placements; an ingress connector issues no route
+	}
 	t.Run("EmptySlicesAndPreviousHTTP200", func(t *testing.T) {
 		before := readService(t, admin, config.Namespace, current.Resource)
 		prior, err := config.Probe.ProbePublic(t.Context(), hostname, runtime.ExpectedService{Resource: current.Resource, Revision: current.RevisionID, Path: "/"})
@@ -154,7 +157,7 @@ func testEmptySlicesDuringShift(t *testing.T, limited *rest.Config, admin client
 
 func testRecreatedPodsDuringShift(t *testing.T, limited *rest.Config, admin client.Interface, config adapter.Config, current runtime.ResolvedPlacement) {
 	t.Helper()
-	if os.Getenv("R3B_MATCH_NODE") == "" {
+	if os.Getenv("R3B_MATCH_NODE") == "" || config.Profile != runtime.ProfileGateway {
 		return
 	}
 	t.Run("ReobserveReplacedPodAndInterleavedShards", func(t *testing.T) {

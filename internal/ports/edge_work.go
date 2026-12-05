@@ -16,6 +16,9 @@ type EdgeWorkBinding struct {
 	Fence                                                       work.ResourceFence
 	Profile, Host                                               string
 	Remove                                                      bool
+	// Kubernetes marks a Gateway profile route for the group's cluster
+	// connector (role cluster-connector, cluster target).
+	Kubernetes bool
 }
 
 type RouteCompletion struct {

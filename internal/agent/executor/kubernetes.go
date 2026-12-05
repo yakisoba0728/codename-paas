@@ -16,6 +16,22 @@ type KubernetesRevisionBinder struct {
 	Installation work.ID
 	Namespace    string
 	Verify       func(context.Context, string, []byte, []byte) error
+	// Routes holds the approved Gateway setting. A zero value accepts no
+	// ApplyRoute; the session then does not agree kubernetes-gateway-route.
+	Routes KubernetesGatewayRoutes
+}
+
+// KubernetesGatewayRoutes is the connector's approved Gateway configuration.
+// GatewayListener comes from the approved ClusterPlan and Listener is the
+// local setting; a route is bound only when both match the signed listener.
+type KubernetesGatewayRoutes struct {
+	Profile, GatewayName, GatewayNamespace, GatewayListener, Listener string
+}
+
+// Accepts reports whether the configuration can bind a Gateway profile route.
+func (r KubernetesGatewayRoutes) Accepts() bool {
+	return r.Profile == runtime.ProfileGateway && r.GatewayName != "" && r.GatewayNamespace != "" &&
+		r.Listener != "" && r.GatewayListener == r.Listener
 }
 
 func (b KubernetesRevisionBinder) Bind(ctx context.Context, wire *workcodec.SignedEnvelope) (runtime.VerifiedEnvelope, error) {
@@ -27,15 +43,39 @@ func (b KubernetesRevisionBinder) Bind(ctx context.Context, wire *workcodec.Sign
 		return runtime.VerifiedEnvelope{}, err
 	}
 	var action work.TypedAction
-	if wire.GetInput().GetRetireRevision() != nil {
+	switch {
+	case wire.GetInput().GetApplyRoute() != nil:
+		action, err = b.route(wire)
+	case wire.GetInput().GetRetireRevision() != nil:
 		action, err = b.retirement(wire)
-	} else {
+	default:
 		action, err = b.revision(wire)
 	}
 	if err != nil {
 		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
 	}
 	return runtime.BindVerifiedEnvelope(key, b.Target, action, work.Digest(wire.WorkDigest))
+}
+
+// route binds a signed Gateway route only when the namespace, Gateway and
+// listener equal the approved connector setting (D-029 supplement). Any other
+// profile, or an edge route carrying Kubernetes fields, is denied.
+func (b KubernetesRevisionBinder) route(wire *workcodec.SignedEnvelope) (runtime.KubernetesRoute, error) {
+	resource, err := work.ParseID(wire.GetResourceId())
+	if err != nil || !b.Routes.Accepts() {
+		return runtime.KubernetesRoute{}, workcodec.ErrWorkDenied
+	}
+	ref := work.ResourceRef{ID: resource, Generation: work.Generation(wire.ResourceGeneration), Fence: work.ResourceFence(wire.ResourceFence)}
+	signed, err := workcodec.DecodeKubernetesRoute(wire.GetInput(), ref)
+	if err != nil || signed.Namespace != b.Namespace || signed.GatewayName != b.Routes.GatewayName ||
+		signed.GatewayNamespace != b.Routes.GatewayNamespace || signed.GatewayListener != b.Routes.Listener {
+		return runtime.KubernetesRoute{}, workcodec.ErrWorkDenied
+	}
+	return runtime.NewKubernetesRoute(runtime.KubernetesRouteSpec{
+		Ref: ref, Placement: signed.Placement, PortName: signed.PortName, Hostname: runtime.ApprovedHostname(signed.Hostname),
+		Remove: signed.Remove, Namespace: signed.Namespace,
+		Parent: runtime.KubernetesGatewayParent{Name: signed.GatewayName, Namespace: signed.GatewayNamespace, Listener: signed.GatewayListener},
+	})
 }
 
 func (b KubernetesRevisionBinder) retirement(wire *workcodec.SignedEnvelope) (runtime.KubernetesRetirement, error) {

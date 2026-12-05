@@ -23,8 +23,11 @@ type Fixture struct {
 	WorkKey          runtime.WorkKey
 	WantCapabilities runtime.CapabilitySet
 	WantActions      []work.ActionKind
-	RequireReady     bool
-	Timeout          time.Duration
+	// Routes are route resource actions applied after the placement plan. A K
+	// Gateway route is its own resource; deployment plans never carry it.
+	Routes       []work.TypedAction
+	RequireReady bool
+	Timeout      time.Duration
 }
 
 func Run(t *testing.T, f Fixture) {
@@ -118,7 +121,7 @@ func (f Fixture) checkSupported(t *testing.T, declared runtime.CapabilitySet) {
 	f.observeAbsent(t, ctx)
 
 	step := work.StepNumber(2)
-	for _, action := range actions {
+	for _, action := range append(actions, f.Routes...) {
 		receipt, err := f.Executor.Apply(ctx, f.envelope(t, f.Placement.Target, action, step))
 		if err != nil || receipt.Outcome != runtime.OutcomeObserved ||
 			receipt.Resource != action.Resource() || receipt.ObservedAt.IsZero() {

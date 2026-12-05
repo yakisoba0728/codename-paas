@@ -36,6 +36,36 @@ func EncodeRouteWork(input runtime.RouteWorkInput) ([]byte, error) {
 	return workcodec.Canonical(&agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{ApplyRoute: route}})
 }
 
+// EncodeKubernetesRouteWork returns the canonical Gateway profile input. The
+// backend carries only the placement ID and the route's port name.
+func EncodeKubernetesRouteWork(input runtime.KubernetesRouteWorkInput) ([]byte, error) {
+	route := &agentv1.ApplyRoute{
+		RouteId: input.Route.String(), GroupId: input.Group.String(), Host: input.Host,
+		Profile: agentv1.RouteProfile_ROUTE_PROFILE_GATEWAY, Remove: input.Remove,
+		Namespace: input.Namespace, GatewayName: input.GatewayName, GatewayNamespace: input.GatewayNamespace,
+		GatewayListener: input.GatewayListener,
+	}
+	if !input.Remove {
+		route.Backends = []*agentv1.BackendEndpoint{{Uid: input.Placement.String(), PortName: input.PortName}}
+	}
+	raw, err := workcodec.Canonical(&agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{ApplyRoute: route}})
+	if err != nil {
+		return nil, err
+	}
+	resource := work.ResourceRef{ID: input.Route, Generation: 1, Fence: 1}
+	if decoded, err := workcodec.DecodeEnvelopeInput(raw); err != nil {
+		return nil, errcode.ROUTE002
+	} else if _, err := workcodec.DecodeKubernetesRoute(decoded, resource); err != nil {
+		return nil, errcode.ROUTE002
+	}
+	return raw, nil
+}
+
+// CheckKubernetesRouteEnvelope validates a signed cluster connector route.
+func CheckKubernetesRouteEnvelope(envelope *SignedEnvelope) (work.WorkKey, work.ID, workcodec.KubernetesRoute, error) {
+	return workcodec.CheckKubernetesRouteEnvelope(envelope)
+}
+
 func DecodeEdgeRoute(input *WorkInput, resource work.ResourceRef) (work.EdgeRouteAction, error) {
 	return workcodec.DecodeEdgeRoute(input, resource)
 }

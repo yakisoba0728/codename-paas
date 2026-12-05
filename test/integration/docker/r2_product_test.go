@@ -65,6 +65,7 @@ type r2Config map[string]any
 
 type r2Fixture struct {
 	directRoutes               bool
+	routeCompletion            bool
 	t                          *testing.T
 	ctx                        context.Context
 	root, prefix, gateway, api string
@@ -344,6 +345,17 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string, apiOpt
 			"-e", "CODENAME_EDGE_SIGNER_UID=" + strconv.Itoa(signerUID)}
 		gatewayEdge = []string{"-v", f.root + "/edge-ipc:/edge-ipc"}
 	}
+	var workerRoute, apiRoute []string
+	if f.directRoutes && f.routeCompletion {
+		// The API serves route completion; the worker finalizes signed route removals through it.
+		f.mkdir("route-completion", os.ModeSetgid|0o750)
+		f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+			strconv.Itoa(apiUID), "/lab/route-completion")
+		workerRoute = []string{"-v", f.root + "/route-completion:/route:ro", "-e", "CODENAME_ROUTE_COMPLETION_SOCKET=/route/completion.sock",
+			"-e", "CODENAME_ROUTE_COMPLETION_API_UID=" + strconv.Itoa(apiUID)}
+		apiRoute = []string{"-v", f.root + "/route-completion:/route", "-e", "CODENAME_ROUTE_COMPLETION_SOCKET=/route/completion.sock",
+			"-e", "CODENAME_ROUTE_COMPLETION_WORKER_UID=" + strconv.Itoa(workerUID)}
+	}
 	f.startRole("signer", signerUID, group, r2Config{
 		"SigningSeed": "/private/work.seed", "NodeCAKey": "/private/node-ca.seed", "SigningKeyID": "work-test", "NodeCA": "/ca.pem",
 		"EnrollmentTokenKey":     "/private/enrollment-token.key",
@@ -363,7 +375,7 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string, apiOpt
 	}
 	f.startRole("worker", workerUID, group, worker, append([]string{"-v", f.root + "/ipc:/sockets:ro",
 		"-v", f.root + "/backup-probe:/probe", "-e", "CODENAME_BACKUP_PROBE_SOCKET=/probe/backup.sock",
-		"-e", "CODENAME_BACKUP_API_UID=" + strconv.Itoa(apiUID)}, append(mounts, workerEdge...)...)...)
+		"-e", "CODENAME_BACKUP_API_UID=" + strconv.Itoa(apiUID)}, append(append(mounts, workerEdge...), workerRoute...)...)...)
 	f.wait("backup probe on the deployment worker", func() bool {
 		info, err := os.Stat(filepath.Join(f.root, "backup-probe/backup.sock"))
 		return err == nil && info.Mode()&os.ModeSocket != 0
@@ -394,7 +406,7 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string, apiOpt
 		"-e", "CODENAME_ENROLLMENT_LOOKUP_SOCKET=/lookup/enrollment.sock", "-e", "CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID=" + strconv.Itoa(signerUID),
 		"-e", "CODENAME_INSTALLATION_ID=" + r2Installation, "-e", "CODENAME_DATABASE_DSN_FILE=/database",
 		"-e", "CODENAME_IDENTITY_KEY_FILE=/identity.key", "-e", "CODENAME_BOOTSTRAP_SOCKET=/bootstrap/local.sock",
-		"-e", "CODENAME_MANAGEMENT_ADDRESS=" + f.api}, apiOptions...)...)
+		"-e", "CODENAME_MANAGEMENT_ADDRESS=" + f.api}, append(apiRoute, apiOptions...)...)...)
 	f.wait("management API", func() bool {
 		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
 		defer cancel()

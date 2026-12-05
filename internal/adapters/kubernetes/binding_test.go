@@ -35,7 +35,7 @@ func TestFirstBindingParksServiceWithinConnectorRole(t *testing.T) {
 	if _, active, err := c.executor.activeRevision(t.Context(), stamp); err != nil || active != nil {
 		t.Fatalf("parked Service reported an active revision: %v", err)
 	}
-	if err := c.executor.applyRoute(t.Context(), runtime.KubernetesRouteSpec{Ref: first.Ref, RevisionID: first.RevisionID}); !errors.Is(err, ErrBackend) {
+	if err := c.executor.applyRoute(t.Context(), gatewayRoute(first.Ref.ID, "http")); !errors.Is(err, ErrBackend) {
 		t.Fatalf("route to a parked Service: %v", err)
 	}
 	direct := first

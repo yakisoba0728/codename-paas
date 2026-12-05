@@ -188,10 +188,16 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 		})
 	case runtime.KubernetesRoute:
 		spec := action.Spec()
-		if spec.Profile != e.config.Profile {
+		if e.config.Profile != runtime.ProfileGateway {
 			return reject(spec.Ref, errcode.New(errcode.RUN001, runtime.ErrUnsupported))
 		}
-		return e.applyVerified(ctx, spec.Ref, spec.Hostname, func(ctx context.Context) error {
+		// A removal writes no host, so a listener narrowed after the route was
+		// signed still lets its owned HTTPRoute be deleted.
+		host := spec.Hostname
+		if spec.Remove {
+			host = ""
+		}
+		return e.applyVerified(ctx, spec.Ref, host, func(ctx context.Context) error {
 			return e.applyRoute(ctx, spec)
 		})
 	}

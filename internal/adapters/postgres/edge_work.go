@@ -21,6 +21,14 @@ type EdgeWork struct {
 	action         string
 }
 
+// role is the signing intent role: K Gateway routes go to the cluster connector.
+func (e EdgeWork) role() string {
+	if e.Binding.Kubernetes {
+		return "cluster-connector"
+	}
+	return "edge"
+}
+
 func (e EdgeWork) authorizedAction() string {
 	if e.action == "" {
 		return "ApplyRoute"
@@ -114,10 +122,16 @@ func loadEdgeWorkSource(ctx context.Context, tx pgx.Tx, installation work.ID, ke
 	if err := bindRoutePrincipal(ctx, tx, key); err != nil {
 		return edgeWorkSource{}, err
 	}
-	rows, err := tx.Query(ctx, approvedEdgeWork, postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)),
+	return queryEdgeWorkSource(ctx, tx, approvedEdgeWork, "approved edge route", installation, key)
+}
+
+// queryEdgeWorkSource reads the one approved route source a route source query
+// returns for the step.
+func queryEdgeWorkSource(ctx context.Context, tx pgx.Tx, query, label string, installation work.ID, key ports.StepKey) (edgeWorkSource, error) {
+	rows, err := tx.Query(ctx, query, postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)),
 		postgresID(installation), signedStepGeneration(uint64(key.TrustGeneration)), signedStepNumber(uint32(key.Step)))
 	if err != nil {
-		return edgeWorkSource{}, databaseError("could not read approved edge route", err)
+		return edgeWorkSource{}, databaseError("could not read "+label, err)
 	}
 	defer rows.Close()
 	source, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (edgeWorkSource, error) {
@@ -129,7 +143,7 @@ func loadEdgeWorkSource(ctx context.Context, tx pgx.Tx, installation work.ID, ke
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, pgx.ErrTooManyRows) {
 		return edgeWorkSource{}, errcode.ROUTE002
 	}
-	return source, databaseError("could not read approved edge route", err)
+	return source, databaseError("could not read "+label, err)
 }
 
 type approvedEdgeInputs struct {

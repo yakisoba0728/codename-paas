@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -200,7 +201,7 @@ func fixturePlacement(target work.TargetRef) runtime.ResolvedPlacement {
 		Resource: work.ResourceRef{ID: work.ID{4}, Generation: 1, Fence: 1},
 		Target:   target, ApplicationID: work.ID{4}, RevisionID: work.ID{5}, ImageDigest: image,
 		Kubernetes: &runtime.KubernetesPlacement{
-			Repository: "docker.io/traefik/whoami", Replicas: 1, Port: 80, Hostname: hostname,
+			Repository: "docker.io/traefik/whoami", Replicas: 1, Port: 80,
 		},
 	}
 }
@@ -307,9 +308,12 @@ func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.C
 	t.Helper()
 	api := "networking.k8s.io/v1"
 	var gatewayHostname string
+	var routes []work.TypedAction
 	if config.Profile == runtime.ProfileGateway {
 		api = "gateway.networking.k8s.io/v1"
 		gatewayHostname = hostname
+		routes = []work.TypedAction{gatewayRouteAction(t, executor, placement, hostname)}
+		routedPlacements.Store(placement.Resource.ID, true)
 	}
 	runtimeconformance.Run(t, runtimeconformance.Fixture{
 		Planner: planner.Planner{}, Executor: executor, Placement: placement,
@@ -321,8 +325,10 @@ func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.C
 			RoutingProfile: config.Profile, Controller: config.Controller, Class: config.Class, APIs: []string{api},
 			GatewayHostname: gatewayHostname,
 		},
-		WantActions:  []work.ActionKind{work.ActionEnsureRevision, work.ActionEnsureRevision, work.ActionApplyRoute},
-		RequireReady: true,
+		WantActions: []work.ActionKind{work.ActionEnsureRevision, work.ActionEnsureRevision},
+		Routes:      routes,
+		// An ingress connector issues no route, so nothing serves it publicly.
+		RequireReady: config.Profile == runtime.ProfileGateway,
 		Timeout:      90 * time.Second,
 	})
 }
@@ -355,7 +361,7 @@ func waitForRollout(t *testing.T, executor *adapter.Executor, placement runtime.
 			if err == nil {
 				last = observed
 			}
-			return err == nil && observed.Ready && observed.RevisionID == placement.RevisionID, nil
+			return err == nil && serving(placement, observed) && observed.RevisionID == placement.RevisionID, nil
 		})
 	if err != nil {
 		t.Fatalf("last observation: %+v, Kubernetes: %+v, error: %v: %v", last, last.Kubernetes, lastErr, err)
@@ -363,8 +369,51 @@ func waitForRollout(t *testing.T, executor *adapter.Executor, placement runtime.
 	return last
 }
 
+// serving reports a ready revision: a routed placement serves its route, and
+// a placement without a route only reports its revision ready.
+func serving(placement runtime.ResolvedPlacement, observed runtime.Observation) bool {
+	_, routed := routedPlacements.Load(placement.Resource.ID)
+	return observed.Ready || (!routed && slices.Contains(observed.Conditions, work.ResourceReady))
+}
+
 func objectName(ref runtime.ResourceRef) string {
 	return "cn-" + ref.ID.String()
+}
+
+// routedPlacements holds the placements whose route resource a test applied.
+// Only those report public serving; the others are ready when their revision is.
+var routedPlacements sync.Map
+
+// routeResource is the fixture route resource of a placement. A K Gateway
+// route is its own resource (D-029 supplement); deployment plans never carry it.
+func routeResource(placement runtime.ResolvedPlacement) runtime.ResourceRef {
+	id := placement.Resource.ID
+	id[15] ^= 0x52
+	return runtime.ResourceRef{ID: id, Generation: 1, Fence: 1}
+}
+
+// gatewayRouteAction is the route the signer issues for the placement: its
+// stable Service, the http port by name and the connector's approved listener.
+func gatewayRouteAction(t *testing.T, executor *adapter.Executor, placement runtime.ResolvedPlacement, host string) runtime.KubernetesRoute {
+	t.Helper()
+	parent := executor.GatewayParent()
+	action, err := runtime.NewKubernetesRoute(runtime.KubernetesRouteSpec{
+		Ref: routeResource(placement), Placement: placement.Resource.ID, PortName: "http",
+		Hostname: runtime.ApprovedHostname(host), Namespace: os.Getenv("R3B_NAMESPACE"), Parent: parent,
+	})
+	check(t, err)
+	return action
+}
+
+// applyGatewayRoute applies the placement's route resource and requires an
+// observed receipt.
+func applyGatewayRoute(t *testing.T, executor *adapter.Executor, placement runtime.ResolvedPlacement, host string) {
+	t.Helper()
+	receipt, err := executor.Apply(t.Context(), envelope(t, placement.Target, gatewayRouteAction(t, executor, placement, host)))
+	if err != nil || receipt.Outcome != runtime.OutcomeObserved {
+		t.Fatalf("route resource apply: %+v %v", receipt, err)
+	}
+	routedPlacements.Store(placement.Resource.ID, true)
 }
 
 func assertMissingDeployment(t *testing.T, kube client.Interface, ns string, resource runtime.ResourceRef) {

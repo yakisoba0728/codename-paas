@@ -102,6 +102,10 @@ func validateEdgeWork(envelope *agentwire.SignedEnvelope) error {
 		_, err = agentwire.BindTunnelConnector(envelope)
 		return err
 	}
+	if envelope.Role == agentwire.ClusterConnector {
+		_, _, _, err = agentwire.CheckKubernetesRouteEnvelope(envelope)
+		return err
+	}
 	_, err = agentwire.BindEdgeRoute(envelope)
 	return err
 }

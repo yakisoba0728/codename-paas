@@ -453,6 +453,32 @@ func (h connectorHistory) scanActiveRevision() (work.ID, *postgres.ConnectorInte
 	return active, unresolved, err
 }
 
+// firstBinding reports whether a SHIFT of the resource completed with a report
+// a certified key of the current connector verifies. Open, failed, rejected
+// and replaced shifts prove nothing; a forged report denies.
+func (h connectorHistory) firstBinding() (bool, error) {
+	var bound bool
+	err := h.each(work.ID{}, func(row postgres.ConnectorIntent, revision agentwire.ConnectorRevision) (bool, error) {
+		if revision.Stage != runtime.KubernetesShift {
+			return false, nil
+		}
+		switch h.report(row) {
+		case reportSucceeded:
+			bound = true
+			return true, nil
+		case reportForged:
+			return false, trust.ErrDenied
+		case reportOpen, reportFailed, reportRejected, reportReplaced:
+			return false, nil
+		}
+		return false, nil
+	})
+	if errors.Is(err, errSelectionUnknown) {
+		return false, nil
+	}
+	return bound, err
+}
+
 func (h connectorHistory) adoptedConnectorBaseline(prior postgres.ConnectorIntent) (work.ID, bool, error) {
 	ledger, ok := h.ledger.(interface {
 		ConnectorBaseline(context.Context, postgres.KubernetesStepEvidence) (postgres.TransitionBaseline, error)

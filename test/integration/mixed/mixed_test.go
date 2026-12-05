@@ -257,8 +257,13 @@ func (f *mixedFixture) kubernetesPhase(t *testing.T, c releases.Command) release
 		t.Fatalf("Kubernetes phase %v, revision %v: receipt %+v, error %v", c.Token.Phase, c.Desired.ID, receipt, err)
 	}
 	if c.Token.Phase == releases.Shift && c.Previous.ID == (work.ID{}) {
+		// The route is its own resource on the connector's approved listener
+		// (D-029 supplement); the stable Service backs it by port name.
+		routeID := c.Token.Resource.ID
+		routeID[15] ^= 0x52
 		route, err := runtime.NewKubernetesRoute(runtime.KubernetesRouteSpec{
-			Ref: c.Token.Resource, RevisionID: c.Desired.ID, Hostname: hostname, Profile: runtime.ProfileGateway, Port: 80,
+			Ref: work.ResourceRef{ID: routeID, Generation: 1, Fence: 1}, Placement: c.Token.Resource.ID, PortName: "http",
+			Hostname: hostname, Namespace: f.namespace, Parent: f.k.GatewayParent(),
 		})
 		require(t, err)
 		receipt, err := f.k.Apply(f.ctx, bind(t, c, route))

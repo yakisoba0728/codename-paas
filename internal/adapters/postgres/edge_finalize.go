@@ -176,10 +176,11 @@ func routeFinalizationRecorded(ctx context.Context, tx pgx.Tx, ref ports.RouteCo
 	return recorded, databaseError("could not read route finalization audit", err)
 }
 
-// Signed work can have reached the node even when its receipt was lost.
+// Signed work can have reached the node even when its receipt was lost. Route
+// history covers edge routes and Kubernetes Gateway routes (D-029 supplement).
 const signedEdgeRouteHistory = `
 	FROM step_signing_intents i JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
-	WHERE (i.org_id,i.resource_id)=(r.org_id,r.id) AND i.role='edge' AND i.authorized_action='ApplyRoute'
+	WHERE (i.org_id,i.resource_id)=(r.org_id,r.id) AND i.role IN ('edge','cluster-connector') AND i.authorized_action='ApplyRoute'
 `
 
 const revokedRouteTarget = `coalesce((SELECT bool_and(EXISTS (

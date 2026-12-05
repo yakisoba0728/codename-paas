@@ -32,8 +32,8 @@ func edgeDispatch(store *postgres.Store, holder work.ID, signer cpipc.StepSigner
 		if ready != nil {
 			return finalizeCompletedRoute(ctx, store, finalize, key, *ready)
 		}
-		intent, err := store.EdgeWork(ctx, key, agentwire.BindApprovedRouteBackends)
-		if err != nil {
+		intent, settled, err := routeWork(ctx, store, key)
+		if err != nil || settled {
 			return err
 		}
 		if intent == nil {
@@ -48,6 +48,21 @@ func edgeDispatch(store *postgres.Store, holder work.ID, signer cpipc.StepSigner
 		// The same River delivery resumes finalization after the signed removal receipt commits.
 		return routeDeletionPending{}
 	}
+}
+
+// routeWork returns the K Gateway route work of a K group route and the
+// Docker edge route work otherwise. A K connector without the route agreement
+// ends the step here, and settled reports it.
+func routeWork(ctx context.Context, store *postgres.Store, key ports.StepKey) (*postgres.EdgeWork, bool, error) {
+	intent, kubernetes, err := store.KubernetesRouteWork(ctx, key, agentwire.EncodeKubernetesRouteWork)
+	if errors.Is(err, postgres.ErrKubernetesRouteCapability) {
+		return nil, true, failKubernetesRouteCapability(ctx, store, key)
+	}
+	if err != nil || kubernetes {
+		return intent, false, err
+	}
+	intent, err = store.EdgeWork(ctx, key, agentwire.BindApprovedRouteBackends)
+	return intent, false, err
 }
 
 func dispatchEdgeWork(ctx context.Context, store *postgres.Store, signer cpipc.StepSigner, publish EdgeWorkPublisher,
@@ -66,11 +81,26 @@ func dispatchEdgeWork(ctx context.Context, store *postgres.Store, signer cpipc.S
 	if err != nil {
 		return err
 	}
-	if err := store.PrepareEdgeWork(ctx, fence, intent, agentwire.BindApprovedRouteBackends); err != nil {
+	if intent.Binding.Kubernetes {
+		err = store.PrepareKubernetesRouteWork(ctx, fence, intent, agentwire.EncodeKubernetesRouteWork)
+	} else {
+		err = store.PrepareEdgeWork(ctx, fence, intent, agentwire.BindApprovedRouteBackends)
+	}
+	if errors.Is(err, postgres.ErrKubernetesRouteCapability) {
+		return failKubernetesRouteCapability(ctx, store, key)
+	}
+	if err != nil {
 		return err
 	}
 	approved := ports.ApprovedStepRef{Key: key, Fence: fence}
 	signed, err := signer.SignApprovedStep(ctx, approved)
+	if err != nil && intent.Binding.Kubernetes {
+		// The signer reads the agreement again. A denial for a missing
+		// agreement ends the operation here instead of in River retries.
+		if _, _, again := store.KubernetesRouteWork(ctx, key, agentwire.EncodeKubernetesRouteWork); errors.Is(again, postgres.ErrKubernetesRouteCapability) {
+			return failKubernetesRouteCapability(ctx, store, key)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -115,4 +145,14 @@ func finalizeCompletedRoute(ctx context.Context, store *postgres.Store, finalize
 		return err
 	}
 	return store.FinishFinalizedRoute(ctx, key, ready)
+}
+
+// failKubernetesRouteCapability ends a K route whose connector did not agree
+// kubernetes-gateway-route (E-RUN-001). It is not retried (판정 7).
+func failKubernetesRouteCapability(ctx context.Context, store *postgres.Store, key ports.StepKey) error {
+	err := store.FailKubernetesRouteCapability(ctx, key)
+	if errors.Is(err, postgres.ErrAlreadyDone) {
+		return nil
+	}
+	return err
 }

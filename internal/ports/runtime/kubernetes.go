@@ -56,9 +56,7 @@ type KubernetesPlacement struct {
 	Repository             string
 	Port                   uint16
 	Replicas               int32
-	Hostname               ApprovedHostname
 	Ports                  []KubernetesPort
-	RoutePort              string
 	FixedNode              string
 	ExclusiveVolume        bool
 	SingleWriter           bool
@@ -211,13 +209,22 @@ func (a KubernetesRevisionSpec) validStage() bool {
 	}
 }
 
+// KubernetesGatewayParent is the signed Gateway listener a route attaches to.
+type KubernetesGatewayParent struct {
+	Name, Namespace, Listener string
+}
+
+// KubernetesRouteSpec is the route resource's HTTPRoute (D-029 supplement).
+// Ref is the route ID, route generation and fence; Placement names the stable
+// Service whose port PortName is resolved on the node.
 type KubernetesRouteSpec struct {
-	Ref        ResourceRef
-	RevisionID ID
-	PortName   string
-	Hostname   ApprovedHostname
-	Profile    string
-	Port       uint16
+	Ref       ResourceRef
+	Placement ID
+	PortName  string
+	Hostname  ApprovedHostname
+	Remove    bool
+	Namespace string
+	Parent    KubernetesGatewayParent
 }
 
 type KubernetesRoute struct {
@@ -243,8 +250,12 @@ func (a KubernetesRoute) Resource() ResourceRef { return a.spec.Ref }
 func (a KubernetesRoute) Spec() KubernetesRouteSpec { return a.spec }
 
 func (a KubernetesRouteSpec) valid() bool {
-	return ValidResource(a.Ref) && (a.Port > 0 || validKubernetesPortName(a.PortName)) && ValidKubernetesHostname(a.Hostname) &&
-		(a.Profile == ProfileGateway || a.Profile == ProfileIngress)
+	backend := a.Placement != (ID{}) && validKubernetesPortName(a.PortName)
+	if a.Remove {
+		backend = a.Placement == (ID{}) && a.PortName == ""
+	}
+	return ValidResource(a.Ref) && backend && ValidKubernetesHostname(a.Hostname) &&
+		a.Namespace != "" && a.Parent.Name != "" && a.Parent.Namespace != "" && a.Parent.Listener != ""
 }
 
 type KubernetesRetirementSpec struct {

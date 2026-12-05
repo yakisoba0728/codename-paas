@@ -45,7 +45,7 @@ func TestR3VDockerErrorCodes(t *testing.T) {
 
 func TestR3VDockerBothPointerFields(t *testing.T) {
 	in := testPlacement()
-	in.Kubernetes = &runtime.KubernetesPlacement{Repository: "registry.example/app", Port: 80, Replicas: 1, Hostname: "a.example", FixedNode: "n1"}
+	in.Kubernetes = &runtime.KubernetesPlacement{Repository: "registry.example/app", Port: 80, Replicas: 1, FixedNode: "n1"}
 	_, err := runtime.NewDockerAction(in)
 	t.Logf("NewDockerAction with Kubernetes spec also set: err=%v", err)
 	if err == nil {

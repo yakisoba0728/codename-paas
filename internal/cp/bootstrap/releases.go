@@ -39,6 +39,7 @@ type ReleaseDependencies struct {
 	TransitionReview       ports.TransitionAdoptionReviewer
 	TransitionConfirm      ports.TransitionAdoptionConfirmer
 	RouteTransition        ports.RouteTransitionChecker
+	KubernetesRoute        ports.KubernetesRouteCapabilityChecker
 	TailnetRedeemer        ports.TailnetJoinRedeemer
 	RouteTXT               ports.VerifyRouteTXT
 	Store                  *postgres.Store
@@ -83,7 +84,8 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	fleet := postgres.FleetPlans{}
 	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy,
 		transition: postgres.TransitionAdoptions{Review: releases.TransitionReview, Confirm: releases.TransitionConfirm},
-		edge:       postgres.EdgeConfiguration{RouteTXT: releases.RouteTXT, RouteWork: agentwire.EncodeRouteWork, RouteTransition: releases.RouteTransition}}
+		edge: postgres.EdgeConfiguration{RouteTXT: releases.RouteTXT, RouteWork: agentwire.EncodeRouteWork, RouteTransition: releases.RouteTransition,
+			KubernetesRouteWork: agentwire.EncodeKubernetesRouteWork, KubernetesRoute: releases.KubernetesRoute}}
 	backing := postgres.NewPlanStore(releases.Identity, supplyEvaluator(registry.evaluate))
 	registry.backup.Plans = backing
 	registry.edge.Plans = backing

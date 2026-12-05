@@ -50,9 +50,17 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		traffic := sampleTraffic(ctx, config.Probe.(httpsProbe))
+		// Only a Gateway connector routes public traffic (D-029 supplement).
+		routed := config.Profile == runtime.ProfileGateway
+		var traffic <-chan trafficSample
+		var samples []trafficSample
+		if routed {
+			traffic = sampleTraffic(ctx, config.Probe.(httpsProbe))
+		}
 		beforeInstances := selectedInstances(t, admin, config.Namespace, initial)
-		samples := waitForTraffic(t, traffic, 20, time.Time{})
+		if routed {
+			samples = waitForTraffic(t, traffic, 20, time.Time{})
+		}
 		selectedAt := observeSelectorSwitch(t, admin, config.Namespace, before, next.RevisionID)
 		shift := plan.Actions[1].(runtime.KubernetesRevision).Spec()
 		wrong := shift
@@ -69,7 +77,9 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 			t.Fatalf("signed SHIFT: %+v %v", receipt, err)
 		}
 		waitForRollout(t, executor, next)
-		samples = append(samples, waitForTraffic(t, traffic, 20, time.Now())...)
+		if routed {
+			samples = append(samples, waitForTraffic(t, traffic, 20, time.Now())...)
+		}
 		afterInstances := selectedInstances(t, admin, config.Namespace, next)
 		selected := readService(t, kube, config.Namespace, initial.Resource)
 		if selected.UID != before.UID || selected.Spec.Selector[revisionLabel] != next.RevisionID.String() ||
@@ -79,12 +89,17 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 		oldSecret := createRevisionSecret(t, admin, config.Namespace, initial.RevisionID)
 		assertRetirement(t, kube, config, executor, initial, next)
 		cancel()
-		for sample := range traffic {
-			samples = append(samples, sample)
+		if routed {
+			for sample := range traffic {
+				samples = append(samples, sample)
+			}
+			checkTransitionTraffic(t, samples, selectedAt, beforeInstances, afterInstances)
 		}
-		checkTransitionTraffic(t, samples, selectedAt, beforeInstances, afterInstances)
 		waitRevisionSecretDeleted(t, admin, config.Namespace, oldSecret)
-		assertSelectorRollback(t, limited, admin, kube, config, next)
+		if routed {
+			// Only a served route has a data plane probe that can refuse a SHIFT.
+			assertSelectorRollback(t, limited, admin, kube, config, next)
+		}
 		testEndpointOwnershipFailures(t, limited, admin, kube, config, next)
 		testEndpointReconciliation(t, executor, admin, config, next)
 		testDelayedEndpointObservation(t, limited, config, next)
@@ -156,13 +171,17 @@ func readService(t *testing.T, kube client.Interface, namespace string, ref runt
 func captureRoute(t *testing.T, limited *rest.Config, kube client.Interface, config adapter.Config, ref runtime.ResourceRef) any {
 	t.Helper()
 	if config.Profile == runtime.ProfileIngress {
-		route, err := kube.NetworkingV1().Ingresses(config.Namespace).Get(t.Context(), objectName(ref), meta.GetOptions{})
-		check(t, err)
-		return route.Spec
+		// An ingress connector issues no route.
+		_, err := kube.NetworkingV1().Ingresses(config.Namespace).Get(t.Context(), objectName(ref), meta.GetOptions{})
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("ingress connector wrote an Ingress: %v", err)
+		}
+		return nil
 	}
 	gateway, err := gatewayclient.NewForConfig(limited)
 	check(t, err)
-	route, err := gateway.GatewayV1().HTTPRoutes(config.Namespace).Get(t.Context(), objectName(ref), meta.GetOptions{})
+	name := objectName(routeResource(runtime.ResolvedPlacement{Resource: ref}))
+	route, err := gateway.GatewayV1().HTTPRoutes(config.Namespace).Get(t.Context(), name, meta.GetOptions{})
 	check(t, err)
 	return route.Spec
 }

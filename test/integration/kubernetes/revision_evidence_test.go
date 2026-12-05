@@ -286,7 +286,7 @@ func waitForEndpointIdentity(t *testing.T, executor *adapter.Executor, admin cli
 			return false, nil
 		}
 		observation, err := executor.Observe(ctx, placement.Target, placement.Resource)
-		return err == nil && observation.Ready && observation.RevisionID == placement.RevisionID, nil
+		return err == nil && serving(placement, observation) && observation.RevisionID == placement.RevisionID, nil
 	}))
 	t.Logf("준비된 Pod %d개와 EndpointSlice %d개 수렴 확인", count, count)
 }
@@ -337,6 +337,10 @@ func (d delayedEndpoints) RoundTrip(request *http.Request) (*http.Response, erro
 
 func testDelayedEndpointObservation(t *testing.T, credentials *rest.Config, config adapter.Config, placement runtime.ResolvedPlacement) {
 	t.Helper()
+	if _, routed := routedPlacements.Load(placement.Resource.ID); !routed {
+		// Only a routed placement reports public serving from EndpointSlice evidence.
+		return
+	}
 	t.Run("DelayedEndpointObservation", func(t *testing.T) {
 		var blocked atomic.Bool
 		blocked.Store(true)

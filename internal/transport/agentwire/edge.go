@@ -43,7 +43,10 @@ func AllowsRouteTransitionInput(envelope *SignedEnvelope, capabilities []string)
 	return workcodec.AllowsRouteTransitionInput(envelope, capabilities)
 }
 
-const EdgeRouteBindingCapability = workcodec.EdgeRouteBindingCapability
+const (
+	EdgeRouteBindingCapability       = workcodec.EdgeRouteBindingCapability
+	KubernetesGatewayRouteCapability = workcodec.KubernetesGatewayRouteCapability
+)
 
 func HeldRetryRequirement(action work.ActionKind) (workcodec.ActionRequirement, bool) {
 	return workcodec.HeldRetryRequirement(action)

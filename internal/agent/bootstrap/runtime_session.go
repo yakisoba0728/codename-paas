@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	kubeexec "github.com/codename-dev/codename/internal/adapters/kubernetes"
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/agent/secretfiles"
@@ -126,6 +127,10 @@ func (s runtimeSessionConfig) bindRuntimeExecutor(runner *session.Session, confi
 	}
 	if config.Role == work.RoleClusterConnector {
 		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, work.CapabilityRestart)
+		if config.Kubernetes != nil && kubernetesGatewayRoutes(config.Kubernetes.Routing).Accepts() {
+			runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.KubernetesGatewayRouteCapability)
+			runner.Actions[work.ActionApplyRoute] = workcodec.KubernetesGatewayRouteRequirement()
+		}
 		configureClusterVerification(runner, config, components.Executor, s.Organization)
 	}
 	pulls, canPull := components.Executor.(*imagePullRuntime)
@@ -344,9 +349,24 @@ func sessionAction(config RuntimeConfig, hello *workcodec.Hello, verify session.
 		hello.TargetKind, hello.Roles = workcodec.ClusterTarget, []workcodec.AgentRole{workcodec.ClusterConnector}
 		return (executor.KubernetesRevisionBinder{
 			Target: config.Target, Installation: config.Installation, Namespace: config.Kubernetes.Routing.Namespace, Verify: verify,
+			Routes: kubernetesGatewayRoutes(config.Kubernetes.Routing),
 		}).Bind, work.ActionEnsureRevision
 	}
 	return nil, 0
+}
+
+// kubernetesGatewayRoutes normalizes the connector Gateway setting the same
+// way the Kubernetes executor does.
+func kubernetesGatewayRoutes(routing kubeexec.Config) executor.KubernetesGatewayRoutes {
+	name, namespace := routing.GatewayName, routing.GatewayNamespace
+	if name == "" {
+		name = routing.Gateway
+	}
+	if namespace == "" {
+		namespace = routing.Namespace
+	}
+	return executor.KubernetesGatewayRoutes{Profile: routing.Profile, GatewayName: name, GatewayNamespace: namespace,
+		GatewayListener: routing.GatewayListener, Listener: routing.Listener}
 }
 
 type sessionPins struct {

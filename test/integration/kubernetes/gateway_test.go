@@ -43,7 +43,7 @@ func testOperatorGateway(t *testing.T, adminREST, restricted *rest.Config, admin
 	limitedCore, err := client.NewForConfig(restricted)
 	check(t, err)
 
-	route, err := limited.GatewayV1().HTTPRoutes(config.Namespace).Get(t.Context(), objectName(placement.Resource), meta.GetOptions{})
+	route, err := limited.GatewayV1().HTTPRoutes(config.Namespace).Get(t.Context(), objectName(routeResource(placement)), meta.GetOptions{})
 	check(t, err)
 	parents := route.Spec.ParentRefs
 	if len(parents) != 1 || parents[0].Name != gateway.ObjectName(config.GatewayName) ||
@@ -79,11 +79,16 @@ func testOperatorGateway(t *testing.T, adminREST, restricted *rest.Config, admin
 	settings.NodeRequirements = nil
 	placement.Kubernetes = &settings
 	t.Run("OutsideDelegatedHost", func(t *testing.T) {
-		settings := *placement.Kubernetes
-		settings.Hostname = "outside.r3b.test"
-		outside := placement
-		outside.Kubernetes = &settings
-		assertGatewayRejection(t, admin, adminGateway, config, executor, outside, "gateway_hostname")
+		// T-KR7(b): a signed route outside the verified listener host is
+		// refused by the connector before any HTTPRoute write.
+		route := gatewayRouteAction(t, executor, placement, "outside.r3b.test")
+		receipt, err := executor.Apply(t.Context(), envelope(t, config.Target, route))
+		if !errors.Is(err, errcode.RUN002) || !errors.Is(err, runtime.ErrObservationOnly) || receipt.Outcome != runtime.OutcomeRejected {
+			t.Fatalf("route outside the listener host: %+v %v", receipt, err)
+		}
+		if _, err := adminGateway.GatewayV1().HTTPRoutes(config.Namespace).Get(t.Context(), objectName(route.Spec().Ref), meta.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("route outside the listener host was written: %v", err)
+		}
 	})
 
 	listenerIndex := func(listeners []gateway.Listener) int {
@@ -231,12 +236,17 @@ func assertGatewayRejection(t *testing.T, admin client.Interface, gatewayAPI gat
 			t.Fatalf("expected rejection for %s: %+v %v", field, receipt, err)
 		}
 	}
+	route := gatewayRouteAction(t, executor, placement, hostname)
+	receipt, err := executor.Apply(t.Context(), envelope(t, config.Target, route))
+	if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected {
+		t.Fatalf("expected route rejection for %s: %+v %v", field, receipt, err)
+	}
 	assertMissingDeployment(t, admin, config.Namespace, placement.Resource)
 	name := objectName(placement.Resource)
 	if _, err := admin.CoreV1().Services(config.Namespace).Get(t.Context(), name, meta.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected no Service effects: %v", err)
 	}
-	if _, err := gatewayAPI.GatewayV1().HTTPRoutes(config.Namespace).Get(t.Context(), name, meta.GetOptions{}); !apierrors.IsNotFound(err) {
+	if _, err := gatewayAPI.GatewayV1().HTTPRoutes(config.Namespace).Get(t.Context(), objectName(route.Spec().Ref), meta.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected no HTTPRoute effects: %v", err)
 	}
 }

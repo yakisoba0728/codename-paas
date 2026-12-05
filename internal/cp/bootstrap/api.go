@@ -394,6 +394,13 @@ func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) e
 		review, confirm := cpipc.NewTransitionReviewer(*endpoint), cpipc.NewTransitionConfirmer(*endpoint)
 		checkRoute := cpipc.NewRouteTransitionChecker(*endpoint)
 		releases.Held = postgres.DeploymentHolds{CheckRetryAgent: cpipc.NewHeldRetryAgentChecker(*endpoint)}
+		checkKubernetesRoute := cpipc.NewKubernetesRouteCapabilityChecker(*endpoint)
+		releases.KubernetesRoute = func(ctx context.Context, request ports.KubernetesRouteCapabilityCheck) error {
+			if err := checkKubernetesRoute(ctx, request); err != nil {
+				return errcode.RUN001
+			}
+			return nil
+		}
 		releases.RouteTransition = func(ctx context.Context, request ports.RouteTransitionCheck) error {
 			if err := checkRoute(ctx, request); err != nil {
 				return errcode.RUN002

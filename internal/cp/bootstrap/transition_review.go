@@ -50,6 +50,15 @@ func startTransitionReview(ctx context.Context, endpoint cpipc.Endpoint, store *
 		return nil
 	}, func(ctx context.Context, request ports.HeldRetryAgentRequest) (bool, error) {
 		return versions.check(ctx, store, installation, request)
+	}, func(ctx context.Context, request ports.KubernetesRouteCapabilityCheck) error {
+		if request.Scope.InstallationID != installation {
+			return cpipc.ErrDenied
+		}
+		agreed, err := store.KubernetesRouteAgreed(ctx, request)
+		if err != nil || !agreed {
+			return cpipc.ErrDenied
+		}
+		return nil
 	})
 }
 

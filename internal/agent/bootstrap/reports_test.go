@@ -248,3 +248,60 @@ func TestReadinessTransitionBetweenConnectorPollsResetsTheInterval(t *testing.T)
 		}
 	}
 }
+
+type sweepJournal struct {
+	candidateJournal
+	refs []work.ResourceRef
+}
+
+func (j sweepJournal) AppliedResources(context.Context) ([]work.ResourceRef, error) {
+	return j.refs, nil
+}
+
+func (j sweepJournal) LastApplied(_ context.Context, id work.ID) (runtime.AppliedResource, error) {
+	for _, ref := range j.refs {
+		if ref.ID == id {
+			return runtime.AppliedResource{Generation: ref.Generation, OperationID: work.ID{4}, Step: 1, WorkDigest: work.Digest{5}}, nil
+		}
+	}
+	return runtime.AppliedResource{}, errors.New("not applied")
+}
+
+// slowSweep observes every applied resource until the probe deadline, as a
+// connector that holds route resources may.
+type slowSweep struct{ *candidateReporter }
+
+func (slowSweep) Observe(ctx context.Context, _ runtime.TargetRef, _ runtime.ResourceRef) (runtime.Observation, error) {
+	<-ctx.Done()
+	return runtime.Observation{}, ctx.Err()
+}
+
+// A slow resource sweep does not stretch the candidate readiness interval.
+func TestCandidateReadinessKeepsCadenceDuringSlowSweep(t *testing.T) {
+	ref := runtime.ResourceRef{ID: work.ID{3}, Generation: 2, Fence: 3}
+	refs := []work.ResourceRef{ref, {ID: work.ID{0x52}, Generation: 3}, {ID: work.ID{0x53}, Generation: 3}, {ID: work.ID{0x54}, Generation: 3}}
+	executor := slowSweep{&candidateReporter{seen: runtime.CandidateObservation{Revision: work.ID{6}, Image: work.Digest{7},
+		Instance: work.Digest{8}, Ready: true, ObservedAt: time.Now()}}}
+	source := runtimeReportSource{journal: sweepJournal{candidateJournal{reportJournal{ref}}, refs}, executor: executor,
+		target: runtime.TargetRef{Kind: work.RuntimeKubernetes}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reports := source.start(ctx)
+	// The sweep takes four probe deadlines, 12 seconds; two candidate polls fit
+	// in one report interval and a little more.
+	deadline := time.After(reportInterval + 2*time.Second)
+	var candidates []time.Time
+	for len(candidates) < 2 {
+		select {
+		case report := <-reports:
+			if report.GetResources()[0].GetRevisionId() != "" {
+				candidates = append(candidates, time.Now())
+			}
+		case <-deadline:
+			t.Fatalf("the slow sweep delayed candidate readiness: %d polls", len(candidates))
+		}
+	}
+	cancel()
+	for range reports {
+	}
+}

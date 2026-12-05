@@ -69,6 +69,7 @@ type connectorLedger struct {
 	image                     work.Digest
 	public                    ed25519.PublicKey
 	authority                 *pki.Authority
+	dsns                      map[string]string
 }
 
 // TestConnectorLedger runs the connector step SQL against a migrated
@@ -458,7 +459,7 @@ func newConnectorLedger(t *testing.T) *connectorLedger {
 	rootDER, rootKey, err := pki.CreateRoot(time.Now().UTC().Add(-time.Hour), 4*time.Hour)
 	require(t, err)
 	lab := &connectorLedger{t: t, ctx: ctx, admin: admin, installation: mustID(t, observationInstallation),
-		org: mustID(t, observationOrg), holder: newFixtureID(t), image: sha256.Sum256([]byte("connector image"))}
+		org: mustID(t, observationOrg), holder: newFixtureID(t), image: sha256.Sum256([]byte("connector image")), dsns: dsns}
 	lab.authority, err = pki.New(rootDER, rootKey)
 	require(t, err)
 	lab.public = lab.newKey()

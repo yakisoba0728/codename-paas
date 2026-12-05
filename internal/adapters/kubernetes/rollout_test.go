@@ -32,7 +32,7 @@ func TestStablePortsAndDrainJournal(t *testing.T) {
 	active := service(executor.metadata(prior.Ref), previous, portsForDeployment(previous))
 	active.UID = "fixture-service"
 	executor.kube = fake.NewSimpleClientset(active, previous, candidate)
-	action := runtime.KubernetesRouteSpec{Ref: revision.Ref, RevisionID: revision.RevisionID, PortName: "http"}
+	action := switchAction{Ref: revision.Ref, RevisionID: revision.RevisionID, routes: []servingRoute{{portName: "http"}}}
 	selected, err := executor.selectCandidate(t.Context(), active, candidate, action, revision.Replicas)
 	if err != nil {
 		t.Fatal(err)
@@ -82,8 +82,8 @@ func TestSelectCandidatePreservesLegacyAndRejectsRemovedRoutePort(t *testing.T) 
 	if candidate.Spec.Selector.MatchLabels[domain+"resource"] != "" {
 		t.Fatal("legacy Service selector would route to the candidate")
 	}
-	_, err := executor.selectCandidate(t.Context(), active, candidate, runtime.KubernetesRouteSpec{
-		Ref: next.Ref, PortName: "http", RevisionID: next.RevisionID,
+	_, err := executor.selectCandidate(t.Context(), active, candidate, switchAction{
+		Ref: next.Ref, RevisionID: next.RevisionID, routes: []servingRoute{{portName: "http"}},
 	}, next.Replicas)
 	if !errors.Is(err, errcode.REQ006) || !reflect.DeepEqual(active.Spec.Selector, stamp.Labels) {
 		t.Fatalf("old route port removal: %v", err)

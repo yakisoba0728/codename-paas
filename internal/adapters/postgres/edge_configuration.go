@@ -26,6 +26,10 @@ type EdgeConfiguration struct {
 	RouteTXT        ports.VerifyRouteTXT
 	RouteWork       runtime.RouteWorkEncoder
 	RouteTransition ports.RouteTransitionChecker
+	// K Gateway routes (D-029 supplement). Without both, a K group route plan
+	// is E-RUN-001.
+	KubernetesRouteWork runtime.KubernetesRouteWorkEncoder
+	KubernetesRoute     ports.KubernetesRouteCapabilityChecker
 }
 
 type configurationReview struct {

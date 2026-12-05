@@ -159,6 +159,10 @@ func (e *Executor) permitted(namespace string, g grant) bool {
 	case [2]string{"", "services"}:
 		return slices.Contains([]string{"get", "create", "update", "patch"}, g.verb)
 	case [2]string{group, route}:
+		if e.config.Profile == runtime.ProfileGateway {
+			// Route resources delete their HTTPRoute; a SHIFT lists the owned routes of a Service.
+			return slices.Contains([]string{"get", "list", "create", "patch", "delete"}, g.verb)
+		}
 		return slices.Contains([]string{"get", "create", "patch"}, g.verb)
 	case [2]string{"", "pods"}, [2]string{"apps", "replicasets"}, [2]string{"discovery.k8s.io", "endpointslices"}:
 		return slices.Contains(readVerbs, g.verb)

@@ -90,8 +90,31 @@ func TestKubernetesActionConstructors(t *testing.T) {
 	if invalid, err := NewKubernetesRevision(revision); err == nil || invalid.Kind() != 0 {
 		t.Fatal("잘못된 포트를 허용")
 	}
-	if invalid, err := NewKubernetesRoute(KubernetesRouteSpec{Ref: ref, Hostname: "*.example", Profile: ProfileGateway, Port: 80}); err == nil || invalid.Kind() != 0 {
-		t.Fatal("잘못된 호스트 이름을 허용")
+	route := KubernetesRouteSpec{Ref: ref, Placement: ID{3}, PortName: "http", Hostname: "app.example", Namespace: "apps",
+		Parent: KubernetesGatewayParent{Name: "public", Namespace: "gateway", Listener: "https"}}
+	if valid, err := NewKubernetesRoute(route); err != nil || valid.Kind() != work.ActionApplyRoute || valid.Spec() != route {
+		t.Fatalf("유효한 K 라우트 거부: %v", err)
+	}
+	for name, change := range map[string]func(*KubernetesRouteSpec){
+		"와일드카드 호스트":     func(s *KubernetesRouteSpec) { s.Hostname = "*.example" },
+		"포트 이름 없음":      func(s *KubernetesRouteSpec) { s.PortName = "" },
+		"배치 없음":         func(s *KubernetesRouteSpec) { s.Placement = ID{} },
+		"제거에 백엔드":       func(s *KubernetesRouteSpec) { s.Remove = true },
+		"네임스페이스 없음":     func(s *KubernetesRouteSpec) { s.Namespace = "" },
+		"Gateway 없음":    func(s *KubernetesRouteSpec) { s.Parent.Name = "" },
+		"listener 없음":   func(s *KubernetesRouteSpec) { s.Parent.Listener = "" },
+		"Gateway NS 없음": func(s *KubernetesRouteSpec) { s.Parent.Namespace = "" },
+	} {
+		invalid := route
+		change(&invalid)
+		if action, err := NewKubernetesRoute(invalid); err == nil || action.Kind() != 0 {
+			t.Fatalf("%s: 잘못된 K 라우트를 허용", name)
+		}
+	}
+	removal := route
+	removal.Remove, removal.Placement, removal.PortName = true, ID{}, ""
+	if _, err := NewKubernetesRoute(removal); err != nil {
+		t.Fatalf("백엔드 없는 제거 거부: %v", err)
 	}
 	if invalid, err := NewKubernetesRetirement(KubernetesRetirementSpec{Ref: ref, RevisionID: ID{2}, DrainTimeout: -1}); err == nil || invalid.Kind() != 0 {
 		t.Fatal("잘못된 드레인 시간을 허용")
