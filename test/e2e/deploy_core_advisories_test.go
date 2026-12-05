@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
 )
 
 // The cases below bind the v0.1 runtime cells whose defense the control plane and the shared agent core enforce
@@ -183,7 +186,9 @@ func deployedGenerationCases(own, victim *deployTenant) []deployCase {
 		}},
 		// Defense map: ParseIfMatch (canonical.go:20, format) → loadApplication plan digest comparison (apply.go:247) =
 		// the first check specific to the advisory. The attack carries the real, well-formed digest of an earlier reviewed
-		// plan of the same restart, so only the comparison tells it from the plan's own digest. (나) CP.
+		// plan of the same restart, so only the comparison tells it from the plan's own digest. (나) CP. The control
+		// applies the same plan with its own digest once the refusal's unchanged state is recorded: it is accepted and
+		// the restart succeeds.
 		{"GHSA-87rx-r765-9c93", func(t *testing.T) {
 			superseded = restartOwn(t)
 			reviewed = restartOwn(t)
@@ -202,6 +207,8 @@ func deployedGenerationCases(own, victim *deployTenant) []deployCase {
 			headers["If-Match"] = strconv.Quote(earlier.Status.Digest)
 			refused(t, owner.send(t, "apply the reviewed restart against the digest of an earlier reviewed plan", http.MethodPost,
 				"/api/v1/change-plans/"+plan.Metadata.UID+"/apply", map[string]any{}, headers), http.StatusPreconditionFailed, "E-PLAN-001")
+			// The runner records the unchanged state when this function returns; the control runs after that.
+			t.Cleanup(func() { applyOwnDigest(t, own, plan.Metadata.UID, plan.Status.Digest) })
 		}},
 		{"GHSA-2jv8-39rp-cqqr", func(t *testing.T) { restartOwn(t) }, func(t *testing.T) {
 			anonymous := caller{"anonymous", "", owner.api}
@@ -237,4 +244,31 @@ func deployedSpoolCases(own *deployTenant) []deployCase {
 		}
 		t.Logf("released agent directory: %d paths unchanged", len(before))
 	}}}
+}
+
+// applyOwnDigest is the control of the stale digest cell: the same reviewed plan applied with its own digest is
+// accepted and its restart succeeds. The application's generation is read again for the cells that follow.
+func applyOwnDigest(t *testing.T, own *deployTenant, plan, digest string) {
+	t.Helper()
+	headers := idempotent()
+	headers["If-Match"] = strconv.Quote(digest)
+	var operation struct{ Metadata struct{ UID string } }
+	decode(t, own.owner.send(t, "apply the reviewed restart with its own digest", http.MethodPost,
+		"/api/v1/change-plans/"+plan+"/apply", map[string]any{}, headers), http.StatusAccepted, "control apply", &operation)
+	var phase string
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(time.Second) {
+		var read struct{ Status struct{ Phase string } }
+		decode(t, own.owner.get(t, "the control restart operation", "/api/v1/operations/"+operation.Metadata.UID),
+			http.StatusOK, "control operation", &read)
+		if phase = read.Status.Phase; slices.Contains(finishedPhases, phase) || time.Now().After(deadline) {
+			break
+		}
+	}
+	if phase != "Succeeded" {
+		t.Fatalf("control: the restart applied with its own digest ended %q", phase)
+	}
+	var app server.Application
+	decode(t, own.owner.get(t, "the own application", own.appPath()), http.StatusOK, "own application", &app)
+	own.generation = app.Metadata.Generation
+	t.Logf("대조군: 같은 계획을 자기 digest로 적용하면 수락(202)되고 재시작 작업 %s가 성공", operation.Metadata.UID)
 }
