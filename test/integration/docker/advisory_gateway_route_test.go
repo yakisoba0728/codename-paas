@@ -73,15 +73,15 @@ func (f *r2Fixture) signerKubernetesRoute() ports.KubernetesRouteCapabilityCheck
 
 // gatewayProductRoute is one route of the own application on the Kubernetes group through the product: the API plans
 // it (manual DNS, the operator publishes the TXT record the plan names), the human applies it, the worker and signer
-// issue ApplyRoute to the cluster connector and the connector applies it. It returns the route and the operation once
-// the operation ends.
+// issue ApplyRoute to the cluster connector and the connector applies it. applying, when set, observes the route while
+// the connector applies it. It returns the route and the operation once the operation ends.
 type gatewayProductRoute struct {
 	route, operation, phase, receipts string
 	// signed is the host of the signed ApplyRoute the cluster-connector role received.
 	signed string
 }
 
-func (g *gatewayLab) productRoute(t *testing.T, name, host string) gatewayProductRoute {
+func (g *gatewayLab) productRoute(t *testing.T, name, host string, applying func(route string)) gatewayProductRoute {
 	t.Helper()
 	g.lab.waitFreshClusterVerification()
 	body := g.route(name, func(spec r2Config) { spec["host"] = host })
@@ -93,6 +93,9 @@ func (g *gatewayLab) productRoute(t *testing.T, name, host string) gatewayProduc
 	g.dns.publish(plan.Status.OwnershipChallenge.TxtName, plan.Status.OwnershipChallenge.TxtValue)
 	r := gatewayProductRoute{route: work.ID(plan.Spec.SubjectRef.Uid).String()}
 	r.operation = work.ID(g.api.apply(plan).Metadata.Uid).String()
+	if applying != nil {
+		applying(r.route)
+	}
 	r.phase = g.lab.waitK3sRoutePhase(r.operation, "Succeeded", "Failed", "PartiallyApplied", "Held", "Cancelled")
 	var raw []byte
 	var role string
@@ -120,7 +123,7 @@ WHERE operation_id=$1 AND phase<>'Accepted'`, &r.receipts, r.operation)
 // cell compares every other operation, intent, envelope and receipt.
 func (g *gatewayLab) refuseListenerHost(t *testing.T, host string) string {
 	t.Helper()
-	r := g.productRoute(t, "advisory-listener-attack", host)
+	r := g.productRoute(t, "advisory-listener-attack", host, nil)
 	g.refused = r.operation
 	owned := g.lab.ownedHTTPRoutes(r.route)
 	if r.signed != host || r.phase == "Succeeded" || r.receipts != "Rejected:"+string(errcode.RUN002) || len(owned) != 0 {
@@ -134,23 +137,29 @@ func (g *gatewayLab) refuseListenerHost(t *testing.T, host string) string {
 }
 
 // acceptListenerHost is the control of GHSA-5qmc on K: the same route path with the listener's host. The connector
-// writes the HTTPRoute owned by the route on the signed listener and the Gateway accepts it. The connector's own
-// confirmation probes the public host with public DNS and roots, which the disposable lab lacks, so its receipt may be
-// E-RUN-002 after the write (T-KR1); the HTTPRoute and the Gateway's acceptance are what tell it from the attack.
+// writes the HTTPRoute owned by the route on the signed listener, the Gateway accepts it and serves the host. The
+// connector's own confirmation probes the public host with public DNS and roots, which the disposable lab lacks, so
+// the confirmation may fail after the write; the connector then restores the starting state in the same Apply
+// (R-KR12, T-KR14(a)): the HTTPRoute it created is deleted and the receipt is Rejected with E-ROUTE-002. The HTTPRoute
+// is therefore observed while the connector confirms it, and the Gateway's acceptance and answer are what tell the
+// control from the attack.
 func (g *gatewayLab) acceptListenerHost(t *testing.T) {
 	t.Helper()
-	r := g.productRoute(t, "advisory-listener-control", gatewayRouteHost)
 	var owned []gateway.HTTPRoute
-	g.lab.wait("the Gateway accepts the connector's HTTPRoute on the signed listener", time.Minute, func() bool {
-		owned = g.lab.ownedHTTPRoutes(r.route)
-		return len(owned) == 1 && len(owned[0].Status.Parents) > 0 &&
-			apimeta.IsStatusConditionTrue(owned[0].Status.Parents[0].Conditions, string(gateway.RouteConditionAccepted))
+	r := g.productRoute(t, "advisory-listener-control", gatewayRouteHost, func(route string) {
+		g.lab.wait("the Gateway accepts the connector's HTTPRoute on the signed listener", time.Minute, func() bool {
+			owned = g.lab.ownedHTTPRoutes(route)
+			return len(owned) == 1 && len(owned[0].Status.Parents) > 0 &&
+				apimeta.IsStatusConditionTrue(owned[0].Status.Parents[0].Conditions, string(gateway.RouteConditionAccepted))
+		})
+		g.serve(gatewayRouteHost, http.StatusOK)
 	})
+	left := len(g.lab.ownedHTTPRoutes(r.route))
 	if r.signed != gatewayRouteHost || len(owned[0].Spec.Hostnames) != 1 || string(owned[0].Spec.Hostnames[0]) != gatewayRouteHost ||
-		(r.phase != "Succeeded" && r.receipts != "Rejected:"+string(errcode.RUN002)) {
-		t.Fatalf("control: the listener host route was not applied: phase=%s receipts=%s HTTPRoutes=%+v", r.phase, r.receipts, owned)
+		!(r.phase == "Succeeded" && left == 1 || r.receipts == "Rejected:"+string(errcode.ROUTE002) && left == 0) {
+		t.Fatalf("control: the listener host route was not applied: phase=%s receipts=%s HTTPRoutes=%+v left=%d",
+			r.phase, r.receipts, owned, left)
 	}
-	g.serve(gatewayRouteHost, http.StatusOK)
-	t.Logf("대조군: 같은 경로의 리스너 호스트 %s 라우트 -> 커넥터가 HTTPRoute %s를 쓰고 Gateway Accepted, 작업 %s(%s)",
-		gatewayRouteHost, owned[0].Name, r.phase, r.receipts)
+	t.Logf("대조군: 같은 경로의 리스너 호스트 %s 라우트 -> 커넥터가 HTTPRoute %s를 쓰고 Gateway Accepted·200 응답, 작업 %s(%s), 남은 HTTPRoute %d",
+		gatewayRouteHost, owned[0].Name, r.phase, r.receipts, left)
 }
