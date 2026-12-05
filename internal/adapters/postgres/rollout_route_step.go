@@ -14,6 +14,7 @@ import (
 
 type DockerRouteShift struct {
 	ID, Group, Target, Agent work.ID
+	Operation                work.ID
 	Generation, Enrollment   uint64
 	Step                     work.StepNumber
 	Host, Profile            string
@@ -165,12 +166,24 @@ func loadApprovedRouteShifts(ctx context.Context, tx pgx.Tx, key ports.StepKey, 
 	rows, err := tx.Query(ctx, `
 SELECT shift.id,shift.selected_group_id,shift.target,shift.agent,shift.route_generation,shift.enrollment_generation,
        coalesce(approved_shift.extra_step_no,$5::integer),
-       shift.host,approved_shift.profile
+       shift.host,approved_shift.profile,o.id
 FROM approved_docker_route_shifts approved_shift
 JOIN operations o ON (o.org_id,o.id)=(approved_shift.org_id,approved_shift.operation_id)
 JOIN placements placement ON (placement.org_id,placement.id)=(approved_shift.org_id,approved_shift.placement_id)
 LEFT JOIN LATERAL (`+dockerRouteShiftTarget+`) AS shift ON true
-WHERE (approved_shift.org_id,approved_shift.operation_id,approved_shift.placement_id,o.trust_generation)=($1,$2,$3,$4)
+WHERE (approved_shift.org_id,approved_shift.placement_id,o.trust_generation)=($1,$3,$4)
+  AND approved_shift.operation_id=coalesce((
+      SELECT child.id FROM operations child
+      JOIN operations parent ON (parent.org_id,parent.id,parent.scope_kind,parent.project_id,parent.environment_id,parent.release_id,parent.trust_generation)=
+          (child.org_id,child.subject_id,child.scope_kind,child.project_id,child.environment_id,child.release_id,child.trust_generation)
+      JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(child.org_id,child.plan_id,child.plan_digest)
+      WHERE (parent.org_id,parent.id)=($1,$2) AND child.subject_kind='Operation'
+        AND child.action='planResolveHeldOperation' AND child.phase='Succeeded'
+        AND p.phase='Applied' AND p.actor_kind='human' AND p.typed_input->>'resolution'='retry'
+        AND EXISTS (SELECT FROM approved_docker_route_shifts s
+          WHERE (s.org_id,s.operation_id,s.placement_id)=(child.org_id,child.id,$3))
+      ORDER BY child.id LIMIT 1
+  ),$2)
 ORDER BY approved_shift.route_ordinal`, postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)), postgresID(placement),
 		signedStepGeneration(uint64(key.TrustGeneration)), signedStepNumber(uint32(key.Step)))
 	if err != nil {
@@ -180,14 +193,19 @@ ORDER BY approved_shift.route_ordinal`, postgresID(key.OrganizationID), postgres
 	var shifts []DockerRouteShift
 	for rows.Next() {
 		var fields dockerRouteShiftFields
+		var operation pgtype.UUID
 		if err := rows.Scan(&fields.ID, &fields.Group, &fields.Target, &fields.Agent, &fields.Generation, &fields.Enrollment,
-			&fields.Step, &fields.Host, &fields.Profile); err != nil {
+			&fields.Step, &fields.Host, &fields.Profile, &operation); err != nil {
 			return nil, databaseError("could not decode approved Docker route shift", err)
 		}
 		if !fields.ID.Valid {
 			return nil, errcode.RUN002
 		}
-		shifts = append(shifts, fields.shift())
+		shift := fields.shift()
+		if operation.Bytes != work.ID(key.OperationID) {
+			shift.Operation = operation.Bytes
+		}
+		shifts = append(shifts, shift)
 	}
 	return shifts, databaseError("could not read approved Docker route shifts", rows.Err())
 }

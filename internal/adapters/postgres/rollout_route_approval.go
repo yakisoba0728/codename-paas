@@ -63,13 +63,14 @@ ORDER BY r.id`
 	return shifts, databaseError("could not read routes for rollout approval", rows.Err())
 }
 
+// Leave room for the full Kubernetes sequence in a mixed rollout.
+const maxStagesPerPlacement = 8
+
 func (db *tenantTx) approveDockerRouteShift(ctx context.Context, app, operation pgtype.UUID, placements []pgtype.UUID) error {
 	shifts, err := db.dockerRouteShifts(ctx, app, placements, true)
 	if err != nil {
 		return err
 	}
-	// Leave room for the full Kubernetes sequence in a mixed rollout.
-	const maxStagesPerPlacement = 8
 	placementCount := len(placements)
 	if placementCount > math.MaxInt32/maxStagesPerPlacement {
 		return errcode.RUN002
@@ -81,6 +82,11 @@ func (db *tenantTx) approveDockerRouteShift(ctx context.Context, app, operation 
 	if err != nil {
 		return err
 	}
+	return db.reserveDockerRouteShifts(ctx, operation, shifts, logicalSteps, placementCount)
+}
+
+func (db *tenantTx) reserveDockerRouteShifts(ctx context.Context, operation pgtype.UUID, shifts []dockerRouteShift,
+	logicalSteps map[pgtype.UUID]int32, placementCount int) error {
 	ordinals := make(map[pgtype.UUID]int32)
 	// Normal release commands keep their historical step numbers. Additional
 	// route work is allocated beyond the normal steps and points back to Shift.

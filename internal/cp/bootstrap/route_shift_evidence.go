@@ -45,7 +45,7 @@ func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningSte
 	prepare.Fence, prepare.Enrollment = item.Fence+1, item.Enrollment
 	prepared, ok := verifyPriorWork(s.installation, prepare, node.PublicKey, item.Receipt)
 	step := item.Step
-	if !ok || prepared.Operation != work.ID(e.Lease.Key.OperationID) || prepared.Step != step || prepared.Fence != item.Fence || prepared.Generation != item.Generation ||
+	if !ok || prepared.Operation != item.Operation || prepared.Step != step || prepared.Fence != item.Fence || prepared.Generation != item.Generation ||
 		!ensuresRevision(prepared, e, e.RestartOrdinal) ||
 		!bytes.Equal(prepared.Input.GetEnsureRevision().GetImage().GetDigest(), e.ImageDigest[:]) {
 		return nil, trust.ErrDenied
@@ -55,7 +55,7 @@ func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningSte
 		WorkDigest: prepared.WorkDigest, ImageDigest: e.ImageDigest, Generation: work.Generation(item.Generation),
 		RestartOrdinal: e.RestartOrdinal,
 	}
-	reports, err := tx.ReadinessReports(ctx, step, item.Target)
+	reports, err := tx.ReadinessReportsFor(ctx, item.Operation, step, item.Target)
 	if err != nil {
 		return nil, err
 	}
@@ -110,9 +110,13 @@ func (s workEvidenceStore) checkedRouteShift(ctx context.Context, tx routeShiftL
 	edge.Lease.Key.TrustGeneration = work.Generation(stored.Trust)
 	edge.Enrollment, edge.Fence = stored.Enrollment, ^uint64(0)
 	done, ok := verifyCompletedWork(s.installation, edge, keys, stored.Receipt, work.RoleEdge)
+	operation := e.Shift.Operation
+	if operation == (work.ID{}) {
+		operation = work.ID(e.Lease.Key.OperationID)
+	}
 	if !ok || done.Input.GetApplyRoute() == nil || done.Operation != stored.Operation || done.Step != stored.Step ||
 		done.WorkDigest != stored.Digest || done.Generation != stored.Generation || done.Fence != stored.Fence ||
-		done.Sequence != stored.Sequence || (current && (done.Operation != work.ID(e.Lease.Key.OperationID) ||
+		done.Sequence != stored.Sequence || (current && (done.Operation != operation ||
 		done.Step != e.Shift.Step || done.Generation != e.Shift.Generation)) {
 		return priorWork{}, trust.ErrDenied
 	}
@@ -124,7 +128,7 @@ func approvedRouteSet(ctx context.Context, tx *postgres.SigningStepTx, e postgre
 	if err != nil {
 		return nil, err
 	}
-	if uint64(len(shifts)) != uint64(e.Routes) || (len(shifts) != 0) != e.HasShift {
+	if uint64(len(shifts)) != uint64(e.Routes) {
 		return nil, trust.ErrDenied
 	}
 	return shifts, nil

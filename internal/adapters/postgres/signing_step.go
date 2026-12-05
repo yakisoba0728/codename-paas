@@ -214,6 +214,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
       AND p.typed_input->>'placementRef' = placement.id::text
       AND coalesce(p.typed_input->>'revisionRef', revision.id::text) = revision.id::text)
     OR ` + heldRollbackRuntimeApproval + `
+    OR ` + heldChangedShiftRuntimeApproval + `
     OR (o.action = 'planAppRestart' AND o.release_id IS NULL AND placement.issued_restart_ordinal > 0
       AND restart.issued_ordinal = placement.issued_restart_ordinal
       AND NOT restart.interrupts AND service.availability = 'replicated')
@@ -336,6 +337,10 @@ VALUES ($1,$2,$3,$4,$5,$6)`, postgresID(tx.key.OrganizationID), postgresID(ports
 
 // ReadinessReports returns the stored ready reports of the candidate a step of this operation prepared, newest first.
 func (tx *SigningStepTx) ReadinessReports(ctx context.Context, prepared work.StepNumber, target ports.ID) ([]ReadinessReport, error) {
-	return readReadinessReports(ctx, tx.tx, postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)),
+	return tx.ReadinessReportsFor(ctx, work.ID(tx.key.OperationID), prepared, target)
+}
+
+func (tx *SigningStepTx) ReadinessReportsFor(ctx context.Context, operation work.ID, prepared work.StepNumber, target ports.ID) ([]ReadinessReport, error) {
+	return readReadinessReports(ctx, tx.tx, postgresID(tx.key.OrganizationID), postgresID(operation),
 		postgresID(target), signedStepNumber(uint32(prepared)))
 }

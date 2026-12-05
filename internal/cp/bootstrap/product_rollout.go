@@ -31,7 +31,7 @@ func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, prin
 ) {
 	dispatch := productReleaseDispatch{store: store, issuer: NewDeploymentIssuer(store, signer, config.Installation), signer: signer, holder: ports.ID(config.Principal), keys: keys}
 	return func(ctx context.Context, worker rollout.Worker, notice ports.DispatchNotice) (bool, error) {
-		if handled, err := store.DispatchHeldResolution(ctx, principal, notice); handled || err != nil {
+		if handled, err := dispatch.dispatchHeld(ctx, principal, notice); handled || err != nil {
 			return handled, err
 		}
 		ref, appID, err := store.ProductRolloutApplication(ctx, notice)
@@ -59,6 +59,17 @@ func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, prin
 		_, err = worker.Advance(context.WithValue(ctx, releaseDispatchNotice{}, notice), app, op)
 		return true, err
 	}, dispatch
+}
+
+func (d productReleaseDispatch) dispatchHeld(ctx context.Context, principal ports.Principal, notice ports.DispatchNotice) (bool, error) {
+	held, err := d.store.ChangedHeldShift(ctx, principal, notice)
+	if err != nil {
+		return true, err
+	}
+	if held.Application != (work.ID{}) {
+		return true, d.submitChangedHeldShift(ctx, principal, notice, held)
+	}
+	return d.store.DispatchHeldResolution(ctx, principal, notice)
 }
 
 type releaseDispatchNotice struct{}

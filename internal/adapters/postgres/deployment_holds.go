@@ -24,15 +24,16 @@ type DeploymentHolds struct {
 var _ deploy.HeldRows = DeploymentHolds{}
 
 type deploymentHold struct {
-	Parent   model.OperationID
-	Step     work.StepNumber
-	Reason   model.OperationReason `json:",omitempty"`
-	Review   string                `json:",omitempty"`
-	Evidence work.Digest
-	Approved deploy.RatedStep
-	Current  deploy.RatedStep
-	Rollback *heldRollback    `json:",omitempty"`
-	Retry    heldRetryBinding `json:",omitzero"`
+	Parent       model.OperationID
+	Step         work.StepNumber
+	Reason       model.OperationReason `json:",omitempty"`
+	Review       string                `json:",omitempty"`
+	Evidence     work.Digest
+	Approved     deploy.RatedStep
+	Current      deploy.RatedStep
+	Rollback     *heldRollback    `json:",omitempty"`
+	Retry        heldRetryBinding `json:",omitzero"`
+	ChangedShift work.ID          `json:",omitzero"`
 }
 
 func heldSource(operation model.OperationID) string {
@@ -55,7 +56,11 @@ func (h DeploymentHolds) ResolveHeld(ctx context.Context, tx ports.TenantTx, res
 	if adopted {
 		return deploy.HeldSnapshot{}, errcode.RES002
 	}
-	if op.Status.Reason == model.ReasonCPHistoryRegressed {
+	installation, err := db.queries.IdentityInstallation(ctx, postgresID(op.Scope.InstallationID))
+	if err != nil {
+		return deploy.HeldSnapshot{}, databaseError("could not check held resolution issuance", err)
+	}
+	if installation.HistoryRegressed || op.Status.Reason == model.ReasonCPHistoryRegressed {
 		return deploy.HeldSnapshot{}, errcode.PLAN003
 	}
 	claimed, err := db.queries.HasAppliedHeldResolution(ctx, sqlgen.HasAppliedHeldResolutionParams{
@@ -269,7 +274,13 @@ func (DeploymentHolds) AcceptResolution(ctx context.Context, tx ports.TenantTx, 
 	if request.Resolution == deploy.Rollback {
 		return db.acceptHeldRollback(ctx, plan, snapshot)
 	}
-	return db.checkApplicationPlanIdle(ctx, application.Bytes, plan.ID, false, parent)
+	if err := db.checkApplicationPlanIdle(ctx, application.Bytes, plan.ID, false, parent); err != nil {
+		return err
+	}
+	if request.Resolution == deploy.Retry && db.stagedHeld.ChangedShift != (work.ID{}) {
+		return db.acceptChangedHeldShift(ctx, plan, application, *db.stagedHeld)
+	}
+	return nil
 }
 
 type DeploymentStepEvaluation func(context.Context, ports.TenantTx, deploy.RatedStep) (deploy.Step, deploy.Vector, deploy.Vector, error)

@@ -9,22 +9,22 @@ import (
 )
 
 type ShiftWorkload struct {
-	Agent, Target, Server         work.ID
-	Enrollment, Generation, Fence uint64
-	Address                       string
-	Step                          work.StepNumber
-	Receipt                       RestartReceipt
+	Operation, Agent, Target, Server work.ID
+	Enrollment, Generation, Fence    uint64
+	Address                          string
+	Step                             work.StepNumber
+	Receipt                          RestartReceipt
 }
 
 // ShiftWorkload reads the candidate signer's own record of Prepare and a
 // proposed completion. The caller verifies the node signature and semantics.
 func (tx *SigningStepTx) ShiftWorkload(ctx context.Context, e ManagedStepEvidence) (ShiftWorkload, error) {
 	var item ShiftWorkload
-	var agent, target, server pgtype.UUID
+	var operation, agent, target, server pgtype.UUID
 	var enrollment, gen, fence int64
 	var step int32
 	err := tx.tx.QueryRow(ctx, `
-SELECT i.agent_id,i.target_id,s.id,i.enrollment_generation::bigint,i.resource_generation::bigint,i.resource_fence::bigint,
+SELECT i.operation_id,i.agent_id,i.target_id,s.id,i.enrollment_generation::bigint,i.resource_generation::bigint,i.resource_fence::bigint,
        host(s.private_address),i.step_no,i.canonical_input,r.report_signing_bytes,r.report_signature
 FROM signed_envelopes signed
 JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
@@ -33,17 +33,23 @@ JOIN targets t ON (t.org_id,t.id)=(i.org_id,i.target_id)
 JOIN servers s ON (s.org_id,s.id)=(t.org_id,t.server_id)
 JOIN placements p ON (p.org_id,p.id)=(i.org_id,$6)
 JOIN placement_group_targets gt ON (gt.org_id,gt.group_id,gt.target_id)=(p.org_id,p.group_id,t.id)
-WHERE (i.org_id,i.operation_id,i.resource_id,i.trust_generation)=($1,$2,$4,$5) AND i.step_no=ANY($3::integer[])
+WHERE (i.org_id,i.resource_id,i.trust_generation)=($1,$4,$5) AND i.step_no=ANY($3::integer[])
+  AND i.operation_id=coalesce((
+      SELECT child.subject_id FROM operations child
+      JOIN change_plans plan ON (plan.org_id,plan.id,plan.plan_digest)=(child.org_id,child.plan_id,child.plan_digest)
+      WHERE (child.org_id,child.id)=($1,$2) AND child.subject_kind='Operation' AND child.action='planResolveHeldOperation'
+        AND plan.phase='Applied' AND plan.actor_kind='human' AND plan.typed_input->>'resolution'='retry'
+  ),$2)
   AND i.role='workload' AND i.authorized_action='EnsureRevision' AND r.phase='Completed' AND r.result_code IS NULL
   AND s.private_address IS NOT NULL AND s.decommissioned_at IS NULL
   AND (p.server_pin IS NULL OR p.server_pin=s.id)
 ORDER BY i.step_no DESC,i.sequence_no DESC LIMIT 1`, postgresID(tx.key.OrganizationID), postgresID(work.ID(tx.key.OperationID)),
 		DockerPreparedSteps(e.LogicalStep-work.StepNumber(StageShift), e.PullVersion), postgresID(e.Service),
 		signedStepGeneration(uint64(tx.key.TrustGeneration)), postgresID(e.Placement)).
-		Scan(&agent, &target, &server, &enrollment, &gen, &fence, &item.Address, &step,
+		Scan(&operation, &agent, &target, &server, &enrollment, &gen, &fence, &item.Address, &step,
 			&item.Receipt.Input, &item.Receipt.SigningBytes, &item.Receipt.Signature)
 	item.Step = work.StepNumber(unsignedStepNumber(step))
-	item.Agent, item.Target, item.Server = agent.Bytes, target.Bytes, server.Bytes
+	item.Operation, item.Agent, item.Target, item.Server = operation.Bytes, agent.Bytes, target.Bytes, server.Bytes
 	item.Enrollment, item.Generation, item.Fence = unsignedCounter(enrollment), unsignedCounter(gen), unsignedCounter(fence)
 	return item, lookupError(err)
 }
@@ -58,10 +64,14 @@ type SignedRouteShift struct {
 }
 
 func (tx *SigningStepTx) RouteShiftReceipt(ctx context.Context, e ManagedStepEvidence, current bool) (SignedRouteShift, bool, error) {
+	operation := e.Shift.Operation
+	if operation == (work.ID{}) {
+		operation = work.ID(tx.key.OperationID)
+	}
 	return tx.routeReceipt(ctx, e.Shift.ID, `AND (CASE WHEN $6::boolean THEN
         (i.operation_id,i.step_no,i.resource_generation)=($3,$4,$5)
     ELSE i.resource_generation<$5 AND NOT (`+provedUnacceptedIntent+`) END)`,
-		postgresID(work.ID(tx.key.OperationID)), signedStepNumber(uint32(e.Shift.Step)), signedStepGeneration(e.Shift.Generation), current)
+		postgresID(operation), signedStepNumber(uint32(e.Shift.Step)), signedStepGeneration(e.Shift.Generation), current)
 }
 
 func (tx *SigningStepTx) DirectRoutePredecessor(ctx context.Context, e ManagedStepEvidence) (SignedRouteShift, bool, error) {

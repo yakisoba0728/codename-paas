@@ -219,6 +219,9 @@ WHERE agent_id=$1 AND report_signature=decode(repeat('ab',64),'hex')`, replaceme
 	if denied.Code != "E-PLAN-005" {
 		t.Fatalf("reapplied plan denied with %s", denied.Code)
 	}
+	for _, choice := range []string{"retry", "skip", "rollback"} {
+		checkHeldChoice(production, incident, choice, 409, "E-RES-002")
+	}
 
 	var routeDigest []byte
 	f.query(`SELECT (a.evidence->'RouteDigest')::text

@@ -55,6 +55,69 @@ WHERE i.operation_id=$1 AND i.step_no=2`, &sameEffect, incident)
 	f.assertR4Shift(edge, incident, r4EdgeRoute, r4EdgeHost, 2, 3)
 }
 
+func TestProductDockerRiskRetryIssuesIndependentShift(t *testing.T) {
+	f, edge, _, first, second := startR4DockerFixture(t, false, false)
+	fixture, intake, artifactKey := f.startR4REST(first, second)
+	app := fixture.declareApplication("held-changed-shift", 6)
+	appID := app.Metadata.Uid.String()
+	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
+	initial, healthy := fixture.deploy(app, intake, artifactKey, first)
+	f.waitR4Rollout(initial.Metadata.Uid.String())
+	fixture.call(http.MethodGet, r4RESTEnv+"/applications/"+appID, nil, "", http.StatusOK, &app)
+	operation, _ := fixture.deploy(app, intake, artifactKey, second)
+	parent := operation.Metadata.Uid.String()
+	f.sql(`WITH reserved AS (UPDATE host_reservations SET host=$2 WHERE route_id=$1)
+UPDATE routes SET host=$2,route_generation=route_generation+1 WHERE id=$1`, r4EdgeRoute, r4AliasHost)
+	defer func() {
+		if t.Failed() {
+			var state string
+			f.query(`SELECT concat_ws(' ',o.phase,o.reason,route.route_generation,route.observed_generation,p.sanitized_diff,
+  (SELECT jsonb_agg(j.errors) FROM codename_queue.river_job j WHERE j.args->>'operation_id'=o.id::text))
+FROM operations o JOIN change_plans p ON (p.org_id,p.id)=(o.org_id,o.plan_id)
+JOIN routes route ON (route.org_id,route.application_id)=(o.org_id,o.subject_id) WHERE o.id=$1`, &state, parent)
+			t.Logf("changed Shift state: %s", state)
+		}
+	}()
+	f.waitWithin(85*time.Second, "the changed route effect holds Shift before issuing work", func() bool {
+		var held bool
+		f.query(`SELECT phase='Held' AND reason='risk-escalated' FROM operations WHERE id=$1`, &held, parent)
+		return held
+	})
+	prod := f.heldProductREST()
+	checkHeldChoice(prod, parent, "skip", 201, "")
+	checkHeldChoice(prod, parent, "rollback", 201, "")
+	plan := checkHeldChoice(prod, parent, "retry", 201, "")
+	var denied server.Problem
+	prod.call(http.MethodPost, s3ApplyPath(plan), r2Config{}, strconv.Quote(plan.Status.Digest), 403, &denied)
+	if denied.Code != "E-AUTH-003" {
+		t.Fatalf("changed effect without approval proof returned %s", denied.Code)
+	}
+	key := f.seedS3TOTP()
+	defer clear(key)
+	headers := prod.s3ApplyHeaders(plan, parent, func() string { return r2TOTP(key, time.Now().Unix()/r2TOTPPeriod) })
+	edge.disconnect()
+	var child server.Operation
+	prod.callWithHeaders(http.MethodPost, s3ApplyPath(plan), r2Config{}, strconv.Quote(plan.Status.Digest), 202, &child, headers)
+	childID := child.Metadata.Uid.String()
+	assertHeldMatrixAppBlocked(t, prod, &app, healthy)
+	edge.reconnect()
+	f.waitR4Rollout(childID)
+	f.waitR4Rollout(parent)
+	var independent bool
+	f.query(`SELECT c.phase='Succeeded' AND c.finished_at IS NOT NULL AND c.release_id=p.release_id
+  AND NOT EXISTS (SELECT FROM step_signing_intents i WHERE i.operation_id=p.id AND i.authorized_action='ApplyRoute')
+  AND 1=(SELECT count(*) FROM step_signing_intents i JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+         JOIN work_receipts r USING (org_id,operation_id,step_no,sequence_no)
+         WHERE i.operation_id=c.id AND i.authorized_action='ApplyRoute' AND i.attempt=1 AND r.phase='Completed')
+FROM operations c JOIN operations p ON (p.org_id,p.id)=(c.org_id,c.subject_id) WHERE (c.id,p.id)=($1,$2)`,
+		&independent, childID, parent)
+	if !independent {
+		t.Fatal("the changed effect did not settle on a separate first-attempt step")
+	}
+	f.assertR4Shift(edge, childID, r4EdgeRoute, r4AliasHost, 2, 5)
+	f.deployHeldMatrixRevision(prod, &app, healthy)
+}
+
 func TestProductDockerHeldRouteRejectsOlderEdgeRetry(t *testing.T) {
 	f, _, incident, _ := startUnknownEdgeResult(t, true)
 	f.waitHeldShiftQuiescent(incident)
@@ -192,6 +255,10 @@ func TestProductDockerHistoryUnlockReconcilesRecordedShift(t *testing.T) {
 	f, edge, operation, file, _ := startProductHeldShift(t)
 	applied := must(os.Stat(file)).ModTime()
 	f.sql(`UPDATE installations SET issuance_locked=true,issuance_lock_reason='cp-history-regressed' WHERE id=$1`, r2Installation)
+	api := f.heldProductREST()
+	for _, choice := range []string{"retry", "skip", "rollback"} {
+		checkHeldChoice(api, operation, choice, 409, "E-PLAN-003")
+	}
 	f.replayCapturedEdgeCompletion(operation)
 	f.waitForCapturedEdgeReceipt(operation)
 	var held bool

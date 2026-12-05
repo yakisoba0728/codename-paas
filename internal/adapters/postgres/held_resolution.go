@@ -306,10 +306,12 @@ WHERE (s.org_id,s.operation_id) = ($1,$2) AND s.completed_at IS NULL
 		return databaseError("could not reset unsigned held leases", err)
 	}
 	phase := sqlgen.OperationPhaseQueued
+	if rollout != nil && rollout.state.Run.Current != nil {
+		phase = sqlgen.OperationPhase(operationPhase(rollout.state.Run.Current.Token.Phase))
+	}
 	if hold.Retry.Attempt != 0 && rollout != nil && rollout.state.Run.Current != nil {
 		run := rollout.state.Run
 		run.Status = releases.Pending
-		phase = sqlgen.OperationPhase(operationPhase(run.Current.Token.Phase))
 		payload, err := json.Marshal(rollout.state)
 		if err != nil {
 			return err

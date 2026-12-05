@@ -22,6 +22,7 @@ type rolloutReceipt struct {
 	app      work.ID
 	position sqlgen.ReadRolloutCheckpointParams
 	state    releases.State
+	child    bool
 }
 
 // ConfigureRolloutContinuation installs the transactional queue publisher before the worker starts.
@@ -80,10 +81,31 @@ func (tx *tenantTx) lockOperationRollout(ctx context.Context, key ports.StepKey,
 	ref.ProjectID, ref.EnvironmentID = row.ProjectID.Bytes, row.EnvironmentID.Bytes
 	receipt := &rolloutReceipt{app: row.SubjectID.Bytes, position: rolloutPosition(ref, row.SubjectID.Bytes)}
 	receipt.state, err = tx.readRollout(ctx, receipt.position)
-	if err != nil || receipt.state.Run == nil || receipt.state.Run.Plan.OperationID != work.ID(key.OperationID) {
+	if err != nil || receipt.state.Run == nil {
 		return nil, err
 	}
+	if receipt.state.Run.Plan.OperationID != work.ID(key.OperationID) {
+		if err := tx.matchChangedShiftReceipt(ctx, key, receipt); err != nil || !receipt.child {
+			return nil, err
+		}
+	}
 	return receipt, nil
+}
+
+func (tx *tenantTx) matchChangedShiftReceipt(ctx context.Context, key ports.StepKey, receipt *rolloutReceipt) error {
+	cmd := receipt.state.Run.Current
+	if cmd == nil || cmd.Receipt == nil || cmd.Receipt.Operation != work.ID(key.OperationID) {
+		return nil
+	}
+	err := tx.raw.QueryRow(ctx, `SELECT EXISTS (
+    SELECT FROM operations child JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(child.org_id,child.plan_id,child.plan_digest)
+    JOIN operations parent ON (parent.org_id,parent.id,parent.scope_key,parent.release_id,parent.trust_generation)=
+        (child.org_id,child.subject_id,child.scope_key,child.release_id,child.trust_generation)
+    WHERE (child.org_id,child.id,parent.id)=($1,$2,$3)
+      AND child.subject_kind='Operation' AND child.action='planResolveHeldOperation'
+      AND p.phase='Applied' AND p.actor_kind='human' AND p.typed_input->>'resolution'='retry'
+)`, tx.org(), postgresID(work.ID(key.OperationID)), postgresID(receipt.state.Run.Plan.OperationID)).Scan(&receipt.child)
+	return databaseError("could not match the resolution receipt", err)
 }
 
 func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence ports.LeaseFence,
@@ -116,6 +138,9 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 	if err := tx.finishVerifiedStep(ctx, fence, result.Effect != releases.Unknown); err != nil {
 		return err
 	}
+	if release.child {
+		return release.finishChangedShift(ctx, tx, fence.Key, cmd, result.Effect)
+	}
 	if cmd.Restart {
 		scoped, err := release.restartReceiptScope(tx)
 		if err != nil {
@@ -131,6 +156,45 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 		return err
 	}
 	return tx.writeRollout(ctx, release.position, release.app, release.state, state)
+}
+
+func (release *rolloutReceipt) finishChangedShift(ctx context.Context, tx *tenantTx, child ports.StepKey,
+	cmd releases.Command, effect releases.Effect) error {
+	parent := child
+	parent.OperationID, parent.Step = model.OperationID(cmd.Token.OperationID), cmd.Token.Sequence-1
+	phase := sqlgen.OperationPhaseSucceeded
+	switch {
+	case effect == releases.Unknown:
+		if err := settleStep(ctx, tx.queries, child, sqlgen.OperationPhaseHeld, string(model.ReasonResultUnknown)); err != nil {
+			return err
+		}
+	case release.state.Run.Current != nil:
+		if err := publishRolloutStep(ctx, tx, child, 1); err != nil {
+			return err
+		}
+	default:
+		if effect == releases.Failed {
+			phase = sqlgen.OperationPhaseFailed
+		}
+		if err := settleStep(ctx, tx.queries, child, phase, ""); err != nil {
+			return err
+		}
+		status, err := tx.store.lockOperation(ctx, tx.queries, parent)
+		if err != nil || status.Phase != sqlgen.OperationPhaseHeld || status.Reason.String != string(model.ReasonRiskEscalated) {
+			return errcode.New(errcode.WORK002, err)
+		}
+		if err := settleStep(ctx, tx.queries, parent, sqlgen.OperationPhaseShift, ""); err != nil {
+			return err
+		}
+		if err := enqueueNextRollout(ctx, tx, &release.state, parent); err != nil {
+			return err
+		}
+	}
+	payload, err := json.Marshal(release.state)
+	if err != nil {
+		return err
+	}
+	return tx.writeRollout(ctx, release.position, release.app, release.state, payload)
 }
 
 func (release *rolloutReceipt) advance(ctx context.Context, tx *tenantTx, key ports.StepKey,
@@ -179,11 +243,18 @@ func enqueueRolloutStep(ctx context.Context, tx *tenantTx, state *releases.State
 	if err != nil || !pending {
 		return err
 	}
+	return publishRolloutStep(ctx, tx, completed, step)
+}
+
+func publishRolloutStep(ctx context.Context, tx *tenantTx, completed ports.StepKey, step work.StepNumber) error {
+	if tx.store.rolloutEnqueue == nil {
+		return nil
+	}
 	notice, err := (id.Random{}).New()
 	if err != nil {
 		return err
 	}
-	return databaseError("could not enqueue the next rollout stage", publish(ctx, tx.raw, ports.DispatchNotice{
+	return databaseError("could not enqueue the next rollout stage", tx.store.rolloutEnqueue(ctx, tx.raw, ports.DispatchNotice{
 		DispatchRef: ports.DispatchRef{OrganizationID: completed.OrganizationID, OutboxID: notice},
 		OperationID: completed.OperationID, Step: step, TrustGeneration: completed.TrustGeneration,
 	}))
@@ -192,7 +263,7 @@ func enqueueRolloutStep(ctx context.Context, tx *tenantTx, state *releases.State
 func (release *rolloutReceipt) result(fence ports.LeaseFence, receipt ports.StepReceipt,
 	target, agent work.ID, committedAt time.Time) (releases.Result, error) {
 	cmd := release.state.Run.Current
-	if cmd == nil || cmd.Token.OperationID != work.ID(fence.Key.OperationID) ||
+	if cmd == nil || !release.matchesOperation(*cmd, fence.Key.OperationID) ||
 		!matchesReceiptTarget(*cmd, target, agent) || !release.matches(*cmd, fence, receipt) {
 		return releases.Result{}, errcode.AGENT003
 	}
@@ -215,6 +286,13 @@ func (release *rolloutReceipt) result(fence ports.LeaseFence, receipt ports.Step
 		effect = releases.Unknown
 	}
 	return releases.Result{Token: cmd.Token, Effect: effect, ObservedAt: committedAt}, nil
+}
+
+func (release *rolloutReceipt) matchesOperation(cmd releases.Command, operation model.OperationID) bool {
+	if release.child {
+		return cmd.Receipt != nil && cmd.Receipt.Operation == work.ID(operation)
+	}
+	return cmd.Token.OperationID == work.ID(operation) && (cmd.Receipt == nil || cmd.Receipt.Operation == (work.ID{}))
 }
 
 func (release *rolloutReceipt) matches(cmd releases.Command, fence ports.LeaseFence, receipt ports.StepReceipt) bool {

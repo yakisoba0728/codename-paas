@@ -106,6 +106,19 @@ const heldRollbackRuntimeApproval = `
       WHERE (rs.org_id,rs.revision_id)=(o.org_id,release.revision_id) AND sv.revoked_at IS NOT NULL
     ))`
 
+// A changed shift is authorized by its applied human plan and the route rows
+// reserved for that operation. Only the incident's release is shared.
+const heldChangedShiftRuntimeApproval = `
+  (o.action='planResolveHeldOperation' AND p.actor_kind='human' AND p.typed_input->>'resolution'='retry'
+    AND o.release_id IS NOT NULL AND o.subject_kind='Operation' AND stage.phase=2 AND shift.id IS NOT NULL
+    AND EXISTS (
+      SELECT FROM operations parent
+      WHERE (parent.org_id,parent.id,parent.project_id,parent.environment_id,parent.subject_id,parent.release_id,parent.trust_generation)=
+            (o.org_id,o.subject_id,o.project_id,o.environment_id,application.id,o.release_id,o.trust_generation)
+        AND parent.subject_kind='Application' AND parent.action='planAppDeploy'
+        AND parent.phase='Held' AND parent.reason='risk-escalated' AND parent.cancel_requested_at IS NULL
+    ))`
+
 // Release acceptance advances the application and release to the same generation.
 // A restart keeps the application generation that its plan reviewed.
 const approvedRolloutGeneration = `
@@ -244,6 +257,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3
       AND p.typed_input->>'placementRef' = placement.id::text
       AND coalesce(p.typed_input->>'revisionRef', revision.id::text) = revision.id::text)
     OR ` + heldRollbackRuntimeApproval + `
+    OR ` + heldChangedShiftRuntimeApproval + `
   )
   AND assignment.retired_at IS NULL AND assignment.slot = 1 AND placement.desired_replicas = 1
   AND target.runtime = 'docker' AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
@@ -85,7 +86,7 @@ func (db *tenantTx) checkRolloutShift(ctx context.Context, app work.ID, key port
 	if err != nil || allowed {
 		return false, err
 	}
-	return true, db.recordShiftRiskHold(ctx, key, approved, current)
+	return true, db.recordShiftRiskHold(ctx, key, approved, current, command.PlacementID)
 }
 
 func (db *tenantTx) currentShiftHazards(ctx context.Context, app work.ID, operation ports.OperationID, command releases.Command,
@@ -112,6 +113,16 @@ ORDER BY r.id`, args.OrgID, args.ApplicationID, postgresID(work.ID(operation)))
 		return deploy.RatedStep{}, err
 	}
 	step := approved.Step
+	if command.Token.Target.Kind == work.RuntimeDocker && !maps.Equal(review.Desired.Routes, live.Routes) && len(live.Routes) != 0 {
+		actual, readErr := db.readChangedShiftVector(ctx, app, false)
+		if readErr != nil {
+			return deploy.RatedStep{}, readErr
+		}
+		step.EffectDigest, err = changedShiftDigest(approved.EffectDigest, command.PlacementID, actual.Routes)
+		if err != nil {
+			return deploy.RatedStep{}, err
+		}
+	}
 	placement := placements[0]
 	step.MayLoseData = step.MayLoseData || placement.Availability == "stateful" &&
 		placement.ActiveRevisionID.Valid && placement.ActiveRevisionID.Bytes != command.Desired.ID
@@ -161,12 +172,27 @@ func (db *tenantTx) approvedShiftRetry(ctx context.Context, key ports.StepKey, c
 		reviews[0].Step == key.Step && reviews[0].Current == current, nil
 }
 
-func (db *tenantTx) recordShiftRiskHold(ctx context.Context, key ports.StepKey, approved, current deploy.RatedStep) error {
+func changedShiftDigest(approved work.Digest, placement work.ID, routes map[work.ID]deploy.RouteVersion) (work.Digest, error) {
+	body, err := json.Marshal(struct {
+		Approved  work.Digest
+		Placement work.ID
+		Routes    map[work.ID]deploy.RouteVersion
+	}{approved, placement, routes})
+	if err != nil {
+		return work.Digest{}, err
+	}
+	return sha256.Sum256(append([]byte("codename/held-docker-shift/v1\x00"), body...)), nil
+}
+
+func (db *tenantTx) recordShiftRiskHold(ctx context.Context, key ports.StepKey, approved, current deploy.RatedStep, placement work.ID) error {
 	body, err := json.Marshal(current)
 	if err != nil {
 		return err
 	}
 	hold := deploymentHold{Parent: key.OperationID, Step: key.Step, Evidence: sha256.Sum256(body), Approved: approved, Current: current}
+	if approved.EffectDigest != current.EffectDigest {
+		hold.ChangedShift = placement
+	}
 	if err := settleStep(ctx, db.queries, key, sqlgen.OperationPhaseHeld, string(model.ReasonRiskEscalated)); err != nil {
 		return err
 	}
