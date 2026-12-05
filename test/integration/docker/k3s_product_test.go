@@ -423,10 +423,11 @@ func (lab *k3sLab) wait(label string, limit time.Duration, probe func() bool) {
 func (lab *k3sLab) waitSucceeded(release k3sRelease) {
 	lab.t.Helper()
 	lab.wait("rollout "+release.operation, 3*time.Minute, func() bool {
-		var phase string
+		var phase, reason string
 		lab.query("SELECT phase::text FROM operations WHERE id=$1", &phase, release.operation)
 		if phase == "Failed" || phase == "PartiallyApplied" || phase == "Held" || phase == "Cancelled" {
-			lab.t.Fatalf("rollout %s ended %s\n%s", release.operation, phase, lab.progress())
+			lab.query("SELECT coalesce(reason::text, '') FROM operations WHERE id=$1", &reason, release.operation)
+			lab.t.Fatalf("rollout %s ended %s (%s)\n%s", release.operation, phase, reason, lab.progress())
 		}
 		return phase == "Succeeded"
 	})
