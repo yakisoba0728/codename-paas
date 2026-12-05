@@ -145,7 +145,7 @@ WHERE org_id = sqlc.arg(org_id) AND operation_id = sqlc.arg(operation_id) AND st
     AND sequence_no = sqlc.arg(envelope_sequence)::bigint AND phase = sqlc.arg(phase);
 
 -- name: ExpiredAcknowledgements :many
-SELECT DISTINCT o.id, o.trust_generation::bigint AS trust_generation
+SELECT o.id, o.trust_generation::bigint AS trust_generation, s.step_no, s.attempt, s.work_digest::bytea AS work_digest
 FROM operations AS o
 JOIN operation_steps AS s ON (s.org_id, s.operation_id) = (o.org_id, o.id)
 JOIN step_signing_intents AS i ON (i.org_id, i.operation_id, i.step_no, i.attempt, i.lease_fence)
@@ -156,9 +156,9 @@ WHERE o.org_id = sqlc.arg(org_id) AND (sqlc.narg(operation_id)::uuid IS NULL OR 
     AND s.completed_at IS NULL AND e.signed_at <= clock_timestamp() - interval '60 seconds'
     AND NOT EXISTS (SELECT FROM work_receipts AS r
         WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no)
-          AND (r.phase <> 'Accepted' OR (i.authorized_action='RunBuild'
-            AND clock_timestamp() < i.expires_at + interval '20 minutes 5 seconds')))
-ORDER BY o.id LIMIT 16;
+          AND (r.phase <> 'Accepted' OR clock_timestamp() < i.expires_at + CASE WHEN i.authorized_action = 'RunBuild'
+            THEN interval '20 minutes 5 seconds' ELSE interval '35 seconds' END))
+ORDER BY o.id, s.step_no LIMIT 16;
 
 -- name: InsertWorkStep :exec
 INSERT INTO operation_steps (org_id, operation_id, step_no, work_digest, target_id, agent_id)

@@ -75,7 +75,7 @@ func (q *Queries) ExecutorWaitInFlight(ctx context.Context, arg ExecutorWaitInFl
 }
 
 const expiredAcknowledgements = `-- name: ExpiredAcknowledgements :many
-SELECT DISTINCT o.id, o.trust_generation::bigint AS trust_generation
+SELECT o.id, o.trust_generation::bigint AS trust_generation, s.step_no, s.attempt, s.work_digest::bytea AS work_digest
 FROM operations AS o
 JOIN operation_steps AS s ON (s.org_id, s.operation_id) = (o.org_id, o.id)
 JOIN step_signing_intents AS i ON (i.org_id, i.operation_id, i.step_no, i.attempt, i.lease_fence)
@@ -86,9 +86,9 @@ WHERE o.org_id = $1 AND ($2::uuid IS NULL OR o.id = $2::uuid)
     AND s.completed_at IS NULL AND e.signed_at <= clock_timestamp() - interval '60 seconds'
     AND NOT EXISTS (SELECT FROM work_receipts AS r
         WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no)
-          AND (r.phase <> 'Accepted' OR (i.authorized_action='RunBuild'
-            AND clock_timestamp() < i.expires_at + interval '20 minutes 5 seconds')))
-ORDER BY o.id LIMIT 16
+          AND (r.phase <> 'Accepted' OR clock_timestamp() < i.expires_at + CASE WHEN i.authorized_action = 'RunBuild'
+            THEN interval '20 minutes 5 seconds' ELSE interval '35 seconds' END))
+ORDER BY o.id, s.step_no LIMIT 16
 `
 
 type ExpiredAcknowledgementsParams struct {
@@ -99,6 +99,9 @@ type ExpiredAcknowledgementsParams struct {
 type ExpiredAcknowledgementsRow struct {
 	ID              pgtype.UUID
 	TrustGeneration int64
+	StepNo          int32
+	Attempt         int32
+	WorkDigest      []byte
 }
 
 func (q *Queries) ExpiredAcknowledgements(ctx context.Context, arg ExpiredAcknowledgementsParams) ([]ExpiredAcknowledgementsRow, error) {
@@ -110,7 +113,13 @@ func (q *Queries) ExpiredAcknowledgements(ctx context.Context, arg ExpiredAcknow
 	var items []ExpiredAcknowledgementsRow
 	for rows.Next() {
 		var i ExpiredAcknowledgementsRow
-		if err := rows.Scan(&i.ID, &i.TrustGeneration); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.TrustGeneration,
+			&i.StepNo,
+			&i.Attempt,
+			&i.WorkDigest,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -6,6 +6,7 @@ import (
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 )
@@ -57,11 +58,24 @@ func (store *Store) holdUnacknowledged(ctx context.Context, q *sqlgen.Queries, o
 		if err != nil {
 			return databaseError("could not recheck acknowledgement", err)
 		}
-		if len(stillDue) != 0 {
-			key := ports.StepKey{OrganizationID: org, OperationID: candidate.ID.Bytes}
-			if err := settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown"); err != nil {
-				return err
-			}
+		key := ports.StepKey{OrganizationID: org, OperationID: candidate.ID.Bytes}
+		if err := holdExpiredAcknowledgement(ctx, q, key, stillDue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func holdExpiredAcknowledgement(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, due []sqlgen.ExpiredAcknowledgementsRow) error {
+	for _, step := range due {
+		key.Step = work.StepNumber(unsignedStepNumber(step.StepNo))
+		// Keep the parent runnable while dispatch acquires the approved successor.
+		retry, err := appliedHeldRetry(ctx, q, key, step.Attempt, ports.Digest(step.WorkDigest))
+		if err != nil {
+			return err
+		}
+		if retry.Attempt == 0 {
+			return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown")
 		}
 	}
 	return nil

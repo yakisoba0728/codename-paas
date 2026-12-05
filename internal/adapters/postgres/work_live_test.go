@@ -222,6 +222,12 @@ func signFixtureStep(t *testing.T, ctx context.Context, worker *Store, fence por
 
 func signFixtureStepAction(t *testing.T, ctx context.Context, worker *Store, fence ports.LeaseFence, signedAt time.Time, role, action string) {
 	t.Helper()
+	signFixtureStepWithTTL(t, ctx, worker, fence, signedAt, 30*time.Second, role, action)
+}
+
+func signFixtureStepWithTTL(t *testing.T, ctx context.Context, worker *Store, fence ports.LeaseFence,
+	signedAt time.Time, ttl time.Duration, role, action string) {
+	t.Helper()
 	agent, target, resource := mustID("00000000-0000-4000-8000-0000000000a6"), mustID("00000000-0000-4000-8000-0000000000a5"), mustID("00000000-0000-4000-8000-0000000000a8")
 	org, op := postgresID(fence.Key.OrganizationID), postgresID(ports.ID(fence.Key.OperationID))
 	requireOK(t, worker.inWorkerTx(ctx, fence.Key.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
@@ -229,8 +235,8 @@ func signFixtureStepAction(t *testing.T, ctx context.Context, worker *Store, fen
 			agent_id,role,resource_id,resource_generation,resource_fence,work_digest,nonce,authorized_action,
 			canonical_input,issued_at,expires_at,policy_generation,enrollment_generation,trust_generation,lease_fence)
 			VALUES ($1,$2,$3,$4::integer,$4,$5,$6,$7,$8,1,1,$9,sha256(uuid_send($2)||int4send($4)),
-			$10,'{}',$12::timestamptz,$12::timestamptz+interval '30 seconds',1,1,1,$11)`,
-			org, op, int32(fence.Key.Step), int32(fence.Attempt), target, agent, role, resource, fence.WorkDigest[:], action, int64(fence.Token), signedAt)
+			$10,'{}',$12::timestamptz,$13::timestamptz,1,1,1,$11)`,
+			org, op, int32(fence.Key.Step), int32(fence.Attempt), target, agent, role, resource, fence.WorkDigest[:], action, int64(fence.Token), signedAt, signedAt.Add(ttl))
 		return err
 	}))
 	_, signer := openFixture(t, Signer)
@@ -338,7 +344,7 @@ func testHeldResultConfirmation(t *testing.T) {
 	insertFixtureStep(t, ctx, store, n, true)
 	fence, err := store.Acquire(ctx, fixtureStepKey(n))
 	requireOK(t, err)
-	signFixtureStep(t, ctx, store, fence, time.Now().Add(-time.Minute-time.Second))
+	signFixtureStepWithTTL(t, ctx, store, fence, time.Now().Add(-time.Minute-time.Second), 25*time.Second, "workload", "EnsureRevision")
 	requireOK(t, store.inWorkerTx(ctx, n.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
 		_, err := tx.Exec(ctx, `UPDATE operation_steps SET lease_expires_at = clock_timestamp() - interval '1 second'
 			WHERE org_id = $1 AND operation_id = $2 AND step_no = 0`, postgresID(n.OrganizationID), postgresID(ports.ID(n.OperationID)))
