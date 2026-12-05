@@ -8,12 +8,15 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,15 +179,39 @@ func (db *routeDatabase) absent(t *testing.T, canary string) {
 func spoolSnapshot(t *testing.T, directory string) []byte {
 	t.Helper()
 	var all []byte
-	check(t, filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
-		}
-		data, err := os.ReadFile(path)
-		all = append(append(all, data...), '\n')
-		return err
-	}))
+	files := spoolFiles(t, directory)
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		all = append(append(all, files[path]...), '\n')
+	}
 	return all
+}
+
+// spoolFiles reads every regular file under the spool directory in one walk. The agent writes a spool file through a
+// temporary file that it renames, so a file listed by the walk can be gone when it is read; the walk then starts over
+// so that the result is one whole listing of the directory with every listed file read, never a listing with a file
+// skipped.
+func spoolFiles(t *testing.T, directory string) map[string][]byte {
+	t.Helper()
+	for range 20 {
+		files, vanished := map[string][]byte{}, false
+		check(t, filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || !entry.Type().IsRegular() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				vanished = true
+				return filepath.SkipAll
+			}
+			files[path] = data
+			return err
+		}))
+		if !vanished {
+			return files
+		}
+	}
+	t.Fatalf("the spool directory %s changed during every read", directory)
+	return nil
 }
 
 // spoolEntry returns the text of the one spool entry at offset in a snapshot. A spool file is a binary header followed
@@ -212,16 +239,11 @@ func spoolEntry(t *testing.T, snapshot []byte, offset int64) string {
 
 func absentFromDirectory(t *testing.T, directory, canary string) {
 	t.Helper()
-	check(t, filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
-		}
-		data, err := os.ReadFile(path)
-		if err == nil && bytes.Contains(data, []byte(canary)) {
+	for path, data := range spoolFiles(t, directory) {
+		if bytes.Contains(data, []byte(canary)) {
 			t.Fatalf("spool file %s carries the canary", path)
 		}
-		return err
-	}))
+	}
 }
 
 // edgeState digests the edge's Traefik configuration directory.
