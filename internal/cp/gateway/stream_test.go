@@ -53,13 +53,18 @@ type gatewayAuthority struct {
 	ack  *agentwire.ReceiptAck
 	// await replaces the ack wait when set.
 	await func(context.Context) (*agentwire.ReceiptAck, error)
+	// checked, when set, sees the context of every session check.
+	checked func(context.Context)
 }
 
 func (a *gatewayAuthority) Authenticate(context.Context, *x509.Certificate) (Peer, error) {
 	return a.peer, nil
 }
 
-func (a *gatewayAuthority) Check(context.Context, Peer, string) error {
+func (a *gatewayAuthority) Check(ctx context.Context, _ Peer, _ string) error {
+	if a.checked != nil {
+		a.checked(ctx)
+	}
 	return a.err
 }
 
@@ -160,22 +165,31 @@ func TestReceiptAckWaitsAsLongAsTheNode(t *testing.T) {
 	}
 }
 
-// R1: a worker commit that takes 11 s, longer than the other frames' bound
-// but within the node's wait, still gets its ack relayed and keeps the session.
+// R1: a worker commit that takes nearly the node's whole wait, longer than the
+// other frames' bound, still gets its ack relayed, and the session check after
+// the ack still has its own check timeout.
 func TestReceiptAckCommittedAfterTenSeconds(t *testing.T) {
 	peer := testPeer()
 	cp := &agentwire.HelloResult{SessionId: "00000000-0000-4000-8000-000000000005"}
 	l := live{peer: peer, hello: peer.Identity, checkpoint: cp}
 	ack := &agentwire.ReceiptAck{}
-	commit := 2*checkTimeout + time.Second
+	commit := agentwire.ReceiptAckWait - 500*time.Millisecond
+	acked := false
 	authority := &gatewayAuthority{await: func(ctx context.Context) (*agentwire.ReceiptAck, error) {
 		select {
 		case <-time.After(commit):
+			acked = true
 			return ack, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}}
+	var checkLeft time.Duration
+	authority.checked = func(ctx context.Context) {
+		if deadline, ok := ctx.Deadline(); ok && acked {
+			checkLeft = time.Until(deadline)
+		}
+	}
 	g := &Gateway{Authority: authority, Inbox: &receiptInbox{}}
 	s, wire := testStream()
 	r := &agentwire.Receipt{
@@ -185,6 +199,9 @@ func TestReceiptAckCommittedAfterTenSeconds(t *testing.T) {
 	var sequence uint64
 	if err := g.handle(t.Context(), s, l, r, &sequence); err != nil || len(wire.out) != 1 || wire.out[0] != ack {
 		t.Fatalf("an ack committed after %v was not relayed: %v", commit, err)
+	}
+	if commit <= 2*checkTimeout || checkLeft < checkTimeout-time.Second {
+		t.Fatalf("the session check after an ack committed at %v had %v; want the check timeout %v", commit, checkLeft, checkTimeout)
 	}
 }
 
