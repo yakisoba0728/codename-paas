@@ -209,11 +209,13 @@ func (s *fullStack) checkHeldOperationMCP(tenant *deployTenant, project, environ
 	require(t, json.Unmarshal(reply.body, &review))
 	const diff = `[{"path":"/step-risk","change":"replace",
 		"before":{"text":"change","source":"deployment-review","untrusted":true,"truncated":false},
-		"after":{"text":"destructive","source":"deployment-review","untrusted":true,"truncated":false}}]`
+		"after":{"text":"destructive","source":"deployment-review","untrusted":true,"truncated":false}},
+		{"path":"/held-evidence","change":"add",
+		"after":{"text":"미결 서명 의도 없음. 다시 평가한 위험 등급의 인가와 적용 MFA가 필요합니다.","source":"deployment-review","untrusted":true,"truncated":false}}]`
 	require(t, json.Unmarshal(review.Status.Diff, &left))
 	require(t, json.Unmarshal([]byte(diff), &right))
 	if !reflect.DeepEqual(left, right) {
-		t.Fatal("the held plan did not preserve the risk text's untrusted source and truncation status")
+		t.Fatal("the held plan did not preserve the risk change, held evidence, and their text metadata")
 	}
 	s.checkReadOnlyMCP(token, id, personID)
 	t.Log("실제 Worker 디스패치와 DB에서 Held(risk-escalated), REST·CLI 사람 계획과 MCP 조회 경계 확인")
