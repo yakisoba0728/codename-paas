@@ -24,6 +24,9 @@ runs:
         printf 'vCPUs %s\n' "$(nproc)"
         free -m
         df -h .
+    # The E2E job runs the RC ledger after the E2E scenarios.
+    - if: inputs.job == 'ir6-e2e'
+      uses: ./.github/actions/ci-lab-host
     - id: go
       uses: ./.github/actions/ci-go
       with:
