@@ -39,6 +39,8 @@ func (a exportedArtifact) Build(context.Context, buildkit.Request) (buildkit.Art
 	return buildkit.Artifact(a), nil
 }
 
+func (exportedArtifact) ResourcePrefix() string { return "cn-test-" }
+
 func TestRunClassifiesInvalidArchiveDuringPublishAsPlatformFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "broken.tar")
 	if err := os.WriteFile(path, []byte("broken OCI archive"), 0o600); err != nil {

@@ -213,6 +213,16 @@ func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args
 	return executable.run(ctx, stdin, nil, args...)
 }
 
+// RunWithOutput also returns bounded output on a nonzero exit. The caller must
+// redact it before using it in diagnostics.
+func (executable ApprovedExecutable) RunWithOutput(ctx context.Context, stdin []byte, args ...string) (Result, error) {
+	_, wait, err := executable.Start(ctx, stdin, nil, args...)
+	if err != nil {
+		return Result{}, err
+	}
+	return wait()
+}
+
 func (executable ApprovedExecutable) run(ctx context.Context, stdin []byte, configure func(*exec.Cmd), args ...string) (Result, error) {
 	_, wait, err := executable.start(ctx, stdin, nil, configure, args...)
 	if err != nil {

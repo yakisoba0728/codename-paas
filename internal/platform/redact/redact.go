@@ -43,15 +43,7 @@ func (redactor Redactor) Text(value string, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""
 	}
-	if redactor.contains(value) || redactor.contains(clean(value)) {
-		return Mask[:min(maxBytes, len(Mask))]
-	}
-	value = replace(terminal, value, "")
-	value = replace(privateKey, value, Mask)
-	value = header.ReplaceAllString(value, Mask)
-	value = credential.ReplaceAllString(value, Mask)
-	value = clean(value)
-	value = credential.ReplaceAllString(value, Mask)
+	value = redactor.redact(value)
 	if len(value) <= maxBytes {
 		return value
 	}
@@ -59,6 +51,33 @@ func (redactor Redactor) Text(value string, maxBytes int) string {
 		maxBytes--
 	}
 	return value[:maxBytes]
+}
+
+// Tail redacts the entire input before retaining its last maxBytes bytes.
+func (redactor Redactor) Tail(value string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	value = redactor.redact(value)
+	if len(value) <= maxBytes {
+		return value
+	}
+	start := len(value) - maxBytes
+	for start < len(value) && !utf8.RuneStart(value[start]) {
+		start++
+	}
+	return value[start:]
+}
+
+func (redactor Redactor) redact(value string) string {
+	if redactor.contains(value) || redactor.contains(clean(value)) {
+		return Mask
+	}
+	value = replace(terminal, value, "")
+	value = replace(privateKey, value, Mask)
+	value = header.ReplaceAllString(value, Mask)
+	value = credential.ReplaceAllString(value, Mask)
+	return credential.ReplaceAllString(clean(value), Mask)
 }
 
 // replace skips the copy ReplaceAllString makes even when nothing matches. Every match starts with the pattern's

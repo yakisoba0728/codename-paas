@@ -8,11 +8,15 @@ import (
 	"log/slog"
 
 	"github.com/codename-dev/codename/internal/adapters/buildkit"
+	buildagent "github.com/codename-dev/codename/internal/builder/agent"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/redact"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
+
+const causeBudget = 1024
 
 type BuilderRuntimeConfig struct {
 	SealingKeyFile   string                `json:"sealingKeyFile"`
@@ -56,6 +60,7 @@ func logBuilderIsolation(held bool, cause error) {
 func (c RuntimeComponents) runBuilder(ctx context.Context, gateway string, output io.Writer) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	sweepBuildCheckouts(c.builder.ResourcePrefix())
 	if err := c.builder.Recover(ctx, func(ctx context.Context) error {
 		runner := c.session.runner
 		return c.Journal.RecoverInterruptedBuilds(ctx, runner.Identity.TrustGeneration,
@@ -75,6 +80,18 @@ func (c RuntimeComponents) runBuilder(ctx context.Context, gateway string, outpu
 	}
 	stop()
 	return errors.Join(err, <-done)
+}
+
+// sweepBuildCheckouts runs before the builder accepts work. A leftover
+// checkout costs only disk space, so a failure is logged and does not stop the agent.
+func sweepBuildCheckouts(prefix string) {
+	removed, err := buildagent.SweepCheckouts(prefix)
+	switch {
+	case err != nil:
+		slog.Warn("builder could not remove stale source checkouts", "removed", removed, "error", err)
+	case removed > 0:
+		slog.Info("builder removed stale source checkouts", "removed", removed)
+	}
 }
 
 type builderWork struct {
@@ -111,16 +128,28 @@ func (b builderWork) Apply(ctx context.Context, envelope runtime.VerifiedEnvelop
 	}
 	resource := action.Resource()
 	if err := b.admit(ctx); err != nil {
-		return buildFailure(resource, err), nil
+		return recordBuildFailure(ctx, envelope.Key(), resource, err), nil
 	}
 	if b.build == nil {
 		return runtime.Receipt{Resource: resource, Outcome: runtime.OutcomeRejected, Code: string(errcode.RUN001)}, nil
 	}
 	result, err := b.build(ctx, envelope)
 	if err != nil {
-		return buildFailure(resource, err), nil
+		return recordBuildFailure(ctx, envelope.Key(), resource, err), nil
 	}
 	return result, nil
+}
+
+// recordBuildFailure leaves the cause in the agent log. The receipt carries only the code.
+func recordBuildFailure(ctx context.Context, key work.WorkKey, resource work.ResourceRef, err error) runtime.Receipt {
+	result := buildFailure(resource, err)
+	attrs := []any{"operation_id", key.OperationID.String(), "step", key.Step, "code", result.Code,
+		"cause", redact.New().Text(err.Error(), causeBudget), "stderr", buildkit.FailureDiagnostic(err)}
+	if result.Code == string(errcode.BUILD001) || result.Code == string(errcode.BUILD002) {
+		attrs = append(attrs, "requirement", "F-BLD-007")
+	}
+	slog.WarnContext(ctx, "build failed", attrs...)
+	return result
 }
 
 func buildFailure(resource work.ResourceRef, err error) runtime.Receipt {
@@ -135,10 +164,8 @@ func buildFailure(resource work.ResourceRef, err error) runtime.Receipt {
 	case errors.Is(err, buildkit.ErrInput):
 		result.Outcome, result.Code = runtime.OutcomeRejected, string(errcode.RUN001)
 	case errors.Is(err, buildkit.ErrBuildLimit):
-		slog.Warn("build limit exceeded", "requirement", "F-BLD-007", "cause", err)
 		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.BUILD002)
 	case errors.Is(err, buildkit.ErrBuild), errors.Is(err, buildkit.ErrArchive):
-		slog.Warn("build failed", "requirement", "F-BLD-007", "cause", err)
 		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.BUILD001)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		result.Outcome = runtime.OutcomeObserved

@@ -21,15 +21,25 @@ func (b *Builder) bridgePrefix() string {
 	return "cb" + hex.EncodeToString(digest[:3])
 }
 
-func (b *Builder) cleanSessions(ctx context.Context) (failure error) {
+// checkStage holds the Docker client configuration of one host-level check.
+// Startup recovery removes a stage left by a crash.
+func (b *Builder) checkStage() (string, error) {
 	stage, err := os.MkdirTemp(b.artifactDir, ".isolation-check-")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(filepath.Join(stage, "docker-config"), 0o700); err != nil {
+		return "", errors.Join(err, os.Remove(stage))
+	}
+	return stage, nil
+}
+
+func (b *Builder) cleanSessions(ctx context.Context) (failure error) {
+	stage, err := b.checkStage()
 	if err != nil {
 		return err
 	}
 	defer func() { failure = errors.Join(failure, os.RemoveAll(stage)) }()
-	if err := os.Mkdir(filepath.Join(stage, "docker-config"), 0o700); err != nil {
-		return err
-	}
 	session := buildSession{builder: b, stage: stage, name: b.prefix + strings.Repeat("a", 26)}
 	bridges := make(map[string]bool)
 	if err := session.removeSessions(ctx, "container", bridges); err != nil {

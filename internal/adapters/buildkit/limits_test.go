@@ -58,8 +58,9 @@ func TestBuildExportFailureLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 			session := buildSession{builder: b, stage: stage, name: "fixture", oomBaseline: new(uint64(3))}
-			err := session.exportFailure(t.Context(), errors.New("exit status 137"))
-			if !errors.Is(err, tc.want) || tc.limit != "" && !strings.Contains(err.Error(), "("+tc.limit+")") {
+			exportErr := errors.New("exit status 137")
+			err := session.exportFailure(t.Context(), exportErr)
+			if !errors.Is(err, tc.want) || !errors.Is(err, exportErr) || tc.limit != "" && !strings.Contains(err.Error(), "("+tc.limit+")") {
 				t.Fatalf("export error = %v, want %v (%s)", err, tc.want, tc.limit)
 			}
 		})

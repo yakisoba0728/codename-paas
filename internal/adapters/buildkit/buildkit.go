@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
+	"github.com/codename-dev/codename/internal/platform/redact"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -57,6 +58,12 @@ type argvRunner interface {
 	Run(context.Context, []byte, ...string) (execargv.Result, error)
 }
 
+type runDocker func(context.Context, []byte, ...string) (execargv.Result, error)
+
+func (run runDocker) Run(ctx context.Context, stdin []byte, args ...string) (execargv.Result, error) {
+	return run(ctx, stdin, args...)
+}
+
 type Builder struct {
 	docker      argvRunner
 	host        string
@@ -71,6 +78,7 @@ type Builder struct {
 	socketPath  string
 	managed     bool
 	diskCheck   func(string, uint64) error
+	imageExists func(context.Context, string) error
 	status      func(bool, error)
 	slot        chan struct{}
 	isolation   isolationState
@@ -130,11 +138,14 @@ func New(config Config) (*Builder, error) {
 	egress := config.Egress
 	egress.Protected = slices.Clone(egress.Protected)
 	egress.PrivateRegistries = slices.Clone(egress.PrivateRegistries)
-	return &Builder{docker: docker, host: host, artifactDir: dir, dns: egress.DNS.String(), filter: filter,
-		egress: egress, socketPath: config.SocketPath, managed: config.Managed, diskCheck: requireDisk, status: config.IsolationStatus, prefix: config.ResourcePrefix, cacheMaxMB: config.CacheMaxMB, slot: make(chan struct{}, 1),
+	return &Builder{docker: runDocker(docker.RunWithOutput), host: host, artifactDir: dir, dns: egress.DNS.String(), filter: filter,
+		egress: egress, socketPath: config.SocketPath, managed: config.Managed, diskCheck: requireDisk, imageExists: inspectImage(config.SocketPath), status: config.IsolationStatus, prefix: config.ResourcePrefix, cacheMaxMB: config.CacheMaxMB, slot: make(chan struct{}, 1),
 		timeout: buildTimeout, outputMax: maxArchive, memoryLimit: "2g",
 		isolation: isolationState{reload: make(chan struct{}, 1)}}, nil
 }
+
+// ResourcePrefix names the Docker resources and host files of this builder instance.
+func (builder *Builder) ResourcePrefix() string { return builder.prefix }
 
 func (builder *Builder) Build(ctx context.Context, request Request) (Artifact, error) {
 	if !request.Trusted {
@@ -211,6 +222,7 @@ func (builder *Builder) build(ctx context.Context, request Request, contextDir, 
 		return Artifact{}, err
 	}
 	defer clear(secrets)
+	session.redactor = buildRedactor(request.Secrets)
 
 	if err := session.run(ctx, contextDir, secrets, ids, options); err != nil {
 		if errors.Is(err, ErrIsolationHeld) {
@@ -243,6 +255,7 @@ type buildSession struct {
 	builder             *Builder
 	stage, name         string
 	cacheVolume         string
+	redactor            redact.Redactor
 	oomBaseline         *uint64
 	hostFilterAttempted bool
 	networkCreated      bool
@@ -275,17 +288,16 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 		stop()
 		return errors.Join(ErrBuildInterrupted, ErrIsolationHeld, sessionError("network setup", err))
 	}
-	_, err = session.docker(create, nil, "create",
-		"--name", session.name, "--label", "codename.build="+session.name,
-		"--pull=never", "--network=container:"+session.name+"-net", "--cap-drop=NET_RAW", "--user=1000:1000", "--init", "--log-driver=none",
+	args := append([]string{"create", "--name", session.name, "--label", "codename.build=" + session.name,
+		"--pull=never", "--network=container:" + session.name + "-net", "--cap-drop=NET_RAW"}, rootlessArgs...)
+	_, err = session.docker(create, nil, append(args, "--log-driver=none",
 		"--memory="+session.builder.memoryLimit, "--cpus=2", "--pids-limit=512", fmt.Sprintf("--ulimit=fsize=%d:%d", session.builder.outputMax, session.builder.outputMax),
-		"--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined", "--security-opt=systempaths=unconfined",
 		"--mount", "type=bind,src="+contextDir+",dst=/context,readonly,bind-recursive=disabled",
 		"--mount", "type=bind,src="+export+",dst=/output,bind-recursive=disabled",
 		"--mount", "type=volume,src="+session.cacheVolume+",dst="+cacheRoot,
 		"--tmpfs", mountDir+":rw,noexec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=2m",
 		"--entrypoint=rootlesskit", Image, "buildkitd", "--root="+cacheRoot, "--oci-worker-snapshotter=native", "--oci-worker-net=host",
-		"--oci-worker-gc", fmt.Sprintf("--oci-worker-gc-keepstorage=0,0,%d", session.builder.cacheMaxMB))
+		"--oci-worker-gc", fmt.Sprintf("--oci-worker-gc-keepstorage=0,0,%d", session.builder.cacheMaxMB))...)
 	stop()
 	if err != nil {
 		return errors.Join(ErrBuildInterrupted, sessionError("create", err))
@@ -300,7 +312,9 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 		return err
 	}
 	if err := session.pruneCache(ctx); err != nil {
-		return err
+		if err := session.recoverCache(ctx, filter, err); err != nil {
+			return err
+		}
 	}
 	return session.solve(ctx, filter, secrets, ids, options)
 }
@@ -347,6 +361,9 @@ func (session buildSession) docker(ctx context.Context, stdin []byte, args ...st
 func (session buildSession) command(ctx context.Context, stdin []byte, args ...string) (string, error) {
 	argv := []string{session.builder.host, "--config", filepath.Join(session.stage, "docker-config")}
 	result, err := session.builder.docker.Run(ctx, stdin, append(argv, args...)...)
+	if err != nil {
+		err = session.diagnose(args, result.Stderr, err)
+	}
 	return strings.TrimSpace(string(result.Stdout)), err
 }
 

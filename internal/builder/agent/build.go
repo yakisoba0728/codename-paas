@@ -31,6 +31,7 @@ type buildSource interface {
 
 type buildHost interface {
 	Build(context.Context, buildkit.Request) (buildkit.Artifact, error)
+	ResourcePrefix() string
 }
 
 func (b Build) Run(ctx context.Context, githubClient buildSource, host buildHost, send outboundRequest) (digest work.Digest, resultErr error) {
@@ -43,7 +44,9 @@ func (b Build) Run(ctx context.Context, githubClient buildSource, host buildHost
 	if err != nil {
 		return work.Digest{}, buildkit.ErrInput
 	}
-	root, err := os.MkdirTemp("", "cn-agent-build-")
+	// The name carries the builder's resource prefix so that startup recovery
+	// can remove a checkout that a stopped process left behind.
+	root, err := os.MkdirTemp("", checkoutPattern+host.ResourcePrefix())
 	if err != nil {
 		return work.Digest{}, err
 	}
