@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/execargv"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 )
@@ -128,7 +131,12 @@ func (lab dockerRun) removeVolumes(ctx context.Context, filters client.Filters) 
 }
 
 func (lab dockerRun) start(request testcontainers.ContainerRequest) (testcontainers.Container, error) {
-	request.Labels = lab.labels()
+	labels := maps.Clone(request.Labels)
+	if labels == nil {
+		labels = make(map[string]string)
+	}
+	maps.Copy(labels, lab.labels())
+	request.Labels = labels
 	node, err := lab.provider.CreateContainer(lab.ctx, request)
 	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", request.Name, err)
@@ -137,6 +145,20 @@ func (lab dockerRun) start(request testcontainers.ContainerRequest) (testcontain
 		return nil, fmt.Errorf("start %s: %w", request.Name, err)
 	}
 	return node, nil
+}
+
+func (lab dockerRun) labels() map[string]string {
+	labels := execargv.FixtureDockerLabels()
+	maps.Copy(labels, lab.liveRun.labels())
+	return labels
+}
+
+// anonymousVolume labels a mount that Docker removes with its container.
+func (lab dockerRun) anonymousVolume(target string) mount.Mount {
+	return mount.Mount{
+		Type: mount.TypeVolume, Target: target,
+		VolumeOptions: &mount.VolumeOptions{Labels: lab.labels()},
+	}
 }
 
 func (lab dockerRun) volume(name string) (string, error) {

@@ -35,7 +35,11 @@ func RootlessDinD(t *testing.T, sharedDirectory string) (context.Context, string
 			if profile := os.Getenv("CODENAME_TEST_ROOTLESS_APPARMOR"); profile != "" {
 				config.SecurityOpt = []string{"apparmor=" + profile}
 			}
-			config.Mounts = []mount.Mount{{Type: mount.TypeBind, Source: sharedDirectory, Target: sharedDirectory}}
+			config.Mounts = []mount.Mount{
+				{Type: mount.TypeBind, Source: sharedDirectory, Target: sharedDirectory},
+				lab.anonymousVolume("/home/rootless/.local/share/docker"),
+				lab.anonymousVolume("/var/lib/docker"),
+			}
 		},
 	})
 	if err != nil {

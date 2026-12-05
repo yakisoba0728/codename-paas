@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
+if [[ -n ${CODENAME_K3S_IMAGE_CACHE_DIR:-} ]]; then
+  CODENAME_K3S_IMAGE_CACHE_DIR=$(realpath -m -- "$CODENAME_K3S_IMAGE_CACHE_DIR")
+fi
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 cd -- "$script_dir"
+repo_root=$(cd ../../.. && pwd)
 export CODENAME_INTEGRATION_RUN_ID=${CODENAME_INTEGRATION_RUN_ID:-$(openssl rand -hex 6)}
 [[ "$CODENAME_INTEGRATION_RUN_ID" =~ ^[a-z0-9]{6,16}$ ]]
 case "${1:-}" in
@@ -29,6 +33,11 @@ case "${1:-}" in
           [[ $R3B_PROFILE_BUDGET =~ ^[1-9][0-9]{1,3}s$ ]]
           budget=$R3B_PROFILE_BUDGET
         fi
+        if [[ "$2" != inventory && -z ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} &&
+              -n ${CODENAME_K3S_IMAGE_CACHE_DIR:-} ]]; then
+          export CODENAME_K3S_IMAGE_ARCHIVE_DIR="$CODENAME_K3S_IMAGE_CACHE_DIR"
+          "$repo_root/scripts/ci/prepare-runner" k3s-images "$CODENAME_K3S_IMAGE_ARCHIVE_DIR"
+        fi
         exec timeout --signal=TERM --kill-after=20s "$budget" "$script_dir/run.sh" isolated-job "$2"
         ;;
       "")
@@ -47,6 +56,34 @@ snapshotter=${CODENAME_K3S_SNAPSHOTTER:-${K3S_SNAPSHOTTER:-overlayfs}}
 [[ "$snapshotter" == native || "$snapshotter" == overlayfs ]]
 name="cdn-it-$CODENAME_INTEGRATION_RUN_ID-$profile-k3s"
 label="codename.example/test-run=$name"
+# shellcheck source=scripts/dev/fixture-labels.bash
+source "$repo_root/scripts/dev/fixture-labels.bash"
+fixture_labels
+labels=(--label "$label" "${FIXTURE_LABEL_ARGS[@]}")
+archive_path=/codename-fixtures/images
+archives=
+archive_mount=()
+if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} && "$profile" != inventory ]]; then
+  archives=$(realpath -e -- "$CODENAME_K3S_IMAGE_ARCHIVE_DIR")
+  [[ -d "$archives" ]]
+  # prepare-runner uses the same lock while replacing archive files.
+  exec {archive_lock}<>"$archives/.lock"
+  flock --shared "$archive_lock"
+  shopt -s nullglob
+  files=("$archives"/*.tar)
+  shopt -u nullglob
+  (( ${#files[@]} > 0 ))
+  if [[ ${CN_PERF_K3S:-} != 1 || -e $archives/SHA256SUMS ]]; then
+    if ! (cd -- "$archives" && LC_ALL=C sha256sum -- *.tar | cmp -s -- SHA256SUMS -); then
+      printf 'k3s OCI 아카이브의 SHA256SUMS가 일치하지 않습니다. %s\n' "$archives" >&2
+      exit 1
+    fi
+  fi
+  if [[ ${CN_PERF_K3S:-} != 1 ]]; then
+    "$repo_root/scripts/ci/prepare-runner" verify-k3s-images "$archives"
+  fi
+  archive_mount=(--mount "type=bind,src=$archives,dst=$archive_path,readonly")
+fi
 started=$SECONDS
 hash=$(printf '%s' "$name" | sha256sum)
 subnet=$((16#${hash:0:2}))
@@ -94,26 +131,22 @@ if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
   node_flags=(--node-label codename.example/test-placement=other --kube-controller-manager-arg=node-cidr-mask-size-ipv4=25
     --kube-controller-manager-arg=max-endpoints-per-slice=1)
 fi
-net=$(docker network create --label "$label" "$name")
+net=$(docker network create "${labels[@]}" "$name")
 storage=()
 if [[ -n ${CODENAME_K3S_TMPFS_BYTES:-} ]]; then
   [[ $CODENAME_K3S_TMPFS_BYTES =~ ^[1-9][0-9]*$ ]]
   storage=(--tmpfs "/var/lib/rancher/k3s:size=$CODENAME_K3S_TMPFS_BYTES,mode=0700")
 fi
-archives=
-archive_mount=()
-archive_path=/codename-fixtures/images
-if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
-  archives=$(realpath -e "$CODENAME_K3S_IMAGE_ARCHIVE_DIR")
-  [[ -d "$archives" ]]
-  archive_mount=(--mount "type=bind,src=$archives,dst=$archive_path,readonly")
-fi
+for target in /var/lib/cni /var/lib/kubelet /var/log /var/lib/rancher/k3s; do
+  if [[ $target == /var/lib/rancher/k3s && -n ${CODENAME_K3S_TMPFS_BYTES:-} ]]; then continue; fi
+  storage+=(--mount "type=volume,dst=$target$FIXTURE_VOLUME_LABELS")
+done
 ports=(-p 127.0.0.1::6443)
 if [[ -n ${R3B_PREBUILT_TEST_DIR:-} ]]; then
   ports+=(-p 127.0.0.1::30443)
   if [[ "$profile" == gateway ]]; then ports+=(-p 127.0.0.1::30080 -p 127.0.0.1::30444); fi
 fi
-id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" \
+id=$(docker create --privileged --cgroupns private --name "$name" "${labels[@]}" --network "$net" \
   "${ports[@]}" "${storage[@]}" "${archive_mount[@]}" \
   "$k3s_image" server "${node_flags[@]}" \
   --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller \
@@ -163,7 +196,7 @@ start_agent() {
   local node_name=$1
   shift
   docker exec "$id" cat /var/lib/rancher/k3s/server/node-token > "$tmp/node-token"
-  agent=$(docker create --privileged --cgroupns private --name "$node_name" --label "$label" --network "$net" "${storage[@]}" \
+  agent=$(docker create --privileged --cgroupns private --name "$node_name" "${labels[@]}" --network "$net" "${storage[@]}" \
     --mount "type=bind,src=$tmp/node-token,dst=/run/k3s-token,readonly" -e K3S_TOKEN_FILE=/run/k3s-token \
     "$k3s_image" agent --server="https://$name:6443" --node-name="$node_name" --snapshotter="$snapshotter" "$@")
   volumes+=" $(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$agent")"
@@ -183,9 +216,6 @@ if [[ "$profile" == inventory ]]; then
   exit
 fi
 if [[ -n "$archives" ]]; then
-  shopt -s nullglob
-  files=("$archives"/*.tar)
-  (( ${#files[@]} > 0 ))
   platform=$(kubectl get "node/$name" -o jsonpath='{.status.nodeInfo.operatingSystem}/{.status.nodeInfo.architecture}')
   import_flags=(--local --platform "$platform" --snapshotter "$snapshotter")
   if [[ "$snapshotter" == overlayfs ]]; then import_flags+=(--no-unpack); fi
@@ -204,10 +234,11 @@ if [[ -n "$archives" ]]; then
       END { exit found != 1 }'
     "${ctr[@]}" images tag "$repo:fixture" "$repo@$digest"
   fi
+  exec {archive_lock}>&-
 fi
-kubectl wait -n kube-system deployment/coredns --for=create --timeout=90s
-if ! kubectl rollout status -n kube-system deployment/coredns --timeout=90s; then
-  kubectl -n kube-system --request-timeout=5s get pods,events
+if ! kubectl wait -n kube-system deployment/coredns --for=create --timeout=180s ||
+   ! kubectl rollout status -n kube-system deployment/coredns --timeout=180s; then
+  kubectl -n kube-system --request-timeout=5s get pods,events >&2 || true
   exit 1
 fi
 for ((attempt=0; attempt<30; attempt++)); do

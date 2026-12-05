@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -72,18 +73,47 @@ func fixtureRoleEnv(base, overrides []string, measured bool) []string {
 
 const webhookPeerImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
 
+// FixtureDockerLabels identifies Docker resources owned by the current test process.
+func FixtureDockerLabels() map[string]string {
+	namespace, _ := os.Readlink("/proc/self/ns/pid")
+	return map[string]string{
+		"codename.example/fixture-project":       "codename-paas",
+		"codename.example/fixture-owner-pid":     strconv.Itoa(os.Getpid()),
+		"codename.example/fixture-created-at":    strconv.FormatInt(time.Now().Unix(), 10),
+		"codename.example/fixture-pid-namespace": namespace,
+	}
+}
+
+// FixtureDockerLabelArgs labels a Docker CLI container and its anonymous volume.
+func FixtureDockerLabelArgs(volumeTarget string) []string {
+	var args []string
+	volume := "type=volume,dst=" + volumeTarget
+	labels := FixtureDockerLabels()
+	for _, key := range slices.Sorted(maps.Keys(labels)) {
+		label := key + "=" + labels[key]
+		args = append(args, "--label", label)
+		volume += ",volume-label=" + label
+	}
+	return append(args, "--mount", volume)
+}
+
+func webhookDockerArgs(fixture string) []string {
+	args := []string{"run", "--rm", "--network=none", "--label", "codename.example/fixture=" + fixture}
+	return append(args, FixtureDockerLabelArgs("/var/lib/postgresql")...)
+}
+
 // RunFixtureWebhookPeer runs the cross-UID IPC peer in a networkless container.
 func RunFixtureWebhookPeer(ctx context.Context, shared string, uid int, payload []byte) ([]byte, error) {
 	binary, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-i",
-		"--name", "cn-r4d-intake-" + strings.ToLower(rand.Text()),
-		"--user", strconv.Itoa(uid) + ":" + strconv.Itoa(uid), "--group-add", strconv.Itoa(os.Getegid()),
-		"--volume", shared + ":/fixture:ro", "--volume", binary + ":/probe:ro",
-		"--env", "CN_R4D_API_PEER_UID=" + strconv.Itoa(os.Geteuid()), "--entrypoint", "/probe",
-		webhookPeerImage, "-test.run=^TestGitHubWebhookPeer$", "-test.timeout=10s"}
+	args := append(webhookDockerArgs("webhook-peer"), "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-i",
+		"--name", "cn-r4d-intake-"+strings.ToLower(rand.Text()),
+		"--user", strconv.Itoa(uid)+":"+strconv.Itoa(uid), "--group-add", strconv.Itoa(os.Getegid()),
+		"--volume", shared+":/fixture:ro", "--volume", binary+":/probe:ro",
+		"--env", "CN_R4D_API_PEER_UID="+strconv.Itoa(os.Geteuid()), "--entrypoint", "/probe",
+		webhookPeerImage, "-test.run=^TestGitHubWebhookPeer$", "-test.timeout=10s")
 	command, err := fixtureCommand(ctx, "docker", args)
 	if err != nil {
 		return nil, err
@@ -98,13 +128,13 @@ func StartFixtureWebhookVerifier(ctx context.Context, directory string, uid int,
 	if err != nil {
 		return "", err
 	}
-	args := []string{"run", "--detach", "--rm", "--pull=never", "--network=none",
-		"--env", "CN_R4D_VERIFY_API_UID=" + strconv.Itoa(os.Geteuid()),
-		"--env", "CN_R4D_VERIFY_ORG=" + org, "--env", "CN_R4D_VERIFY_VERSION=" + version,
-		"--env", "CN_R4D_VERIFY_KEY=" + key, "--volume", directory + ":/verify", "--volume", binary + ":/probe:ro",
+	args := append(webhookDockerArgs("webhook-verifier"), "--detach", "--pull=never",
+		"--env", "CN_R4D_VERIFY_API_UID="+strconv.Itoa(os.Geteuid()),
+		"--env", "CN_R4D_VERIFY_ORG="+org, "--env", "CN_R4D_VERIFY_VERSION="+version,
+		"--env", "CN_R4D_VERIFY_KEY="+key, "--volume", directory+":/verify", "--volume", binary+":/probe:ro",
 		"--entrypoint", "/bin/sh", webhookPeerImage, "-ec",
 		`chown "$1:$2" /verify; chmod 2750 /verify; exec gosu "$1:$2" /probe -test.run '^TestGitHubWebhookVerifyPeer$'`,
-		"fixture", strconv.Itoa(uid), strconv.Itoa(os.Getegid())}
+		"fixture", strconv.Itoa(uid), strconv.Itoa(os.Getegid()))
 	command, err := fixtureCommand(ctx, "docker", args)
 	if err != nil {
 		return "", err

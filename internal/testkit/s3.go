@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -41,6 +42,7 @@ func S3(t testing.TB, bucket string) (ctx context.Context, endpoint, accessKey, 
 		ExposedPorts: []string{port.String()},
 		WaitingFor:   s3LoopbackWait{wait.ForHTTP("/minio/health/ready").WithPort(port.String()).WithStartupTimeout(45 * time.Second)},
 		HostConfigModifier: func(config *container.HostConfig) {
+			config.Mounts = []mount.Mount{lab.anonymousVolume("/data")}
 			config.PortBindings = network.PortMap{port: {{HostIP: netip.AddrFrom4([4]byte{127, 0, 0, 1})}}}
 		},
 	})

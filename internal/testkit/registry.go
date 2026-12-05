@@ -20,7 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 )
@@ -49,6 +51,7 @@ func AuthenticatedRegistry(t testing.TB) (baseURL, password string) {
 		Files:        []testcontainers.ContainerFile{{Reader: bytes.NewBufferString(registryFixtureHTPasswd), ContainerFilePath: "/auth/htpasswd", FileMode: 0o400}},
 		ExposedPorts: []string{"5000/tcp"},
 		HostConfigModifier: func(config *container.HostConfig) {
+			config.Mounts = []mount.Mount{lab.anonymousVolume("/var/lib/registry")}
 			config.PortBindings = network.PortMap{port: {{HostIP: netip.AddrFrom4([4]byte{127, 0, 0, 1})}}}
 		},
 	})
@@ -151,6 +154,7 @@ func (node DinDNode) runRegistry(t testing.TB, ctx context.Context, pinned, name
 		"--volume", "/run/codename-registry:/run/codename-registry:ro",
 		"--env", "REGISTRY_HTTP_TLS_CERTIFICATE=/run/codename-registry/cert.pem",
 		"--env", "REGISTRY_HTTP_TLS_KEY=/run/codename-registry/key.pem"}
+	args = append(args, execargv.FixtureDockerLabelArgs("/var/lib/registry")...)
 	for _, variable := range environment {
 		args = append(args, "--env", variable)
 	}

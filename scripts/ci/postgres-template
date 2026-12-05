@@ -6,12 +6,17 @@ umask 022
 image=$(awk -F '|' '$1=="image" && $2=="postgres" {print $3 "@" $4; count++} END {exit count != 1}' tools/versions.lock)
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 export POSTGRES_PASSWORD
-labels=(--label codename.example/fixture=postgres-template)
+# shellcheck source=scripts/dev/fixture-labels.bash
+source "$(dirname -- "$0")/../dev/fixture-labels.bash"
+fixture_labels
+labels=(--label codename.example/fixture=postgres-template "${FIXTURE_LABEL_ARGS[@]}")
 if [[ -n ${CODENAME_IR0_GATE_ID:-} ]]; then
     labels+=(--label "codename.example/ir0-gate=$CODENAME_IR0_GATE_ID")
 fi
 node=$(docker run --detach --rm "${labels[@]}" \
+    --mount "type=volume,dst=/var/lib/postgresql$FIXTURE_VOLUME_LABELS" \
     --publish 127.0.0.1::5432/tcp --env POSTGRES_PASSWORD --env POSTGRES_DB=codename_test "$image")
+# shellcheck disable=SC2317
 cleanup() {
     local status=$?
     trap - EXIT
