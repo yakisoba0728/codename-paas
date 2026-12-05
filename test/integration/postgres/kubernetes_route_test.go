@@ -266,7 +266,84 @@ func TestKubernetesGatewayRoute(t *testing.T) {
 	t.Run("ResultUnknown", func(t *testing.T) { lab.checkResultUnknown(t, late) })
 	t.Run("RestoredReceipt", func(t *testing.T) { lab.checkRestoredReceipt(t, restored) })
 	t.Run("UnissuedDelete", func(t *testing.T) { lab.checkUnissuedDelete(t, unissued) })
+	retiring := newFixtureID(t)
+	t.Run("SignRetiring", func(t *testing.T) { lab.signRoute(t, retiring, "k-retiring", "retiring.ledger.test") })
 	t.Run("SignedDelete", func(t *testing.T) { lab.checkSignedDelete(t, route) })
+	// The connector is now revoked: the deletions below are planned after it.
+	t.Run("RevokedBeforePlan", func(t *testing.T) { lab.checkRetiredDelete(t, restored) })
+	t.Run("DecommissionedBeforePlan", func(t *testing.T) {
+		lab.exec(`UPDATE codename.clusters SET decommissioned_at=now() WHERE id=$1`, kRouteCluster)
+		lab.checkRetiredDelete(t, retiring)
+	})
+}
+
+// signRoute gives a new K route signed route work that reached the connector.
+func (lab *kubernetesRouteLab) signRoute(t *testing.T, route work.ID, name, host string) {
+	lab.seedRoute(route, name, host)
+	typed, execution, err := lab.prepare("planRouteSet", route, kRouteRequest(name, host, 1, nil))
+	require(t, err)
+	_, operation := lab.approve("planRouteSet", route, typed, 1)
+	lab.exec(`UPDATE codename.routes SET route_generation=$2 WHERE id=$1`, route, int64(execution.Generation))
+	key := lab.key1(operation)
+	_, fence := lab.lease(key)
+	require(t, lab.signStore(ports.ApprovedStepRef{Key: key, Fence: fence}, func(postgres.KubernetesRouteEvidence) error { return nil }))
+	lab.exec(`UPDATE codename.operation_steps SET completed_at=now() WHERE operation_id=$1`, operation)
+	lab.exec(`UPDATE codename.operations SET phase='Succeeded',finished_at=now() WHERE id=$1`, operation)
+}
+
+// checkRetiredDelete is T-KR4 under the retired target rule of 판정 6: when
+// every connector that signed the route's work is revoked before the deletion
+// is planned (and also once the cluster is decommissioned), the deletion still
+// plans, without a live connector, a fresh verification or the route
+// agreement. It signs nothing: the worker finalizes it with the audit that
+// leaves the HTTPRoute cleanup to the operator, which releases the route, its
+// host reservation and the placement removal it would block (R-KR9).
+func (lab *kubernetesRouteLab) checkRetiredDelete(t *testing.T, route work.ID) {
+	lab.admit(false, lab.capability)
+	defer lab.admit(true, lab.capability)
+	lab.exec(`UPDATE codename.routes SET pending_operation_id=NULL,pending_change=NULL WHERE id=$1`, route)
+	base := lab.count(`SELECT route_generation FROM codename.routes WHERE id=$1`, route)
+	typed, execution, err := lab.prepare("planRouteDelete", route, map[string]any{"baseGeneration": base})
+	require(t, err)
+	input, err := agentwire.DecodeEnvelopeInput(execution.CanonicalInput)
+	require(t, err)
+	if execution.Generation != uint64(base)+1 || !input.GetApplyRoute().GetRemove() || input.GetApplyRoute().GetRouteId() != route.String() {
+		t.Fatalf("retired K route deletion input: %+v", execution)
+	}
+	plan, operation := lab.approve("planRouteDelete", route, typed, base)
+	handler, ok := lab.edge.Lookup("planRouteDelete")
+	if !ok {
+		t.Fatal("no route deletion handler")
+	}
+	digest := sha256.Sum256([]byte(plan.String()))
+	require(t, lab.api.InTenantTx(lab.ctx, lab.scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		return handler(ctx, tx, model.ChangePlan{ID: model.PlanID(plan), Scope: lab.scope.Ref(), Action: "planRouteDelete",
+			Digest: digest, BaseGeneration: work.Generation(base)})
+	}))
+	key := lab.key1(operation)
+	ready, err := lab.worker.ReadyRouteDeletion(lab.ctx, key)
+	require(t, err)
+	if ready == nil || ready.Route != route || uint64(ready.Generation) != execution.Generation {
+		t.Fatalf("the retired K route deletion is not ready to finalize without a signature: %+v", ready)
+	}
+	require(t, lab.api.FinalizeRoute(lab.ctx, lab.installation, *ready))
+	require(t, lab.worker.FinishFinalizedRoute(lab.ctx, key, *ready))
+	if n := lab.count(`SELECT (SELECT count(*) FROM codename.routes WHERE id=$1)+(SELECT count(*) FROM codename.host_reservations WHERE route_id=$1)
+		+(SELECT count(*) FROM codename.route_groups WHERE route_id=$1)`, route); n != 0 {
+		t.Fatalf("the retired K route deletion left %d rows", n)
+	}
+	if n := lab.count(`SELECT count(*) FROM codename.audit_events WHERE operation_id=$1 AND action='route.approved-finalized'
+		AND safe_fields->>'nodeCleanupRequired'='true' AND safe_fields->>'routeId'=$2`, operation, route.String()); n != 1 {
+		t.Fatalf("the retired K route deletion has %d operator cleanup audits", n)
+	}
+	if n := lab.count(`SELECT count(*) FROM codename.step_signing_intents WHERE operation_id=$1`, operation); n != 0 {
+		t.Fatal("the retired K route deletion signed work")
+	}
+	var phase string
+	require(t, lab.admin.QueryRow(lab.ctx, `SELECT phase::text FROM codename.operations WHERE id=$1`, operation).Scan(&phase))
+	if phase != "Succeeded" {
+		t.Fatalf("the retired K route deletion ended %s", phase)
+	}
 }
 
 func (lab *kubernetesRouteLab) checkPlan(t *testing.T, route work.ID) {

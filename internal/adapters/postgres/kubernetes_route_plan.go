@@ -94,6 +94,51 @@ LIMIT 2`, db.org(), postgresID(group), postgresID(ref.ProjectID), postgresID(ref
 		gatewayNamespace: r.GatewayNamespace.String, gateway: r.Gateway.String, label: r.Listener.String}, nil
 }
 
+// kubernetesRouteRetired is the retired target rule of 판정 6 for a route
+// plan: every target that signed route work for the route reached is retired
+// (its connectors are revoked and none is live). Decommissioning the cluster
+// first revokes its connectors, so it also covers a decommissioned cluster.
+func kubernetesRouteRetired(ctx context.Context, db *tenantTx, route work.ID) (bool, error) {
+	var retired bool
+	err := db.raw.QueryRow(ctx, `SELECT coalesce((SELECT bool_and(EXISTS (
+	SELECT FROM targets t WHERE (t.org_id,t.id)=(i.org_id,i.target_id) AND (`+retiredTarget+`)
+))`+signedEdgeRouteHistory+`), false) FROM routes r WHERE r.org_id=$1 AND r.id=$2`,
+		db.org(), postgresID(route)).Scan(&retired)
+	return retired, databaseError("could not read the route's retired targets", err)
+}
+
+// readRetiredKubernetesRouteCluster reads the Gateway binding of the group's
+// only cluster target whatever its connector, cluster or verification state.
+// A removal toward retired targets signs nothing, so only its plan input needs
+// the binding.
+func readRetiredKubernetesRouteCluster(ctx context.Context, db *tenantTx, group work.ID) (kubernetesRouteCluster, error) {
+	ref := db.session.scope.Ref()
+	rows, err := db.raw.Query(ctx, `
+SELECT t.id,b.namespace::text,b.gateway_namespace::text,b.gateway_name::text,b.gateway_listener::text
+FROM placement_group_targets gt
+JOIN targets t ON (t.org_id,t.id)=(gt.org_id,gt.target_id) AND t.runtime='kubernetes'
+JOIN cluster_bindings b ON (b.org_id,b.project_id,b.environment_id,b.cluster_id)=(t.org_id,$3,$4,t.cluster_id)
+WHERE (gt.org_id,gt.group_id)=($1,$2) AND gt.runtime='kubernetes'
+LIMIT 2`, db.org(), postgresID(group), postgresID(ref.ProjectID), postgresID(ref.EnvironmentID))
+	if err != nil {
+		return kubernetesRouteCluster{}, databaseError("could not read the retired route cluster", err)
+	}
+	type row struct {
+		Target                                         pgtype.UUID
+		Namespace, GatewayNamespace, Gateway, Listener pgtype.Text
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
+	if err != nil {
+		return kubernetesRouteCluster{}, databaseError("could not read the retired route cluster", err)
+	}
+	if len(found) != 1 || !found[0].Namespace.Valid || !found[0].Listener.Valid || found[0].Listener.String == "" {
+		return kubernetesRouteCluster{}, errcode.RUN002
+	}
+	r := found[0]
+	return kubernetesRouteCluster{target: r.Target.Bytes, namespace: r.Namespace.String,
+		gatewayNamespace: r.GatewayNamespace.String, gateway: r.Gateway.String, label: r.Listener.String}, nil
+}
+
 // kubernetesFirstBinding reports whether the service's placement in the group
 // finished its first SHIFT on the cluster target.
 func kubernetesFirstBinding(ctx context.Context, db *tenantTx, service pgtype.UUID, group, target work.ID) (bool, error) {
@@ -126,12 +171,30 @@ func (s EdgeConfiguration) kubernetesRouteExecution(ctx context.Context, db *ten
 	if s.KubernetesRouteWork == nil || s.KubernetesRoute == nil {
 		return nil, errcode.RUN001
 	}
-	cluster, err := readKubernetesRouteCluster(ctx, db, binding.Group)
+	retired := false
+	if binding.Remove {
+		if retired, err = kubernetesRouteRetired(ctx, db, target); err != nil {
+			return nil, err
+		}
+	}
+	var cluster kubernetesRouteCluster
+	if retired {
+		// 판정 6 (retired targets, T-KR4): every connector that signed route
+		// work reached is revoked, so the removal asks for no signature and
+		// needs no live connector, fresh verification or route agreement. The
+		// worker closes it without node effect and the finalization audit
+		// leaves the HTTPRoute cleanup to the operator.
+		cluster, err = readRetiredKubernetesRouteCluster(ctx, db, binding.Group)
+	} else {
+		cluster, err = readKubernetesRouteCluster(ctx, db, binding.Group)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if err := s.KubernetesRoute(ctx, ports.KubernetesRouteCapabilityCheck{Scope: db.session.scope.Ref(), Group: binding.Group}); err != nil {
-		return nil, errcode.New(errcode.RUN001, err)
+	if !retired {
+		if err := s.KubernetesRoute(ctx, ports.KubernetesRouteCapabilityCheck{Scope: db.session.scope.Ref(), Group: binding.Group}); err != nil {
+			return nil, errcode.New(errcode.RUN001, err)
+		}
 	}
 	if !binding.Remove {
 		bound, err := kubernetesFirstBinding(ctx, db, state.service, binding.Group, cluster.target)
