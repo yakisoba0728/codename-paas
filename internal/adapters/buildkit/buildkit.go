@@ -144,6 +144,9 @@ func New(config Config) (*Builder, error) {
 		isolation: isolationState{reload: make(chan struct{}, 1)}}, nil
 }
 
+// ResourcePrefix names the Docker resources and host files of this builder instance.
+func (builder *Builder) ResourcePrefix() string { return builder.prefix }
+
 func (builder *Builder) Build(ctx context.Context, request Request) (Artifact, error) {
 	if !request.Trusted {
 		return Artifact{}, ErrInput

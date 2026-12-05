@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"github.com/codename-dev/codename/internal/adapters/buildkit"
+	buildagent "github.com/codename-dev/codename/internal/builder/agent"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/redact"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -59,6 +60,7 @@ func logBuilderIsolation(held bool, cause error) {
 func (c RuntimeComponents) runBuilder(ctx context.Context, gateway string, output io.Writer) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	sweepBuildCheckouts(c.builder.ResourcePrefix())
 	if err := c.builder.Recover(ctx, func(ctx context.Context) error {
 		runner := c.session.runner
 		return c.Journal.RecoverInterruptedBuilds(ctx, runner.Identity.TrustGeneration,
@@ -78,6 +80,18 @@ func (c RuntimeComponents) runBuilder(ctx context.Context, gateway string, outpu
 	}
 	stop()
 	return errors.Join(err, <-done)
+}
+
+// sweepBuildCheckouts runs before the builder accepts work. A leftover
+// checkout costs only disk space, so a failure is logged and does not stop the agent.
+func sweepBuildCheckouts(prefix string) {
+	removed, err := buildagent.SweepCheckouts(prefix)
+	switch {
+	case err != nil:
+		slog.Warn("builder could not remove stale source checkouts", "removed", removed, "error", err)
+	case removed > 0:
+		slog.Info("builder removed stale source checkouts", "removed", removed)
+	}
 }
 
 type builderWork struct {
