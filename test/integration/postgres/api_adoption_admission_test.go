@@ -102,6 +102,13 @@ func (b *imageBinding) checkAdoptedAppAdmission(t *testing.T, path string, gener
 	seedAdoptedTransition(t, b.ctx, b.admin, b.org, parent, firstRoute, 2, true)
 	b.requireAdoptionConflict(t, deployment(t), parent, true)
 	seedAdoptedTransition(t, b.ctx, b.admin, b.org, parent, secondRoute, 3, true)
+	b.checkAdoptionCoverage(t, deployment, parent, firstRoute)
+
+	// The fully adopted operation also admits a rollout when evidence uses a
+	// different valid UUID spelling.
+	b.exec(t, `UPDATE codename.transition_adoptions
+SET evidence=jsonb_build_object('Application','{' || (evidence->>'Application') || '}')
+WHERE (org_id,previous_operation_id)=($1,$2)`, b.org, parent)
 
 	t.Run("AdoptedHoldBlocksNonRollout", func(t *testing.T) {
 		b.checkAdoptedUndeployedApp(t, parent)
@@ -139,6 +146,76 @@ func (b *imageBinding) checkAdoptedAppAdmission(t *testing.T, path string, gener
 	next := b.accepted(t, rollback)
 	requireAdoptionHold(t, b.ctx, b.admin, b.org, parent)
 	finishFixtureRelease(t, b.ctx, b.admin, b.org, work.ID(next.Metadata.Uid), "Cancelled")
+}
+
+func (b *imageBinding) checkAdoptionCoverage(t *testing.T, deployment func(*testing.T) server.ChangePlan, parent, resource work.ID) {
+	t.Helper()
+	var adoption work.ID
+	require(t, b.admin.QueryRow(b.ctx, `SELECT adoption_operation_id::text FROM codename.transition_adoptions
+WHERE (org_id,previous_operation_id,resource_id)=($1,$2,$3)`, b.org, parent, resource).Scan((*stringID)(&adoption)))
+
+	t.Run("AdoptionEvidenceApp", func(t *testing.T) {
+		const updateEvidence = `UPDATE codename.transition_adoptions SET evidence=jsonb_build_object('Application',$3::uuid)
+WHERE (org_id,adoption_operation_id)=($1,$2)`
+		t.Cleanup(func() { b.exec(t, updateEvidence, b.org, adoption, b.web) })
+		b.exec(t, updateEvidence, b.org, adoption, newFixtureID(t))
+		b.requireAdoptionConflict(t, deployment(t), parent, true)
+	})
+	t.Run("SignedNonTransitionIntent", func(t *testing.T) {
+		// Leave a second signed intent for the same target and resource as the adoption.
+		seedAdoptedTransition(t, b.ctx, b.admin, b.org, parent, resource, 4, false)
+		t.Cleanup(func() {
+			b.exec(t, `UPDATE codename.operation_steps SET completed_at=clock_timestamp()
+WHERE (org_id,operation_id,step_no)=($1,$2,4)`, b.org, parent)
+		})
+		b.exec(t, `UPDATE codename.step_signing_intents SET role='cluster-connector',authorized_action='SetReplicas'
+WHERE (org_id,operation_id,step_no)=($1,$2,4)`, b.org, parent)
+		b.requireAdoptionConflict(t, deployment(t), parent, true)
+		// A transition action from a role outside the allowed pair also blocks.
+		b.exec(t, `UPDATE codename.step_signing_intents SET authorized_action='ApplyRoute'
+WHERE (org_id,operation_id,step_no)=($1,$2,4)`, b.org, parent)
+		b.requireAdoptionConflict(t, deployment(t), parent, true)
+	})
+	t.Run("FailedAdoptionOperation", func(t *testing.T) {
+		const updatePhase = `UPDATE codename.operations SET phase=$3 WHERE (org_id,id)=($1,$2)`
+		t.Cleanup(func() { b.exec(t, updatePhase, b.org, adoption, "Succeeded") })
+		b.exec(t, updatePhase, b.org, adoption, "Failed")
+		b.requireAdoptionConflict(t, deployment(t), parent, true)
+	})
+	t.Run("WrongAdoptionOperationAction", func(t *testing.T) {
+		const updateAction = `UPDATE codename.operations SET action=$3 WHERE (org_id,id)=($1,$2)`
+		t.Cleanup(func() { b.exec(t, updateAction, b.org, adoption, "planAdoptOperationTransition") })
+		b.exec(t, updateAction, b.org, adoption, "planResolveHeldOperation")
+		b.requireAdoptionConflict(t, deployment(t), parent, true)
+	})
+	t.Run("WrongAdoptionOperationSubject", func(t *testing.T) {
+		const updateSubject = `UPDATE codename.operations SET subject_id=$3 WHERE (org_id,id)=($1,$2)`
+		t.Cleanup(func() { b.exec(t, updateSubject, b.org, adoption, parent) })
+		b.exec(t, updateSubject, b.org, adoption, newFixtureID(t))
+		b.requireAdoptionConflict(t, deployment(t), parent, true)
+	})
+	t.Run("WrongAdoptionOperationScope", func(t *testing.T) {
+		project, env := newFixtureID(t), newFixtureID(t)
+		b.exec(t, `INSERT INTO codename.projects(org_id,id,name) VALUES ($1,$2,'adoption-scope')`, b.org, project)
+		b.exec(t, `INSERT INTO codename.environments(org_id,project_id,id,name) VALUES ($1,$2,$3,'adoption-scope')`, b.org, project, env)
+		plan, operation := newFixtureID(t), newFixtureID(t)
+		b.exec(t, `INSERT INTO codename.change_plans(org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
+ input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,
+ risk_level,impact,change_count,phase,expires_at)
+SELECT org_id,$3,$4,$5,actor_id,actor_kind,action,subject_kind,subject_id,
+ input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,
+ risk_level,impact,change_count,phase,expires_at FROM codename.change_plans
+WHERE (org_id,id)=($1,(SELECT plan_id FROM codename.operations WHERE (org_id,id)=($1,$2)))`, b.org, adoption, plan, project, env)
+		b.exec(t, `INSERT INTO codename.operations(org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,
+ subject_id,action,scope_kind,authority,authority_ref,trust_generation,policy_generation,phase,finished_at)
+SELECT org_id,$3,$4,$5,$6,plan_digest,actor_id,subject_kind,subject_id,action,scope_kind,authority,authority_ref,
+ trust_generation,policy_generation,phase,finished_at FROM codename.operations WHERE (org_id,id)=($1,$2)`,
+			b.org, adoption, operation, project, env, plan)
+		const updateAdoption = `UPDATE codename.transition_adoptions SET adoption_operation_id=$3 WHERE (org_id,adoption_operation_id)=($1,$2)`
+		t.Cleanup(func() { b.exec(t, updateAdoption, b.org, operation, adoption) })
+		b.exec(t, updateAdoption, b.org, adoption, operation)
+		b.requireAdoptionConflict(t, deployment(t), parent, true)
+	})
 }
 
 func (b *imageBinding) concurrentAdoptedDeployments(t *testing.T, plans [2]server.ChangePlan) server.Operation {

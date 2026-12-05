@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+export -n COSIGN_PASSWORD
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
@@ -59,6 +60,13 @@ compiler=$(scripts/ci/go-toolchain)
 [[ $(go env GOVERSION) == "$compiler" ]] || fail "고정 Go 버전이 필요합니다. $compiler"
 cosign=$(scripts/ci/install-tool cosign)
 syft=$(scripts/ci/install-tool syft)
+sign() {
+    if [[ -v COSIGN_PASSWORD ]]; then
+        COSIGN_PASSWORD=$COSIGN_PASSWORD "$cosign" "$@"
+    else
+        "$cosign" "$@"
+    fi
+}
 
 go mod verify >&2
 for binary in codename codename-server codename-agent; do
@@ -67,7 +75,7 @@ for binary in codename codename-server codename-agent; do
     "$syft" scan "file:$bundle/linux-amd64/$binary" --quiet --source-name "$binary" \
         --source-version "$sha" -o "spdx-json=$bundle/sbom/$binary.spdx.json"
 done
-GOOS=linux GOARCH=amd64 GOAMD64=v1 go -C "$repo" build -mod=readonly -trimpath -o "$staging/connector-image" ./scripts/release/connector-image.go
+GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -mod=readonly -trimpath -buildvcs=false -o "$staging/connector-image" ./scripts/release/connector-image.go
 printf '%s\n' "$sha" > "$bundle/SOURCE_COMMIT"
 cp -- RELEASE tools/versions.lock "$bundle/"
 cp -R -- deploy "$bundle/"
@@ -104,7 +112,7 @@ IFS=$'\t' read -r index_digest manifest_digest <<< "$digests"
 mkdir -- "$bundle/signatures"
 for digest in "$index_digest" "$manifest_digest"; do
     [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
-    "$cosign" sign --key "$key" --use-signing-config=false --tlog-upload=false --yes \
+    sign sign --key "$key" --use-signing-config=false --tlog-upload=false --yes \
         --allow-http-registry --registry-referrers-mode=legacy -a "source=$sha" "$image@$digest"
     "$cosign" verify --key "$public_key" --insecure-ignore-tlog --allow-http-registry \
         -a "source=$sha" "$image@$digest" >&2
@@ -122,10 +130,14 @@ printf 'index\tcodename/connector\t%s\nlinux/amd64\tcodename/connector\t%s\n' \
 
 printf '%s\n' "$image@$index_digest" > "$bundle/CONNECTOR_IMAGE"
 cd -- "$bundle"
-find BOM.tsv CONNECTOR_IMAGE RELEASE SOURCE_COMMIT versions.lock cosign.pub deploy linux-amd64 oci sbom signatures -type f -print0 |
-    LC_ALL=C sort -z | xargs -0 sha256sum -- > SHA256SUMS
-"$cosign" sign-blob --key "$key" --use-signing-config=false --tlog-upload=false --yes \
-    --bundle SHA256SUMS.sigstore.json SHA256SUMS
+sign_bundle() {
+    find . -type f ! -path ./SHA256SUMS ! -path ./SHA256SUMS.sigstore.json -printf '%P\0' |
+        LC_ALL=C sort -z | xargs -0 -r sha256sum -- > SHA256SUMS
+    sign sign-blob --key "$key" --use-signing-config=false --tlog-upload=false --yes \
+        --bundle "$staging/SHA256SUMS.sigstore.json" SHA256SUMS
+    mv -f -- "$staging/SHA256SUMS.sigstore.json" SHA256SUMS.sigstore.json
+}
+sign_bundle
 "$repo/scripts/release/verify-local-candidate.sh" "$bundle" "$sha" "$cosign" "$public_key" >&2
 
 # Publish a transport copy of the complete signed installation package.
@@ -136,7 +148,7 @@ package_ref=$("$cosign" upload blob --allow-http-registry \
     --ct application/vnd.codename.local-candidate.v1.tar+gzip \
     -f "$package:linux/amd64" "$package_repo:$sha")
 [[ ${package_ref%@*} == "$package_repo" && ${package_ref##*@} =~ ^sha256:[a-f0-9]{64}$ ]]
-"$cosign" sign --key "$key" --use-signing-config=false --tlog-upload=false --yes \
+sign sign --key "$key" --use-signing-config=false --tlog-upload=false --yes \
     --allow-http-registry --registry-referrers-mode=legacy -a "source=$sha" "$package_ref"
 "$cosign" verify --key "$public_key" --insecure-ignore-tlog --allow-http-registry \
     -a "source=$sha" "$package_ref" >&2
@@ -163,6 +175,10 @@ VERIFY
     done
 } > VERIFY.txt
 printf '%s\n' "$registry_id" > REGISTRY_ID
+# The transport archive was sealed before its digest and reference were written.
+# Sign the directory again to cover those files and the local verification instructions.
+sign_bundle
+"$repo/scripts/release/verify-local-candidate.sh" "$bundle" "$sha" "$cosign" "$public_key" >&2
 cd -- "$repo"
 mv -T -- "$bundle" "$out"
 registry_id=
