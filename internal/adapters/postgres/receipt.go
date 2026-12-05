@@ -318,27 +318,40 @@ func confirmedStepPhase(step work.StepNumber, cancelling bool) sqlgen.OperationP
 	return sqlgen.OperationPhasePrepare
 }
 
-func (tx *tenantTx) canConfirmHeldResult(ctx context.Context, key ports.StepKey) (bool, error) {
-	var confirm bool
-	err := tx.raw.QueryRow(ctx, `
-SELECT NOT EXISTS (
+const confirmableHeldResult = `NOT EXISTS (
     SELECT FROM operation_steps s JOIN step_signing_intents i USING (org_id,operation_id,step_no,attempt,lease_fence)
     JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
-    WHERE (s.org_id,s.operation_id)=($1,$2) AND s.completed_at IS NULL
+    WHERE (s.org_id,s.operation_id)=(parent.org_id,parent.id) AND s.completed_at IS NULL
       AND NOT EXISTS (SELECT FROM work_receipts r
         WHERE (r.org_id,r.operation_id,r.step_no)=(e.org_id,e.operation_id,e.step_no)
           AND (r.phase='Completed' OR (r.sequence_no=e.sequence_no AND r.phase='Rejected')))
 ) AND NOT EXISTS (
-    SELECT FROM transition_adoptions a WHERE (a.org_id,a.previous_operation_id)=($1,$2)
+    SELECT FROM transition_adoptions a WHERE (a.org_id,a.previous_operation_id)=(parent.org_id,parent.id)
 ) AND NOT EXISTS (
-    SELECT FROM domain_events d WHERE d.org_id=$1 AND d.event_type='example.codename.deployment.retry' AND d.source=$3
+    SELECT FROM operations child
+    JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(child.org_id,child.plan_id,child.plan_digest)
+    WHERE (child.org_id,child.subject_id)=(parent.org_id,parent.id)
+      AND child.subject_kind='Operation' AND child.action='planResolveHeldOperation'
+      AND p.phase='Applied' AND p.actor_kind='human'
+      AND ((p.typed_input->>'resolution',p.sanitized_diff->0->>'Reason')
+           IS DISTINCT FROM ('retry','result-unknown'))
+) AND NOT EXISTS (
+    SELECT FROM domain_events d
+    WHERE d.org_id=parent.org_id AND d.event_type='example.codename.deployment.retry'
+      AND d.source='operations/'||parent.id::text
       AND NOT EXISTS (
           SELECT FROM operations child JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(child.org_id,child.plan_id,child.plan_digest)
           WHERE child.org_id=d.org_id AND child.id::text=d.payload->>'OperationRef'
             AND child.action='planResolveHeldOperation' AND p.phase='Applied' AND p.actor_kind='human'
             AND p.typed_input->>'resolution'='retry' AND p.sanitized_diff->0->>'Reason'='result-unknown'
       )
-)`, tx.org(), postgresID(work.ID(key.OperationID)), heldSource(key.OperationID)).Scan(&confirm)
+)`
+
+func (tx *tenantTx) canConfirmHeldResult(ctx context.Context, key ports.StepKey) (bool, error) {
+	var confirm bool
+	err := tx.raw.QueryRow(ctx, `SELECT `+confirmableHeldResult+`
+FROM operations parent WHERE (parent.org_id,parent.id)=($1,$2)`,
+		tx.org(), postgresID(work.ID(key.OperationID))).Scan(&confirm)
 	return confirm, databaseError("could not check held result confirmation", err)
 }
 

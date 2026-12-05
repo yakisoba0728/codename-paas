@@ -98,10 +98,7 @@ func TestProductDockerHeldRouteReplacementAdmitsOnlyStop(t *testing.T) {
 func TestProductDockerHeldRouteQuarantineAdmitsStop(t *testing.T) {
 	f, edge, incident, app := startUnknownEdgeResult(t, false)
 	edge.disconnect()
-	f.sql(`INSERT INTO agent_identity_quarantines (installation_id,org_id,agent_id,trust_generation,enrollment_generation,
-  previous_certificate_fingerprint,previous_remote_address,incoming_certificate_fingerprint,incoming_remote_address)
-SELECT $1,a.org_id,a.id,a.trust_generation,a.enrollment_generation,sha256('previous certificate'),
-  '192.0.2.1',sha256('incoming certificate'),'192.0.2.2' FROM agents a WHERE (a.org_id,a.id)=($2,$3)`, r2Installation, r2Org, r4EdgeAgent)
+	f.quarantineHeldEdge()
 	f.waitHeldShiftQuiescent(incident)
 	prod := f.heldProductREST()
 	path := "/api/v1/operations/" + incident + "/resolve-held/plan"
@@ -122,6 +119,14 @@ SELECT $1,a.org_id,a.id,a.trust_generation,a.enrollment_generation,sha256('previ
 		f.query(`SELECT phase='PartiallyApplied' AND finished_at IS NOT NULL FROM operations WHERE id=$1`, &stopped, incident)
 		return stopped
 	})
+}
+
+func (f *r2Fixture) quarantineHeldEdge() {
+	f.t.Helper()
+	f.sql(`INSERT INTO agent_identity_quarantines (installation_id,org_id,agent_id,trust_generation,enrollment_generation,
+  previous_certificate_fingerprint,previous_remote_address,incoming_certificate_fingerprint,incoming_remote_address)
+SELECT $1,a.org_id,a.id,a.trust_generation,a.enrollment_generation,sha256('previous certificate'),
+  '192.0.2.1',sha256('incoming certificate'),'192.0.2.2' FROM agents a WHERE (a.org_id,a.id)=($2,$3)`, r2Installation, r2Org, r4EdgeAgent)
 }
 
 func startUnknownEdgeResult(t *testing.T, configuredEdge bool) (*r2Fixture, r4Edge, string, server.Application) {
@@ -181,6 +186,101 @@ func TestProductDockerLateShiftReceiptResumesRollout(t *testing.T) {
 	if denied.Code != "E-PLAN-003" {
 		t.Fatalf("the earlier plan remained applicable after the receipt: %s", denied.Code)
 	}
+}
+
+func TestProductDockerHistoryUnlockReconcilesRecordedShift(t *testing.T) {
+	f, edge, operation, file, _ := startProductHeldShift(t)
+	applied := must(os.Stat(file)).ModTime()
+	f.sql(`UPDATE installations SET issuance_locked=true,issuance_lock_reason='cp-history-regressed' WHERE id=$1`, r2Installation)
+	f.replayCapturedEdgeCompletion(operation)
+	f.waitForCapturedEdgeReceipt(operation)
+	var held bool
+	f.query(`SELECT phase='Held' AND reason='result-unknown' FROM operations WHERE id=$1`, &held, operation)
+	if !held {
+		t.Fatal("the reports-only worker advanced the rollout")
+	}
+	f.sql(`UPDATE installations SET issuance_locked=false,issuance_lock_reason=NULL WHERE id=$1`, r2Installation)
+	// The disconnected edge cannot send another completion during reconciliation.
+	f.waitWithin(35*time.Second, "the worker settles the recorded Shift after unlock", func() bool {
+		var settled bool
+		f.query(`SELECT EXISTS (SELECT FROM operation_steps WHERE operation_id=$1 AND step_no=2 AND completed_at IS NOT NULL)`, &settled, operation)
+		return settled
+	})
+	f.waitR4Rollout(operation)
+	f.assertR4Shift(edge, operation, r4EdgeRoute, r4EdgeHost, 2, 3)
+	var audits int
+	f.query(`SELECT count(*) FROM audit_events WHERE operation_id=$1 AND action='operation.result-confirmed'`, &audits, operation)
+	if audits != 1 || !must(os.Stat(file)).ModTime().Equal(applied) {
+		t.Fatal("history unlock must confirm the existing effect once")
+	}
+}
+
+func TestProductDockerAppliedHeldStopRecordsLateCompletion(t *testing.T) {
+	for _, resolution := range []string{"skip", "rollback"} {
+		t.Run(resolution, func(t *testing.T) { testAppliedHeldStopReceipt(t, resolution) })
+	}
+}
+
+func testAppliedHeldStopReceipt(t *testing.T, resolution string) {
+	t.Helper()
+	f, _, operation, _, _ := startProductHeldShift(t)
+	f.quarantineHeldEdge()
+	f.waitHeldShiftQuiescent(operation)
+	prod := f.heldProductREST()
+	var appID string
+	f.query(`SELECT subject_id::text FROM operations WHERE id=$1`, &appID, operation)
+	var app server.Application
+	prod.call(http.MethodGet, r4RESTEnv+"/applications/"+appID, nil, "", http.StatusOK, &app)
+	plan := prod.plan("/api/v1/operations/"+operation+"/resolve-held/plan",
+		r2Config{"baseGeneration": 1, "resolution": resolution, "reason": "stop after quarantining the old edge"})
+	approval := approveHeldStop(t, f.restApprover(2), plan, app)
+	key := f.seedS3TOTP()
+	defer clear(key)
+	headers := prod.heldApplyHeaders(plan, operation, approval, func() string { return r2TOTP(key, time.Now().Unix()/r2TOTPPeriod) })
+	f.blockHeldStopProjection()
+	var accepted server.Operation
+	prod.callWithHeaders(http.MethodPost, s3ApplyPath(plan), r2Config{"approvalRef": approval}, strconv.Quote(plan.Status.Digest), 202, &accepted, headers)
+	f.replayCapturedEdgeCompletion(operation)
+	f.waitForCapturedEdgeReceipt(operation)
+	f.sql(`DROP TRIGGER held_fixture_block_stop_projection ON operations`)
+	f.waitWithin(25*time.Second, "the applied stop preserves the parent outcome after receipt replay", func() bool {
+		var unchanged bool
+		f.query(`SELECT o.phase='PartiallyApplied' AND o.finished_at IS NOT NULL AND s.completed_at IS NULL
+  AND NOT EXISTS (SELECT FROM audit_events a WHERE a.operation_id=o.id AND a.action='operation.result-confirmed')
+FROM operations o JOIN operation_steps s ON (s.org_id,s.operation_id)=(o.org_id,o.id)
+WHERE o.id=$1 AND s.step_no=2`, &unchanged, operation)
+		return unchanged
+	})
+}
+
+func (f *r2Fixture) blockHeldStopProjection() {
+	f.t.Helper()
+	f.sql(`CREATE FUNCTION held_fixture_block_stop_projection() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.phase='Held' AND NEW.phase IN ('PartiallyApplied','Cancelled') THEN
+        RAISE EXCEPTION 'held fixture delays stop projection';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER held_fixture_block_stop_projection BEFORE UPDATE OF phase ON operations
+FOR EACH ROW EXECUTE FUNCTION held_fixture_block_stop_projection();`)
+}
+
+func (f *r2Fixture) replayCapturedEdgeCompletion(operation string) {
+	f.t.Helper()
+	f.allowEdgeCompletion()
+	f.sql(`INSERT INTO receipt_inbox(org_id,frame)
+SELECT $1, frame FROM held_fixture_discarded_completion WHERE operation_id=$2`, r2Org, operation)
+}
+
+func (f *r2Fixture) waitForCapturedEdgeReceipt(operation string) {
+	f.t.Helper()
+	f.waitWithin(30*time.Second, "the worker verifies the captured original completion", func() bool {
+		var recorded bool
+		f.query(`SELECT EXISTS (SELECT FROM work_receipts WHERE operation_id=$1 AND step_no=2 AND phase='Completed')`, &recorded, operation)
+		return recorded
+	})
 }
 
 func TestProductDockerHeldRetrySettlesEarlierCompletion(t *testing.T) {
@@ -324,14 +424,14 @@ FOR EACH ROW EXECUTE FUNCTION held_fixture_block_retry_lease();`)
 func (f *r2Fixture) dropEdgeCompletion() {
 	f.t.Helper()
 	// The frame's protobuf work_digest (field 4) is followed by receipt_phase (field 5).
-	f.sql(`CREATE TABLE held_fixture_discarded_completion (operation_id uuid PRIMARY KEY);
+	f.sql(`CREATE TABLE held_fixture_discarded_completion (operation_id uuid PRIMARY KEY, frame bytea NOT NULL);
 CREATE FUNCTION held_fixture_drop_edge_completion() RETURNS trigger LANGUAGE plpgsql
 SECURITY DEFINER SET search_path = pg_catalog, codename AS $$
 BEGIN
-    INSERT INTO held_fixture_discarded_completion(operation_id)
-    SELECT i.operation_id FROM step_signing_intents i WHERE (i.org_id,i.step_no,i.authorized_action)=(NEW.org_id,2,'ApplyRoute')
+    INSERT INTO held_fixture_discarded_completion(operation_id,frame)
+    SELECT i.operation_id,NEW.frame FROM step_signing_intents i WHERE (i.org_id,i.step_no,i.authorized_action)=(NEW.org_id,2,'ApplyRoute')
       AND position(decode('2220','hex') || i.work_digest::bytea || decode('2802','hex') IN NEW.frame)>0
-    ON CONFLICT (operation_id) DO UPDATE SET operation_id=excluded.operation_id;
+    ON CONFLICT (operation_id) DO UPDATE SET frame=excluded.frame;
     IF FOUND THEN
         RETURN NULL;
     END IF;

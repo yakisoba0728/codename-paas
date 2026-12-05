@@ -205,6 +205,10 @@ func (db *tenantTx) settleReviewedRetry(ctx context.Context, child ports.StepKey
 }
 
 func (db *tenantTx) settleStoredHeldCompletion(ctx context.Context, key ports.StepKey, retry heldRetryBinding) (bool, error) {
+	return db.settleStoredHeldReceipt(ctx, key, retry, "Completed")
+}
+
+func (db *tenantTx) settleStoredHeldReceipt(ctx context.Context, key ports.StepKey, retry heldRetryBinding, phase string) (bool, error) {
 	rollout, err := db.lockRolloutReceipt(ctx, key)
 	if err != nil {
 		return false, err
@@ -217,7 +221,7 @@ func (db *tenantTx) settleStoredHeldCompletion(ctx context.Context, key ports.St
 	if err != nil && !errors.Is(err, ErrAlreadyDone) {
 		return false, err
 	}
-	fence, receipt, params, err := db.readStoredHeldCompletion(ctx, key, retry)
+	fence, receipt, params, err := db.readStoredHeldReceipt(ctx, key, retry, phase)
 	if err != nil || fence.Token == 0 {
 		return false, err
 	}
@@ -227,6 +231,11 @@ func (db *tenantTx) settleStoredHeldCompletion(ctx context.Context, key ports.St
 	if state.Phase != sqlgen.OperationPhaseHeld || state.Reason.String != string(model.ReasonResultUnknown) {
 		return false, nil
 	}
+	if rollout != nil && rollout.state.Run.Current != nil {
+		if binding := rollout.state.Run.Current.Receipt; binding != nil && binding.Step != key.Step {
+			return false, nil
+		}
+	}
 	if err := db.settleRecordedNodeReceipt(ctx, rollout, state, step, fence, receipt, params, false); err != nil {
 		return false, err
 	}
@@ -234,23 +243,27 @@ func (db *tenantTx) settleStoredHeldCompletion(ctx context.Context, key ports.St
 	return step.CompletedAt.Valid, databaseError("could not read settled retry step", err)
 }
 
-func (db *tenantTx) readStoredHeldCompletion(ctx context.Context, key ports.StepKey, retry heldRetryBinding) (ports.LeaseFence,
+func (db *tenantTx) readStoredHeldReceipt(ctx context.Context, key ports.StepKey, retry heldRetryBinding, phase string) (ports.LeaseFence,
 	ports.StepReceipt, sqlgen.RecordVerifiedReceiptParams, error) {
 	var resource pgtype.UUID
 	var leaseFence, resourceFence, generation int64
 	var code pgtype.Text
-	params := sqlgen.RecordVerifiedReceiptParams{Attempt: retry.Attempt, Phase: "Completed", AgentID: postgresID(retry.Agent), TargetID: postgresID(retry.Target)}
+	params := sqlgen.RecordVerifiedReceiptParams{Attempt: retry.Attempt, Phase: phase, AgentID: postgresID(retry.Agent), TargetID: postgresID(retry.Target)}
 	err := db.raw.QueryRow(ctx, `
 SELECT r.sequence_no::bigint,r.result_code,r.observed_generation::bigint,i.resource_id,i.resource_fence::bigint,i.lease_fence::bigint
 FROM work_receipts r JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
 WHERE (r.org_id,r.operation_id,r.step_no,r.attempt,r.work_digest,r.agent_id,r.target_id)=($1,$2,$3,$4,$5,$6,$7)
-  AND r.phase='Completed'`, db.org(), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step)),
-		retry.Attempt, retry.WorkDigest[:], params.AgentID, params.TargetID).Scan(&params.EnvelopeSequence, &code, &generation, &resource, &resourceFence, &leaseFence)
+  AND r.phase=$8 AND i.trust_generation=$9`, db.org(), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step)),
+		retry.Attempt, retry.WorkDigest[:], params.AgentID, params.TargetID, phase, signedStepGeneration(uint64(key.TrustGeneration))).Scan(&params.EnvelopeSequence, &code, &generation, &resource, &resourceFence, &leaseFence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ports.LeaseFence{}, ports.StepReceipt{}, params, nil
 	}
 	fence := ports.LeaseFence{Key: key, Token: work.ResourceFence(unsignedCounter(leaseFence)), Attempt: unsignedStepNumber(retry.Attempt), WorkDigest: retry.WorkDigest}
-	receipt := ports.StepReceipt{WorkDigest: retry.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeObserved, Code: code.String,
+	outcome := runtime.OutcomeObserved
+	if phase == "Rejected" {
+		outcome = runtime.OutcomeRejected
+	}
+	receipt := ports.StepReceipt{WorkDigest: retry.WorkDigest, Result: runtime.Receipt{Outcome: outcome, Code: code.String,
 		Resource: work.ResourceRef{ID: resource.Bytes, Generation: work.Generation(unsignedCounter(generation)), Fence: work.ResourceFence(unsignedCounter(resourceFence))}}}
 	params.Fence = leaseFence
 	return fence, receipt, params, databaseError("could not read confirmed held retry", err)
@@ -384,13 +397,19 @@ func (db *tenantTx) checkHeldStopEvidence(ctx context.Context, hold deploymentHo
 	if effects.Unconfirmed && hold.reason() != model.ReasonResultUnknown {
 		return false, errcode.PLAN003
 	}
-	if hold.reason() == model.ReasonResultUnknown {
-		latest, err := db.reviewUnknownEffect(ctx, hold.Parent, resolution)
-		if err != nil || latest.Evidence != hold.Evidence {
-			return false, errcode.New(errcode.PLAN003, err)
-		}
+	if hold.reason() != model.ReasonResultUnknown {
+		return effects.Earlier, nil
 	}
-	return effects.Earlier, nil
+	if _, err := db.reviewUnknownEffect(ctx, hold.Parent, resolution); err != nil {
+		return false, errcode.New(errcode.PLAN003, err)
+	}
+	if effects.Earlier {
+		return true, nil
+	}
+	var completed bool
+	err = db.raw.QueryRow(ctx, `SELECT EXISTS (SELECT FROM work_receipts
+WHERE (org_id,operation_id)=($1,$2) AND phase='Completed')`, db.org(), postgresID(work.ID(hold.Parent))).Scan(&completed)
+	return completed, databaseError("could not check completed effects before stopping", err)
 }
 
 func (h deploymentHold) reason() model.OperationReason {

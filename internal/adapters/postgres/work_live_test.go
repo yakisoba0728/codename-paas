@@ -426,6 +426,61 @@ func TestHeldRetrySettlesCompletionStoredDuringHistoryLock(t *testing.T) {
 	wantError(t, err, ErrAlreadyDone)
 }
 
+func TestHistoryUnlockReconcilesStoredHeldReceipts(t *testing.T) {
+	for index, report := range []struct{ Phase, Expected string }{{"Completed", "Prepare"}, {"Rejected", "Failed"}} {
+		t.Run(report.Phase, func(t *testing.T) {
+			testReconcileStoredHeldReceipt(t, 47+byte(index), report.Phase, report.Expected)
+		})
+	}
+}
+
+func testReconcileStoredHeldReceipt(t *testing.T, fixture byte, receiptPhase, expected string) {
+	t.Helper()
+	ctx, worker := openWorkFixture(t)
+	n := operationFixture(t, fixture, false)
+	insertFixtureStep(t, ctx, worker, n, true)
+	fence, err := worker.Acquire(ctx, fixtureStepKey(n))
+	requireOK(t, err)
+	signFixtureStep(t, ctx, worker, fence, time.Now().Add(-2*time.Minute))
+	requireOK(t, worker.HoldUnacknowledged(ctx, n.OrganizationID))
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	defer func() { _ = admin.Close(context.WithoutCancel(ctx)) }()
+	installation := scopeA.Ref().InstallationID
+	defer clearFixtureHistoryLock(ctx, admin, installation)
+	_, err = admin.Exec(ctx, "UPDATE codename.installations SET issuance_locked=true,issuance_lock_reason='cp-history-regressed' WHERE id=$1", installation)
+	requireOK(t, err)
+	requireOK(t, worker.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		return fixtureNodeReceipt(ctx, tx, fence, receiptPhase, []byte("verified report stored during history lock"))
+	}))
+	principal, err := model.NewSubject(model.SubjectID(installation), model.SubjectSystem)
+	requireOK(t, err)
+	scope, err := model.NewTenantScope(principal, work.ScopeOrganization, model.ScopeRef{InstallationID: installation, OrganizationID: n.OrganizationID})
+	requireOK(t, err)
+	assertHeldReconciliation(t, ctx, admin, n.OperationID, "Held", 0, 1)
+	requireOK(t, worker.ReconcileHeldReceipts(ctx, scope))
+	assertHeldReconciliation(t, ctx, admin, n.OperationID, "Held", 0, 1)
+	clearFixtureHistoryLock(ctx, admin, installation)
+	for range 2 {
+		requireOK(t, worker.ReconcileHeldReceipts(ctx, scope))
+		assertHeldReconciliation(t, ctx, admin, n.OperationID, expected, 1, 1)
+	}
+}
+
+func assertHeldReconciliation(t *testing.T, ctx context.Context, conn *pgx.Conn, operation model.OperationID, phase string, audits, intents int) {
+	t.Helper()
+	var gotPhase string
+	var gotAudits, gotIntents int
+	requireOK(t, conn.QueryRow(ctx, `SELECT o.phase::text,
+    (SELECT count(*) FROM codename.audit_events a WHERE (a.org_id,a.operation_id)=(o.org_id,o.id) AND a.action='operation.result-confirmed'),
+    (SELECT count(*) FROM codename.step_signing_intents i WHERE (i.org_id,i.operation_id)=(o.org_id,o.id))
+FROM codename.operations o WHERE o.id=$1`, work.ID(operation)).Scan(&gotPhase, &gotAudits, &gotIntents))
+	if gotPhase != phase || gotAudits != audits || gotIntents != intents {
+		t.Fatalf("recorded receipt reconciliation = (%s, %d audits, %d intents), want (%s, %d audits, %d intents)",
+			gotPhase, gotAudits, gotIntents, phase, audits, intents)
+	}
+}
+
 func TestHeldIntentRequiresJournalProofAfterExpiry(t *testing.T) {
 	ctx, worker := openWorkFixture(t)
 	_, api := openFixture(t, API)
