@@ -322,6 +322,27 @@ func TestGatewayRouteConfirmFailureRestores(t *testing.T) {
 	}
 }
 
+// R-KR12: the restore is detached from the caller. A caller cancelled while
+// the confirmation fails still gets the created HTTPRoute deleted and read
+// back, so the result is the restored E-ROUTE-002, not an unknown effect.
+func TestGatewayRouteRestoreOutlivesCallerCancel(t *testing.T) {
+	executor, server, ref := servedPlacement(t)
+	spec := gatewayRoute(ref.ID, "http")
+	path := routePath + "/" + executor.metadata(spec.Ref).Name
+	executor.config.RolloutTimeout = time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	executor.config.Probe = racingProbe{probeResult: probeResult{tls: true, code: http.StatusBadGateway}, race: cancel}
+	receipt, err := executor.Apply(ctx, bound(t, executor, routeAction(t, spec)))
+	if ctx.Err() == nil {
+		t.Fatal("the caller was not cancelled during the confirmation")
+	}
+	requireRouteReceipt(t, receipt, err, runtime.OutcomeRejected, errcode.ROUTE002)
+	if storedRoute(t, server, path) != nil || server.deletes != 1 {
+		t.Fatalf("a cancelled caller left the created route: %d deletes", server.deletes)
+	}
+}
+
 // T-KR14(a), R-KR12: the Gateway controller writes the status of a created
 // HTTPRoute before the connector's apply patch, so the patch conflicts and the
 // Apply is retried. The retry reads the HTTPRoute the first attempt created,
