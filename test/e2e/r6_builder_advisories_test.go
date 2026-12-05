@@ -5,6 +5,7 @@ package e2e
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -31,14 +32,15 @@ func (r *r6Installation) checkBuilderAdvisories(t *testing.T, application, opera
 				issued := r.issuance(t)
 				runtime := r.workload.engineState(t)
 				assertion(t)
-				if !maps.Equal(issued, r.issuance(t)) || !slices.Equal(runtime, r.workload.engineState(t)) {
+				reissued, current := r.issuance(t), r.workload.engineState(t)
+				if !maps.Equal(issued, reissued) || !slices.Equal(runtime, current) {
 					t.Fatal("the verification changed issuance or the deployed workload")
 				}
 				if t.Failed() {
 					return
 				}
-				t.Log(commonDispatch)
-				t.Logf("runtime effect D: 발행 상태 %d개 및 워크로드 자원 %d개 불변", len(issued), len(runtime))
+				t.Log(dispatchLine(issued, reissued))
+				t.Log(effectLine(runtime, current, fmt.Sprintf("발행 상태 %d개 및 워크로드 자원 %d개 불변", len(issued), len(runtime))))
 			})
 		})
 	}

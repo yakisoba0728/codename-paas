@@ -64,10 +64,12 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 					before := h.observe(t)
 					files := deployedFiles(t, own.node)
 					tc.denied(t)
-					if !slices.Equal(files, deployedFiles(t, own.node)) {
+					written := deployedFiles(t, own.node)
+					if !slices.Equal(files, written) {
 						t.Fatal("a rejected request changed paths in the workload container writable layer")
 					}
-					if changes := before.changes(h.observe(t)); len(changes) != 0 {
+					after := h.observe(t)
+					if changes := before.changes(after); len(changes) != 0 {
 						t.Fatalf("refused operations changed %v", changes)
 					}
 					if leaks := s.leakedCanaries(t); len(leaks) != 0 {
@@ -80,8 +82,9 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 					if t.Failed() {
 						return
 					}
-					t.Log(commonDispatch)
-					t.Log("runtime effect D: 거부 뒤 발급·세 엔진·두 배포·자기 컨테이너의 쓰기 계층 경로·피해 조직 비밀 불변, 자격 노출 0")
+					t.Log(dispatchLine(before.issued, after.issued))
+					t.Log(effectLine([]any{before, files}, []any{after, written},
+						"거부 뒤 발급·세 엔진·두 배포·자기 컨테이너의 쓰기 계층 경로·피해 조직 비밀 불변, 자격 노출 0"))
 				})
 			}
 		})

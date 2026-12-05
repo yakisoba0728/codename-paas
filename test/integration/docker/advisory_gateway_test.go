@@ -386,8 +386,8 @@ WHERE a.name='advisory-other' AND p.archived_at IS NULL),'')`, &placement)
 // check specific to the advisory (the one that tells the attack from the control) and the class of 06:789 and
 // rulings/advisory-runtime-cell-boundary.md. d refuses the advisory on the Docker runtime and records its effect. k
 // sends the minimal pair to the product for the Kubernetes placement and returns the refusal code; an empty code means
-// the K half is not an observation of the advisory and the ledger keeps the cell partial. after runs once the
-// unchanged state is confirmed.
+// the K half is no K effect of the advisory: a common core cell observed on D through the product executor, or a cell
+// whose work kind has no K issuance in v0.1 (partial in the ledger). after runs once the unchanged state is confirmed.
 type gatewayAdvisory struct {
 	suite, id, defense string
 	d                  func(*testing.T, *gatewayDocker)
@@ -416,11 +416,12 @@ func (d *gatewayDocker) refusePlacement(t *testing.T, suite, id string) {
 		if !errors.Is(err, tc.Want) || len(planned.Actions) != 0 {
 			t.Fatalf("plan = %+v, %v; want %s and no actions", planned, err, tc.Want)
 		}
-		if after := readDockerAdvisoryState(d.node); !slices.Equal(d.state, after) {
+		after := readDockerAdvisoryState(d.node)
+		if !slices.Equal(d.state, after) {
 			t.Fatal("rejected placement changed DinD containers, networks or volumes")
 		}
 		onlyReplica(t, d.node, d.control, true)
-		t.Log("runtime effect D: 정상 배치 유지, 거부 뒤 작업·컨테이너·네트워크·볼륨 변화 0")
+		t.Log(effectLine(d.state, after, "정상 배치 유지, 거부 뒤 작업·컨테이너·네트워크·볼륨 변화 0"))
 		return
 	}
 	t.Fatalf("no Docker placement advisory %s/%s", suite, id)
@@ -462,11 +463,12 @@ var gatewayHostAdvisories = []gatewayAdvisory{
 			http.StatusUnprocessableEntity, "E-REQ-006")
 	}, nil},
 	{"CT-EDGE-01", "GHSA-5qmc-4xhw-j6vp",
-		"D: Traefik 렌더러 예약 호스트(traefik.Options.ReservedHosts) = 첫 권고 고유 검사(노드); K: 대응 상태는 운영자 Gateway 리스너 호스트, K 어댑터 checkGateway(capabilities.go:187-188)가 읽고 applyVerified → AllowsKubernetesHostname(executor.go:213-214)이 쓰기 전에 거부 = K 첫 권고 고유 검사(노드). v0.1 배선은 이 경로에 닿지 않음(CP는 클러스터 커넥터에 라우트 작업을 서명하지 않고 커넥터 바인더는 EnsureRevision·RetireRevision만 받음, agent/executor/kubernetes.go:29-34); (가) 런타임 상태 공격, D·K 각 런타임 상태로 관측",
+		"D 제품 경로: CP 라우트 계획(Hostname 패턴·ValidPublicHost(specs.go:204)는 호스트 형태만 보고 management.edge.test 같은 공개 형태 이름을 통과시킴; 전역 host_reservations는 v0.1 제품이 관리 호스트를 넣지 않음(route 종류 INSERT뿐, route_ownership.go:84)) → 승인 → 에지 작업 원천(edge_work.go:97-98) → 서명 ApplyRoute → 에지 세션 → Executor.Run(작업 키 입력·BindEdgeRoute는 호스트 이름의 관리 여부를 보지 않음) → EdgeRoutes.publishEdgePath(edge_routes.go:121-129: Validate, 그다음 Prepare → render → Validate) → Traefik 렌더러 Validate의 예약 호스트(traefik.Options.ReservedHosts, config.go:46) = 첫 권고 고유 검사(노드, 시험은 같은 검사를 Prepare로 구동); K: 이 작업 종류(ApplyRoute)의 K 제품 발급이 v0.1에 없음(edge_work.go:97-98은 Docker 그룹·edge 역할만, prepare_step.go:51-59는 Docker 단계만, 커넥터 바인더는 EnsureRevision·RetireRevision만) → K partial(F-K8S-003 v0.1); K 어댑터 리스너 호스트 직접 관측(checkGateway·AllowsKubernetesHostname)은 §2.2 적합성 근거로만; (가) 런타임 상태 공격",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, d.edge.last, hostnameAttack("management.edge.test"))
 		}, func(t *testing.T, g *gatewayLab) string {
-			return g.listenerHostPair(t, "admin.example.test")
+			g.listenerHostPair(t, "admin.example.test")
+			return ""
 		}, nil},
 }
 
@@ -520,14 +522,11 @@ var gatewayRouteAdvisories = []gatewayAdvisory{
 			}), http.StatusNotFound, "E-RES-001")
 		}, nil},
 	{"CT-EDGE-01", "GHSA-j6qq-xg73-ghqg",
-		"D: 에지 바인더·Traefik 렌더러의 작업 종류 검사 = 첫 권고 고유 검사(노드); CP 입력으로 작업 종류를 바꿀 수 없음(종류는 CP 코드가 정함); K: 커넥터 바인더의 작업 키 입력 action·input 일치(CheckEnvelopeDigests → WorkKeyInput, workcodec/signing.go:90-97, 공용 에이전트 코어) → K 어댑터 Apply의 작업 타입 분기(adapters/kubernetes/executor.go:177-197) = K 쪽 작업 종류 검사; (가) D·K 각 노드 검사로 관측",
+		"작업 종류는 CP 코드가 정함(CP 입력으로 바꿀 수 없음); 제품 경로: 에지 세션(입력 action 표·서명 확인, session.go:263-266) → Executor.Run(executor.go:37-56) → CheckEnvelopeDigests → WorkKeyInput(workcodec/signing.go:90-97: 선언 action ≠ 입력 action 거부) = 첫 권고 고유 검사, 바인더·저널·런타임보다 앞; D 에지 세션(edge_session.go:260-263)과 K 런타임 세션(runtime_session.go:121)이 같은 실행기; 뒤 단계 D 렌더러 종류 검사(traefik/renderer.go:208)·K 어댑터 타입 분기는 도달하지 않음; (나) 공용 에이전트 코어: 제품 실행기로 D 관측(저널 수락 0·런타임 호출 0·노드 상태 불변)",
 		func(t *testing.T, d *gatewayDocker) {
-			d.edge.refuseApply(t, func(t *testing.T, _ string, next runtime.RouteIntent) *runtime.VerifiedEnvelope {
-				envelope := d.edge.boundRoute(t, next, work.ActionRunBuild)
-				return &envelope
-			})
-		}, func(t *testing.T, g *gatewayLab) string {
-			return g.kindPair(t)
+			d.edge.executorKindPair(t)
+		}, func(*testing.T, *gatewayLab) string {
+			return ""
 		}, nil},
 }
 
@@ -667,9 +666,9 @@ func runGatewayAdvisories(t *testing.T, cells []gatewayAdvisory, prepare ...func
 				before, now := sha256.Sum256([]byte(strings.Join(cluster, "\n"))), sha256.Sum256([]byte(strings.Join(after, "\n")))
 				t.Logf("runtime effect K Gateway: control=%s signed=%d refused=%s cluster=%x=%x work=%s=%s",
 					control, signed, code, before, now, issued, reissued)
-				// Only a cell whose first check is the CP stops before any adapter; a (가) cell reaches the node checks.
-				if strings.Contains(tc.defense, "(나)") {
-					t.Log("runtime dispatch: issuance=0 adapter_calls=0")
+				// A cell whose first check is the CP stops before the signer: the issued work it measured is unchanged.
+				if strings.Contains(tc.defense, "(나) CP") {
+					t.Logf("runtime dispatch: issued=%s=%s", issued, reissued)
 				}
 			}
 			if tc.after != nil {

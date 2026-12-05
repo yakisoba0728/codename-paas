@@ -5,7 +5,9 @@ package docker_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -91,17 +93,21 @@ func (l *routeEdgeLab) next() runtime.RouteIntent {
 // unchanged requires the served route, its files and its last-known revision as they were, then records the D effect.
 func (l *routeEdgeLab) unchanged(t *testing.T) {
 	t.Helper()
-	if len(must(os.ReadDir(l.stage))) != l.staged {
+	staged := len(must(os.ReadDir(l.stage)))
+	if staged != l.staged {
 		t.Fatal("rejected route changed the staged files")
 	}
-	if after := must(os.ReadDir(filepath.Dir(l.path))); len(after) != l.routes ||
-		!bytes.Equal(l.active, must(os.ReadFile(l.path))) || must(l.renderer.LastKnownRoute(l.ctx, l.control.Resource.ID)) != l.last {
+	routes, active := len(must(os.ReadDir(filepath.Dir(l.path)))), must(os.ReadFile(l.path))
+	last := must(l.renderer.LastKnownRoute(l.ctx, l.control.Resource.ID))
+	if routes != l.routes || !bytes.Equal(l.active, active) || last != l.last {
 		t.Fatal("rejected route changed the active files or last-known revision")
 	}
-	if observed := must(l.edge.request(l.ctx, l.control.Hostname)); observed != l.served {
+	observed := must(l.edge.request(l.ctx, l.control.Hostname))
+	if observed != l.served {
 		t.Fatalf("rejected route changed serving state: %+v", observed)
 	}
-	t.Log("runtime effect D: 정상 Traefik 라우트 유지, 거부 뒤 활성 파일·서빙 리비전 변화 0")
+	t.Log(effectLine([]any{l.staged, l.routes, l.active, l.last, l.served}, []any{staged, routes, active, last, observed},
+		"정상 Traefik 라우트 유지, 거부 뒤 활성 파일·서빙 리비전 변화 0"))
 }
 
 // refusePrepare requires the renderer to refuse to stage the changed next route.
@@ -201,4 +207,11 @@ func TestDockerRouteAdvisories(t *testing.T) {
 			})
 		})
 	}
+}
+
+// effectLine records the node state the test measured before and after a refusal as two digests of its printed form;
+// the RC ledger counts a D effect only with equal digests.
+func effectLine(before, after any, note string) string {
+	return fmt.Sprintf("runtime effect D: state=%x=%x %s", sha256.Sum256(fmt.Appendf(nil, "%v", before)),
+		sha256.Sum256(fmt.Appendf(nil, "%v", after)), note)
 }

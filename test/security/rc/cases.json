@@ -1752,13 +1752,13 @@
         "integration"
       ],
       "runtime_boundary": "shared",
-      "classification": "(가) 런타임 상태 공격: 공격은 런타임이 서빙하는 관리 호스트에 기댄다. D는 Traefik 렌더러 예약 호스트(adapters/traefik/config.go:46), K는 운영자 Gateway 리스너 호스트를 읽는 K 어댑터 검사(checkGateway → applyVerified의 AllowsKubernetesHostname, adapters/kubernetes/capabilities.go:187-188·executor.go:213-214)로 각 런타임 상태에서 관측한다. v0.1 배선은 K 라우트 작업을 발급하지 않는다(CP는 클러스터 커넥터에 ApplyRoute를 서명하지 않고, 커넥터 바인더는 EnsureRevision·RetireRevision만 받음, agent/executor/kubernetes.go:29-34). 그래서 K 관측은 제품 K 어댑터를 커넥터 설정·제한 서비스 계정으로 프로필의 실제 Gateway에 붙여 낸다.",
+      "classification": "(가) 런타임 상태 공격: 공격은 런타임이 서빙하는 관리 호스트에 기댄다. D 제품 경로는 CP 라우트 계획(Hostname 패턴·ValidPublicHost는 형태만 보고 관리 호스트 이름을 판단하지 않음, 전역 host_reservations에 v0.1 제품은 관리 호스트를 넣지 않음) → 승인 → 에지 작업 원천 → 서명 ApplyRoute → 에지 세션 → Executor.Run(작업 키 입력·BindEdgeRoute는 호스트의 관리 여부를 보지 않음) → EdgeRoutes.publishEdgePath(edge_routes.go:121-129) → Traefik 렌더러 Validate의 예약 호스트(adapters/traefik/config.go:46)이고, 이 검사가 첫 권고 고유 검사다. 시험은 같은 검사를 렌더러 Prepare(render → Validate)로 구동한다. K 쪽은 이 작업 종류의 제품 발급이 v0.1에 없어 partial이다.",
       "assertions": [
-        "D: 관리 호스트(management.edge.test) 라우트를 렌더러가 게시 전에 거부, Traefik이 감시·서빙하는 상태 불변",
-        "K 대조군: 리스너 호스트 route.r3b.test 라우트가 작업 종류·리스너 검사를 지나 백엔드 조회에 닿고, 이 실행 자원의 Service가 없어 쓰기 0",
-        "K 공격(호스트만 다름): 리스너 밖 admin.example.test를 K 어댑터가 쓰기 전에 거부(E-RUN-002 gateway_hostname), Gateway는 그 호스트를 서빙하지 않음(404)",
+        "D: 관리 호스트(management.edge.test) 라우트를 렌더러가 게시 전에 거부, Traefik이 감시·서빙하는 상태 불변(측정 digest 결속)",
+        "K: 효과 줄 없음(partial). §2.2 적합성 근거로만 K 어댑터가 리스너 밖 admin.example.test를 쓰기 전에 거부(E-RUN-002 gateway_hostname)하고 리스너 호스트 대조군은 백엔드 조회에 닿음",
         "거부 뒤 K 객체(Deployment·Service·운영자 HTTPRoute·Gateway)·Docker 워크로드·발급 작업 불변, 서빙 응답 동일"
-      ]
+      ],
+      "partial": "K 라우트 제품 발급 미배선(F-K8S-003 v0.1): 이 작업 종류(ApplyRoute)의 K 제품 발급이 v0.1에 없다(라우트 작업 원천 edge_work.go:97-98은 Docker 그룹·edge 역할만, 롤아웃 ApplyRoute 단계 prepare_step.go:51-59는 Docker 단계만, 커넥터 바인더 agent/executor/kubernetes.go:29-34는 EnsureRevision·RetireRevision만). rulings/advisory-runtime-cell-boundary.md 보강(06:790)에 따라 (가) 셀의 K 쪽은 partial이다. K 어댑터 직접 관측은 §2.2 적합성 근거로만 남기고 K 효과 줄을 내지 않는다. K 라우트 제품 발급이 들어오면 제품 경로로 다시 관측한다."
     }
   ],
   "GHSA-86jc-q5q3-78vv": [
@@ -3918,13 +3918,12 @@
       "tags": [
         "integration"
       ],
-      "runtime_boundary": "shared",
-      "classification": "(가) 작업 종류 혼동: 작업 종류는 CP 코드가 정하므로 CP 입력으로 만들 수 없다. D는 에지 렌더러의 종류 검사(adapters/traefik/renderer.go:208)로, K는 커넥터 바인더의 작업 키 입력 action·input 일치(CheckEnvelopeDigests → WorkKeyInput, workcodec/signing.go:90-97, 공용 에이전트 코어)와 K 어댑터 Apply의 작업 타입 분기(adapters/kubernetes/executor.go:177-197)로 관측한다. 배선 경로에서는 D도 같은 공용 코어 검사가 렌더러보다 앞에 있다. (나) 공용 코어로 재분류할지는 설계 판정 대상으로 남긴다.",
+      "runtime_boundary": "common",
+      "classification": "(나) 공용 에이전트 코어(rulings/advisory-runtime-cell-boundary.md 보강, 06:790): 작업 종류는 CP 코드가 정하므로 CP 입력으로 바꿀 수 없다. 제품 경로는 에지 세션(입력 action 표·서명 확인) → Executor.Run(agent/executor/executor.go:37-56)이고, 첫 권고 고유 검사는 CheckEnvelopeDigests → WorkKeyInput(workcodec/signing.go:90-97)의 선언 action·입력 action 일치다. 이 검사는 바인더·저널·런타임보다 앞이고, D 에지 세션과 K 런타임 세션이 같은 실행기를 쓴다. 관측은 제품 실행기로 D 하나(대조군 ApplyRoute 선언 봉투, 공격 같은 입력을 RunBuild로 선언)에서 저널 수락 0·런타임 호출 0·노드 상태 불변을 잰다.",
       "assertions": [
-        "D: 라우트 의도를 RunBuild로 묶은 봉투를 렌더러가 게시 전에 거부, Traefik 상태 불변",
-        "K 배선: 클러스터 커넥터용으로 이 실행의 키로 서명한 EnsureRevision 봉투는 바인딩(대조군), 같은 입력을 RunBuild로 선언한 봉투는 바인더가 거부",
-        "K 어댑터: ApplyRoute 라우트는 리스너 검사를 지나 백엔드 조회에 닿고(대조군, 쓰기 0), 같은 라우트를 RunBuild로 선언하면 클러스터를 읽기 전에 거부(E-RUN-001)",
-        "거부 뒤 K 객체·Docker 워크로드·발급 작업 불변, 서빙 응답 동일"
+        "공격: 이 실행의 키로 서명한 ApplyRoute 입력 봉투를 RunBuild로 선언하면(입력 digest·서명 재계산, 세션의 입력 action 표·서명 확인 통과) Executor.Run이 ErrWorkDenied로 거부, 저널 수락 0·런타임 호출 0·수신 0",
+        "대조군: 같은 봉투를 ApplyRoute로 선언하면 Executor.Run이 저널에 수락하고 EdgeRoutes 런타임을 호출해 다음 세대 라우트를 게시(Completed)",
+        "거부 뒤 Traefik 활성 파일·스테이지·마지막 알려진 라우트·서빙 응답 불변(측정 digest 결속), Docker 워크로드·발급 작업 불변"
       ]
     },
     {

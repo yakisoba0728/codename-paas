@@ -44,7 +44,26 @@ type runtimeSuite struct {
 	prepare func(*runtimeHarness, *testing.T)
 }
 
-const commonDispatch = "runtime dispatch: issuance=0 adapter_calls=0"
+// dispatchLine records the issuance the test measured before and after a refusal: the counts of agents, agent
+// certificates, signing intents, signed envelopes and receipts. The RC ledger counts the common boundary only from this
+// line with equal counts.
+func dispatchLine(before, after map[string]int) string {
+	counts := func(issued map[string]int) string {
+		var values []string
+		for _, name := range slices.Sorted(maps.Keys(issued)) {
+			values = append(values, strconv.Itoa(issued[name]))
+		}
+		return strings.Join(values, "/")
+	}
+	return "runtime dispatch: issued=" + counts(before) + "=" + counts(after)
+}
+
+// effectLine records the node state the test measured before and after a refusal as two digests of its printed form;
+// the RC ledger counts a D effect only with equal digests.
+func effectLine(before, after any, note string) string {
+	return fmt.Sprintf("runtime effect D: state=%x=%x %s", sha256.Sum256(fmt.Appendf(nil, "%v", before)),
+		sha256.Sum256(fmt.Appendf(nil, "%v", after)), note)
+}
 
 // commonBoundary marks D-066 (나): the control plane and the agent core enforce the advisory's boundary whatever the
 // runtime adapter, so the Docker runtime is enough. Each refusal also shows that no node's engine changed and that
@@ -133,9 +152,9 @@ func (h *runtimeHarness) run(t *testing.T, advisory runtimeCase) {
 	if t.Failed() {
 		return
 	}
-	t.Log(commonDispatch)
-	t.Logf("runtime effect D: 거부 뒤 노드 엔진 %d개 그대로, 노드 발급 %v 그대로, 피해 조직 행·설치 신원 그대로, 역할 로그·에이전트 출력·저장 행 카나리 0",
-		len(after.engines), after.issued)
+	t.Log(dispatchLine(before.issued, after.issued))
+	t.Log(effectLine(before, after, fmt.Sprintf("거부 뒤 노드 엔진 %d개 그대로, 노드 발급 %v 그대로, 피해 조직 행·설치 신원 그대로, 역할 로그·에이전트 출력·저장 행 카나리 0",
+		len(after.engines), after.issued)))
 	if after.storage != nil {
 		t.Logf("거부 뒤 랩 저장소: %s 객체 %d개 그대로(etag 동일·추가 없음), %s 기존 객체 %d개 etag 동일", backupBucket,
 			len(after.storage[backupBucket]), checkpointBucket, len(before.storage[checkpointBucket]))

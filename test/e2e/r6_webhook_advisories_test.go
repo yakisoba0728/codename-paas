@@ -161,7 +161,8 @@ func (r *r6Installation) checkWebhookAdvisories(t *testing.T, api *bootstrap.API
 				var received, releases int
 				require(t, r.admin.QueryRow(t.Context(), "SELECT count(*) FROM codename.webhook_deliveries WHERE org_id=$1 AND delivery_id=$2", r.org, valid).Scan(&received))
 				require(t, r.admin.QueryRow(t.Context(), "SELECT count(*) FROM codename.operations WHERE org_id=$1 AND authority='github-trigger' AND action='planAppDeploy'", r.org).Scan(&releases))
-				if received != 1 || releases != 1 || !maps.Equal(before, r.issuance(t)) || !slices.Equal(engine, r.workload.engineState(t)) {
+				reissued, current := r.issuance(t), r.workload.engineState(t)
+				if received != 1 || releases != 1 || !maps.Equal(before, reissued) || !slices.Equal(engine, current) {
 					t.Fatalf("webhook receipts=%d, triggered releases=%d, issuance or workload changed", received, releases)
 				}
 				if advisory == "GHSA-7h26-hg47-p9hx" {
@@ -174,8 +175,8 @@ func (r *r6Installation) checkWebhookAdvisories(t *testing.T, api *bootstrap.API
 				if t.Failed() {
 					return
 				}
-				t.Log(commonDispatch)
-				t.Log("runtime effect D: 실제 TLS 웹훅과 Worker 검증 완료, 관리 리스너 수신 0, 승인 Git 배포 1건 유지, 새 발급 및 Docker 효과 0")
+				t.Log(dispatchLine(before, reissued))
+				t.Log(effectLine(engine, current, "실제 TLS 웹훅과 Worker 검증 완료, 관리 리스너 수신 0, 승인 Git 배포 1건 유지, 새 발급 및 Docker 효과 0"))
 			})
 		}
 	})

@@ -26,7 +26,20 @@ RUNTIME_BOUNDARIES = {
     "docker": {"D"},
     "k-gateway": {"K Gateway"},
 }
-COMMON_DISPATCH = "runtime dispatch: issuance=0 adapter_calls=0"
+# The common boundary's dispatch line carries what the test measured across the refusal, so that a bare sentence cannot
+# stand in for it: the issued work counts unchanged, or, when a test drives the product executor, journal acceptance 0
+# and runtime calls 0 next to the control's calls, or, for the agent's own upgrade, no start and the binary unchanged.
+COMMON_DISPATCH = re.compile(
+    r"runtime dispatch: (?:issued=([0-9]+(?:/[0-9]+)+)=\1|journal=0 adapter_calls=0 control_calls=[1-9][0-9]*"
+    r"|started=0 binary=([0-9a-f]{64})=\2)(?: \S.*)?")
+# The agent's own upgrade installs a release build of the candidate; a bundle built from another commit observes that
+# commit, not the candidate, so the journey names the bundle's SOURCE_COMMIT and the ledger compares it with the HEAD.
+RELEASE_BUNDLE = re.compile(r"release bundle: source=([0-9a-f]{40}|[0-9a-f]{64})(?: \S.*)?")
+UPGRADE_DISPATCH = "runtime dispatch: started="
+# The journey reads the candidate commit from this variable, which the ledger sets for every run.
+CANDIDATE_ENV = "CODENAME_TEST_RC_CANDIDATE_SHA"
+# A D effect carries the digests of the node state the test measured before and after the refusal.
+D_EFFECT = re.compile(r"runtime effect D: state=([0-9a-f]{64})=\1(?: \S.*)?")
 # D·K Gateway cells drive the product onto a disposable k3s Gateway profile and run inside it (06:789).
 K_GATEWAY_PACKAGE = MODULE + "/test/integration/docker"
 K_GATEWAY_LAB = ("test/integration/kubernetes/run.sh", "isolated", "gateway")
@@ -411,25 +424,28 @@ def runtime_cell(case):
     return case.get("cell", "").endswith(" 런타임")
 
 
-def runtime_gap(case, tags, observations):
+def runtime_gap(case, tags, observations, candidate=None):
     if "integration" not in tags:
         return "런타임 셀의 integration 실행 증거 누락"
     boundary = case["runtime_boundary"]
     if "e2e" in tags and boundary != "common":
         return "CP 태그로 실행한 시험은 공통 경계에만 적용"
     messages = {re.sub(r"^[^:]+:[0-9]+: ", "", line) for line in observations}
-    runtimes = {"D"} if any(re.fullmatch(r"runtime effect D: \S.*", message) for message in messages) else set()
+    runtimes = {"D"} if any(D_EFFECT.fullmatch(message) for message in messages) else set()
     if any(K_GATEWAY_EFFECT.fullmatch(message) for message in messages):
         runtimes.add("K Gateway")
+    sources = {match.group(1) for message in messages if (match := RELEASE_BUNDLE.fullmatch(message))}
+    if (sources or any(message.startswith(UPGRADE_DISPATCH) for message in messages)) and sources != {candidate}:
+        return "출시 번들의 SOURCE_COMMIT이 후보 SHA와 다르거나 누락됨"
     if boundary == "common":
-        if not runtimes or COMMON_DISPATCH not in messages:
+        if not runtimes or not any(COMMON_DISPATCH.fullmatch(message) for message in messages):
             return "공통 경계의 실제 런타임 관측·발급 0·어댑터 호출 0 증거 누락"
     elif missing := RUNTIME_BOUNDARIES[boundary] - runtimes:
         return f"실제 런타임 효과 누락: {', '.join(sorted(missing))}"
     return None
 
 
-def observe(case, run):
+def observe(case, run, candidate=None):
     result = {key: run[key] for key in ("candidate_digest", "log", "log_sha256", "environment") if key in run}
     if "failure" in run:
         return dict(result, status="failed", reason=run["failure"])
@@ -449,7 +465,7 @@ def observe(case, run):
         tags = run["environment"]["tags"]
         if tags != case.get("tags", []):
             status, reason = "partial", "등록과 실행의 태그 불일치"
-        elif runtime_cell(case) and (gap := runtime_gap(case, tags, observations)):
+        elif runtime_cell(case) and (gap := runtime_gap(case, tags, observations, candidate)):
             status, reason = "partial", gap
     if status in ("passed", "partial") and "partial" in case:
         status, reason = "partial", f"부분 관측: {case['partial']}"
@@ -485,6 +501,7 @@ def main(evidence, strict=False, release=None):
     clear(evidence)
     require(release is None or release in RELEASES, f"지원하지 않는 출시 버전 {release}")
     sha, dirty = candidate()
+    os.environ[CANDIDATE_ENV] = sha
     files = committed(sha)
     declared = candidate_release(files)
     release = release or declared
@@ -513,7 +530,7 @@ def main(evidence, strict=False, release=None):
         if private_required:
             selected.append(PRIVATE_ARTIFACT)
         runs = execute(source, scratch, staging, selected)
-        private = observe(PRIVATE_ARTIFACT, runs[group(PRIVATE_ARTIFACT)]) if private_required else None
+        private = observe(PRIVATE_ARTIFACT, runs[group(PRIVATE_ARTIFACT)], sha) if private_required else None
         gateway = gateway_lab(source, staging) if os.getenv("CODENAME_TEST_RC_K3S") == "1" else None
         gate = security_gate(source, staging)
         head, changed = candidate()
@@ -529,7 +546,7 @@ def main(evidence, strict=False, release=None):
             reasons.append(f"필수 보안 게이트 실패({gate['command']} 종료 코드 {gate['exit_code']})")
         for row, cases, current, later in plans:
             advisory = row["advisory_id"]
-            outcomes = [dict(case, result=observe(case, runs[group(case)])) for _, case in sorted(cases.items())]
+            outcomes = [dict(case, result=observe(case, runs[group(case)], sha)) for _, case in sorted(cases.items())]
             unbound = sorted(current - cases.keys())
             failed = [f"{case['test']} {case['result']['reason']}" for case in outcomes if case["result"]["status"] != "passed"]
             partial += sum(case["result"]["status"] == "partial" for case in outcomes)

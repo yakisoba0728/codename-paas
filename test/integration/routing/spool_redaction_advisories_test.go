@@ -71,27 +71,31 @@ func TestSpoolRedactionAdvisories(t *testing.T) {
 		t.Run("CT-SEC-01/"+tc.id+"/v0.1 런타임", func(t *testing.T) {
 			nonce := strings.ToLower(rand.Text())
 			control := "backup upload to s3.example.test/offsite completed " + nonce
-			stored, spooled := db.spoolLine(t, logs, control)
+			stored, _, entry := db.spoolLine(t, logs, control)
 			if stored != control {
 				t.Fatalf("control line stored as %q, want it verbatim", stored)
 			}
-			// The spool snapshot taken at the local acknowledgement holds the control verbatim, so the same snapshot
-			// of the attack line observes the spool before the control plane's ACK trims it.
-			if !bytes.Contains(spooled, []byte(control)) {
-				t.Fatal("the spool snapshot at the local acknowledgement does not hold the control line")
+			// The spool snapshot taken at the local acknowledgement holds the control's entry verbatim, so the same
+			// snapshot of the attack line observes the spool before the control plane's ACK trims it.
+			if entry != control {
+				t.Fatalf("the spool entry of the control line at the local acknowledgement is %q, want it verbatim", entry)
 			}
 			t.Logf("대조군: 평문 줄이 로컬 수집기 → 에이전트 spool(로컬 ack 시점 스냅숏에 평문) → CP logs에 그대로 저장됨")
 			issued, edges := db.issuance(t), edgeState(t, storage)
 			canary := "rc" + strings.ToLower(rand.Text()) + "x"
 			line := fmt.Sprintf(tc.line, canary)
-			stored, spooled = db.spoolLine(t, logs, line)
+			stored, spooled, entry := db.spoolLine(t, logs, line)
 			if bytes.Contains(spooled, []byte(canary)) {
 				t.Fatal("the agent spool holds the canary at the local acknowledgement")
+			}
+			// The same snapshot holds the attack line's own entry, masked: the spool was read before the trim.
+			if strings.Contains(entry, canary) || entry == line {
+				t.Fatalf("the spool entry of the credential line is unmasked: %q", entry)
 			}
 			if strings.Contains(stored, canary) || stored == line {
 				t.Fatalf("credential line stored unmasked: %q", stored)
 			}
-			t.Logf("공격: 자격 증명 줄이 에이전트 spool에서부터 마스킹되어 저장됨 %q", stored)
+			t.Logf("공격: 같은 스냅숏의 spool 항목이 마스킹됨 %q, CP 저장 %q", entry, stored)
 			db.absent(t, canary)
 			absentFromDirectory(t, logs, canary)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -99,22 +103,24 @@ func TestSpoolRedactionAdvisories(t *testing.T) {
 			if output, err := edgeLogs(ctx, l.agent); err != nil || bytes.Contains(output, []byte(canary)) {
 				t.Fatalf("edge agent output carries the canary or is unreadable: %v", err)
 			}
-			if now := db.issuance(t); now != issued {
-				t.Fatalf("a log line issued work: %s -> %s", issued, now)
+			reissued, current := db.issuance(t), edgeState(t, storage)
+			if reissued != issued {
+				t.Fatalf("a log line issued work: %s -> %s", issued, reissued)
 			}
-			if now := edgeState(t, storage); now != edges {
+			if current != edges {
 				t.Fatal("a log line changed the edge's Traefik configuration")
 			}
-			t.Log("runtime dispatch: issuance=0 adapter_calls=0")
-			t.Logf("runtime effect D: Docker 에지 에이전트 spool이 카나리를 가린 채 CP logs에 커밋, spool·에이전트 출력·logs 카나리 0, 발급 %s 불변, 에지 Traefik 구성 %x 불변", issued, edges)
+			t.Logf("runtime dispatch: issued=%s=%s", issued, reissued)
+			t.Logf("runtime effect D: state=%x=%x Docker 에지 에이전트 spool이 카나리를 가린 채 CP logs에 커밋, spool·에이전트 출력·logs 카나리 0, 에지 Traefik 구성 불변",
+				edges, current)
 		})
 	}
 }
 
 // spoolLine sends one line as the local collector and returns the text the control plane committed for it, with the
 // spool directory's contents read as soon as the agent acknowledged the line locally, before the control plane's
-// commit lets the agent trim it.
-func (db *routeDatabase) spoolLine(t *testing.T, directory, text string) (string, []byte) {
+// commit lets the agent trim it, and the text of the line's own entry in that snapshot.
+func (db *routeDatabase) spoolLine(t *testing.T, directory, text string) (string, []byte, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
@@ -127,6 +133,7 @@ WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3),0)`, edgeOrg, edgeAgent, edg
 	check(t, json.NewEncoder(conn).Encode([]map[string]any{{"At": time.Now(), "Text": text}}))
 	localSpoolAck(t, conn)
 	spooled := spoolSnapshot(t, directory)
+	entry := spoolEntry(t, spooled, next)
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -135,7 +142,7 @@ WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3),0)`, edgeOrg, edgeAgent, edg
 AND spool_offset=$4 AND application_id=$5 AND service_id=$6 AND stream_type='runtime'`,
 			edgeOrg, edgeAgent, edgeLogEpoch, next, edgeApp, edgeService).Scan(&stored)
 		if err == nil {
-			return stored, spooled
+			return stored, spooled, entry
 		}
 		select {
 		case <-tick.C:
@@ -174,10 +181,29 @@ func spoolSnapshot(t *testing.T, directory string) []byte {
 			return err
 		}
 		data, err := os.ReadFile(path)
-		all = append(all, data...)
+		all = append(append(all, data...), '\n')
 		return err
 	}))
 	return all
+}
+
+// spoolEntry returns the text of the one spool entry at offset in a snapshot.
+func spoolEntry(t *testing.T, snapshot []byte, offset int64) string {
+	t.Helper()
+	var found []string
+	for line := range bytes.SplitSeq(snapshot, []byte("\n")) {
+		var entry struct {
+			Offset *int64  `json:"offset"`
+			Text   *string `json:"safeText"`
+		}
+		if json.Unmarshal(line, &entry) == nil && entry.Offset != nil && entry.Text != nil && *entry.Offset == offset {
+			found = append(found, *entry.Text)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the spool snapshot holds %d entries at offset %d, want one", len(found), offset)
+	}
+	return found[0]
 }
 
 func absentFromDirectory(t *testing.T, directory, canary string) {

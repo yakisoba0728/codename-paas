@@ -35,11 +35,12 @@ func TestDockerAdvisoryPlacements(t *testing.T) {
 			if !errors.Is(err, tc.Want) || len(planned.Actions) != 0 {
 				t.Fatalf("plan = %+v, %v; want %s and no actions", planned, err, tc.Want)
 			}
-			if after := readDockerAdvisoryState(n); !slices.Equal(before, after) {
+			after := readDockerAdvisoryState(n)
+			if !slices.Equal(before, after) {
 				t.Fatal("rejected placement changed DinD containers, networks or volumes")
 			}
 			onlyReplica(t, n, control, true)
-			t.Log("runtime effect D: 정상 볼륨 배치 유지, 거부 뒤 작업·컨테이너·네트워크·볼륨 변화 0")
+			t.Log(effectLine(before, after, "정상 볼륨 배치 유지, 거부 뒤 작업·컨테이너·네트워크·볼륨 변화 0"))
 		})
 	}
 }

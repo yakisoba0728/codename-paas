@@ -81,7 +81,7 @@ func TestLedger(t *testing.T) {{
 				t.Skip("not run")
 			case "silent":
 			default:
-				t.Log("runtime effect D: input rejected; effects 0")
+				t.Log("runtime effect D: state=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa input rejected")
 			}}
 		}})
 	}}
@@ -171,15 +171,27 @@ class LedgerTest(unittest.TestCase):
         case = {"cell": "v0.1 런타임", "package": PACKAGE, "test": "TestLedger/runtime"}
         event = {"Package": PACKAGE, "Test": case["test"]}
         moment = "2026-12-05T00:00:00Z"
-        d = "fixture_test.go:12: runtime effect D: engine unchanged"
         same, other = "a" * 64, "b" * 64
+        d = f"fixture_test.go:12: runtime effect D: state={same}={same} engine unchanged"
+        bare_d = "fixture_test.go:12: runtime effect D: engine unchanged"
+        changed_d = f"fixture_test.go:12: runtime effect D: state={same}={other}"
         control = "00000000-0000-4000-8000-0000000001e1"
         k = f"fixture_test.go:13: runtime effect K Gateway: control={control} signed=1 refused=E-AGENT-003 cluster={same}={same} work=4/9/9/9=4/9/9/9"
         bare = "fixture_test.go:13: runtime effect K Gateway: route unchanged"
         changed = f"fixture_test.go:13: runtime effect K Gateway: control={control} signed=1 refused=E-AGENT-003 cluster={same}={other} work=4/9/9/9=4/9/9/9"
         issued = f"fixture_test.go:13: runtime effect K Gateway: control={control} signed=1 refused=E-AGENT-003 cluster={same}={same} work=4/9/9/9=5/9/9/9"
         unissued = f"fixture_test.go:13: runtime effect K Gateway: control={control} signed=0 refused=E-AGENT-003 cluster={same}={same} work=4/9/9/9=4/9/9/9"
-        dispatch = "fixture_test.go:14: runtime dispatch: issuance=0 adapter_calls=0"
+        dispatch = "fixture_test.go:14: runtime dispatch: issued=3/4/9/9=3/4/9/9"
+        executed = "fixture_test.go:14: runtime dispatch: journal=0 adapter_calls=0 control_calls=2"
+        upgrade = f"fixture_test.go:14: runtime dispatch: started=0 binary={same}={same}"
+        constant = "fixture_test.go:14: runtime dispatch: issuance=0 adapter_calls=0"
+        reissued = "fixture_test.go:14: runtime dispatch: issued=3/4/9/9=3/5/9/9"
+        uncounted = "fixture_test.go:14: runtime dispatch: journal=0 adapter_calls=0 control_calls=0"
+        called = "fixture_test.go:14: runtime dispatch: journal=0 adapter_calls=1 control_calls=2"
+        replaced = f"fixture_test.go:14: runtime dispatch: started=0 binary={same}={other}"
+        head, older = "c" * 40, "d" * 40
+        bundle = f"fixture_test.go:11: release bundle: source={head} agent=sha256:{same}"
+        stale = f"fixture_test.go:11: release bundle: source={older} agent=sha256:{same}"
         for boundary, registered, actual, outputs, want in (
                 ("docker", [], [], [d], "partial"),
                 ("docker", ["integration"], [], [d], "partial"),
@@ -195,6 +207,21 @@ class LedgerTest(unittest.TestCase):
                 ("shared", ["integration"], ["integration"], [d, unissued], "partial"),
                 ("common", ["integration"], ["integration"], [d], "partial"),
                 ("common", ["e2e", "integration"], ["e2e", "integration"], [d, dispatch], "passed"),
+                ("common", ["integration"], ["integration"], [d, executed], "passed"),
+                ("common", ["integration"], ["integration"], [d, upgrade, bundle], "passed"),
+                ("common", ["integration"], ["integration"], [d, upgrade], "partial"),
+                ("common", ["integration"], ["integration"], [d, upgrade, stale], "partial"),
+                ("common", ["integration"], ["integration"], [d, upgrade, bundle, stale], "partial"),
+                ("common", ["integration"], ["integration"], [d, dispatch, stale], "partial"),
+                ("common", ["integration"], ["integration"], [bare_d, dispatch], "partial"),
+                ("common", ["integration"], ["integration"], [changed_d, dispatch], "partial"),
+                ("docker", ["integration"], ["integration"], [bare_d], "partial"),
+                ("docker", ["integration"], ["integration"], [changed_d], "partial"),
+                ("common", ["integration"], ["integration"], [d, constant], "partial"),
+                ("common", ["integration"], ["integration"], [d, reissued], "partial"),
+                ("common", ["integration"], ["integration"], [d, uncounted], "partial"),
+                ("common", ["integration"], ["integration"], [d, called], "partial"),
+                ("common", ["integration"], ["integration"], [d, replaced], "partial"),
                 ("k-gateway", ["integration"], ["integration"], [k], "passed")):
             with self.subTest(boundary=boundary, registered=registered, actual=actual, outputs=outputs):
                 run = {"environment": {"tags": actual}, "passed": True,
@@ -202,7 +229,7 @@ class LedgerTest(unittest.TestCase):
                                   *(dict(event, Action="output", Output=output) for output in outputs),
                                   dict(event, Action="pass", Time=moment)]}
                 binding = dict(case, runtime_boundary=boundary, tags=registered)
-                self.assertEqual(evidence.observe(binding, run)["status"], want)
+                self.assertEqual(evidence.observe(binding, run, head)["status"], want)
 
     def test_runtime_ledger_uses_independent_top_level_runs(self):
         package = evidence.MODULE + "/test/e2e"

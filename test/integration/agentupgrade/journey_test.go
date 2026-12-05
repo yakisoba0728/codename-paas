@@ -27,16 +27,18 @@ import (
 const (
 	candidateEnv = "CODENAME_TEST_AGENT_UPGRADE_CANDIDATE" // N: the candidate's release bundle directory
 	nextEnv      = "CODENAME_TEST_AGENT_UPGRADE_NEXT"      // N+1: an earlier preserved local candidate's bundle
-	cosignEnv    = "CODENAME_TEST_COSIGN"                  // the pinned cosign (scripts/ci/install-tool cosign)
-	hostImageDir = "host"
-	stateDir     = "/var/lib/codename-agent-upgrade"
-	policyFile   = "/etc/codename/agent-upgrade.json"
-	trustedRoot  = "/etc/codename/sigstore-trusted-root.json"
-	releaseRoot  = "/etc/codename/release-root.json"
-	cosignPath   = "/usr/local/bin/cosign"
-	healthPath   = "/usr/local/libexec/" + healthProgram
-	mirrorPath   = "/usr/local/libexec/" + mirrorProgram
-	repository   = "https://" + mirrorHost + "/release"
+	// The RC ledger sets the candidate commit; N must be the release build of that commit, not an older bundle.
+	candidateSHAEnv = "CODENAME_TEST_RC_CANDIDATE_SHA"
+	cosignEnv       = "CODENAME_TEST_COSIGN" // the pinned cosign (scripts/ci/install-tool cosign)
+	hostImageDir    = "host"
+	stateDir        = "/var/lib/codename-agent-upgrade"
+	policyFile      = "/etc/codename/agent-upgrade.json"
+	trustedRoot     = "/etc/codename/sigstore-trusted-root.json"
+	releaseRoot     = "/etc/codename/release-root.json"
+	cosignPath      = "/usr/local/bin/cosign"
+	healthPath      = "/usr/local/libexec/" + healthProgram
+	mirrorPath      = "/usr/local/libexec/" + mirrorProgram
+	repository      = "https://" + mirrorHost + "/release"
 	// The release defaults of D-058 that S4 fixes in the installer's agent-upgrade.json.
 	releaseIdentity = "https://github.com/codename-dev/codename/.github/workflows/release.yml@refs/heads/main"
 	releaseIssuer   = "https://token.actions.githubusercontent.com"
@@ -72,6 +74,15 @@ func readReleaseBuild(t *testing.T, env string) releaseBuild {
 		t.Fatal(err)
 	}
 	return releaseBuild{dir: dir, source: strings.TrimSpace(string(source)), agent: agent, digest: digest}
+}
+
+// builtFrom requires the release build to come from the candidate commit when the RC ledger names one: a bundle left
+// over from an earlier commit would observe that commit's agent instead.
+func (b releaseBuild) builtFrom(candidate string) error {
+	if candidate != "" && b.source != candidate {
+		return fmt.Errorf("%s: SOURCE_COMMIT %q is not the candidate %s", b.dir, b.source, candidate)
+	}
+	return nil
 }
 
 // observed is what a case may or may not change on the host.
@@ -240,6 +251,9 @@ func TestAgentUpgradeJourney(t *testing.T) {
 	if installedBuild.digest == targetBuild.digest {
 		t.Fatal("N and N+1 are the same bytes")
 	}
+	if err := installedBuild.builtFrom(os.Getenv(candidateSHAEnv)); err != nil {
+		t.Fatal(err)
+	}
 	routes, resolver := hostNetwork(t)
 	run := t.TempDir()
 	mirrorRoot := filepath.Join(run, "mirror")
@@ -284,14 +298,23 @@ func TestAgentUpgradeJourney(t *testing.T) {
 		h.t = t
 		// The case definition records the run's anchors through this line (rulings/agent-upgrade-keyless-cell.md R6).
 		t.Log(setup)
+		t.Logf("release bundle: source=%s agent=%s", installedBuild.source, installedBuild.digest)
 		t.Log("방어 지도: codename-agent upgrade → TUF 갱신·대상 길이·해시(go-tuf) → 서명된 설명 정책(repository.go validRelease) → 고정값 대조(repository.go:290) → 번들 대상(repository.go:296) → keyless cosign verify-blob(repository.go:328, keyless.go 고정 argv) → 하한 전진(repository.go:302) → 설치·재시작·헬스(executor/upgrade.go). 첫 권고 고유 검사 = TUF·keyless 검증(공용 에이전트 코어); (나) 공통: 공격은 저장소 입력이고 런타임 상태에 기대지 않음, 관측은 D 호스트 하나")
 		j.success(t)
-		j.rejections(t)
+		starts, before, after := j.rejections(t)
 		if t.Failed() {
 			return
 		}
-		t.Log("runtime dispatch: issuance=0 adapter_calls=0")
-		t.Logf("runtime effect D: 출시 빌드 에이전트가 systemd 호스트에서 실험 TUF·Sigstore 앵커로 N→N+1을 검증·설치·재시작했고, 단일 결함 거부 10건은 설치 0·재시작 0·current·하한 불변·verify 잔여 0")
+		binaries := func(states []observed) string {
+			var digests []string
+			for _, state := range states {
+				digests = append(digests, state.binary)
+			}
+			return hex.EncodeToString(sum([]byte(strings.Join(digests, "\n"))))
+		}
+		t.Logf("runtime dispatch: started=%d binary=%s=%s", starts, binaries(before), binaries(after))
+		t.Logf("runtime effect D: state=%x=%x 출시 빌드 에이전트가 systemd 호스트에서 실험 TUF·Sigstore 앵커로 N→N+1을 검증·설치·재시작했고, 단일 결함 거부 %d건은 설치 0·재시작 0·current·하한 불변·verify 잔여 0",
+			sum(fmt.Appendf(nil, "%+v", before)), sum(fmt.Appendf(nil, "%+v", after)), len(after))
 	})
 
 	h.must("systemctl", "stop", agentUnit)
@@ -343,7 +366,9 @@ type rejection struct {
 	want        string
 }
 
-func (j *journey) rejections(t *testing.T) {
+// rejections runs the single-fault cases and returns the unit starts it counted across them and the host state it
+// observed before and after each refused upgrade.
+func (j *journey) rejections(t *testing.T) (int, []observed, []observed) {
 	t.Helper()
 	other := newLabCA(t, "codename-lab-foreign", j.sigstore.start)
 	sign := func(o signing) func(j *journey, list []described) []described {
@@ -399,6 +424,8 @@ func (j *journey) rejections(t *testing.T) {
 		t.Fatal(err)
 	}
 	j.h.write("/etc/codename/sigstore-public-good-trusted-root.json", 0o644, public)
+	var starts int
+	var befores, afters []observed
 	for _, tc := range cases {
 		keyless := j.labKeyless()
 		if tc.keyless != nil {
@@ -417,12 +444,15 @@ func (j *journey) rejections(t *testing.T) {
 		started := time.Now().Add(-time.Second)
 		out, code := j.upgrade(args...)
 		after := j.h.observe()
+		count := j.starts(started)
+		starts += count
+		befores, afters = append(befores, before), append(afters, after)
 		// Every case is reported, so that a disabled check shows each case it lets through.
 		refused := code == 1 && strings.Contains(out, tc.want)
 		if !refused {
 			t.Errorf("T2 %s: exit %d %q, want 1 at %s (%q)", tc.name, code, out, tc.stage, tc.want)
 		}
-		if changed := before.changed(after, j.starts(started)); len(changed) != 0 {
+		if changed := before.changed(after, count); len(changed) != 0 {
 			t.Errorf("T2 %s: the refused upgrade changed the host: %s", tc.name, strings.Join(changed, ", "))
 			refused = false
 		}
@@ -449,6 +479,7 @@ func (j *journey) rejections(t *testing.T) {
 		t.Logf("T2 %s: 종료 1 at %s %q%s; 바이너리 %s·모드·InvocationID·ExecMainPID·NRestarts·current·하한 불변, 시작 0, verify 잔여 0",
 			tc.name, tc.stage, strings.TrimSpace(out), reason, after.binary[:16])
 	}
+	return starts, befores, afters
 }
 
 // targetsDigest is the digest of the targets metadata the mirror serves, the value an approved work request pins.
