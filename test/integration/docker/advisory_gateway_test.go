@@ -102,6 +102,11 @@ type gatewayLab struct {
 	supplied string
 	// other is the Kubernetes placement of a second application, declared before the cells take their snapshots.
 	other string
+	// dns answers the manual DNS ownership proof of the product routes the cells plan.
+	dns *gatewayLabDNS
+	// refused is the operation of a route the connector refused: a runtime check issues the attack, so the cell
+	// compares the work of every other operation.
+	refused string
 }
 
 func openGatewayLab(t *testing.T) *gatewayLab {
@@ -110,8 +115,14 @@ func openGatewayLab(t *testing.T) *gatewayLab {
 	// The serving process stops on SIGTERM so that a restart replaces the Pod within the agent's 30-second apply bound
 	// instead of waiting out the termination grace period of a PID 1 that ignores the signal.
 	f, lab, engine, image := d035MixedFixtureServing(t, []string{"/bin/sh", "-c",
-		`trap 'kill "$server"; exit 0' TERM; /bin/httpd -f -p 8080 -h /data & server=$!; wait "$server"`})
+		`trap 'kill "$server"; exit 0' TERM; /bin/httpd -f -p 8080 -h /data & server=$!; wait "$server"`},
+		// The roles carry the edge signer, edge work relay and route completion sockets through which the product
+		// issues and finalizes the K Gateway routes of the cells (as in TestS3ProductKubernetesTransitionAdoption).
+		func(f *r2Fixture) { f.directRoutes, f.routeCompletion = true, true })
 	f.startAgent(strings.TrimPrefix(engine.DaemonHost(), "unix://"))
+	dns := newGatewayLabDNS()
+	f.routeTXT = dns.verify
+	f.kubernetesRoute = f.signerKubernetesRoute()
 	api, intake, key := f.startR4REST(image)
 	app, path := d035MixedApplication(api, image)
 	op := api.apply(api.plan(path+"/releases/plan", r2Config{
@@ -125,7 +136,7 @@ func openGatewayLab(t *testing.T) *gatewayLab {
 	check(t, err)
 	f.sql(strings.ReplaceAll(gatewayVictimSeed, "INSTALLATION", r2Installation))
 	g := &gatewayLab{t: t, f: f, lab: lab, engine: engine, routes: must(gatewayclient.NewForConfig(cfg)), api: api,
-		intake: intake, key: key, image: image, revision: revision, path: path, app: work.ID(app.Metadata.Uid).String()}
+		intake: intake, key: key, image: image, revision: revision, path: path, app: work.ID(app.Metadata.Uid).String(), dns: dns}
 	g.publishRoute()
 	g.served = g.serve(gatewayRouteHost, http.StatusOK)
 	t.Logf("K Gateway 제품 배포: 리비전 %s, 운영자 HTTPRoute %s가 안정 Service를 서빙", revision, gatewayRouteHost)
@@ -257,7 +268,8 @@ JOIN placement_group_targets p ON p.target_id=i.target_id WHERE i.operation_id=$
 
 // snapshot is what a refused request must leave as it was. The cluster part holds the connector's and the operator's
 // objects in both namespaces and the workload containers of the Docker placement; the work part counts every
-// operation, signing intent, signed envelope and receipt of the installation.
+// operation, signing intent, signed envelope and receipt of the installation except the supply cell's waiting release
+// and the operation of a route the connector refused.
 func (g *gatewayLab) snapshot() (cluster []string, issued string) {
 	g.t.Helper()
 	ctx, ns := g.lab.ctx, g.lab.namespace
@@ -286,8 +298,10 @@ func (g *gatewayLab) snapshot() (cluster []string, issued string) {
 	for _, item := range r4WorkloadContainers(g.t, g.engine) {
 		cluster = append(cluster, fmt.Sprintf("container %s %s %s", item.ID, item.State, item.Image))
 	}
-	g.f.query(`SELECT (SELECT count(*) FROM operations WHERE id::text <> $1) || '/' || (SELECT count(*) FROM step_signing_intents) || '/' ||
-(SELECT count(*) FROM signed_envelopes) || '/' || (SELECT count(*) FROM work_receipts)`, &issued, g.supplied)
+	g.f.query(`SELECT (SELECT count(*) FROM operations WHERE id::text NOT IN ($1,$2)) || '/' ||
+(SELECT count(*) FROM step_signing_intents WHERE operation_id::text <> $2) || '/' ||
+(SELECT count(*) FROM signed_envelopes WHERE operation_id::text <> $2) || '/' ||
+(SELECT count(*) FROM work_receipts WHERE operation_id::text <> $2)`, &issued, g.supplied, g.refused)
 	slices.Sort(cluster)
 	return cluster, issued
 }
@@ -317,6 +331,8 @@ func (g *gatewayLab) route(name string, change func(spec r2Config)) r2Config {
 func (g *gatewayLab) routePair(t *testing.T, label string, change func(body r2Config), status int, code string) string {
 	t.Helper()
 	name := "advisory-" + strings.ToLower(must((id.Random{}).New()).String()[:8])
+	// A route on the Kubernetes group is planned only on a fresh signed cluster verification.
+	g.lab.waitFreshClusterVerification()
 	var plan server.ChangePlan
 	g.api.call(http.MethodPost, r4RESTEnv+"/routes/plan", g.route(name, func(r2Config) {}), "", http.StatusCreated, &plan)
 	t.Logf("대조군: 같은 경로의 자기 라우트 계획 %s 생성", plan.Metadata.Uid)
@@ -463,13 +479,15 @@ var gatewayHostAdvisories = []gatewayAdvisory{
 			http.StatusUnprocessableEntity, "E-REQ-006")
 	}, nil},
 	{"CT-EDGE-01", "GHSA-5qmc-4xhw-j6vp",
-		"D 제품 경로: CP 라우트 계획(Hostname 패턴·ValidPublicHost(specs.go:204)는 호스트 형태만 보고 management.edge.test 같은 공개 형태 이름을 통과시킴; 전역 host_reservations는 v0.1 제품이 관리 호스트를 넣지 않음(route 종류 INSERT뿐, route_ownership.go:84)) → 승인 → 에지 작업 원천(edge_work.go:97-98) → 서명 ApplyRoute → 에지 세션 → Executor.Run(작업 키 입력·BindEdgeRoute는 호스트 이름의 관리 여부를 보지 않음) → EdgeRoutes.publishEdgePath(edge_routes.go:121-129: Validate, 그다음 Prepare → render → Validate) → Traefik 렌더러 Validate의 예약 호스트(traefik.Options.ReservedHosts, config.go:46) = 첫 권고 고유 검사(노드, 시험은 같은 검사를 Prepare로 구동); K: 이 작업 종류(ApplyRoute)의 K 제품 발급이 v0.1에 없음(edge_work.go:97-98은 Docker 그룹·edge 역할만, prepare_step.go:51-59는 Docker 단계만, 커넥터 바인더는 EnsureRevision·RetireRevision만) → K partial(F-K8S-003 v0.1); K 어댑터 리스너 호스트 직접 관측(checkGateway·AllowsKubernetesHostname)은 §2.2 적합성 근거로만; (가) 런타임 상태 공격",
+		"D 제품 경로: CP 라우트 계획(Hostname 패턴·ValidPublicHost(specs.go:204)는 호스트 형태만 보고 management.edge.test 같은 공개 형태 이름을 통과시킴; 전역 host_reservations는 v0.1 제품이 관리 호스트를 넣지 않음(route 종류 INSERT뿐, route_ownership.go:84)) → 승인 → 에지 작업 원천(edge_work.go) → 서명 ApplyRoute → 에지 세션 → Executor.Run(작업 키 입력·BindEdgeRoute는 호스트 이름의 관리 여부를 보지 않음) → EdgeRoutes.publishEdgePath(edge_routes.go:121-129: Validate, 그다음 Prepare → render → Validate) → Traefik 렌더러 Validate의 예약 호스트(traefik.Options.ReservedHosts, config.go:46) = 첫 권고 고유 검사(노드, 시험은 같은 검사를 Prepare로 구동); " +
+			"K 제품 경로: CP 라우트 계획(같은 호스트 형태 검사; K 그룹 계획은 커넥터 합의·클러스터 검증·첫 결속·리스너 이름만 보고 호스트가 리스너에 있는지는 보지 않음, kubernetes_route_plan.go) → 수동 DNS 소유 증명 → 적용 → K 라우트 작업 원천·서명(kubernetes_route_work.go) → cluster-connector 서명 ApplyRoute(host·websecure 리스너) → 런타임 세션 → KubernetesRevisionBinder.route(executor/kubernetes.go:63-79: 네임스페이스·Gateway·리스너 이름 대조, 호스트는 형태만) → Executor.applyVerified(adapters/kubernetes/executor.go:220)의 CapabilitySet.AllowsKubernetesHostname(ports/runtime/kubernetes.go:311: 운영자 Gateway 리스너 호스트) = 첫 권고 고유 검사(노드, HTTPRoute 쓰기 전); 공격 = 리스너 밖 호스트 management.r3b.test, 대조군 = 같은 경로의 리스너 호스트 route.r3b.test; (가) 런타임 상태 공격: 공격은 런타임이 서빙하는 호스트(D 관리 호스트, K Gateway 리스너)에 기댐",
 		func(t *testing.T, d *gatewayDocker) {
 			d.edge.refusePrepare(t, d.edge.last, hostnameAttack("management.edge.test"))
 		}, func(t *testing.T, g *gatewayLab) string {
-			g.listenerHostPair(t, "admin.example.test")
-			return ""
-		}, nil},
+			return g.refuseListenerHost(t, "management.r3b.test")
+		}, func(t *testing.T, g *gatewayLab) {
+			g.acceptListenerHost(t)
+		}},
 }
 
 var gatewayRouteAdvisories = []gatewayAdvisory{
@@ -648,7 +666,7 @@ func runGatewayAdvisories(t *testing.T, cells []gatewayAdvisory, prepare ...func
 	for _, tc := range cells {
 		t.Run(tc.suite+"/"+tc.id+"/v0.1 런타임", func(t *testing.T) {
 			g.within(t)
-			g.supplied = ""
+			g.supplied, g.refused = "", ""
 			t.Log("방어 지도: " + tc.defense)
 			control, signed := g.issue(t)
 			cluster, issued := g.snapshot()
@@ -664,8 +682,12 @@ func runGatewayAdvisories(t *testing.T, cells []gatewayAdvisory, prepare ...func
 			}
 			if code != "" {
 				before, now := sha256.Sum256([]byte(strings.Join(cluster, "\n"))), sha256.Sum256([]byte(strings.Join(after, "\n")))
-				t.Logf("runtime effect K Gateway: control=%s signed=%d refused=%s cluster=%x=%x work=%s=%s",
+				line := fmt.Sprintf("runtime effect K Gateway: control=%s signed=%d refused=%s cluster=%x=%x work=%s=%s",
 					control, signed, code, before, now, issued, reissued)
+				if g.refused != "" {
+					line += " refused_operation=" + g.refused
+				}
+				t.Log(line)
 				// A cell whose first check is the CP stops before the signer: the issued work it measured is unchanged.
 				if strings.Contains(tc.defense, "(나) CP") {
 					t.Logf("runtime dispatch: issued=%s=%s", issued, reissued)

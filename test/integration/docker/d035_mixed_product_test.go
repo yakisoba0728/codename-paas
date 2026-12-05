@@ -138,8 +138,9 @@ trap 'kill "$pid"; wait "$pid"; exit 0' TERM INT
 wait "$pid"`})
 }
 
-// d035MixedFixtureServing is d035MixedFixture with the image command cmd.
-func d035MixedFixtureServing(t *testing.T, cmd []string) (*r2Fixture, *k3sLab, *client.Client, work.Digest) {
+// d035MixedFixtureServing is d035MixedFixture with the image command cmd. configure adjusts the fixture before its
+// control-plane roles start.
+func d035MixedFixtureServing(t *testing.T, cmd []string, configure ...func(*r2Fixture)) (*r2Fixture, *k3sLab, *client.Client, work.Digest) {
 	t.Helper()
 	namespace, gateway := os.Getenv("R3B_NAMESPACE"), os.Getenv("R3B_GATEWAY_NAMESPACE")
 	if os.Getenv("CODENAME_TEST_K3S_PRODUCT") != "1" || os.Getenv("R3B_DISPOSABLE_PROFILE") != "1" || namespace == "" || gateway == "" {
@@ -161,6 +162,9 @@ func d035MixedFixtureServing(t *testing.T, cmd []string) (*r2Fixture, *k3sLab, *
 	f := r2Setup(t, t.Context(), buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent"), image)
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
+	for _, step := range configure {
+		step(f)
+	}
 	f.startConnectorEnrollmentRoles()
 	human := f.restApprover(4)
 	cluster, target := human.connectCluster(namespace, gateway)

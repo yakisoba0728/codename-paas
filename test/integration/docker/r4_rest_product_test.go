@@ -304,7 +304,8 @@ func (f *r2Fixture) startR4RESTAt(origin string, images ...work.Digest) (r4REST,
 		AccessProfile: "local", IsolationProfile: "standard", TLSTermination: "local",
 	}, bootstrap.IdentityAPIDependencies(auth, backend, operator), bootstrap.ReleaseDependencies{
 		Store: store, Identity: backend, Installation: installation, CursorKey: work.Digest{1},
-		PlanKey: key, StepUp: auth, Confirmation: auth.ConsumeConfirmationInTx,
+		PlanKey: key, StepUp: auth, Confirmation: auth.ConsumeConfirmationInTx, RouteTXT: f.routeTXT,
+		KubernetesRoute: f.kubernetesRoute,
 		GitHubIntake:    cpipc.Endpoint{Path: filepath.Join(directory, "supply.sock"), PeerUID: uint32(os.Geteuid()) + 1},
 		GitHubPrincipal: model.SubjectID(installation), SupplyIntake: &bootstrap.SupplyIntakeConfig{OCIVerifier: verifier},
 		InspectPrivateRegistry: func(_ context.Context, input ports.RegistryInspection) ([]string, error) {

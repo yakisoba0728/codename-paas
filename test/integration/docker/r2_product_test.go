@@ -81,6 +81,12 @@ type r2Fixture struct {
 	caDigest                   work.Digest
 	roles                      map[string]string
 	roleListeners              map[string][]net.Listener
+	// routeTXT, when set, is the API's route ownership verifier (ReleaseDependencies.RouteTXT); nil keeps the
+	// product's public DNS default.
+	routeTXT ports.VerifyRouteTXT
+	// kubernetesRoute, when set, is the API's K route capability check (ReleaseDependencies.KubernetesRoute), which the
+	// product wires to the signer role over IPC.
+	kubernetesRoute ports.KubernetesRouteCapabilityChecker
 }
 
 func TestR2ProductProcesses(t *testing.T) {
