@@ -146,12 +146,37 @@ func (f *apiFixture) approveHeldExecution(t *testing.T, ctx context.Context, adm
 		var blocker work.ID
 		require(t, admin.QueryRow(ctx, `UPDATE codename.operations SET phase='Queued',finished_at=NULL
 WHERE (org_id,subject_id,action)=($1,$2,'planAppRestart') AND phase='Succeeded' RETURNING id::text`, org, app).Scan((*stringID)(&blocker)))
-		var conflict server.Problem
-		f.callHeaders(t, false, "POST", applyPath, token, body, headers, 409, &conflict)
-		if conflict.Code != "E-RES-002" || conflict.OperationRef == nil || work.ID(*conflict.OperationRef) != blocker {
-			t.Fatalf("held rollback did not identify other operation %s: %+v", blocker, conflict)
+		assertConflict := func(t *testing.T, blocker work.ID) {
+			t.Helper()
+			var conflict server.Problem
+			f.callHeaders(t, false, "POST", applyPath, token, body, headers, 409, &conflict)
+			if conflict.Code != "E-RES-002" || conflict.OperationRef == nil || work.ID(*conflict.OperationRef) != blocker {
+				t.Fatalf("held rollback did not identify other operation %s: %+v", blocker, conflict)
+			}
 		}
+		assertConflict(t, blocker)
 		finishFixtureRelease(t, ctx, admin, org, blocker, model.OperationSucceeded)
+		t.Run("AdoptedHoldStillBlocksRollback", func(t *testing.T) {
+			var held bool
+			require(t, admin.QueryRow(ctx, `SELECT phase='Held' AND reason='risk-escalated' FROM codename.operations
+WHERE (org_id,id)=($1,$2)`, org, work.ID(original)).Scan(&held))
+			if !held {
+				t.Fatal("rollback parent is not held for risk escalation")
+			}
+			// Reopen the adopted deployment from the restart admission test.
+			var adopted work.ID
+			require(t, admin.QueryRow(ctx, `UPDATE codename.operations o SET phase='Held',reason='result-unknown',finished_at=NULL
+WHERE (o.org_id,o.subject_id)=($1,$2) AND o.phase='PartiallyApplied'
+  AND EXISTS (SELECT FROM codename.transition_adoptions a WHERE (a.org_id,a.previous_operation_id)=(o.org_id,o.id))
+RETURNING o.id::text`, org, app).Scan((*stringID)(&adopted)))
+			t.Cleanup(func() {
+				_, err := admin.Exec(ctx, `UPDATE codename.operations SET reason=NULL,phase='PartiallyApplied',finished_at=clock_timestamp()
+WHERE (org_id,id)=($1,$2)`, org, adopted)
+				require(t, err)
+			})
+			assertConflict(t, adopted)
+			requireAdoptionHold(t, ctx, admin, org, adopted)
+		})
 	}
 	var child server.Operation
 	f.callHeaders(t, false, "POST", applyPath, token, body, headers, 202, &child)

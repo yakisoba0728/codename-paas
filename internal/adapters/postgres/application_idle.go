@@ -44,7 +44,8 @@ LEFT JOIN operations adopted ON (adopted.org_id,adopted.id)=(a.org_id,a.adoption
   AND (i.role::text,i.authorized_action) IN (('edge','ApplyRoute'),('cluster-connector','EnsureRevision'))
   AND adopted.action='planAdoptOperationTransition' AND adopted.phase='Succeeded'
   AND (adopted.project_id,adopted.environment_id,adopted.subject_id)=(o.project_id,o.environment_id,o.id)
-  AND a.evidence->>'Application'=o.subject_id::text
+  AND (CASE WHEN pg_input_is_valid(a.evidence->>'Application','uuid')
+            THEN (a.evidence->>'Application')::uuid END)=o.subject_id
 WHERE (s.org_id,s.operation_id)=(o.org_id,o.id) AND s.completed_at IS NULL`
 
 const adoptableApplicationHold = `o.subject_kind='Application' AND o.phase='Held' AND o.reason='result-unknown'`
