@@ -40,7 +40,7 @@
   "github.com/codename-dev/codename/internal/domain/providers": 5,
   "github.com/codename-dev/codename/internal/domain/recovery": 5,
   "github.com/codename-dev/codename/internal/domain/releases": 4,
-  "github.com/codename-dev/codename/internal/domain/routing": 12,
+  "github.com/codename-dev/codename/internal/domain/routing": 11,
   "github.com/codename-dev/codename/internal/domain/secrets": 1,
   "github.com/codename-dev/codename/internal/domain/supply": 3,
   "github.com/codename-dev/codename/internal/domain/trust": 3,
