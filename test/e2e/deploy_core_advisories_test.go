@@ -184,7 +184,7 @@ func deployedGenerationCases(own, victim *deployTenant) []deployCase {
 			hidden(t, owner.plan(t, "address the restart to the victim placement", restart,
 				with(current(), map[string]any{"placementRef": victim.placement})))
 		}},
-		// Defense map: ParseIfMatch (canonical.go:20, format) → loadApplication plan digest comparison (apply.go:247) =
+		// Defense map: ParseIfMatch (canonical.go:21, format) → loadApplication plan digest comparison (apply.go:255) =
 		// the first check specific to the advisory. The attack carries the real, well-formed digest of an earlier reviewed
 		// plan of the same restart, so only the comparison tells it from the plan's own digest. (나) CP. The control
 		// applies the same plan with its own digest once the refusal's unchanged state is recorded: it is accepted and
