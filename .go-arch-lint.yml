@@ -801,6 +801,9 @@ deps:
     canUse:
     - pgx
   gate-tools:
+    # The release anchor check decodes the shipped keyless blocks as the upgrade loaders do (update.Config).
+    mayDependOn:
+    - release-update
     canUse:
     - openapi
     - yaml

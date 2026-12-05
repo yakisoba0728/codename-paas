@@ -138,6 +138,26 @@ class TestReleaseAnchors(unittest.TestCase):
                                                   '"issuer": "https://token.actions.githubusercontent.com/"'),
                 **{name: original.replace(canonical, identity + '",') for name, identity in identities.items()},
             }
+            # Encodings of the same block that the agent's and the server's loaders (encoding/json) read as a different
+            # identity or issuer: the last of duplicate keys wins, keys match fields case-insensitively with Unicode
+            # folding and escapes in keys are decoded.
+            entry = f'"identity": "{canonical[:-2]}",'
+            evil = "https://github.com/evil/codename/.github/workflows/release.yml@refs/heads/main"
+            self.assertIn(entry, original)
+            self.assertIn('"keyless": {', original)
+            loader = {
+                "duplicate identity": original.replace(entry, f'{entry}\n      "identity": "{evil}",'),
+                "case variant identity": original.replace(entry, f'{entry}\n      "Identity": "{evil}",'),
+                "escaped identity": original.replace(entry, f'{entry}\n      "identit\\u0079": "{evil}",'),
+                "escaped keyless": original.replace('"keyless": {', '"keyle\\u0073s": {').replace(canonical[:-2], evil),
+                "case variant keyless": original.replace('"keyless": {', '"Keyless": {').replace(canonical[:-2], evil),
+                "Kelvin sign keyless": original.replace('"keyless": {', '"\\u212Aeyless": {').replace(canonical[:-2], evil),
+                "keyless outside release": original.replace('"installedVersion": "v0.1.0",',
+                                                            '"keyless": {"identity": "' + evil + '"},\n  "installedVersion": "v0.1.0",'),
+                "unread key under keyless": original.replace(entry, f'{entry}\n      "identityRegexp": ".*",'),
+                "undecodable block": original.replace('"auto": false', '"auto": false,'),
+            }
+            mutations.update(loader)
             for name, mutated in mutations.items():
                 with self.subTest(mutation=name):
                     self.assertNotEqual(mutated, original)
@@ -146,6 +166,17 @@ class TestReleaseAnchors(unittest.TestCase):
                     self.assertEqual(failed.returncode, 1, failed.stderr)
                     self.assertIn("deploy/systemd/README.md", failed.stderr)
                     readme.write_text(original)
+            with self.subTest(mutation="duplicate identity in a shipped JSON file"):
+                block = original.split("```json\n", 1)[1].split("```", 1)[0]
+                config = Path(directory, "deploy/systemd/agent-upgrade.json")
+                config.write_text(block)
+                healthy = run_gate("release-anchors.py", directory)
+                self.assertEqual(healthy.returncode, 0, healthy.stderr)
+                config.write_text(block.replace(entry, f'{entry}\n      "identity": "{evil}",'))
+                failed = run_gate("release-anchors.py", directory)
+                self.assertEqual(failed.returncode, 1, failed.stderr)
+                self.assertIn("deploy/systemd/agent-upgrade.json", failed.stderr)
+                config.unlink()
             with self.subTest(mutation="experimental trusted root"):
                 document = json.loads(shipped_root.read_text())
                 document["tlogs"][0]["baseUrl"] = f"https://rekor.{lab}"

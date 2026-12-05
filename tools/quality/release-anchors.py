@@ -2,20 +2,22 @@
 
 The agent upgrade journey (test/integration/agentupgrade) signs with run-scoped anchors under `.test` names. Until an
 installer writes `agent-upgrade.json` or `upgrade.json` (rulings/agent-upgrade-keyless-cell.md S4), this gate checks
-what the repository ships for those files: every `keyless` block in the deployment examples names exactly the D-058
-issuer and the D-058 identity (organization, repository, workflow and protected release branch of the release
-defaults) without `.test` names or lab markers, every trusted root document among
+what the repository ships for those files: every `keyless` block in the deployment examples, decoded as the agent's
+and the server's loaders decode it (tools/quality/releaseanchors), names exactly the D-058 issuer and the D-058
+identity (organization, repository, workflow and protected release branch of the release defaults) without `.test`
+names or lab markers and without duplicate or case-variant keys, every trusted root document among
 the packaging inputs is the pinned public good root, and the lab's identity markers appear only in the journey's tests.
 """
 
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
-import re
 import subprocess
 import sys
 
 
+SOURCE_TREE = Path(__file__).resolve().parents[2]
 # Deployment examples and packaging inputs. The labs under deploy/lab are test environments, not shipped inputs.
 SHIPPED = ("deploy/", "RELEASE", "dist/v0.1/")
 EXCLUDED = ("deploy/lab/",)
@@ -25,7 +27,6 @@ ISSUER = "https://token.actions.githubusercontent.com"
 # The agent upgrade journey's T2-10 compares the same value (test/integration/agentupgrade/journey_test.go).
 ORGANIZATION, REPOSITORY, WORKFLOW, REF = "codename-dev", "codename", "release.yml", "refs/heads/main"
 IDENTITY = f"https://github.com/{ORGANIZATION}/{REPOSITORY}/.github/workflows/{WORKFLOW}@{REF}"
-TEST_NAME = re.compile(r"(?i)(?<![\w-])(?:[a-z0-9-]+\.)+test(?![\w.-])")
 # Built from parts so that this gate does not carry the markers itself.
 LAB_MARKERS = tuple("codename-lab" + suffix for suffix in (".test", "/agent", "-foreign"))
 # SHA-256 of the Sigstore public good trusted root the release pins (internal/platform/update/testdata/sigstore).
@@ -45,28 +46,20 @@ def shipped(name):
     return any(text == root or text.startswith(root) for root in SHIPPED) and not text.startswith(EXCLUDED)
 
 
-def keyless_blocks(source):
-    """Yields (line, block) for every JSON object that follows a "keyless" key."""
-    for match in re.finditer(r'"keyless"\s*:\s*\{', source):
-        depth, start = 0, match.end() - 1
-        for index in range(start, len(source)):
-            depth += {"{": 1, "}": -1}.get(source[index], 0)
-            if depth == 0:
-                yield source.count("\n", 0, match.start()) + 1, source[start:index + 1]
-                break
+def keyless_problems(files):
+    """Returns the problems the Go check (tools/quality/releaseanchors) finds in the keyless blocks of the files.
 
-
-def keyless_problems(block):
-    problems = []
-    issuer = re.search(r'"issuer"\s*:\s*"([^"]*)"', block)
-    identity = re.search(r'"identity"\s*:\s*"([^"]*)"', block)
-    if not issuer or issuer.group(1) != ISSUER:
-        problems.append(f"issuer가 {ISSUER}가 아닙니다")
-    if not identity or identity.group(1) != IDENTITY:
-        problems.append(f"identity가 D-058 신원 {IDENTITY}가 아닙니다")
-    if TEST_NAME.search(block) or any(marker in block for marker in LAB_MARKERS):
-        problems.append(".test 이름이나 실험 표식이 있습니다")
-    return problems
+    The check decodes each JSON document of a file as the agent's and the server's loaders do (encoding/json into
+    update.Config under "release"), so duplicate keys, keys that differ only in case and escaped keys are judged by
+    the value the loader reads, not by the text.
+    """
+    request = {"identity": IDENTITY, "issuer": ISSUER, "files": [{"name": str(name), "text": text} for name, text in files]}
+    environment = dict(os.environ, GOWORK="off", GOTOOLCHAIN="local")
+    result = subprocess.run(["go", "run", "./tools/quality/releaseanchors"], cwd=SOURCE_TREE, env=environment,
+                            input=json.dumps(request), capture_output=True, text=True, check=False)
+    if result.returncode not in (0, 1):
+        raise SystemExit(f"keyless 검사 실행 실패: {result.stderr.strip()}")
+    return result.stdout.splitlines()
 
 
 def trusted_root(source):
@@ -81,6 +74,7 @@ def trusted_root(source):
 
 def main():
     failed = False
+    documents = []
     for name, path in tracked():
         try:
             source = path.read_text()
@@ -91,13 +85,13 @@ def main():
             failed = True
         if not shipped(name):
             continue
-        for line, block in keyless_blocks(source):
-            for problem in keyless_problems(block):
-                print(f"{name}:{line}: keyless 설정의 {problem}.", file=sys.stderr)
-                failed = True
+        documents.append((name, source))
         if trusted_root(source) and hashlib.sha256(path.read_bytes()).hexdigest() not in PUBLIC_GOOD_ROOTS:
             print(f"{name}: 고정한 공개 good trusted root가 아닌 trusted root입니다.", file=sys.stderr)
             failed = True
+    for problem in keyless_problems(documents):
+        print(f"{problem}.", file=sys.stderr)
+        failed = True
     return failed
 
 
