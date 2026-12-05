@@ -138,7 +138,7 @@ sign_bundle() {
     mv -f -- "$staging/SHA256SUMS.sigstore.json" SHA256SUMS.sigstore.json
 }
 sign_bundle
-"$repo/scripts/release/verify-local-candidate.sh" "$bundle" "$sha" "$cosign" "$public_key" >&2
+"$source/scripts/release/verify-local-candidate.sh" "$bundle" "$sha" "$cosign" "$public_key" >&2
 
 # Publish a transport copy of the complete signed installation package.
 package="$staging/candidate-linux-amd64.tar.gz"
@@ -168,7 +168,7 @@ VERIFY
     # Embed the standalone verifier so both entry points enforce the same bundle checks.
     # shellcheck disable=SC2016
     printf '(\nset -- . %q "$COSIGN" "$TRUSTED_PUB"\n' "$sha"
-    cat -- "$repo/scripts/release/verify-local-candidate.sh"
+    cat -- "$source/scripts/release/verify-local-candidate.sh"
     printf ')\n'
     for target in "$image@$index_digest" "$image@$manifest_digest" "$package_ref"; do
         # The verifier resolves its trust inputs when run.
@@ -181,7 +181,7 @@ printf '%s\n' "$registry_id" > REGISTRY_ID
 # The transport archive was sealed before its digest and reference were written.
 # Sign the directory again to cover those files and the local verification instructions.
 sign_bundle
-"$repo/scripts/release/verify-local-candidate.sh" "$bundle" "$sha" "$cosign" "$public_key" >&2
+"$source/scripts/release/verify-local-candidate.sh" "$bundle" "$sha" "$cosign" "$public_key" >&2
 cd -- "$repo"
 mv -T -- "$bundle" "$out"
 registry_id=
