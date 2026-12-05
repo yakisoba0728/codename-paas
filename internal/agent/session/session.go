@@ -111,7 +111,7 @@ func (s Session) Run(parent context.Context) error {
 func (l *live) signalReady(ctx context.Context) error {
 	if l.RequireWorkLease {
 		if !l.writable || !time.Now().Before(l.leaseUntil) {
-			return ErrAuthority
+			return authorityFailure("ready-without-lease")
 		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, l.leaseUntil)
@@ -156,6 +156,10 @@ func receive(ctx context.Context, cancel context.CancelFunc, stream agentwire.St
 		for {
 			frame, err := stream.Receive()
 			if err != nil {
+				if ctx.Err() == nil {
+					// The code is a fixed enum: why the CP ended the stream.
+					slog.WarnContext(ctx, "agent stream ended", "code", agentwire.StreamEndCode(err))
+				}
 				return
 			}
 			select {
@@ -276,7 +280,7 @@ func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
 		return nil
 	}
 	if !received.Before(l.leaseUntil) {
-		return ErrAuthority
+		return authorityFailure("work-after-lease")
 	}
 	if err := l.verify(ctx, w, w.KeyId, w.Signature); err != nil {
 		return nil
@@ -380,7 +384,7 @@ func (l *live) prove(ctx context.Context) error {
 		}
 		p, ok := frame.(*workcodec.ProtocolProblem)
 		if !ok || p.Code != "journal-diverged" {
-			return ErrAuthority
+			return authorityFailure("regression-answer")
 		}
 		return ErrDiverged
 	}

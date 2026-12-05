@@ -1,9 +1,12 @@
 package agentwire
 
 import (
+	"errors"
+	"io"
+	"net/http"
+
 	"connectrpc.com/connect"
 	"github.com/codename-dev/codename/internal/workcodec"
-	"net/http"
 )
 
 type canonicalProto struct{}
@@ -27,6 +30,16 @@ func (canonicalProto) Unmarshal(data []byte, value any) error {
 
 func Denied() error      { return connect.NewError(connect.CodePermissionDenied, ErrFrame) }
 func Unavailable() error { return connect.NewError(connect.CodeUnavailable, ErrFrame) }
+
+// StreamEndCode names how a stream ended with a fixed label that carries no
+// runtime data: "eof" for a clean end, otherwise the peer's Connect code
+// (for example "permission_denied" or "unavailable"), or "unknown".
+func StreamEndCode(err error) string {
+	if errors.Is(err, io.EOF) {
+		return "eof"
+	}
+	return connect.CodeOf(err).String()
+}
 
 // IsDenied reports a refusal that the control plane decided; any other failure leaves the request's fate unknown.
 func IsDenied(err error) bool { return connect.CodeOf(err) == connect.CodePermissionDenied }

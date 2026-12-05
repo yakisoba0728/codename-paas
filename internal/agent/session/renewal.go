@@ -18,7 +18,7 @@ func (l *live) renewCertificate(ctx context.Context, request Renewal) error {
 	if request.Request == nil || request.Install == nil ||
 		request.Request.EnrollmentGeneration != h.EnrollmentGeneration ||
 		request.Request.TrustGeneration != h.TrustGeneration {
-		return ErrAuthority
+		return authorityFailure("renewal-request")
 	}
 	head, err := l.Journal.Snapshot(ctx)
 	if err != nil {
@@ -36,7 +36,7 @@ func (l *live) renewCertificate(ctx context.Context, request Renewal) error {
 		}
 		if len(result.CertificateChainDer) == 0 || result.ExpiresAt.CheckValid() != nil ||
 			result.EnrollmentGeneration != h.EnrollmentGeneration || result.TrustGeneration != h.TrustGeneration {
-			return true, ErrAuthority
+			return true, authorityFailure("renewal-result")
 		}
 		return true, request.Install(ctx, result)
 	})

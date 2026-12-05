@@ -41,7 +41,7 @@ func (t timeAnchor) observationTime(observed, now time.Time) (time.Time, bool) {
 
 func (t timeAnchor) validWork(w *workcodec.SignedEnvelope, received, now time.Time) error {
 	if w.IssuedAt.CheckValid() != nil || w.ExpiresAt.CheckValid() != nil {
-		return ErrAuthority
+		return authorityFailure("work-time")
 	}
 	return t.validWindow(w.IssuedAt.AsTime(), w.ExpiresAt.AsTime(), received, now, time.Minute)
 }
@@ -51,14 +51,14 @@ func (t timeAnchor) validWindow(issued, expires, received, now time.Time, limit 
 	ttl := expires.Sub(issued)
 	if !safe || ttl <= 0 || ttl > limit || issued.After(latest) ||
 		!latest.Before(expires) || !now.Before(received.Add(ttl)) {
-		return ErrAuthority
+		return authorityFailure("time-window")
 	}
 	return nil
 }
 
 func (l *live) verify(ctx context.Context, m workcodec.Message, keyID string, signature []byte) error {
 	if keyID == "" || len(signature) != 64 {
-		return ErrAuthority
+		return authorityFailure("signature-shape")
 	}
 	body, err := workcodec.SigningInput(m)
 	if err != nil {
@@ -74,7 +74,7 @@ func (l *live) verifyCheckpoint(ctx context.Context, cp *workcodec.HelloResult, 
 		cp.AgentId != h.AgentId || cp.EnrollmentGeneration != h.EnrollmentGeneration ||
 		cp.TrustGeneration != h.TrustGeneration || !l.confirmCapabilities(cp) || !withinRange(h, cp) ||
 		cp.ServerTime.CheckValid() != nil || proof.ExpiresAt.CheckValid() != nil {
-		return ErrAuthority
+		return authorityFailure("checkpoint-scope")
 	}
 	if err := l.verify(ctx, cp, proof.KeyId, proof.Signature); err != nil {
 		return err
@@ -82,7 +82,7 @@ func (l *live) verifyCheckpoint(ctx context.Context, cp *workcodec.HelloResult, 
 	l.time = establish(cp.ServerTime.AsTime(), sent, received)
 	ttl := proof.ExpiresAt.AsTime().Sub(cp.ServerTime.AsTime())
 	if ttl <= received.Sub(sent)+time.Second || ttl > 30*time.Second {
-		return ErrAuthority
+		return authorityFailure("checkpoint-ttl")
 	}
 	return nil
 }
@@ -112,7 +112,7 @@ func (l *live) firstLease(ctx context.Context) error {
 		return err
 	}
 	if !l.writable || !time.Now().Before(l.leaseUntil) {
-		return ErrAuthority
+		return authorityFailure("first-lease")
 	}
 	return nil
 }
@@ -190,9 +190,11 @@ func (l *live) leaseDeadline(lease *workcodec.SessionLease, seq uint64, sent tim
 	cp := l.cp
 	if !l.writable || lease.Sequence != seq || lease.SessionId != cp.SessionId || lease.AgentId != cp.AgentId ||
 		lease.TrustGeneration != cp.TrustGeneration || lease.EnrollmentGeneration != cp.EnrollmentGeneration ||
-		lease.PolicyGeneration != cp.PolicyGeneration ||
 		lease.IssuedAt.CheckValid() != nil || lease.ExpiresAt.CheckValid() != nil {
-		return time.Time{}, ErrAuthority
+		return time.Time{}, authorityFailure("lease-scope")
+	}
+	if lease.PolicyGeneration != cp.PolicyGeneration {
+		return time.Time{}, authorityFailure("lease-policy")
 	}
 	now := time.Now()
 	issued, expires := lease.IssuedAt.AsTime(), lease.ExpiresAt.AsTime()
