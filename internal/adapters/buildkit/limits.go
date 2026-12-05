@@ -29,7 +29,13 @@ func (session buildSession) oomKills(ctx context.Context) (uint64, error) {
 	return 0, errors.New("builder cgroup OOM counter unavailable")
 }
 
-func (session buildSession) exportFailure(ctx context.Context, exportErr error) error {
+func (session buildSession) exportFailure(ctx context.Context, exportErr error) (failure error) {
+	defer func() {
+		// A cause classified from the container state keeps the export output.
+		if !errors.Is(failure, exportErr) {
+			failure = errors.Join(failure, exportErr)
+		}
+	}()
 	bounded, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	state, err := session.docker(bounded, nil, "inspect", "--format", "{{.State.OOMKilled}} {{.State.Running}}", session.name)

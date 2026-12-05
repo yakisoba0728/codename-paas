@@ -1,14 +1,17 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/buildkit"
@@ -101,6 +104,22 @@ func TestBuilderMapsAdmissionAndExecutionReceipts(t *testing.T) {
 				t.Fatalf("영수증 불일치: %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestBuildFailureLogsRedactedCause(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	key := work.WorkKey{OperationID: work.ID{8}, Step: 3}
+	failure := errors.Join(buildkit.ErrBuild, errors.New("checkout source: token=synthetic-canary refused"))
+	got := recordBuildFailure(t.Context(), key, work.ResourceRef{ID: work.ID{1}}, failure)
+	line := logs.String()
+	if got.Code != string(errcode.BUILD001) || strings.Contains(line, "synthetic-canary") ||
+		!strings.Contains(line, "checkout source") || !strings.Contains(line, "code="+string(errcode.BUILD001)) ||
+		!strings.Contains(line, "requirement=F-BLD-007") || !strings.Contains(line, key.OperationID.String()) {
+		t.Fatalf("build failure log = %q, receipt %+v", line, got)
 	}
 }
 

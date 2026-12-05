@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -61,6 +60,9 @@ func (b *Builder) Recover(ctx context.Context, closeInterrupted func(context.Con
 	defer func() { <-b.slot }()
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
+	if err := b.preflight(ctx, os.ReadFile); err != nil {
+		return b.holdIsolation(err)
+	}
 	if err := b.cleanSessions(ctx); err != nil {
 		return b.holdIsolation(err)
 	}
@@ -113,12 +115,9 @@ func (b *Builder) refreshIdleProbe(ctx context.Context) error {
 }
 
 func (b *Builder) startIdleProbe(ctx context.Context) error {
-	stage, err := os.MkdirTemp(b.artifactDir, ".isolation-check-")
+	stage, err := b.checkStage()
 	if err != nil {
 		return err
-	}
-	if err := os.Mkdir(filepath.Join(stage, "docker-config"), 0o700); err != nil {
-		return errors.Join(err, os.Remove(stage))
 	}
 	name := b.prefix + strings.ToLower(rand.Text())
 	p := &isolationProbe{session: buildSession{builder: b, stage: stage, name: name}}

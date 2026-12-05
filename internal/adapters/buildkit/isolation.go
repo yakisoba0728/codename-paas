@@ -165,14 +165,11 @@ func (b *Builder) inspectIdle(ctx context.Context, reload bool) {
 func (b *Builder) probeIsolation(ctx context.Context) (resultErr error) {
 	ctx, stop := context.WithTimeout(ctx, commandTimeout)
 	defer stop()
-	stage, err := os.MkdirTemp(b.artifactDir, ".isolation-check-")
+	stage, err := b.checkStage()
 	if err != nil {
 		return err
 	}
 	defer func() { resultErr = errors.Join(resultErr, os.RemoveAll(stage)) }()
-	if err := os.Mkdir(filepath.Join(stage, "docker-config"), 0o700); err != nil {
-		return err
-	}
 
 	probe := buildSession{builder: b, stage: stage, name: b.prefix + strings.ToLower(rand.Text())}
 	defer func() {

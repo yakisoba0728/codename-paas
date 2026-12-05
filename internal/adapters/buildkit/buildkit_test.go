@@ -29,6 +29,7 @@ type argvFixture struct {
 	t              *testing.T
 	cancel         context.CancelFunc
 	failAt         string
+	stderr         string
 	corrupt        bool
 	badID          bool
 	noID           bool
@@ -65,7 +66,7 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		if fixture.cancel != nil {
 			fixture.cancel()
 		}
-		return execargv.Result{}, errFake
+		return execargv.Result{Stderr: []byte(fixture.stderr)}, errFake
 	}
 	switch operation {
 	case "network ls":
@@ -271,6 +272,7 @@ func testBuild(t *testing.T, fixture *argvFixture) (*Builder, Request) {
 	}
 	fixture.t = t
 	builder.docker = fixture
+	builder.imageExists = func(context.Context, string) error { return nil }
 	input := t.TempDir()
 	if err := os.WriteFile(filepath.Join(input, "Dockerfile"), []byte("FROM scratch\n"), 0o600); err != nil {
 		t.Fatal(err)

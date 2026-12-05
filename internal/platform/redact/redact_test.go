@@ -64,3 +64,16 @@ func TestReplaceMatchesRegexpReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestTailRedactsBeforeTruncating(t *testing.T) {
+	redactor := New("synthetic-canary")
+	if got := redactor.Tail("authorization: Bearer hidden", 6); got != "ACTED]" {
+		t.Fatalf("authorization tail = %q", got)
+	}
+	if got := redactor.Tail("prefix synthetic-canary", 4); got != "TED]" {
+		t.Fatalf("known secret tail = %q", got)
+	}
+	if got := redactor.Tail("abc한글!", 5); got != "글!" {
+		t.Fatalf("UTF-8 tail = %q", got)
+	}
+}

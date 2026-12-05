@@ -10,7 +10,20 @@
 
 등록 구성에는 `Role: "builder"`를 지정한다. `ReturnDirectory`는 서비스 상태 디렉터리인 `/var/lib/codename-builder`로 설정하고, 인증서·신원 키·저널 경로를 그 아래에 둔다. 세션 구성의 `InstallationID`와 `TargetID`는 런타임 구성의 ID와 일치해야 한다. 관리 API에서 해당 대상의 `builder` 역할 등록 토큰을 발급받아 서비스 사용자로 `codename-agent enroll --bootstrap-config /etc/codename/builder-session.json`을 실행한다. 등록 명령에만 `CODENAME_AGENT_SESSION_CONFIG`를 `enrollmentFile`과 같은 경로로 지정하고 토큰은 표준 입력으로 전달한다. `DynamicUser`를 쓰면 동일한 `User=codename-builder`, `DynamicUser=yes`, `StateDirectory=codename-builder`, `StateDirectoryMode=0700` 속성의 일회성 systemd 서비스에서 등록 명령을 실행할 수 있다. 운영자가 명령이 출력한 지문을 승인하면 세션 파일과 봉인 키가 상태 디렉터리에 저장된다. 에이전트가 그 상태에서 현재 봉인 키를 읽으므로 런타임에는 `agentId`, `journalPath`, `session`, `sealingKeyFile`, `sealingPublicKey`를 지정하지 않는다.
 
-`artifactDir`은 서비스 소유의 0700 디렉터리이며, 여유 공간 판정에 출력과 캐시를 모두 반영할 수 있도록 Docker 데이터와 같은 파일시스템에 둔다. 전용 엔진에 고정 BuildKit과 네트워크 보조 이미지를 준비한다. systemd는 빌더 에이전트가 실패하면 재기동한다. 에이전트는 이전 세션을 정리하고 중단된 시도의 저널을 닫은 뒤 두 격리 층을 확인할 때까지 빌드를 보류한다.
+`artifactDir`은 서비스 소유의 0700 디렉터리이며, 여유 공간 판정에 출력과 캐시를 모두 반영할 수 있도록 Docker 데이터와 같은 파일시스템에 둔다. systemd는 빌더 에이전트가 실패하면 재기동한다. 에이전트는 이전 세션을 정리하고 중단된 시도의 저널을 닫은 뒤 두 격리 층을 확인할 때까지 빌드를 보류한다.
+
+서비스를 시작하기 전에 런타임 구성의 `dockerSocket`이 가리키는 전용 Docker 엔진에 아래 두 이미지를 적재한다. `<빌더 Docker 소켓 절대 경로>`는 실제 경로로 바꾼다. 빌더는 실행 중 이미지를 자동으로 가져오지 않는다.
+
+```sh
+docker --host='unix://<빌더 Docker 소켓 절대 경로>' pull docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be
+docker --host='unix://<빌더 Docker 소켓 절대 경로>' pull docker.io/library/docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
+```
+
+에이전트는 기동할 때 작업 세션을 열기 전에 사전 점검을 한다. 두 이미지가 전용 엔진에 있는지 확인하고, 빌드 컨테이너와 같은 사용자·보안 옵션(`--init` 포함)으로 BuildKit 이미지의 `rootlesskit`을 한 번 실행한다. 점검이 실패하면 빌드를 보류한 채 종료하고 `journalctl -u codename-builder.service`에 원인과 조치 방법을 남긴다. 에이전트는 이미지를 받거나 커널 설정을 바꾸지 않는다.
+
+Ubuntu 23.10 이후는 `kernel.apparmor_restrict_unprivileged_userns=1`이 기본값이다. 이 값에서도 `apparmor` 패키지의 `rootlesskit` 프로필(`/etc/apparmor.d/rootlesskit`)이 적재되어 있으면 사전 점검을 통과한다. 프로필이 없어 점검이 실패하면 관리자가 프로필을 설치하고 적재하거나(`sudo apparmor_parser -r /etc/apparmor.d/rootlesskit`), 전용 빌더 호스트에 한해 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`을 적용하고 같은 값을 `/etc/sysctl.d/`에 유지한다. 조치한 뒤 서비스를 다시 시작한다.
+
+빌드가 실패하면 에이전트가 운영 ID, 단계, 오류 코드와 함께 실패한 BuildKit 명령(`buildctl prune`, `buildctl build` 등)의 표준 오류 끝부분을 같은 저널에 남긴다. 빌드 secret 값과 자격 증명 형식은 가린다.
 
 ## 공급자 worker
 

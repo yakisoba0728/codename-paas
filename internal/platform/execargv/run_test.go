@@ -195,3 +195,15 @@ func TestSecurity_ApprovedPathIdentity(t *testing.T) {
 		t.Fatalf("untrusted working directory accepted: %v", err)
 	}
 }
+
+func TestRunWithOutputReturnsBoundedStderrOnExit(t *testing.T) {
+	executable, err := Approve(argvPolicy(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := executable.RunWithOutput(t.Context(), nil, "-test.run=^TestArgvChild$", "--", "--argv-fixture", "exit")
+	if !errors.Is(err, ErrRun) || string(result.Stderr) != "untrusted-process-details" ||
+		strings.Contains(err.Error(), string(result.Stderr)) {
+		t.Fatalf("diagnostics output or error boundary changed: %v, %v", result, err)
+	}
+}
