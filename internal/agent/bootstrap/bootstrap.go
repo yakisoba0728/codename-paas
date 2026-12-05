@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/codename-dev/codename/internal/agent/session"
 	"github.com/codename-dev/codename/internal/platform/log"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/transport/egress/probe"
@@ -89,7 +90,8 @@ func runAgent(ctx context.Context, args []string, output io.Writer) int {
 	}
 	if runtime.session != nil {
 		if err := runtime.session.run(ctx, gateway); err != nil && ctx.Err() == nil {
-			_, _ = fmt.Fprintln(output, "agent session failed")
+			// The reason is a fixed label (session.FailureReason), never the raw error.
+			_, _ = fmt.Fprintln(output, "agent session failed: reason="+session.FailureReason(err))
 			return 2
 		}
 		return 0

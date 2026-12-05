@@ -17,7 +17,7 @@ func (l *live) replayLogs(ctx context.Context, grant *agentwire.DataStreamGrant)
 	now := time.Now()
 	if grant.SessionId != l.cp.SessionId || grant.AgentId != l.hello.AgentId || grant.TrustGeneration != l.hello.TrustGeneration ||
 		grant.StreamId == "" || grant.Cursor == nil || grant.IssuedAt.CheckValid() != nil || grant.ExpiresAt.CheckValid() != nil {
-		return ErrAuthority
+		return authorityFailure("log-grant")
 	}
 	expires := grant.ExpiresAt.AsTime()
 	if err := l.time.validWindow(grant.IssuedAt.AsTime(), expires, now, now, time.Minute); err != nil {

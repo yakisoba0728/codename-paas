@@ -191,8 +191,14 @@ func TestGatewayInventoryRejectionFlood(t *testing.T) {
 			if wantClose && (err == nil || err.Error() != agentwire.Denied().Error()) || !wantClose && err != nil {
 				t.Fatalf("stream returned %v, want rate disconnect=%v", err, wantClose)
 			}
+			// A rate disconnect also logs which frame ended the session (R4).
+			lines, ended := 3, "stage=input:Observation code=permission_denied"
+			if wantClose {
+				lines++
+			}
 			if remaining := tc.reports - 2 - tc.dropped; len(receiver.reports) < remaining-1 || inbox.rejections != 1 ||
-				strings.Count(logs.String(), "\n") != 3 || !strings.Contains(logs.String(), "suppressed_reports=1") ||
+				strings.Count(logs.String(), "\n") != lines || strings.Contains(logs.String(), ended) != wantClose ||
+				!strings.Contains(logs.String(), "suppressed_reports=1") ||
 				!strings.Contains(logs.String(), fmt.Sprintf("dropped_reports=%d", tc.dropped)) {
 				t.Fatalf("remaining=%d rejection records=%d logs=%s", len(receiver.reports), inbox.rejections, logs)
 			}

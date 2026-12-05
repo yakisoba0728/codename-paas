@@ -376,3 +376,14 @@ func (a *interruptedConfirmationAuthority) CloseSession(ctx context.Context, _ P
 	}
 	return nil
 }
+
+// R4: the gateway names the frame it was handling when it ended a session
+// by its protobuf message name, never by the frame's content.
+func TestInputStageNamesTheFrame(t *testing.T) {
+	if got := inputStage(incoming{message: &agentwire.Heartbeat{SessionId: "secret"}}); got != "input:Heartbeat" {
+		t.Fatalf("heartbeat stage %q", got)
+	}
+	if got := inputStage(incoming{err: errors.New("token=abc")}); got != "read" {
+		t.Fatalf("read failure stage %q", got)
+	}
+}

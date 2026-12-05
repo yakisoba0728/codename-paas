@@ -478,8 +478,18 @@ func (f *r2Fixture) startRoleInstance(role, instance string, uid, group int, cfg
 			f.requireRoleCoverage(ctx, coverageEngine, name, coverageDir)
 		}
 		if f.t.Failed() {
-			output, _ := execargv.RunProductFixtureDocker(ctx, "logs", name)
-			f.t.Logf("%s: %s", role, output)
+			// An empty log means the role wrote nothing (the gateway logs only
+			// warnings such as a slow or missing receipt ack); a failed
+			// collection says so instead of looking like an empty log.
+			output, err := execargv.RunProductFixtureDocker(ctx, "logs", name)
+			switch {
+			case err != nil:
+				f.t.Logf("%s: logs not collected: %v: %s", role, err, output)
+			case len(output) == 0:
+				f.t.Logf("%s: (no output)", role)
+			default:
+				f.t.Logf("%s: %s", role, output)
+			}
 		}
 		_, _ = execargv.RunProductFixtureDocker(ctx, "rm", "-f", name)
 	})

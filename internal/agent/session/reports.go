@@ -80,7 +80,7 @@ func (l *live) ack(ctx context.Context, ack *workcodec.ReceiptAck) error {
 	if ack.AgentId != h.AgentId || ack.SessionId != l.cp.SessionId ||
 		!bytes.Equal(ack.SessionChallenge, l.cp.SessionChallenge) || ack.TrustGeneration != h.TrustGeneration ||
 		ack.EnrollmentGeneration != h.EnrollmentGeneration || ack.CommittedReportSequence == 0 {
-		return ErrAuthority
+		return authorityFailure("ack-scope")
 	}
 	if err := l.verify(ctx, ack, ack.KeyId, ack.Signature); err != nil {
 		return err
@@ -91,7 +91,7 @@ func (l *live) ack(ctx context.Context, ack *workcodec.ReceiptAck) error {
 	}
 	if ack.OperationId != receipt.OperationId || ack.Step != receipt.Step || ack.Sequence != receipt.Sequence ||
 		ack.ReceiptPhase != receipt.ReceiptPhase || !bytes.Equal(ack.WorkDigest, receipt.WorkDigest) {
-		return ErrAuthority
+		return authorityFailure("ack-receipt")
 	}
 	return l.Journal.ConfirmAck(ctx, ack)
 }
@@ -104,7 +104,7 @@ func (l *live) await(ctx context.Context, accept func(workcodec.Message) (bool, 
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			return ErrAuthority
+			return authorityFailure("ack-wait")
 		case m, open := <-l.frames:
 			if !open {
 				return io.EOF
