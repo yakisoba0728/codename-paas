@@ -176,7 +176,7 @@ func StartProductFixtureVMSSH(ctx context.Context, address, key, knownHosts stri
 		return nil, nil, ErrArgs
 	}
 	options := []string{"-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
-		"-o", "UserKnownHostsFile=" + knownHosts, "-i", key, "--", "ubuntu@" + address}
+		"-o", "UserKnownHostsFile=" + knownHosts, "-i", key, "-l", "ubuntu", "--", address}
 	command, err := fixtureCommand(ctx, "ssh", append(options, args...))
 	if err != nil {
 		return nil, nil, err
