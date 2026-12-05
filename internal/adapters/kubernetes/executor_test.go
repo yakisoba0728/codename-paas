@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -293,9 +294,13 @@ type apiFixture struct {
 	posts, patches int
 	deletes        int
 	// admitPatch changes a patch as a mutating admission would.
-	admitPatch  func(metadata map[string]any)
-	permissions bool
-	allowDryRun bool
+	admitPatch func(metadata map[string]any)
+	// statusAfterCreate is how many route creations the fixture Gateway
+	// controller answers with a status write before the next request, which
+	// changes the stored resourceVersion.
+	statusAfterCreate int
+	permissions       bool
+	allowDryRun       bool
 }
 
 func (a *apiFixture) seedReadyEndpoint(t *testing.T, executor *Executor, revision runtime.KubernetesRevisionSpec) {
@@ -585,6 +590,14 @@ func (a *apiFixture) writeResource(response http.ResponseWriter, request *http.R
 	}
 	serialized, _ := json.Marshal(body)
 	a.objects[path] = string(serialized)
+	if request.Method == http.MethodPost && strings.HasPrefix(path, routePath+"/") && a.statusAfterCreate > 0 {
+		a.statusAfterCreate--
+		fields["resourceVersion"] = "77"
+		stored := maps.Clone(body)
+		stored["metadata"], _ = json.Marshal(fields)
+		controlled, _ := json.Marshal(stored)
+		a.objects[path] = string(controlled)
+	}
 	_, _ = response.Write(serialized)
 }
 

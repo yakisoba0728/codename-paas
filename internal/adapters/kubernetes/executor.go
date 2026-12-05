@@ -197,8 +197,9 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 		if spec.Remove {
 			host = ""
 		}
+		var start routeStart
 		return e.applyVerified(ctx, spec.Ref, host, func(ctx context.Context) error {
-			return e.applyRoute(ctx, spec)
+			return e.applyRoute(ctx, spec, &start)
 		})
 	}
 	return reject(runtime.ResourceRef{}, errcode.New(errcode.RUN001, runtime.ErrUnsupported))
@@ -224,7 +225,9 @@ func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, h
 	})
 	if err != nil {
 		code := errcode.Of(err)
-		if !retried && code != errcode.PLATFORM001 && code != errcode.WORK002 {
+		// A route restore read back as the state before the first attempt
+		// (R-KR12) leaves no effect, even after a conflict retry.
+		if code == errcode.ROUTE002 || !retried && code != errcode.PLATFORM001 && code != errcode.WORK002 {
 			return reject(ref, err)
 		}
 		return runtime.Receipt{Outcome: runtime.OutcomeUnknown, Resource: ref, Code: string(errcode.WORK002)}, errcode.New(errcode.WORK002, err)

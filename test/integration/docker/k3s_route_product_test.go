@@ -207,7 +207,7 @@ func (lab *k3sLab) planWhileVerificationStale(api r4REST, operation string) bool
 		var phase string
 		lab.query("SELECT phase::text FROM operations WHERE id=$1", &phase, operation)
 		if phase != "Running" && phase != "Queued" {
-			lab.t.Fatalf("the route Apply ended %s before the cluster verification was %s old", phase, lab.clusterVerificationAge())
+			lab.t.Fatalf("the route Apply ended %s before the cluster verification was %s old\n%s", phase, lab.clusterVerificationAge(), lab.progress())
 		}
 		if lab.clusterVerificationAge() > 26*time.Second {
 			status, code := api.planStatus(r4RESTEnv+"/routes/plan", request)

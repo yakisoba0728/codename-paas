@@ -322,6 +322,29 @@ func TestGatewayRouteConfirmFailureRestores(t *testing.T) {
 	}
 }
 
+// T-KR14(a), R-KR12: the Gateway controller writes the status of a created
+// HTTPRoute before the connector's apply patch, so the patch conflicts and the
+// Apply is retried. The retry reads the HTTPRoute the first attempt created,
+// but the starting state is still that no HTTPRoute existed: the restore
+// deletes it and the restored result is Rejected with E-ROUTE-002, not unknown.
+func TestGatewayRouteRestoreAfterCreateConflict(t *testing.T) {
+	executor, server, ref := servedPlacement(t)
+	spec := gatewayRoute(ref.ID, "http")
+	path := routePath + "/" + executor.metadata(spec.Ref).Name
+	failRouteConfirmation(executor)
+	server.statusAfterCreate = 1
+	posts, patches := server.counts()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	receipt, err := executor.Apply(ctx, bound(t, executor, routeAction(t, spec)))
+	requireRouteReceipt(t, receipt, err, runtime.OutcomeRejected, errcode.ROUTE002)
+	p, q := server.counts()
+	if storedRoute(t, server, path) != nil || server.deletes != 1 || p != posts+1 || q <= patches {
+		t.Fatalf("a created route retried after a status write was not deleted: %d POST, %d PATCH, %d deletes, left %+v",
+			p-posts, q-patches, server.deletes, storedRoute(t, server, path))
+	}
+}
+
 // T-KR14(c), R-KR12: when another writer changes the HTTPRoute during the
 // confirmation, the restore cannot prove the starting state and the result is
 // unknown (E-WORK-002). The retry of the same route work applies the one

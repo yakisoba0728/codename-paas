@@ -38,10 +38,20 @@ type servingRoute struct {
 	portName string
 }
 
+// routeStart is the owned HTTPRoute an Apply read before its first write. A
+// write that loses to the Gateway controller's status write is retried, and the
+// retry reads the HTTPRoute the earlier attempt created, so the restore keeps
+// this first read as the starting state (R-KR12).
+type routeStart struct {
+	read     bool
+	previous *gateway.HTTPRoute
+}
+
 // applyRoute writes or deletes the route resource's HTTPRoute. The parent is
 // the signed Gateway listener and the port is resolved by name on the stable
-// Service of the signed placement.
-func (e *Executor) applyRoute(ctx context.Context, spec runtime.KubernetesRouteSpec) error {
+// Service of the signed placement. start is shared by the attempts of one
+// Apply.
+func (e *Executor) applyRoute(ctx context.Context, spec runtime.KubernetesRouteSpec, start *routeStart) error {
 	stamp := e.metadata(spec.Ref)
 	if spec.Remove {
 		return e.removeRoute(ctx, stamp)
@@ -55,9 +65,11 @@ func (e *Executor) applyRoute(ctx context.Context, spec runtime.KubernetesRouteS
 	if err != nil {
 		return err
 	}
-	var previous *gateway.HTTPRoute
-	if exists {
-		previous = current.DeepCopy()
+	if !start.read {
+		start.read = true
+		if exists {
+			start.previous = current.DeepCopy()
+		}
 	}
 	written, err := writeObject(ctx, routes, httpRoute(stamp, spec, backend.Name, port), current, exists)
 	if err != nil {
@@ -69,7 +81,7 @@ func (e *Executor) applyRoute(ctx context.Context, spec runtime.KubernetesRouteS
 	if err == nil {
 		return nil
 	}
-	return e.restoreRoute(ctx, previous, written, err)
+	return e.restoreRoute(ctx, start.previous, written, err)
 }
 
 // routeRestoreTime is the end of the Apply deadline kept for restoring the
