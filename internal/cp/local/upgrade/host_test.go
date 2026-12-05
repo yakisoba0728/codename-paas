@@ -775,7 +775,7 @@ func TestUPF07ReleaseNotice(t *testing.T) {
 // progressAfter reports whether the progress file expires after since. The
 // live run renames a new file into place every 10 ms; a read that meets the
 // rename between its Lstat and open is refused as a swapped file and reports
-// false, so a poll reads again.
+// false, and the poll reads again instead of failing.
 func progressAfter(path string, since time.Time) bool {
 	raw, err := update.ReadFile(path, 4096)
 	var progress Progress
