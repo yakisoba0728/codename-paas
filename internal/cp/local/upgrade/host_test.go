@@ -812,7 +812,15 @@ func TestUPF11ProgressFile(t *testing.T) {
 	}
 	host.progress.every = 10 * time.Millisecond
 	stop := host.KeepAlive(t.Context())
-	for deadline := time.Now().Add(5 * time.Second); !readProgress(t, path).ExpiresAt.After(first.ExpiresAt); time.Sleep(5 * time.Millisecond) {
+	// The live run renames a new file into place every 10 ms. A read that
+	// meets the rename between its Lstat and open is refused as a swapped
+	// file, so the poll reads again.
+	refreshed := func() bool {
+		raw, err := update.ReadFile(path, 4096)
+		var progress Progress
+		return err == nil && json.Unmarshal(raw, &progress) == nil && progress.ExpiresAt.After(first.ExpiresAt)
+	}
+	for deadline := time.Now().Add(5 * time.Second); !refreshed(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the live run did not refresh its progress")
 		}
