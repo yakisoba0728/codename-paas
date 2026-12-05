@@ -238,6 +238,7 @@ func TestProductDockerLateShiftReceiptResumesRollout(t *testing.T) {
 	prod := f.heldProductREST()
 	path := "/api/v1/operations/" + operation + "/resolve-held/plan"
 	plan := prod.plan(path, r2Config{"baseGeneration": 1, "resolution": "retry", "reason": "review before the previous receipt arrives"})
+	f.delayReadinessUntilDrain()
 	f.allowEdgeCompletion()
 	edge.reconnect()
 	assertEarlierShiftCompleted(t, f, edge, operation, file, applied, 1)
@@ -249,6 +250,21 @@ func TestProductDockerLateShiftReceiptResumesRollout(t *testing.T) {
 	if denied.Code != "E-PLAN-003" {
 		t.Fatalf("the earlier plan remained applicable after the receipt: %s", denied.Code)
 	}
+}
+
+func (f *r2Fixture) delayReadinessUntilDrain() {
+	f.t.Helper()
+	f.sql(`CREATE FUNCTION held_fixture_delay_readiness() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM step_signing_intents i
+        WHERE (i.org_id,i.operation_id,i.authorized_action)=(NEW.org_id,NEW.operation_id,'RetireRevision')) THEN
+        RETURN NULL;
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER held_fixture_delay_readiness BEFORE INSERT ON rollout_workload_evidence
+FOR EACH ROW EXECUTE FUNCTION held_fixture_delay_readiness();`)
 }
 
 func TestProductDockerHistoryUnlockReconcilesRecordedShift(t *testing.T) {

@@ -34,18 +34,28 @@ JOIN agent_progress_checkpoints p ON (p.org_id, p.agent_id) = (i.org_id, i.agent
 JOIN agent_certificates c ON (c.org_id, c.agent_id) = (i.org_id, i.agent_id)
     AND c.enrollment_generation = i.enrollment_generation AND c.trust_generation = i.trust_generation
 LEFT JOIN resource_fences f ON (f.org_id, f.target_id, f.resource_id) = (i.org_id, i.target_id, i.resource_id)
-    AND f.resource_generation = i.resource_generation AND f.fence_token = i.resource_fence AND f.work_digest = i.work_digest
 WHERE i.org_id=$1 AND i.operation_id=$2 AND i.step_no=$3 AND i.agent_id=$4 AND i.resource_id=$5
     AND i.resource_generation=$6 AND i.work_digest=$7 AND i.authorized_action='EnsureRevision'
     AND (($11::boolean AND t.runtime='kubernetes' AND i.role='cluster-connector')
-         OR (NOT $11::boolean AND t.runtime='docker' AND i.role='workload' AND f.target_id IS NOT NULL))
+         OR (NOT $11::boolean AND t.runtime='docker' AND i.role='workload'
+             AND ((f.resource_generation,f.fence_token,f.work_digest)=(i.resource_generation,i.resource_fence,i.work_digest)
+                  OR EXISTS (
+                      SELECT FROM step_signing_intents drain
+                      WHERE (drain.org_id,drain.operation_id,drain.agent_id,drain.target_id,drain.resource_id,
+                             drain.trust_generation,drain.enrollment_generation)=
+                            (i.org_id,i.operation_id,i.agent_id,i.target_id,i.resource_id,i.trust_generation,i.enrollment_generation)
+                        AND drain.authorized_action='RetireRevision' AND drain.role='workload'
+                        AND drain.resource_fence-1=i.resource_fence AND drain.resource_generation=i.resource_generation
+                        AND (f.resource_generation,f.fence_token,f.work_digest)=
+                            (drain.resource_generation,drain.resource_fence,drain.work_digest)
+                  ))))
     AND r.phase='Completed' AND r.result_code IS NULL AND r.report_counter <= $8
     AND p.active_session_id=$9 AND p.counter >= $8
     AND (p.enrollment_generation,p.trust_generation) = (i.enrollment_generation,i.trust_generation)
     AND (a.enrollment_generation,a.trust_generation) = (i.enrollment_generation,i.trust_generation)
     AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL AND i.role=ANY(a.approved_roles)
     AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback','planResolveHeldOperation') AND o.scope_kind='environment'
-    AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL AND o.phase IN ('Prepare','Verify','Shift')
+    AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL AND o.phase IN ('Prepare','Verify','Shift','Drain')
     AND c.activated_at IS NOT NULL AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp()
     AND c.expires_at > statement_timestamp() AND install.id=$10 AND install.trust_generation=i.trust_generation
     AND NOT (install.issuance_locked OR install.restore_locked OR install.upgrade_failed_locked)
