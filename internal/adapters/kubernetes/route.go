@@ -2,7 +2,9 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -10,10 +12,14 @@ import (
 	"time"
 
 	core "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	kuberuntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
+	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/typed/apis/v1"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -49,10 +55,135 @@ func (e *Executor) applyRoute(ctx context.Context, spec runtime.KubernetesRouteS
 	if err != nil {
 		return err
 	}
-	if err := applyObject(ctx, routes, httpRoute(stamp, spec, backend.Name, port), current, exists); err != nil {
+	var previous *gateway.HTTPRoute
+	if exists {
+		previous = current.DeepCopy()
+	}
+	written, err := writeObject(ctx, routes, httpRoute(stamp, spec, backend.Name, port), current, exists)
+	if err != nil {
 		return err
 	}
-	return e.confirmRoute(ctx, stamp, spec, backend)
+	confirming, cancel := confirmContext(ctx)
+	err = e.confirmRoute(confirming, stamp, spec, backend)
+	cancel()
+	if err == nil {
+		return nil
+	}
+	return e.restoreRoute(ctx, previous, written, err)
+}
+
+// routeRestoreTime is the end of the Apply deadline kept for restoring the
+// HTTPRoute after a failed confirmation (R-KR12).
+const routeRestoreTime = 5 * time.Second
+
+// confirmContext ends the route confirmation routeRestoreTime before the
+// Apply deadline.
+func confirmContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, deadline.Add(-routeRestoreTime))
+}
+
+// restoreContext survives the caller's cancellation, as a SHIFT restore does,
+// but ends at the Apply deadline, or routeRestoreTime from now without one.
+func restoreContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(routeRestoreTime)
+	}
+	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+}
+
+// restoreRoute is R-KR12: after a failed confirmation the Apply puts back the
+// owned HTTPRoute it read before writing, or deletes the one it created. Only
+// a restore read back as the starting state leaves no effect (E-ROUTE-002);
+// any other outcome is unknown (E-WORK-002). The restore error never wraps a
+// Kubernetes conflict, so applyVerified does not write the route again.
+func (e *Executor) restoreRoute(caller context.Context, previous, written *gateway.HTTPRoute, failed error) error {
+	ctx, cancel := restoreContext(caller)
+	defer cancel()
+	routes := e.gateway.HTTPRoutes(e.config.Namespace)
+	var undone error
+	for range 5 {
+		if undone = undoRoute(ctx, routes, previous, written); !apierrors.IsConflict(undone) {
+			break
+		}
+	}
+	if undone != nil {
+		return errcode.New(errcode.WORK002, fmt.Errorf("restore the HTTPRoute after %w: %s", failed, undone.Error()))
+	}
+	current, err := routes.Get(ctx, written.Name, meta.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		current, err = nil, nil
+	}
+	if err != nil || !restoredRoute(previous, written, current) {
+		return errcode.New(errcode.WORK002, fmt.Errorf("the restored HTTPRoute after %w does not match its starting state", failed))
+	}
+	return errcode.New(errcode.ROUTE002, failed)
+}
+
+// errRouteChanged is a route another writer changed after this Apply wrote it.
+var errRouteChanged = errors.New("the HTTPRoute changed after this Apply wrote it")
+
+// undoRoute applies the previous HTTPRoute's spec, labels and annotations,
+// generation and fence marks included, or deletes the HTTPRoute this Apply
+// created. It first reads the route: the Gateway controller writes its status,
+// which changes the resourceVersion, so only the same UID, metadata
+// generation, labels and annotations as written show that nobody else changed
+// it. The write is preconditioned on the version read, and both writes use
+// verbs the connector Role grants. This is the one write that may lower the
+// route's generation.
+func undoRoute(ctx context.Context, routes gatewayclient.HTTPRouteInterface, previous, written *gateway.HTTPRoute) error {
+	current, err := routes.Get(ctx, written.Name, meta.GetOptions{})
+	if apierrors.IsNotFound(err) && previous == nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.UID != written.UID || current.Generation != written.Generation || current.DeletionTimestamp != nil ||
+		!maps.Equal(current.Labels, written.Labels) || !maps.Equal(current.Annotations, written.Annotations) {
+		return errRouteChanged
+	}
+	if previous == nil {
+		err := routes.Delete(ctx, written.Name, meta.DeleteOptions{
+			Preconditions: &meta.Preconditions{UID: &current.UID, ResourceVersion: &current.ResourceVersion},
+		})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	restore := &gateway.HTTPRoute{
+		TypeMeta: meta.TypeMeta{APIVersion: gateway.GroupVersion.String(), Kind: "HTTPRoute"},
+		ObjectMeta: meta.ObjectMeta{Name: previous.Name, Namespace: previous.Namespace, Labels: previous.Labels,
+			Annotations: previous.Annotations, ResourceVersion: current.ResourceVersion},
+		Spec: previous.Spec,
+	}
+	fields, err := kuberuntime.DefaultUnstructuredConverter.ToUnstructured(restore)
+	if err != nil {
+		return err
+	}
+	delete(fields, "status")
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	_, err = routes.Patch(ctx, restore.Name, types.ApplyPatchType, payload, meta.PatchOptions{FieldManager: manager})
+	return err
+}
+
+// restoredRoute reports whether current is the HTTPRoute the Apply started
+// from: absent if it created one, or the previous object's spec, labels and
+// annotations.
+func restoredRoute(previous, written, current *gateway.HTTPRoute) bool {
+	if previous == nil || current == nil {
+		return previous == nil && current == nil
+	}
+	return current.UID == written.UID && current.DeletionTimestamp == nil && equality.Semantic.DeepEqual(current.Spec, previous.Spec) &&
+		maps.Equal(current.Labels, previous.Labels) && maps.Equal(current.Annotations, previous.Annotations)
 }
 
 func (e *Executor) removeRoute(ctx context.Context, stamp meta.ObjectMeta) error {

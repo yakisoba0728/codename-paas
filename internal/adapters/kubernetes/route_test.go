@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -8,7 +9,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	core "k8s.io/api/core/v1"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
@@ -225,5 +228,159 @@ func TestGatewayRouteRetryWritesOnce(t *testing.T) {
 	if p, _ := server.counts(); p != posts || again == nil || again.Name != first.Name || again.UID != first.UID ||
 		!maps.Equal(again.Annotations, first.Annotations) || !reflect.DeepEqual(again.Spec, first.Spec) {
 		t.Fatalf("the retried route work changed the HTTPRoute: %d POST, %+v", p-posts, again)
+	}
+}
+
+// racingProbe fails the route confirmation and, at its first probe, lets
+// race write the route as another client would.
+type racingProbe struct {
+	probeResult
+	race func()
+}
+
+func (p racingProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostname, service runtime.ExpectedService) (runtime.PublicProbe, error) {
+	p.race()
+	return p.probeResult.ProbePublic(ctx, host, service)
+}
+
+// failRouteConfirmation makes every route confirmation fail within a second.
+func failRouteConfirmation(executor *Executor) {
+	executor.config.RolloutTimeout = time.Second
+	executor.config.Probe = probeResult{tls: true, code: http.StatusBadGateway}
+}
+
+func requireRouteReceipt(t *testing.T, receipt runtime.Receipt, err error, outcome runtime.Outcome, code errcode.Code) {
+	t.Helper()
+	if receipt.Outcome != outcome || receipt.Code != string(code) || errcode.Of(err) != code {
+		t.Fatalf("wanted %v %s, got %+v %v", outcome, code, receipt, err)
+	}
+}
+
+// T-KR14(a) and (b), R-KR12: a route whose confirmation fails is restored in
+// the same Apply. A created HTTPRoute is deleted; a changed one gets the
+// previous generation's spec and marks back. A restore read back as the
+// starting state is Rejected with E-ROUTE-002.
+func TestGatewayRouteConfirmFailureRestores(t *testing.T) {
+	executor, server, ref := servedPlacement(t)
+	served := executor.config.Probe
+	spec := gatewayRoute(ref.ID, "http")
+	path := routePath + "/" + executor.metadata(spec.Ref).Name
+
+	// The Gateway controller writes the route status while it confirms,
+	// which changes the resourceVersion but not what this Apply wrote.
+	executor.config.RolloutTimeout = time.Second
+	var statusWritten sync.Once
+	executor.config.Probe = racingProbe{probeResult: probeResult{tls: true, code: http.StatusBadGateway}, race: func() {
+		statusWritten.Do(func() {
+			route := storedRoute(t, server, path)
+			route.ResourceVersion = "77"
+			server.putObject(t, path, route)
+		})
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	receipt, err := executor.Apply(ctx, bound(t, executor, routeAction(t, spec)))
+	requireRouteReceipt(t, receipt, err, runtime.OutcomeRejected, errcode.ROUTE002)
+	if storedRoute(t, server, path) != nil || server.deletes != 1 {
+		t.Fatalf("a created route that failed its confirmation was left: %d deletes", server.deletes)
+	}
+
+	executor.config.Probe = served
+	checkApply(t, executor, routeAction(t, spec))
+	previous := storedRoute(t, server, path)
+	changed := spec
+	changed.Ref.Generation, changed.Ref.Fence = 2, 2
+	changed.Hostname = "changed.app.test"
+	failRouteConfirmation(executor)
+	posts, patches := server.counts()
+	receipt, err = executor.Apply(ctx, bound(t, executor, routeAction(t, changed)))
+	requireRouteReceipt(t, receipt, err, runtime.OutcomeRejected, errcode.ROUTE002)
+	restored := storedRoute(t, server, path)
+	if p, q := server.counts(); p != posts || q != patches+2 || restored == nil || restored.UID != previous.UID ||
+		!reflect.DeepEqual(restored.Spec, previous.Spec) ||
+		!maps.Equal(restored.Labels, previous.Labels) || !maps.Equal(restored.Annotations, previous.Annotations) {
+		t.Fatalf("a changed route that failed its confirmation was not restored: %d POST, %d PATCH, %+v", p-posts, q-patches, restored)
+	}
+	// The previous host still serves.
+	executor.config.Probe = served
+	seen, err := executor.Observe(t.Context(), executor.config.Target, spec.Ref)
+	if err != nil || !seen.Ready || seen.Resource.Generation != 1 {
+		t.Fatalf("the restored route does not serve: %+v %v", seen, err)
+	}
+
+	// The confirmation ends five seconds before the Apply deadline, leaving
+	// the restore its time inside the Apply.
+	failRouteConfirmation(executor)
+	executor.config.RolloutTimeout = time.Minute
+	deadline, stop := context.WithTimeout(t.Context(), 7*time.Second)
+	defer stop()
+	started := time.Now()
+	receipt, err = executor.Apply(deadline, bound(t, executor, routeAction(t, changed)))
+	requireRouteReceipt(t, receipt, err, runtime.OutcomeRejected, errcode.ROUTE002)
+	if took := time.Since(started); took < time.Second || took > 3*time.Second || !maps.Equal(storedRoute(t, server, path).Annotations, previous.Annotations) {
+		t.Fatalf("the confirmation took %v of a 7s Apply", took)
+	}
+}
+
+// T-KR14(c), R-KR12: when another writer changes the HTTPRoute during the
+// confirmation, the restore cannot prove the starting state and the result is
+// unknown (E-WORK-002). The retry of the same route work applies the one
+// HTTPRoute once and creates no second object.
+func TestGatewayRouteRestoreConflictIsUnknown(t *testing.T) {
+	executor, server, ref := servedPlacement(t)
+	served := executor.config.Probe
+	spec := gatewayRoute(ref.ID, "http")
+	path := routePath + "/" + executor.metadata(spec.Ref).Name
+
+	failRouteConfirmation(executor)
+	var raced sync.Once
+	executor.config.Probe = racingProbe{probeResult: probeResult{tls: true, code: http.StatusBadGateway}, race: func() {
+		raced.Do(func() {
+			route := storedRoute(t, server, path)
+			route.ResourceVersion, route.Generation = "99", 2
+			route.Spec.Hostnames = []gateway.Hostname{"other.app.test"}
+			server.putObject(t, path, route)
+		})
+	}}
+	receipt, err := executor.Apply(t.Context(), bound(t, executor, routeAction(t, spec)))
+	requireRouteReceipt(t, receipt, err, runtime.OutcomeUnknown, errcode.WORK002)
+	left := storedRoute(t, server, path)
+	if left == nil || server.deletes != 0 || left.Annotations[generationKey] != "1" || left.Spec.Hostnames[0] != "other.app.test" {
+		t.Fatalf("the unconfirmed restore changed the route: %d deletes, %+v", server.deletes, left)
+	}
+
+	executor.config.Probe = served
+	posts, patches := server.counts()
+	checkApply(t, executor, routeAction(t, spec))
+	if p, q := server.counts(); p != posts || q != patches+1 {
+		t.Fatalf("the retry wrote %d POST and %d PATCH", p-posts, q-patches)
+	}
+	// The retry writes the signed route over the other writer's change.
+	if again := storedRoute(t, server, path); again == nil || again.UID != left.UID || len(again.Spec.Hostnames) != 1 ||
+		string(again.Spec.Hostnames[0]) != string(spec.Hostname) || again.Annotations[generationKey] != "1" {
+		t.Fatalf("the retry did not apply the signed HTTPRoute once: %+v", again)
+	}
+
+	// A restore the API server accepts but changes is not the starting state
+	// either: only the read-back decides.
+	failRouteConfirmation(executor)
+	changed := spec
+	changed.Ref.Generation, changed.Ref.Fence = 2, 2
+	changed.Hostname = "changed.app.test"
+	var admitted sync.Once
+	executor.config.Probe = racingProbe{probeResult: probeResult{tls: true, code: http.StatusBadGateway}, race: func() {
+		admitted.Do(func() {
+			server.mu.Lock()
+			defer server.mu.Unlock()
+			server.admitPatch = func(metadata map[string]any) {
+				metadata["annotations"].(map[string]any)["admission.example/mutated"] = "true"
+			}
+		})
+	}}
+	_, patches = server.counts()
+	receipt, err = executor.Apply(t.Context(), bound(t, executor, routeAction(t, changed)))
+	requireRouteReceipt(t, receipt, err, runtime.OutcomeUnknown, errcode.WORK002)
+	if _, q := server.counts(); q != patches+2 {
+		t.Fatalf("the change and its restore wrote %d PATCH", q-patches)
 	}
 }

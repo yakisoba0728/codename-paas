@@ -253,7 +253,7 @@ func (lab *kubernetesRouteLab) count(query string, args ...any) int {
 // database paths of the API, the worker and the signer.
 func TestKubernetesGatewayRoute(t *testing.T) {
 	lab := newKubernetesRouteLab(t)
-	route, unissued, late := newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	route, unissued, late, restored := newFixtureID(t), newFixtureID(t), newFixtureID(t), newFixtureID(t)
 	lab.seedRoute(route, "k-route", "app.ledger.test")
 	lab.seedRoute(unissued, "k-unissued", "unissued.ledger.test")
 	lab.seedRoute(late, "k-late", "late.ledger.test")
@@ -264,6 +264,7 @@ func TestKubernetesGatewayRoute(t *testing.T) {
 	t.Run("Observation", func(t *testing.T) { lab.checkObservation(t, route) })
 	t.Run("PlacementRemoval", func(t *testing.T) { lab.checkPlacementRemoval(t, route, unissued, late) })
 	t.Run("ResultUnknown", func(t *testing.T) { lab.checkResultUnknown(t, late) })
+	t.Run("RestoredReceipt", func(t *testing.T) { lab.checkRestoredReceipt(t, restored) })
 	t.Run("UnissuedDelete", func(t *testing.T) { lab.checkUnissuedDelete(t, unissued) })
 	t.Run("SignedDelete", func(t *testing.T) { lab.checkSignedDelete(t, route) })
 }
@@ -564,6 +565,19 @@ func (lab *kubernetesRouteLab) checkRouteAdoption(t *testing.T, route, operation
 // checkLateRouteReceipt is T-KR11: the connector's late Completed receipt for
 // the signed route work confirms the held route operation and its generation.
 func (lab *kubernetesRouteLab) checkLateRouteReceipt(t *testing.T, route, operation work.ID, fence ports.LeaseFence, generation uint64) {
+	lab.recordRouteReceipt(t, route, operation, fence, generation, 1, "Completed", runtime.OutcomeObserved, "")
+	var phase string
+	require(t, lab.admin.QueryRow(lab.ctx, `SELECT phase::text FROM codename.operations WHERE id=$1`, operation).Scan(&phase))
+	if phase != "Succeeded" || lab.count(`SELECT count(*) FROM codename.routes WHERE id=$1 AND observed_generation=$2`, route, int64(generation)) != 1 {
+		t.Fatalf("a late K route receipt left the operation %s and the route unconfirmed", phase)
+	}
+}
+
+// recordRouteReceipt records the connector's signed receipt for the route
+// work of operation as the gateway and the worker do.
+func (lab *kubernetesRouteLab) recordRouteReceipt(t *testing.T, route, operation work.ID, fence ports.LeaseFence, generation, report uint64,
+	phase string, outcome runtime.Outcome, code errcode.Code) {
+	t.Helper()
 	gateway, err := postgres.Open(lab.ctx, lab.dsns["gateway"], postgres.Gateway, 1)
 	require(t, err)
 	defer gateway.Close()
@@ -571,24 +585,42 @@ func (lab *kubernetesRouteLab) checkLateRouteReceipt(t *testing.T, route, operat
 	require(t, lab.admin.QueryRow(lab.ctx, `SELECT i.resource_fence,i.sequence_no FROM codename.step_signing_intents i
 JOIN codename.signed_envelopes e USING (org_id,operation_id,step_no,sequence_no) WHERE i.operation_id=$1`, operation).
 		Scan(&resourceFence, &sequence))
-	frame := []byte("late K route receipt")
+	frame := []byte(phase + " K route receipt " + operation.String())
 	require(t, gateway.InsertReceipt(lab.ctx, lab.org, frame))
-	receipt := ports.StepReceipt{WorkDigest: fence.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeObserved,
+	receipt := ports.StepReceipt{WorkDigest: fence.WorkDigest, Result: runtime.Receipt{Outcome: outcome, Code: string(code),
 		Resource: work.ResourceRef{ID: route, Generation: work.Generation(generation), Fence: work.ResourceFence(resourceFence)}}}
 	processed, err := lab.worker.WithReceipt(lab.ctx, lab.scope, func(ctx context.Context, tx ports.TenantTx, frame []byte) error {
 		return tx.(interface {
 			RecordNodeReceipt(context.Context, ports.LeaseFence, ports.StepReceipt, ports.VerifiedReport, ports.ID, string, uint64, uint64, string, []byte, []byte) error
 		}).RecordNodeReceipt(ctx, fence, receipt, ports.VerifiedReport{Session: ports.AgentSessionRef{SessionID: lab.session,
-			AgentID: mustID(t, connectorAgent), EnrollmentGeneration: 2, TrustGeneration: 1}, Sequence: 1, Digest: sha256.Sum256(frame)},
-			mustID(t, connectorTarget), "Completed", uint64(sequence), 900, "k-route-connector", frame, bytes.Repeat([]byte{7}, 64))
+			AgentID: mustID(t, connectorAgent), EnrollmentGeneration: 2, TrustGeneration: 1}, Sequence: report, Digest: sha256.Sum256(frame)},
+			mustID(t, connectorTarget), phase, uint64(sequence), 900+report, "k-route-connector", frame, bytes.Repeat([]byte{7}, 64))
 	})
 	if err != nil || !processed {
-		t.Fatalf("the late K route receipt was not recorded: %v", err)
+		t.Fatalf("the %s K route receipt was not recorded: %v", phase, err)
 	}
-	var phase string
-	require(t, lab.admin.QueryRow(lab.ctx, `SELECT phase::text FROM codename.operations WHERE id=$1`, operation).Scan(&phase))
-	if phase != "Succeeded" || lab.count(`SELECT count(*) FROM codename.routes WHERE id=$1 AND observed_generation=$2`, route, int64(generation)) != 1 {
-		t.Fatalf("a late K route receipt left the operation %s and the route unconfirmed", phase)
+}
+
+// checkRestoredReceipt is R-KR12 on the worker path: the connector restored
+// the HTTPRoute after a failed confirmation and reports Rejected with
+// E-ROUTE-002. As for a Docker route, the receipt fails the route operation
+// and leaves the route's observed generation.
+func (lab *kubernetesRouteLab) checkRestoredReceipt(t *testing.T, route work.ID) {
+	lab.seedRoute(route, "k-restored", "restored.ledger.test")
+	typed, execution, err := lab.prepare("planRouteSet", route, kRouteRequest("k-restored", "restored.ledger.test", 1, nil))
+	require(t, err)
+	_, operation := lab.approve("planRouteSet", route, typed, 1)
+	lab.exec(`UPDATE codename.routes SET route_generation=$2 WHERE id=$1`, route, int64(execution.Generation))
+	key := lab.key1(operation)
+	_, fence := lab.lease(key)
+	require(t, lab.signStore(ports.ApprovedStepRef{Key: key, Fence: fence}, func(postgres.KubernetesRouteEvidence) error { return nil }))
+	lab.recordRouteReceipt(t, route, operation, fence, execution.Generation, 2, "Rejected", runtime.OutcomeRejected, errcode.ROUTE002)
+	var phase, receipt string
+	require(t, lab.admin.QueryRow(lab.ctx, `SELECT o.phase::text,r.phase||':'||coalesce(r.result_code,'') FROM codename.operations o
+JOIN codename.work_receipts r ON (r.org_id,r.operation_id)=(o.org_id,o.id) WHERE o.id=$1 AND r.phase<>'Accepted'`, operation).Scan(&phase, &receipt))
+	if phase != "Failed" || receipt != "Rejected:E-ROUTE-002" ||
+		lab.count(`SELECT count(*) FROM codename.routes WHERE id=$1 AND observed_generation IS NOT DISTINCT FROM $2`, route, int64(execution.Generation)) != 0 {
+		t.Fatalf("a restored K route receipt %s left the operation %s or confirmed the route", receipt, phase)
 	}
 }
 

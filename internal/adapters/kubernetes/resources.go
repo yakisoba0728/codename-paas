@@ -106,36 +106,42 @@ func readOwned[T object](ctx context.Context, client resourceClient[T], wanted m
 }
 
 func applyObject[T object](ctx context.Context, client resourceClient[T], desired, current T, exists bool) error {
+	_, err := writeObject(ctx, client, desired, current, exists)
+	return err
+}
+
+// writeObject is applyObject that returns the object as written.
+func writeObject[T object](ctx context.Context, client resourceClient[T], desired, current T, exists bool) (T, error) {
+	var written T
 	if !exists {
 		// Only POST can claim a new name without adopting an object created after GET.
 		created, err := client.Create(ctx, desired, meta.CreateOptions{FieldManager: bootstrapManager})
 		if err != nil {
-			return err
+			return written, err
 		}
 		if err := ownership(created, desired); err != nil {
-			return errors.New("resource ownership changed during Kubernetes admission")
+			return written, errors.New("resource ownership changed during Kubernetes admission")
 		}
 		current = created
 	}
 	if current.GetResourceVersion() == "" {
-		return errors.New("missing resourceVersion in Kubernetes response")
+		return written, errors.New("missing resourceVersion in Kubernetes response")
 	}
 	current, err := migrateBootstrapFields(ctx, client, current)
 	if err != nil {
-		return err
+		return written, err
 	}
 	desired.SetResourceVersion(current.GetResourceVersion())
 	fields, err := kuberuntime.DefaultUnstructuredConverter.ToUnstructured(desired)
 	if err != nil {
-		return err
+		return written, err
 	}
 	delete(fields, "status")
 	payload, err := json.Marshal(fields)
 	if err != nil {
-		return err
+		return written, err
 	}
-	_, err = client.Patch(ctx, desired.GetName(), types.ApplyPatchType, payload, meta.PatchOptions{FieldManager: manager})
-	return err
+	return client.Patch(ctx, desired.GetName(), types.ApplyPatchType, payload, meta.PatchOptions{FieldManager: manager})
 }
 
 func migrateBootstrapFields[T object](ctx context.Context, client resourceClient[T], current T) (T, error) {

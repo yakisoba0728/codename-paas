@@ -292,8 +292,10 @@ type apiFixture struct {
 	objects        map[string]string
 	posts, patches int
 	deletes        int
-	permissions    bool
-	allowDryRun    bool
+	// admitPatch changes a patch as a mutating admission would.
+	admitPatch  func(metadata map[string]any)
+	permissions bool
+	allowDryRun bool
 }
 
 func (a *apiFixture) seedReadyEndpoint(t *testing.T, executor *Executor, revision runtime.KubernetesRevisionSpec) {
@@ -427,6 +429,15 @@ func (a *apiFixture) serveDelete(response http.ResponseWriter, request *http.Req
 		http.NotFound(response, request)
 		return
 	}
+	var options meta.DeleteOptions
+	if json.NewDecoder(request.Body).Decode(&options) == nil && options.Preconditions != nil {
+		stored := a.storedMetadata(request.URL.Path)
+		if uid := options.Preconditions.UID; uid != nil && string(*uid) != stored.UID ||
+			options.Preconditions.ResourceVersion != nil && *options.Preconditions.ResourceVersion != stored.Version {
+			response.WriteHeader(http.StatusConflict)
+			return
+		}
+	}
 	delete(a.objects, request.URL.Path)
 	a.deletes++
 	_, _ = io.WriteString(response, `{"kind":"Status","apiVersion":"v1","status":"Success"}`)
@@ -517,8 +528,18 @@ func (a *apiFixture) admissionRequest(response http.ResponseWriter, request *htt
 
 type fakeMetadata struct {
 	Name       string `json:"name"`
+	UID        string `json:"uid"`
 	Version    string `json:"resourceVersion"`
 	Generation int    `json:"generation"`
+}
+
+// storedMetadata reads the metadata of the object stored at path.
+func (a *apiFixture) storedMetadata(path string) fakeMetadata {
+	var object struct {
+		Metadata fakeMetadata `json:"metadata"`
+	}
+	_ = json.Unmarshal([]byte(a.objects[path]), &object)
+	return object.Metadata
 }
 
 func (a *apiFixture) writeResource(response http.ResponseWriter, request *http.Request) {
@@ -539,7 +560,7 @@ func (a *apiFixture) writeResource(response http.ResponseWriter, request *http.R
 		}
 		a.posts++
 	case http.MethodPatch:
-		if !validPatch(request, body, metadata, a.objects[path]) {
+		if !validPatch(request, body, metadata, a.objects[path]) || metadata.Version != a.storedMetadata(path).Version {
 			response.WriteHeader(http.StatusConflict)
 			return
 		}
@@ -553,6 +574,9 @@ func (a *apiFixture) writeResource(response http.ResponseWriter, request *http.R
 		response.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if request.Method == http.MethodPatch && a.admitPatch != nil {
+		a.admitPatch(fields)
+	}
 	fields["generation"], fields["resourceVersion"], fields["uid"] = metadata.Generation, metadata.Version, metadata.Name
 	body["metadata"], _ = json.Marshal(fields)
 	if strings.HasPrefix(path, routePath+"/") {
@@ -565,7 +589,7 @@ func (a *apiFixture) writeResource(response http.ResponseWriter, request *http.R
 }
 
 func validPatch(request *http.Request, body map[string]json.RawMessage, metadata fakeMetadata, current string) bool {
-	return current != "" && metadata.Version == "42" && len(body["status"]) == 0 &&
+	return current != "" && len(body["status"]) == 0 &&
 		request.Header.Get("Content-Type") == "application/apply-patch+yaml" &&
 		request.URL.Query().Get("force") == ""
 }

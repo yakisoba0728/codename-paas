@@ -50,9 +50,7 @@ func TestS3ProductKubernetesTransitionAdoption(t *testing.T) {
 	human.waitClusterVerifiedWithin(cluster, 90*time.Second)
 	lab, first := f.deployUsingEnrolledConnector(t, namespace, gatewayNamespace, target, agent)
 	api := r4REST{f: f, address: "http://" + f.api, bearer: human.sessions[0], client: human.client}
-	route := lab.planK3sProductRoute(api, target, agent)
-	// The test serves the host through the connector's HTTPRoute.
-	lab.assertS3GatewayRevision(first.revision)
+	route := lab.planK3sProductRoute(api, target, agent, first.revision)
 	lab.deleteK3sProductRoute(api, route, routeGeneration(api, route))
 	// The rollouts below confirm their SHIFT with EndpointSlices only: an owned
 	// route would need the public probe the lab lacks.
