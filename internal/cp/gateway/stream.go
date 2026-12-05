@@ -278,8 +278,12 @@ func (g *Gateway) watchRenewal(ctx context.Context, cancel context.CancelFunc, l
 	}
 }
 
-func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
-	ctx, cancel := context.WithCancel(ctx)
+func (g *Gateway) relay(parent context.Context, s stream, l live) (err error) {
+	// stage names what the gateway was doing when it ended the session; it
+	// and the Connect code are fixed labels, so the warning carries no raw error.
+	stage := "canceled"
+	defer logRelayEnd(parent, l, &stage, &err)
+	ctx, cancel := context.WithCancel(parent)
 	var state relayState
 	finishRenewal := g.watchRenewal(ctx, cancel, l, &state)
 	defer finishRenewal()
@@ -304,12 +308,14 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 			if !open || errors.Is(input.err, io.EOF) {
 				return nil
 			}
+			stage = inputStage(input)
 			if err := g.relayInput(ctx, s, l, &state, input); err != nil {
 				return err
 			}
 		case now := <-auditExpiry:
 			g.flushInventoryAudits(ctx, l, &state.inventory, now, false)
 		case grant, open := <-state.logs:
+			stage = "log-grant"
 			if err := g.dispatchLogGrant(ctx, s, l, &state, grant, open); err != nil {
 				return err
 			}
@@ -318,11 +324,31 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 				state.work = nil
 				continue
 			}
+			stage = "dispatch"
 			if err := g.dispatch(ctx, s, l, envelope); err != nil {
 				return err
 			}
 		}
+		stage = "canceled"
 	}
+}
+
+// logRelayEnd warns when the gateway ended the session; a stream the agent
+// closes returns nil and logs nothing.
+func logRelayEnd(ctx context.Context, l live, stage *string, err *error) {
+	if *err != nil {
+		slog.WarnContext(ctx, "agent session ended by the gateway", "agent_id", l.scope().Agent,
+			"stage", *stage, "code", agentwire.StreamEndCode(*err))
+	}
+}
+
+// inputStage names an agent frame by its protobuf message name, or "read"
+// when the frame could not be read.
+func inputStage(in incoming) string {
+	if in.err != nil || in.message == nil {
+		return "read"
+	}
+	return "input:" + string(in.message.ProtoReflect().Descriptor().Name())
 }
 
 func relayEnd(eof <-chan struct{}) error {
