@@ -183,6 +183,7 @@ class ParallelTest(unittest.TestCase):
         expected = {
             "docker-conformance": "docker", "docker-rollout": "docker",
             "product-enrollment": "docker", "product-docker": "docker",
+            "product-docker-held-authority": "docker", "product-docker-held-retry": "docker",
             "product-k3s": "isolated", "product-k3s-transition": "isolated", "product-k3s-enrollment": "isolated",
             "product-runbuild": "docker", "product-runtime-e2e": "docker",
             "product-cp-e2e": "docker",
@@ -200,6 +201,11 @@ class ParallelTest(unittest.TestCase):
         self.assertIn("TestCriticalAdvisories", cp["product"]["required"])
         self.assertIn("postgres-cp-coverage.out", cp["files"])
         self.assertIn("product-runbuild-coverage.out", jobs["product-runbuild"]["files"])
+        for name in ("product-docker-held-authority", "product-docker-held-retry"):
+            job = jobs[name]
+            profile = job["product"]["postgres_process_coverage"]
+            self.assertTrue(profile.startswith("postgres-") and profile.endswith("-coverage.out"))
+            self.assertIn(profile, job["files"])
         for name in ("docker-conformance", "docker-rollout"):
             self.assertIn(f"{name}-coverage.out", jobs[name]["files"])
         for name, job in jobs.items():
