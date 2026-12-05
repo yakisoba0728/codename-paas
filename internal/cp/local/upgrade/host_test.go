@@ -772,6 +772,16 @@ func TestUPF07ReleaseNotice(t *testing.T) {
 	}
 }
 
+// progressAfter reports whether the progress file expires after since. The
+// live run renames a new file into place every 10 ms; a read that meets the
+// rename between its Lstat and open is refused as a swapped file and reports
+// false, so a poll reads again.
+func progressAfter(path string, since time.Time) bool {
+	raw, err := update.ReadFile(path, 4096)
+	var progress Progress
+	return err == nil && json.Unmarshal(raw, &progress) == nil && progress.ExpiresAt.After(since)
+}
+
 func readProgress(t *testing.T, path string) Progress {
 	t.Helper()
 	raw, err := update.ReadFile(path, 4096)
@@ -812,15 +822,7 @@ func TestUPF11ProgressFile(t *testing.T) {
 	}
 	host.progress.every = 10 * time.Millisecond
 	stop := host.KeepAlive(t.Context())
-	// The live run renames a new file into place every 10 ms. A read that
-	// meets the rename between its Lstat and open is refused as a swapped
-	// file, so the poll reads again.
-	refreshed := func() bool {
-		raw, err := update.ReadFile(path, 4096)
-		var progress Progress
-		return err == nil && json.Unmarshal(raw, &progress) == nil && progress.ExpiresAt.After(first.ExpiresAt)
-	}
-	for deadline := time.Now().Add(5 * time.Second); !refreshed(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); !progressAfter(path, first.ExpiresAt); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the live run did not refresh its progress")
 		}
