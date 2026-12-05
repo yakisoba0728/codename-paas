@@ -113,9 +113,8 @@ func startHeldKubernetesFixture(t *testing.T) (*k3sLab, *r2RESTApprover, k3sRele
 		t.Skip("CODENAME_TEST_K3S_PRODUCT=1 test/integration/kubernetes/run.sh isolated gateway")
 	}
 	root := buildR2(t)
-	database, dsn := testkit.NewPostgresFailoverWithTimeout(t, 10*time.Minute)
+	_, dsn := testkit.PostgresWithTimeout(t, 10*time.Minute)
 	f := r2SetupDatabase(t, t.Context(), root, work.Digest(must(hex.DecodeString(k3sImage))), dsn, 13*time.Hour)
-	f.database = database
 	f.startConnectorEnrollmentRoles()
 	human := f.restApprover(8)
 	cluster, target := human.connectCluster(namespace, gatewayNamespace)
