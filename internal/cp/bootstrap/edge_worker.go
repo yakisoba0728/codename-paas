@@ -25,12 +25,8 @@ func edgeDispatch(store *postgres.Store, holder work.ID, signer cpipc.StepSigner
 		if handled, err := network.handle(ctx, key); handled || err != nil {
 			return err
 		}
-		ready, err := store.ReadyRouteDeletion(ctx, key)
-		if err != nil {
+		if done, err := finalizeRouteDeletion(ctx, store, finalize, key); done || err != nil {
 			return err
-		}
-		if ready != nil {
-			return finalizeCompletedRoute(ctx, store, finalize, key, *ready)
 		}
 		intent, settled, err := routeWork(ctx, store, key)
 		if err != nil || settled {
@@ -42,12 +38,46 @@ func edgeDispatch(store *postgres.Store, holder work.ID, signer cpipc.StepSigner
 		if intent.Binding.Remove && finalize == nil {
 			return cpipc.ErrConfig
 		}
-		if err := dispatchEdgeWork(ctx, store, signer, publish, key, *intent); err != nil || !intent.Binding.Remove {
+		err = dispatchEdgeWork(ctx, store, signer, publish, key, *intent)
+		if !intent.Binding.Remove {
 			return err
 		}
-		// The same River delivery resumes finalization after the signed removal receipt commits.
+		return settleRouteRemoval(ctx, store, finalize, key, err)
+	}
+}
+
+// routeDeletions is what finalizing a signed route removal reads and writes.
+type routeDeletions interface {
+	ReadyRouteDeletion(context.Context, ports.StepKey) (*ports.RouteCompletion, error)
+	FinishFinalizedRoute(context.Context, ports.StepKey, ports.RouteCompletion) error
+}
+
+// finalizeRouteDeletion finalizes a route removal whose receipt has committed
+// and reports whether it did.
+func finalizeRouteDeletion(ctx context.Context, store routeDeletions, finalize RouteFinalizer, key ports.StepKey) (bool, error) {
+	ready, err := store.ReadyRouteDeletion(ctx, key)
+	if err != nil || ready == nil {
+		return false, err
+	}
+	return true, finalizeCompletedRoute(ctx, store, finalize, key, *ready)
+}
+
+// settleRouteRemoval decides a removal delivery after its envelope dispatch.
+// The same River delivery resumes finalization after the signed removal
+// receipt commits; no other delivery of the step follows. A receipt that
+// commits between the readiness check and the step lease ends the dispatch
+// with a completed step, so that delivery finalizes it instead of ending.
+func settleRouteRemoval(ctx context.Context, store routeDeletions, finalize RouteFinalizer, key ports.StepKey, dispatched error) error {
+	if dispatched == nil {
 		return routeDeletionPending{}
 	}
+	if !errors.Is(dispatched, postgres.ErrAlreadyDone) {
+		return dispatched
+	}
+	if done, err := finalizeRouteDeletion(ctx, store, finalize, key); done || err != nil {
+		return err
+	}
+	return dispatched
 }
 
 // routeWork returns the K Gateway route work of a K group route and the
@@ -137,7 +167,7 @@ type routeDeletionPending struct{}
 func (routeDeletionPending) Error() string             { return "route deletion needs a committed receipt" }
 func (routeDeletionPending) RetryAfter() time.Duration { return time.Second }
 
-func finalizeCompletedRoute(ctx context.Context, store *postgres.Store, finalize RouteFinalizer, key ports.StepKey, ready ports.RouteCompletion) error {
+func finalizeCompletedRoute(ctx context.Context, store routeDeletions, finalize RouteFinalizer, key ports.StepKey, ready ports.RouteCompletion) error {
 	if finalize == nil {
 		return cpipc.ErrConfig
 	}

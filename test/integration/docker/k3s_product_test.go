@@ -475,9 +475,19 @@ func (lab *k3sLab) progress() string {
      WHERE (r.org_id,r.operation_id,r.step_no,r.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no))), E'\n'
     ORDER BY i.resource_fence), '')
 FROM step_signing_intents i LEFT JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)`, &steps)
-	lab.query(`SELECT coalesce(string_agg(format('%s %s %s', kind, state, errors[array_upper(errors,1)]->>'error'), E'\n' ORDER BY id), '')
+	lab.query(`SELECT coalesce(string_agg(format('%s %s %s/%s attempt=%s at=%s finalized=%s %s', kind, state, args->>'operation_id', args->>'step_no',
+    attempt, to_char(attempted_at,'HH24:MI:SS.MS'), to_char(finalized_at,'HH24:MI:SS.MS'), errors[array_upper(errors,1)]->>'error'), E'\n' ORDER BY id), '')
 FROM codename_queue.river_job WHERE kind='operation.step'`, &jobs)
-	return fmt.Sprintf("steps:\n%s\njobs:\n%s", steps, jobs)
+	var operations string
+	lab.query(`SELECT coalesce(string_agg(format('%s %s %s reason=%s finished=%s steps=[%s]', o.id, o.action, o.phase, o.reason,
+    to_char(o.finished_at,'HH24:MI:SS.MS'),
+    (SELECT string_agg(format('%s lease=%s completed=%s receipts=%s', s.step_no, to_char(s.lease_expires_at,'HH24:MI:SS.MS'),
+        to_char(s.completed_at,'HH24:MI:SS.MS'),
+        (SELECT string_agg(r.phase || '@' || to_char(r.committed_at,'HH24:MI:SS.MS'), ',' ORDER BY r.report_counter) FROM work_receipts r
+         WHERE (r.org_id,r.operation_id,r.step_no)=(s.org_id,s.operation_id,s.step_no))), '; ' ORDER BY s.step_no)
+     FROM operation_steps s WHERE (s.org_id,s.operation_id)=(o.org_id,o.id))), E'\n' ORDER BY o.created_at), '')
+FROM operations o`, &operations)
+	return fmt.Sprintf("steps:\n%s\njobs:\n%s\noperations:\n%s", steps, jobs, operations)
 }
 
 func (lab *k3sLab) deployments(revision string) []string {
