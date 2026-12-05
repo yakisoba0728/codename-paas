@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"log/slog"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -162,6 +163,10 @@ func receive(ctx context.Context, cancel context.CancelFunc, stream agentwire.St
 			case <-ctx.Done():
 				return
 			default:
+				// The session does not block the stream behind a slow
+				// consumer: it ends, and the next session reconciles.
+				slog.WarnContext(ctx, "agent receive buffer full; ending session",
+					"frame", string(frame.ProtoReflect().Descriptor().FullName()), "buffered", cap(frames))
 				return
 			}
 		}
