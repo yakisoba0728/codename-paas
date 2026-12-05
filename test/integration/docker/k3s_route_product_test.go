@@ -109,7 +109,7 @@ func (lab *k3sLab) planK3sProductRoute(api r4REST, target, agent work.ID, revisi
 		lab.t.Fatalf("the route plan names %s", route)
 	}
 	// T-KR16: the connector reports its cluster verification every 15 s
-	// between work. Applied late in that period, the route Apply holds the
+	// between work. Applied late in that period, the route Apply can hold the
 	// next report past the 25 s freshness.
 	lab.waitClusterVerificationAge(10*time.Second, 12*time.Second)
 	operation := api.apply(plan).Metadata.Uid.String()
@@ -196,18 +196,35 @@ func (lab *k3sLab) waitClusterVerificationAge(low, high time.Duration) {
 	})
 }
 
-// planWhileVerificationStale is T-KR16: while the connector runs the long
-// route Apply, its cluster verification passes the 25 s freshness and a K
-// route plan is E-RUN-002. It reports whether the operation outlived the
-// freshness; the Apply then always does, as it starts late in the period.
+// planWhileVerificationStale is T-KR16 (R-KR14): the connector does not
+// report its cluster verification while it runs the route Apply, and once the
+// verification is past the 25 s freshness a K route plan is E-RUN-002. The
+// Apply ends five seconds before its deadline, which the connector's session
+// lease bounds, so whether it outlives the freshness depends on where its
+// envelope lands in the 15 s report period: a report that goes out just
+// before the envelope arrives keeps the verification fresh to the end. The
+// 422 is checked whenever the verification goes stale during the Apply, and
+// every run checks that no report went out during it. It reports whether the
+// verification went stale.
 func (lab *k3sLab) planWhileVerificationStale(api r4REST, operation string) bool {
 	lab.t.Helper()
 	request := k3sRouteRequest("k3s-foreign", k3sForeignHostname, 1)
 	for {
 		var phase string
-		lab.query("SELECT phase::text FROM operations WHERE id=$1", &phase, operation)
-		if phase != "Running" && phase != "Queued" {
+		var reportedDuringApply bool
+		check(lab.t, lab.r2Fixture.admin.QueryRow(lab.ctx, `SELECT o.phase::text, coalesce((SELECT max(p.cluster_verified_at) FROM agent_progress_checkpoints p
+JOIN agents a ON (a.org_id,a.id)=(p.org_id,p.agent_id) WHERE a.revoked_at IS NULL AND p.cluster_binding_capability IS NOT NULL) >
+  (SELECT min(r.committed_at) FROM work_receipts r WHERE r.operation_id=o.id AND r.phase='Accepted'), false)
+FROM operations o WHERE o.id=$1`, operation).Scan(&phase, &reportedDuringApply))
+		switch {
+		case phase == "Failed" || phase == "Succeeded":
+			lab.t.Logf("T-KR16 제품 경로: Apply 중 클러스터 검증 보고 없음, Apply가 검증 %s 뒤 끝나 422 구간 없음(작업 직전 주기 보고)",
+				lab.clusterVerificationAge().Round(time.Second))
+			return false
+		case phase != "Running" && phase != "Queued":
 			lab.t.Fatalf("the route Apply ended %s before the cluster verification was %s old\n%s", phase, lab.clusterVerificationAge(), lab.progress())
+		case reportedDuringApply:
+			lab.t.Fatalf("the connector reported its cluster verification during the route Apply\n%s", lab.progress())
 		}
 		if lab.clusterVerificationAge() > 26*time.Second {
 			status, code := api.planStatus(r4RESTEnv+"/routes/plan", request)
@@ -233,10 +250,10 @@ JOIN operations o ON o.id=$1 WHERE a.revoked_at IS NULL AND p.cluster_binding_ca
 		return reported
 	})
 	status, code := api.planStatus(r4RESTEnv+"/routes/plan", k3sRouteRequest("k3s-foreign", k3sForeignHostname, 1))
-	if !stale || status != http.StatusCreated {
+	if status != http.StatusCreated {
 		lab.t.Fatalf("after the next cluster verification the K route plan returned %d %s", status, code)
 	}
-	lab.t.Log("T-KR16 제품 경로: Apply 뒤 첫 주기 보고 다음 같은 계획 201")
+	lab.t.Logf("T-KR16 제품 경로: Apply 뒤 첫 주기 보고 다음 같은 계획 201 (Apply 중 422 관측 %t)", stale)
 }
 
 // assertK3sForeignHost is T-KR7(a) on the product path: the plan has no
