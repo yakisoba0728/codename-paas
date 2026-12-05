@@ -25,6 +25,8 @@ Ubuntu 23.10 이후는 `kernel.apparmor_restrict_unprivileged_userns=1`이 기�
 
 빌드가 실패하면 에이전트가 운영 ID, 단계, 오류 코드와 함께 실패한 BuildKit 명령(`buildctl prune`, `buildctl build` 등)의 표준 오류 끝부분을 같은 저널에 남긴다. 빌드 secret 값과 자격 증명 형식은 가린다.
 
+빌드 전 캐시 정리(`buildctl prune`)가 실패하면 에이전트는 같은 빌드 컨테이너의 BuildKit을 한 번 다시 시작한다. 정전 같은 비정상 종료 뒤 첫 정리가 손상된 캐시 기록에서 실패하는 경우를 복구하기 위해서다. 다시 시작한 뒤 네트워크 필터를 다시 확인하고 정리를 재시도한다. 저널에는 `builder cache prune failed, restarting BuildKit once`와 실패한 정리의 표준 오류가 남는다. 재시도도 실패하면 빌드는 이전과 같이 `E-RUN-002`로 끝나고 제어 평면이 5분 뒤 다시 시도한다.
+
 ## 공급자 worker
 
 `CODENAME_PROVIDER_MATERIAL_SOCKET`을 지정하면 기본 `worker`가 공급자용 River 큐를 함께 처리한다. worker 역할 JSON의 `WorkerPrincipal`을 사용하며 환경에는 `CODENAME_PROVIDER_MATERIAL_API_UID`와 공통 키 파일 변수 `CODENAME_SECRET_MASTER_KEY_FILE`, `CODENAME_SECRET_KEYS_FILE`을 지정한다. API에는 같은 소켓 경로와 `CODENAME_PROVIDER_MATERIAL_WORKER_UID`를 지정한다. 커넥터 토큰과 tailnet 가입 키 발급은 `CODENAME_SECRET_RECIPIENTS_FILE`의 `connector`·`tailnet-join` 수신 키를 사용한다.

@@ -312,7 +312,9 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 		return err
 	}
 	if err := session.pruneCache(ctx); err != nil {
-		return err
+		if err := session.recoverCache(ctx, filter, err); err != nil {
+			return err
+		}
 	}
 	return session.solve(ctx, filter, secrets, ids, options)
 }

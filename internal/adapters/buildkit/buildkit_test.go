@@ -26,10 +26,16 @@ const testDocker = "/usr/bin/true"
 var errFake = errors.New("fixture command failed")
 
 type argvFixture struct {
-	t              *testing.T
-	cancel         context.CancelFunc
-	failAt         string
-	stderr         string
+	t      *testing.T
+	cancel context.CancelFunc
+	failAt string
+	// failTimes limits failAt to its first failTimes runs when positive.
+	failTimes int
+	failed    int
+	stderr    string
+	// openOnRestart opens the anchor filter when the build container starts a second time.
+	openOnRestart  bool
+	starts         int
 	corrupt        bool
 	badID          bool
 	noID           bool
@@ -62,7 +68,7 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		<-ctx.Done()
 		return execargv.Result{}, ctx.Err()
 	}
-	if operation == fixture.failAt {
+	if fixture.injectFailure(operation) {
 		if fixture.cancel != nil {
 			fixture.cancel()
 		}
@@ -88,6 +94,8 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		return execargv.Result{Stdout: []byte(fixture.anchorFilter)}, nil
 	case "run":
 		return fixture.runFilterHelper(stdin, args), nil
+	case "start":
+		fixture.start()
 	case "prune":
 		fixture.checkPrune(args)
 	case "secret":
@@ -109,6 +117,22 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		fixture.removed = true
 	}
 	return execargv.Result{}, nil
+}
+
+// injectFailure reports whether operation fails on this run.
+func (fixture *argvFixture) injectFailure(operation string) bool {
+	if operation != fixture.failAt || (fixture.failTimes > 0 && fixture.failed >= fixture.failTimes) {
+		return false
+	}
+	fixture.failed++
+	return true
+}
+
+func (fixture *argvFixture) start() {
+	fixture.starts++
+	if fixture.starts == 2 && fixture.openOnRestart {
+		fixture.anchorFilter = strings.Replace(fixture.anchorFilter, "-d 203.0.113.1/32 -j REJECT", "-d 203.0.113.1/32 -j ACCEPT", 1)
+	}
 }
 
 func (fixture *argvFixture) checkPrune(args []string) {
