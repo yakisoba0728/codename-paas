@@ -187,11 +187,15 @@ func spoolSnapshot(t *testing.T, directory string) []byte {
 	return all
 }
 
-// spoolEntry returns the text of the one spool entry at offset in a snapshot.
+// spoolEntry returns the text of the one spool entry at offset in a snapshot. A spool file is a binary header followed
+// by one JSON entry per line, so the first entry shares its line with the header.
 func spoolEntry(t *testing.T, snapshot []byte, offset int64) string {
 	t.Helper()
 	var found []string
 	for line := range bytes.SplitSeq(snapshot, []byte("\n")) {
+		if start := bytes.Index(line, []byte(`{"offset":`)); start > 0 {
+			line = line[start:]
+		}
 		var entry struct {
 			Offset *int64  `json:"offset"`
 			Text   *string `json:"safeText"`
