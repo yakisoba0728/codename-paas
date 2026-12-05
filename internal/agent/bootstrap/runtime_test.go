@@ -197,7 +197,14 @@ func serviceAccountFixture(t *testing.T, deny bool) *KubernetesRuntimeConfig {
 			_, _ = io.WriteString(w, `{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview",`+
 				`"status":{"userInfo":{"username":"system:serviceaccount:workloads:connector"}}}`)
 		case "/apis/authorization.k8s.io/v1/selfsubjectrulesreviews":
-			_, _ = io.WriteString(w, `{"status":{"incomplete":false}}`)
+			// The chart's ingress Role in the connector namespace.
+			_, _ = io.WriteString(w, `{"status":{"incomplete":false,"resourceRules":[`+
+				`{"apiGroups":["apps"],"resources":["deployments"],"verbs":["get","list","create","patch","delete"]},`+
+				`{"apiGroups":["discovery.k8s.io"],"resources":["endpointslices"],"verbs":["get","list","watch"]},`+
+				`{"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch"]},`+
+				`{"apiGroups":["apps"],"resources":["replicasets"],"verbs":["get","list","watch"]},`+
+				`{"apiGroups":[""],"resources":["services"],"verbs":["get","create","update","patch"]},`+
+				`{"apiGroups":["networking.k8s.io"],"resources":["ingresses"],"verbs":["get","create","patch"]}]}}`)
 		case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
 			_, _ = io.WriteString(w, `{"status":{"allowed":false}}`)
 		case "/apis/cert-manager.io/v1":

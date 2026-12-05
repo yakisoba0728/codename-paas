@@ -228,8 +228,15 @@ func TestAckLostBeforeAndAfterCommit(t *testing.T) {
 			if !before {
 				wantPhase(t, f.control, workcodec.Completed)
 			}
-			if wait(t, done) == nil {
-				t.Fatal("expected interrupted stream")
+			// Both sides wait ReceiptAckWait for the lost ack before the
+			// session ends.
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("expected interrupted stream")
+				}
+			case <-time.After(agentwire.ReceiptAckWait + 5*time.Second):
+				t.Fatal("the session outlived the lost ack")
 			}
 			stop()
 			f.start(t, v)
