@@ -91,6 +91,7 @@ JOIN routes route ON (route.org_id,route.application_id)=(o.org_id,o.subject_id)
 		return ready
 	})
 	prod := f.heldProductREST()
+	assertChangedShiftReviewBoundaries(t, prod, parent, appID)
 	checkHeldChoice(prod, parent, "skip", 201, "")
 	checkHeldChoice(prod, parent, "rollback", 201, "")
 	plan := checkHeldChoice(prod, parent, "retry", 201, "")
@@ -123,6 +124,34 @@ FROM operations c JOIN operations p ON (p.org_id,p.id)=(c.org_id,c.subject_id) W
 	}
 	f.assertR4Shift(edge, childID, r4EdgeRoute, r4AliasHost, 2, 5)
 	f.waitR4Rollout(applyHeldMatrixRevision(prod, &app, healthy))
+}
+
+func assertChangedShiftReviewBoundaries(t *testing.T, api r4REST, parent, app string) {
+	t.Helper()
+	f := api.f
+	var checkpoint, original string
+	f.query(`SELECT id::text FROM domain_events WHERE event_type='example.codename.release.checkpoint'
+AND source='application/' || $1 ORDER BY occurred_at DESC,id DESC LIMIT 1`, &checkpoint, app)
+	f.query(`SELECT payload::text FROM domain_events WHERE id=$1`, &original, checkpoint)
+	for _, boundary := range []struct{ field, value string }{
+		{"RouteShiftIndex", "1"}, {"Receipt", "{}"},
+	} {
+		t.Logf("changed Shift boundary: %s", boundary.field)
+		f.sql(`UPDATE domain_events SET payload=jsonb_set(payload,ARRAY['Run','Current',$2],$3::jsonb)
+WHERE id=$1`, checkpoint, boundary.field, boundary.value)
+		assertChangedShiftCanStop(api, parent)
+		f.sql(`UPDATE domain_events SET payload=$2::jsonb WHERE id=$1`, checkpoint, original)
+	}
+	t.Log("changed Shift boundary: rollback parent")
+	f.sql(`UPDATE operations SET action='planReleaseRollback' WHERE id=$1`, parent)
+	assertChangedShiftCanStop(api, parent)
+	f.sql(`UPDATE operations SET action='planAppDeploy' WHERE id=$1`, parent)
+}
+
+func assertChangedShiftCanStop(api r4REST, parent string) {
+	checkHeldChoice(api, parent, "retry", 422, "E-REQ-006")
+	checkHeldChoice(api, parent, "skip", 201, "")
+	checkHeldChoice(api, parent, "rollback", 201, "")
 }
 
 func TestProductDockerHeldRouteRejectsOlderEdgeRetry(t *testing.T) {

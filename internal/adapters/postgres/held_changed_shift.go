@@ -18,7 +18,7 @@ import (
 
 func (db *tenantTx) acceptChangedHeldShift(ctx context.Context, plan model.ChangePlan, app pgtype.UUID, hold deploymentHold) error {
 	parent, err := db.heldParent(ctx, hold.Parent)
-	if err != nil || !parent.ReleaseID.Valid {
+	if err != nil || !changedShiftParent(parent) {
 		return errcode.New(errcode.PLAN003, err)
 	}
 	position := rolloutPosition(plan.Scope, app.Bytes)
@@ -48,6 +48,21 @@ func (db *tenantTx) acceptChangedHeldShift(ctx context.Context, plan model.Chang
 	}
 	return db.reserveDockerRouteShifts(ctx, operation.ID, shifts,
 		map[pgtype.UUID]int32{placement: signedStepNumber(uint32(hold.Step))}, len(state.Run.Plan.Deployments))
+}
+
+func changedShiftParent(parent sqlgen.LoadScopedHeldDeploymentRow) bool {
+	return parent.Action == string(deploy.Action) && parent.ReleaseID.Valid
+}
+
+func (db *tenantTx) reviewChangedHeldShift(ctx context.Context, parent sqlgen.LoadScopedHeldDeploymentRow, hold deploymentHold) error {
+	state, err := db.readRolloutSnapshot(ctx, rolloutPosition(db.session.scope.Ref(), parent.SubjectID.Bytes))
+	if err != nil {
+		return err
+	}
+	if !changedShiftParent(parent) || !matchesChangedShift(state, hold) {
+		return errcode.WithDetail(errcode.REQ006, "변경된 라우트 효과를 이 보류 단계에서 재시도할 수 없습니다. 건너뛰거나 되돌린 뒤 새 계획을 만드세요.")
+	}
+	return nil
 }
 
 func matchesChangedShift(state releases.State, hold deploymentHold) bool {

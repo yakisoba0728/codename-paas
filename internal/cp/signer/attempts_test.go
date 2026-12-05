@@ -42,15 +42,16 @@ func TestHeldRetryProofOnlyAuthorizesItsSuccessor(t *testing.T) {
 		Plan: work.ID{10}, Resolution: work.ID{11}, Org: old.OrganizationID, Parent: old.OperationID,
 		Step: old.Step, Digest: old.WorkDigest, PriorAttempt: 1, Applied: true, Human: true, Retry: true,
 	}
-	verify := func(t *testing.T, prior ports.SignedEnvelope, proposed workcodec.SignerEnvelope, candidate HeldRetryProof, want error) {
+	verify := func(t *testing.T, prior ports.SignedEnvelope, proposed workcodec.SignerEnvelope, candidate HeldRetryProof, at time.Time, want error) {
 		t.Helper()
-		cached, err := checkAttempts(&proposed, Attempts{Latest: prior, HeldRetry: candidate}, trust.Identity{}, public, now)
+		cached, err := checkAttempts(&proposed, Attempts{Latest: prior, HeldRetry: candidate}, trust.Identity{}, public, at)
 		if cached || !errors.Is(err, want) {
 			t.Fatalf("cached=%t, error=%v, want %v", cached, err, want)
 		}
 	}
-	verify(t, latest, next, HeldRetryProof{}, trust.ErrDenied)
-	verify(t, latest, next, proof, nil)
+	verify(t, latest, next, HeldRetryProof{}, now, trust.ErrDenied)
+	verify(t, latest, next, proof, now.Add(-time.Nanosecond), trust.ErrDenied)
+	verify(t, latest, next, proof, now.Add(time.Nanosecond), nil)
 	for _, alter := range []func(*HeldRetryProof){
 		func(p *HeldRetryProof) { p.Applied = false },
 		func(p *HeldRetryProof) { p.Human = false },
@@ -61,12 +62,12 @@ func TestHeldRetryProofOnlyAuthorizesItsSuccessor(t *testing.T) {
 	} {
 		changed := proof
 		alter(&changed)
-		verify(t, latest, next, changed, trust.ErrDenied)
+		verify(t, latest, next, changed, now, trust.ErrDenied)
 	}
 	next.IssuedAt, next.ExpiresAt = old.IssuedAt, old.ExpiresAt
 	second := signedAttempt(t, &next, key)
 	next.Attempt, next.Sequence, next.LeaseFence = 3, 3, 3
-	verify(t, second, next, proof, trust.ErrDenied)
+	verify(t, second, next, proof, now, trust.ErrDenied)
 }
 
 func signedAttempt(t *testing.T, envelope *workcodec.SignerEnvelope, key ed25519.PrivateKey) ports.SignedEnvelope {

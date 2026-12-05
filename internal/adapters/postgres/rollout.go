@@ -81,6 +81,11 @@ func (db *tenantTx) readRollout(ctx context.Context, params sqlgen.ReadRolloutCh
 	if err := db.queries.LockReleaseApplication(ctx, work.ID(params.OrgID.Bytes).String()+"/"+params.Source); err != nil {
 		return state, databaseError("could not lock application rollout", err)
 	}
+	return db.readRolloutSnapshot(ctx, params)
+}
+
+func (db *tenantTx) readRolloutSnapshot(ctx context.Context, params sqlgen.ReadRolloutCheckpointParams) (releases.State, error) {
+	var state releases.State
 	payload, err := db.queries.ReadRolloutCheckpoint(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return state, nil

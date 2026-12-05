@@ -170,6 +170,9 @@ func (db *tenantTx) reviewHeldBoundary(ctx context.Context, row sqlgen.LoadScope
 	}
 	if reason == model.ReasonRiskEscalated {
 		hold, err := db.riskHold(ctx, row)
+		if err == nil && resolution == deploy.Retry && hold.ChangedShift != (work.ID{}) {
+			err = db.reviewChangedHeldShift(ctx, row, hold)
+		}
 		hold.Review = heldResolutionRequirements(resolution, reason)
 		return hold, err
 	}

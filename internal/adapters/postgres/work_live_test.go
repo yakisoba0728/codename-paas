@@ -757,12 +757,14 @@ func TestCancelledNodeStepWaitsOnlyForUnconfirmedEffect(t *testing.T) {
 		report   string
 		want     sqlgen.OperationPhase
 		finished bool
+		proved   bool
 	}{
-		{"unsigned", 0, "", sqlgen.OperationPhaseCancelled, true},
-		{"before quiescence", time.Second, "ResultUnknown", sqlgen.OperationPhaseCancelling, false},
-		{"after quiescence", 66 * time.Second, "ResultUnknown", sqlgen.OperationPhaseHeld, false},
-		{"completed", time.Second, "Completed", sqlgen.OperationPhasePartiallyApplied, true},
-		{"rejected", time.Second, "Rejected", sqlgen.OperationPhaseCancelled, true},
+		{"unsigned", 0, "", sqlgen.OperationPhaseCancelled, true, false},
+		{"before quiescence", time.Second, "ResultUnknown", sqlgen.OperationPhaseCancelling, false, false},
+		{"after quiescence", 66 * time.Second, "ResultUnknown", sqlgen.OperationPhaseHeld, false, false},
+		{"completed", time.Second, "Completed", sqlgen.OperationPhasePartiallyApplied, true, false},
+		{"rejected", time.Second, "Rejected", sqlgen.OperationPhaseCancelled, true, false},
+		{"proved unaccepted", 2 * time.Minute, "", sqlgen.OperationPhaseCancelled, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n := createOperationFixture(t, ctx, api, byte(171+i), false, false)
@@ -770,7 +772,12 @@ func TestCancelledNodeStepWaitsOnlyForUnconfirmedEffect(t *testing.T) {
 			fence, err := worker.Acquire(ctx, fixtureStepKey(n))
 			requireOK(t, err)
 			if tc.age != 0 {
-				signFixtureStep(t, ctx, worker, fence, time.Now().Add(-tc.age))
+				var now time.Time
+				requireOK(t, worker.pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now))
+				signFixtureStep(t, ctx, worker, fence, now.Add(-tc.age))
+				if tc.proved {
+					setHeldFixtureJournalProof(t, ctx, now)
+				}
 			}
 			op := postgresID(work.ID(n.OperationID))
 			requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
