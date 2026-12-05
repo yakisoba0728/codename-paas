@@ -83,6 +83,13 @@ JOIN routes route ON (route.org_id,route.application_id)=(o.org_id,o.subject_id)
 		f.query(`SELECT phase='Held' AND reason='risk-escalated' FROM operations WHERE id=$1`, &held, parent)
 		return held
 	})
+	var reviewedAt time.Time
+	f.query(`SELECT clock_timestamp()`, &reviewedAt)
+	f.waitWithin(20*time.Second, "the held Shift keeps collecting fresh signed readiness", func() bool {
+		var ready bool
+		f.query(`SELECT EXISTS (SELECT FROM rollout_workload_evidence WHERE operation_id=$1 AND observed_at>$2)`, &ready, parent, reviewedAt)
+		return ready
+	})
 	prod := f.heldProductREST()
 	checkHeldChoice(prod, parent, "skip", 201, "")
 	checkHeldChoice(prod, parent, "rollback", 201, "")

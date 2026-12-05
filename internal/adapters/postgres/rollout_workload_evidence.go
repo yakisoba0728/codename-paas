@@ -55,7 +55,8 @@ WHERE i.org_id=$1 AND i.operation_id=$2 AND i.step_no=$3 AND i.agent_id=$4 AND i
     AND (a.enrollment_generation,a.trust_generation) = (i.enrollment_generation,i.trust_generation)
     AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL AND i.role=ANY(a.approved_roles)
     AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback','planResolveHeldOperation') AND o.scope_kind='environment'
-    AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL AND o.phase IN ('Prepare','Verify','Shift','Drain')
+    AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL
+    AND (o.phase IN ('Prepare','Verify','Shift','Drain') OR (o.phase='Held' AND o.reason='risk-escalated'))
     AND c.activated_at IS NOT NULL AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp()
     AND c.expires_at > statement_timestamp() AND install.id=$10 AND install.trust_generation=i.trust_generation
     AND NOT (install.issuance_locked OR install.restore_locked OR install.upgrade_failed_locked)
