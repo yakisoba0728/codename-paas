@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=scripts/dev/fixture-labels.bash
+source "$script_dir/fixture-labels.bash"
+require_local_docker
+fixture_labels
+
+failed=0
+probe=
+cleanup() {
+    if [[ -n $probe ]]; then docker network rm "$probe" >/dev/null; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+networks=$(docker network ls --quiet)
+printf 'Docker 네트워크 %s개\n' "$(wc -w <<< "$networks")"
+if probe=$(docker network create "${FIXTURE_LABEL_ARGS[@]}" "cn-preflight-$$-$RANDOM"); then
+    printf 'Docker 주소 풀에서 시험 네트워크를 할당했습니다.\n'
+    if cleanup; then probe=; else failed=1; fi
+else
+    printf 'Docker 주소 풀에서 시험 네트워크를 할당하지 못했습니다.\n' >&2
+    failed=1
+fi
+
+root=$(docker info --format '{{.DockerRootDir}}')
+disk=$(LC_ALL=C df -P -- "$root" "$PWD")
+if ! awk 'NR > 1 && !seen[$6]++ {
+    printf "디스크 %s 사용률 %s\n", $6, $5
+    if ($5 + 0 >= 80) failed = 1
+} END { exit failed }' <<< "$disk"; then
+    printf '디스크 사용률이 80%% 이상입니다.\n' >&2
+    failed=1
+fi
+
+run_label=codename.example/test-run
+runs=$(docker container ls --all --filter "label=$run_label" --format "{{.Label \"$run_label\"}}")
+network_runs=$(docker network ls --filter "label=$run_label" --format "{{.Label \"$run_label\"}}")
+volume_runs=$(docker volume ls --filter "label=$run_label" --format "{{.Label \"$run_label\"}}")
+standalone=$(docker container ls --all --format     "{{.Label \"$run_label\"}}|{{.Label \"codename.example/fixture-project\"}}|{{.Label \"codename.example/fixture\"}}|{{.Label \"codename.local-candidate\"}}")
+labs=$(awk 'NF' <<< "$runs"$'\n'"$network_runs"$'\n'"$volume_runs" | sort -u | wc -l)
+# run 라벨이 없는 PostgreSQL 템플릿과 webhook 등은 컨테이너 단위로 센다.
+fixtures=$(awk -F '|' '$1 == "" && ($2 == "codename-paas" || $3 != "" || $4 != "") { count++ }
+    END { print count+0 }' <<< "$standalone")
+printf '남아 있는 프로젝트 랩 %s개, 독립 픽스처 컨테이너 %s개\n' "$labs" "$fixtures"
+
+if ! "$script_dir/heavy" --status; then
+    printf 'heavy 대기열 또는 슬롯 상태를 확인하세요.\n' >&2
+    failed=1
+fi
+exit "$failed"

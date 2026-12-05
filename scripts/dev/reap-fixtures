@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=scripts/dev/fixture-labels.bash
+source "$(dirname -- "$0")/fixture-labels.bash"
+
+apply=0
+prefix=
+while (( $# )); do
+    case "$1" in
+        --apply) apply=1; shift ;;
+        --name-prefix)
+            [[ -n ${2:-} ]] || { printf '자원 이름의 접두사를 지정하세요.\n' >&2; exit 2; }
+            prefix=$2
+            shift 2 ;;
+        --help) printf '사용법: %s [--apply] [--name-prefix 접두사]\n' "$0"; exit ;;
+        *) printf '알 수 없는 옵션입니다. %s\n' "$1" >&2; exit 2 ;;
+    esac
+done
+
+require_local_docker
+namespace=$(readlink /proc/self/ns/pid)
+if (( ! apply )); then
+    printf '미리보기입니다. 삭제하려면 --apply를 지정하세요.\n'
+fi
+project=codename.example/fixture-project
+pid_label=codename.example/fixture-owner-pid
+created_label=codename.example/fixture-created-at
+ns_label=codename.example/fixture-pid-namespace
+status=0
+found=0
+# 의존 자원을 먼저 제거하고, 볼륨은 개별 라벨을 확인해 제거한다.
+for kind in container network volume; do
+    options=(--no-trunc)
+    labels=.Labels
+    if [[ $kind == container ]]; then
+        options+=(--all)
+        labels=.Config.Labels
+    fi
+    if [[ $kind == volume ]]; then options=(); fi
+    ids=$(docker "$kind" ls "${options[@]}" --quiet --filter "label=$project=codename-paas")
+    format="{{.Name}}|{{index $labels \"$project\"}}|{{index $labels \"$pid_label\"}}|{{index $labels \"$created_label\"}}|{{index $labels \"$ns_label\"}}"
+    while IFS= read -r id; do
+        [[ -n $id ]] || continue
+        if ! record=$(docker "$kind" inspect --format "$format" "$id"); then
+            status=1
+            continue
+        fi
+        IFS='|' read -r name owner pid created owner_namespace <<< "$record"
+        name=${name#/}
+        case "$name" in labflow-*|devdb-*|ctf-harness-*) continue ;; esac
+        [[ $name == "$prefix"* && $owner == codename-paas && $owner_namespace == "$namespace" ]] || continue
+        [[ $pid =~ ^[1-9][0-9]{0,6}$ && $created =~ ^[1-9][0-9]{0,11}$ ]] || continue
+        # 권한 오류와 PID가 존재하지 않는 경우를 구별한다.
+        if error=$(LC_ALL=C kill -0 "$pid" 2>&1) || [[ $error != *" No such process" ]]; then
+            continue
+        fi
+        (( found += 1 ))
+        if (( apply )); then
+            options=()
+            if [[ $kind == container ]]; then options=(--force); fi
+            if docker "$kind" rm "${options[@]}" "$id" >/dev/null; then
+                printf '삭제 완료 %s %s (PID %s)\n' "$kind" "$name" "$pid"
+            else
+                status=1
+            fi
+        else
+            printf '삭제 대상 %s %s (PID %s)\n' "$kind" "$name" "$pid"
+        fi
+    done <<< "$ids"
+done
+printf '회수 대상 %d개\n' "$found"
+exit "$status"

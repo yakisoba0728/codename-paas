@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""무거운 로컬 시험의 동시 실행을 제한한다."""
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import time
+
+
+BUDGET = 24
+DEFAULT_WEIGHT = 3
+SLOT_COUNT = Path("/tmp/cn-heavy-slots")
+STATE = Path(f"/tmp/cn-heavy-{os.getuid()}")
+SCRIPT = str(Path(__file__).resolve())
+
+
+def slot_paths():
+    try:
+        raw = SLOT_COUNT.read_text().strip()
+        count = int(raw)
+        if count < 1:
+            raise ValueError
+    except FileNotFoundError:
+        count = 6
+    except ValueError:
+        raise SystemExit(f"슬롯 개수는 양의 정수여야 합니다. {SLOT_COUNT}") from None
+    return [Path(f"/tmp/cn-heavy-slot-{index}.lock") for index in range(1, count + 1)]
+
+
+def is_free(path):
+    try:
+        with path.open("r") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+    except FileNotFoundError:
+        return True
+
+
+def prepare_state():
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    info = STATE.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise SystemExit(f"현재 사용자 전용 상태 디렉터리가 필요합니다. {STATE}")
+
+
+@contextmanager
+def admission():
+    prepare_state()
+    with (STATE / "admission.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def jobs():
+    waiting = []
+    active = 0
+    reserved = set()
+    for ticket in sorted(STATE.glob("*.job")):
+        if is_free(ticket):
+            ticket.unlink()
+            continue
+        fields = ticket.read_text().split()
+        if not fields:
+            # 상태를 쓰던 프로세스가 종료됐다. flock이 끝나면 이 파일도 정리한다.
+            continue
+        slot, weight = fields
+        if slot == "waiting":
+            waiting.append(ticket)
+        else:
+            active += int(weight)
+            reserved.add(slot)
+    return waiting, active, reserved
+
+
+def show_status():
+    with admission():
+        paths = slot_paths()
+        waiting, active, reserved = jobs()
+        busy = sum(path.name in reserved or not is_free(path) for path in paths)
+    print(f"heavy 슬롯 {busy}/{len(paths)}개 사용 중, "
+          f"가중치 {active}/{BUDGET}, 대기 {len(waiting)}건")
+    return int(busy == len(paths) or active + DEFAULT_WEIGHT > BUDGET or bool(waiting))
+
+
+def run(staging, weight, command):
+    with admission():
+        ticket = STATE / f"{time.monotonic_ns():020d}-{staging.name}.job"
+        staging.write_text(f"waiting {weight}\n")
+        staging.rename(ticket)
+    try:
+        while True:
+            with admission():
+                waiting, active, reserved = jobs()
+                if waiting[0] == ticket and active + weight <= BUDGET:
+                    slot = next((path for path in slot_paths()
+                                     if path.name not in reserved and is_free(path)), None)
+                    if slot is not None:
+                        ticket.write_text(f"{slot.name} {weight}\n")
+                        break
+            time.sleep(0.2)
+        gomaxprocs, parallelism = (4, 2) if weight <= 3 else (8, 4)
+        env = os.environ.copy()
+        env.setdefault("GOMAXPROCS", str(gomaxprocs))
+        if not any(flag == "-p" or flag.startswith("-p=") for flag in env.get("GOFLAGS", "").split()):
+            env["GOFLAGS"] = (env.get("GOFLAGS", "") + f" -p={parallelism}").strip()
+        print(f"[heavy] {slot.stem} 예약, 가중치 {weight}/{BUDGET}", flush=True, file=sys.stderr)
+        # 옛 실행기가 먼저 이 슬롯을 확보했다면 해당 작업이 끝날 때까지 기다린다.
+        os.execvpe("flock", ["flock", "-o", str(slot), *command], env)
+    finally:
+        with admission():
+            ticket.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--weight", type=int, default=DEFAULT_WEIGHT, help="작업 가중치 (기본 3, 예산 24)")
+    parser.add_argument("--status", action="store_true", help="슬롯과 대기열 상태 출력")
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="실행할 명령과 인자")
+    args = parser.parse_args()
+    if args.status and not args.command:
+        return show_status()
+    if args.command[:1] == ["--"]:
+        args.command.pop(0)
+    if args.status or not args.command or not 1 <= args.weight <= BUDGET:
+        parser.error("가중치 1~24와 실행할 명령을 지정하세요.")
+    # flock의 부모만 작업 등록 파일을 잠근다. 실제 명령에는 잠금 FD가 없다.
+    prepare_state()
+    fd, staging = tempfile.mkstemp(prefix="ticket-", dir=STATE)
+    os.close(fd)
+    os.execvp("flock", ["flock", "-o", staging, SCRIPT, "--run-ticket", staging,
+                       str(args.weight), *args.command])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--run-ticket"]:
+        try:
+            sys.exit(run(Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]))
+        except KeyboardInterrupt:
+            sys.exit(130)
+    sys.exit(main())
