@@ -51,6 +51,8 @@ type gatewayAuthority struct {
 	peer Peer
 	err  error
 	ack  *agentwire.ReceiptAck
+	// await replaces the ack wait when set.
+	await func(context.Context) (*agentwire.ReceiptAck, error)
 }
 
 func (a *gatewayAuthority) Authenticate(context.Context, *x509.Certificate) (Peer, error) {
@@ -67,7 +69,10 @@ func (a *gatewayAuthority) CheckActiveSession(context.Context, Peer, string) err
 
 func (a *gatewayAuthority) CloseSession(context.Context, Peer, string) error { return nil }
 
-func (a *gatewayAuthority) AwaitAck(context.Context, Peer, Scope, uint64) (*agentwire.ReceiptAck, error) {
+func (a *gatewayAuthority) AwaitAck(ctx context.Context, _ Peer, _ Scope, _ uint64) (*agentwire.ReceiptAck, error) {
+	if a.await != nil {
+		return a.await(ctx)
+	}
 	return a.ack, nil
 }
 
@@ -96,11 +101,56 @@ func TestHelloMustMatchAuthenticatedIdentity(t *testing.T) {
 	}
 }
 
-type receiptInbox struct{ calls int }
+type receiptInbox struct {
+	calls int
+	left  time.Duration
+}
 
-func (i *receiptInbox) Insert(context.Context, Scope, []byte) error {
+func (i *receiptInbox) Insert(ctx context.Context, _ Scope, _ []byte) error {
 	i.calls++
+	if deadline, ok := ctx.Deadline(); ok {
+		i.left = time.Until(deadline)
+	}
 	return nil
+}
+
+// TestReceiptAckWaitsAsLongAsTheNode: the gateway bounds the inbox insert by
+// its check timeout, but waits for the worker to commit the receipt as long
+// as the node waits for the ack (agentwire.ReceiptAckWait), so a slow commit
+// does not end the node's session before the node would.
+func TestReceiptAckWaitsAsLongAsTheNode(t *testing.T) {
+	peer := testPeer()
+	cp := &agentwire.HelloResult{SessionId: "00000000-0000-4000-8000-000000000005"}
+	l := live{peer: peer, hello: peer.Identity, checkpoint: cp}
+	inbox := &receiptInbox{}
+	ack := &agentwire.ReceiptAck{}
+	var left time.Duration
+	authority := &gatewayAuthority{await: func(ctx context.Context) (*agentwire.ReceiptAck, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			return nil, errors.New("unbounded ack wait")
+		}
+		left = time.Until(deadline)
+		return ack, nil
+	}}
+	g := &Gateway{Authority: authority, Inbox: inbox}
+	s, wire := testStream()
+	r := &agentwire.Receipt{
+		AgentId: peer.Identity.AgentId, TargetId: peer.Identity.TargetId, EnrollmentGeneration: 1, TrustGeneration: 1,
+		ReportProof: &agentwire.ReportProof{AgentId: peer.Identity.AgentId, SessionId: cp.SessionId},
+	}
+	if err := g.receipt(t.Context(), s, l, r); err != nil || len(wire.out) != 1 || wire.out[0] != ack {
+		t.Fatalf("receipt ack was not relayed: %v", err)
+	}
+	if inbox.left > checkTimeout || left <= checkTimeout || left < agentwire.ReceiptAckWait-time.Second || left > agentwire.ReceiptAckWait {
+		t.Fatalf("receipt waits: insert %v, ack %v; want the check timeout and the node's %v", inbox.left, left, agentwire.ReceiptAckWait)
+	}
+	// An ack that does not come in that time still ends the session; the
+	// node sends the receipt again on the next one.
+	authority.await = func(context.Context) (*agentwire.ReceiptAck, error) { return nil, context.DeadlineExceeded }
+	if err := g.receipt(t.Context(), s, l, r); err == nil || len(wire.out) != 1 {
+		t.Fatalf("a receipt without an ack was answered: %v", err)
+	}
 }
 
 func TestReceiptAgentMustMatchAuthenticatedIdentity(t *testing.T) {

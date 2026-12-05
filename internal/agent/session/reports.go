@@ -97,7 +97,7 @@ func (l *live) ack(ctx context.Context, ack *workcodec.ReceiptAck) error {
 }
 
 func (l *live) await(ctx context.Context, accept func(workcodec.Message) (bool, error)) error {
-	timer := time.NewTimer(12 * time.Second)
+	timer := time.NewTimer(agentwire.ReceiptAckWait)
 	defer timer.Stop()
 	for {
 		select {

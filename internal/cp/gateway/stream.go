@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -605,16 +606,31 @@ func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentw
 	if err != nil {
 		return agentwire.Denied()
 	}
-	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
+	inserted, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	if err := g.Inbox.Insert(bounded, scope, body); err != nil {
+	if err := g.Inbox.Insert(inserted, scope, body); err != nil {
 		return agentwire.Unavailable()
 	}
-	ack, err := g.Authority.AwaitAck(bounded, l.peer, scope, proof.ReportSequence)
+	// The worker commits the receipt and the signer signs its ack. The node
+	// waits agentwire.ReceiptAckWait for it before it ends the session, so
+	// the gateway waits as long instead of ending the session first.
+	waiting, stop := context.WithTimeout(ctx, agentwire.ReceiptAckWait)
+	defer stop()
+	started := time.Now()
+	ack, err := g.Authority.AwaitAck(waiting, l.peer, scope, proof.ReportSequence)
+	waited := time.Since(started)
 	if err != nil || ack == nil {
+		slog.WarnContext(ctx, "receipt ack not committed in time; the node sends the receipt again on its next session",
+			"agent_id", scope.Agent, "report_sequence", proof.ReportSequence, "waited", waited.Round(time.Millisecond), "error", err)
 		return agentwire.Unavailable()
 	}
-	if err := g.check(bounded, l.peer, l.checkpoint.SessionId); err != nil {
+	if waited > checkTimeout {
+		slog.WarnContext(ctx, "slow receipt ack", "agent_id", scope.Agent, "report_sequence", proof.ReportSequence,
+			"waited", waited.Round(time.Millisecond))
+	}
+	checked, cancelCheck := context.WithTimeout(ctx, checkTimeout)
+	defer cancelCheck()
+	if err := g.check(checked, l.peer, l.checkpoint.SessionId); err != nil {
 		return err
 	}
 	return s.Send(ack)
