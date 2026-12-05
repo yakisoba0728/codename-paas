@@ -29,6 +29,9 @@ const (
 	nextEnv      = "CODENAME_TEST_AGENT_UPGRADE_NEXT"      // N+1: an earlier preserved local candidate's bundle
 	// The RC ledger sets the candidate commit; N must be the release build of that commit, not an older bundle.
 	candidateSHAEnv = "CODENAME_TEST_RC_CANDIDATE_SHA"
+	// The public key the candidate's release build signed its SHA256SUMS with, given apart from the bundle; the bundle's
+	// own cosign.pub cannot vouch for it.
+	candidateKeyEnv = "CODENAME_TEST_RC_CANDIDATE_PUBLIC_KEY"
 	cosignEnv       = "CODENAME_TEST_COSIGN" // the pinned cosign (scripts/ci/install-tool cosign)
 	hostImageDir    = "host"
 	stateDir        = "/var/lib/codename-agent-upgrade"
@@ -74,6 +77,44 @@ func readReleaseBuild(t *testing.T, env string) releaseBuild {
 		t.Fatal(err)
 	}
 	return releaseBuild{dir: dir, source: strings.TrimSpace(string(source)), agent: agent, digest: digest}
+}
+
+// signedFrom binds SOURCE_COMMIT to the signed contents of the release build before builtFrom reads it: the build's
+// SHA256SUMS must verify with the candidate's signing key (the same offline cosign verify-blob as the bundle's
+// VERIFY.txt) and list SOURCE_COMMIT, BOM.tsv and the agent with the digests of the files the journey reads. A relabelled
+// or re-summed bundle fails here; without a named candidate (a local run outside the ledger) nothing is required.
+func (b releaseBuild) signedFrom(candidate, key, cosign string) error {
+	if candidate == "" {
+		return nil
+	}
+	if key == "" {
+		return fmt.Errorf("the RC ledger names the candidate %s but %s is not set", candidate, candidateKeyEnv)
+	}
+	sums := filepath.Join(b.dir, "SHA256SUMS")
+	verify := exec.Command(cosign, "verify-blob", "--insecure-ignore-tlog", "--key", key, "--bundle", sums+".sigstore.json", sums)
+	if out, err := verify.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: SHA256SUMS does not verify with %s: %v %s", b.dir, key, err, out)
+	}
+	listed, err := os.ReadFile(sums)
+	if err != nil {
+		return err
+	}
+	signed := map[string]string{}
+	for line := range strings.Lines(string(listed)) {
+		if digest, name, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "  "); ok {
+			signed[name] = digest
+		}
+	}
+	for _, name := range []string{"SOURCE_COMMIT", "BOM.tsv", "linux-amd64/codename-agent"} {
+		content, err := os.ReadFile(filepath.Join(b.dir, name))
+		if err != nil {
+			return err
+		}
+		if sum := sha256.Sum256(content); signed[name] != hex.EncodeToString(sum[:]) {
+			return fmt.Errorf("%s: %s is not the signed one (SHA256SUMS lists %q)", b.dir, name, signed[name])
+		}
+	}
+	return b.builtFrom(candidate)
 }
 
 // builtFrom requires the release build to come from the candidate commit when the RC ledger names one: a bundle left
@@ -253,7 +294,7 @@ func TestAgentUpgradeJourney(t *testing.T) {
 	if installedBuild.digest == targetBuild.digest {
 		t.Fatal("N and N+1 are the same bytes")
 	}
-	if err := installedBuild.builtFrom(os.Getenv(candidateSHAEnv)); err != nil {
+	if err := installedBuild.signedFrom(os.Getenv(candidateSHAEnv), os.Getenv(candidateKeyEnv), cosign); err != nil {
 		t.Fatal(err)
 	}
 	routes, resolver := hostNetwork(t)
@@ -300,7 +341,7 @@ func TestAgentUpgradeJourney(t *testing.T) {
 		h.t = t
 		// The case definition records the run's anchors through this line (rulings/agent-upgrade-keyless-cell.md R6).
 		t.Log(setup)
-		t.Logf("release bundle: source=%s agent=%s", installedBuild.source, installedBuild.digest)
+		t.Logf("release bundle: source=%s agent=%s signed=SHA256SUMS", installedBuild.source, installedBuild.digest)
 		t.Log("방어 지도: codename-agent upgrade → TUF 갱신·대상 길이·해시(go-tuf) → 서명된 설명 정책(repository.go validRelease) → 고정값 대조(repository.go:290) → 번들 대상(repository.go:296) → keyless cosign verify-blob(repository.go:328, keyless.go 고정 argv) → 하한 전진(repository.go:302) → 설치·재시작·헬스(executor/upgrade.go). 첫 권고 고유 검사 = TUF·keyless 검증(공용 에이전트 코어); (나) 공통: 공격은 저장소 입력이고 런타임 상태에 기대지 않음, 관측은 D 호스트 하나")
 		j.success(t)
 		starts, before, after := j.rejections(t)
