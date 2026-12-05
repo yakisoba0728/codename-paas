@@ -13,13 +13,14 @@ runs:
     - shell: bash
       run: |
         # Each lab creates its own networks; Docker's default pools allow about 30. The range avoids the k3s
-        # CIDRs in 10.68.0.0/16 and 10.69.0.0/16 and keeps every other daemon setting.
+        # CIDRs in 10.68.0.0/16 and 10.69.0.0/16, stays outside runner-labs' 10.128.0.0/9 pool, and keeps
+        # every other daemon setting.
         # runner-labs starts its pinned daemon with its own pool when the runner's Docker differs from the pin;
         # this pool applies whenever the system daemon serves the lab.
         config=/etc/docker/daemon.json
         current='{}'
         if sudo -n test -s "$config"; then current=$(sudo -n cat -- "$config"); fi
-        updated=$(jq -e '. + {"default-address-pools": [{"base": "10.200.0.0/14", "size": 24}]}' <<<"$current")
+        updated=$(jq -e '. + {"default-address-pools": [{"base": "10.112.0.0/12", "size": 24}]}' <<<"$current")
         if [[ $(jq -S . <<<"$current") != $(jq -S . <<<"$updated") ]]; then
           printf '%s\n' "$updated" | sudo -n install -D -m 0644 /dev/stdin "$config"
           sudo -n systemctl restart docker
