@@ -134,15 +134,36 @@ SELECT cancellation_reason='ai-disabled' AND EXISTS (
 	}
 	t.Log("중지 수락 뒤 작업 이력에서 Cancelling(ai-disabled) 확인")
 
-	s.wait("the cancellation worker's Held(result-unknown) decision", "worker", func() bool {
-		var held bool
+	// A lease with only an unsigned intent can settle under D-055. An envelope
+	// already signed for the paused node still has an unknown effect.
+	var signedBeforeDisable bool
+	require(t, s.admin.QueryRow(s.ctx, `
+SELECT EXISTS (
+    SELECT FROM codename.signed_envelopes e
+    WHERE (e.org_id,e.operation_id)=(o.org_id,o.id) AND e.signed_at < o.cancel_requested_at
+) FROM codename.operations o WHERE (o.org_id,o.id)=($1,$2)`, s.org, op).Scan(&signedBeforeDisable))
+
+	var phase, reason string
+	var finished bool
+	s.wait("the cancellation worker's audited settlement", "worker", func() bool {
+		var audited bool
 		require(t, s.admin.QueryRow(s.ctx, `
-SELECT EXISTS (SELECT FROM codename.audit_events
-WHERE org_id=$1 AND operation_id=$2 AND action='operation.cancel'
-  AND safe_fields->>'phase'='Held' AND safe_fields->>'reason'='result-unknown')`, s.org, op).Scan(&held))
-		return held
+SELECT o.phase::text, coalesce(o.reason,''), o.finished_at IS NOT NULL,
+    EXISTS (SELECT FROM codename.audit_events a
+        WHERE (a.org_id,a.operation_id)=(o.org_id,o.id) AND a.action='operation.cancel'
+          AND a.safe_fields->>'phase'=o.phase::text
+          AND a.safe_fields->>'reason' IS NOT DISTINCT FROM o.reason)
+FROM codename.operations o WHERE (o.org_id,o.id)=($1,$2)`, s.org, op).Scan(&phase, &reason, &finished, &audited))
+		return audited && (finished || phase == "Held")
 	})
-	t.Log("결과 근거가 없는 작업을 실제 워커가 Held(result-unknown)로 전환")
+	if signedBeforeDisable {
+		if phase != "Held" || reason != "result-unknown" || finished {
+			t.Fatalf("a previously signed deployment with unknown effect settled as %s (%q, finished=%t)", phase, reason, finished)
+		}
+	} else if (phase != "Cancelled" && phase != "PartiallyApplied") || reason != "" || !finished {
+		t.Fatalf("an unsigned deployment settled as %s (%q, finished=%t)", phase, reason, finished)
+	}
+	t.Logf("실제 워커 취소 정산 %s, 중지 전 봉투 서명 %t", phase, signedBeforeDisable)
 
 	timer := time.NewTimer(time.Until(acceptedAt.Add(time.Minute)))
 	defer timer.Stop()
@@ -183,8 +204,10 @@ FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, s.org, op).Scan(&newI
 		t.Fatalf("after disable: %d new signing intents, %d new signatures, %d terminal receipts",
 			newIntents, newSignatures, terminalReceipts)
 	}
-	decode(t, s.api.call(t, http.MethodGet, "/api/v1/operations/"+op, token, nil, nil), http.StatusOK, "read the held AI deployment", &operation)
-	if operation.Status == nil || operation.Status.Phase != "Held" || operation.Status.Reason == nil || *operation.Status.Reason != "result-unknown" {
+	decode(t, s.api.call(t, http.MethodGet, "/api/v1/operations/"+op, token, nil, nil), http.StatusOK, "read the settled AI deployment", &operation)
+	if operation.Status == nil || string(operation.Status.Phase) != phase ||
+		(reason == "" && operation.Status.Reason != nil) ||
+		(reason != "" && (operation.Status.Reason == nil || string(*operation.Status.Reason) != reason)) {
 		t.Fatalf("unexpected AI deployment status after cancellation: %+v", operation.Status)
 	}
 	t.Run("ProviderWriteDisable", func(t *testing.T) {
@@ -198,7 +221,7 @@ WHERE (org_id,id)=($1,$2) AND phase='Held'`, s.org, op)
 		s.in(t).checkHeldOperationMCP(tenant, project, environment, revision, token)
 	})
 	if !slices.Equal(engine, node.engineState(t)) {
-		t.Fatal("the held AI deployment changed the node's Docker resources")
+		t.Fatal("the stopped AI deployment changed the node's Docker resources")
 	}
 	if leaks := s.leakedCanaries(t); len(leaks) != 0 {
 		t.Errorf("credential exposure detected: %v", leaks)
