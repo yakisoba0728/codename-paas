@@ -268,6 +268,32 @@ func TestKubernetesGatewayRoute(t *testing.T) {
 	t.Run("UnissuedDelete", func(t *testing.T) { lab.checkUnissuedDelete(t, unissued) })
 	retiring := newFixtureID(t)
 	t.Run("SignRetiring", func(t *testing.T) { lab.signRoute(t, retiring, "k-retiring", "retiring.ledger.test") })
+	// Decision 6 applies only when every connector on the target is revoked:
+	// with a live connector, even a stale one, a deletion keeps its checks
+	// and plans E-RUN-002 until the connector verifies the cluster again.
+	t.Run("StaleLiveConnectorDelete", func(t *testing.T) {
+		lab.exec(`UPDATE codename.agent_progress_checkpoints SET cluster_verified_at=now()-interval '1 minute' WHERE agent_id=$1`, connectorAgent)
+		defer lab.exec(`UPDATE codename.agent_progress_checkpoints SET cluster_verified_at=now() WHERE agent_id=$1`, connectorAgent)
+		base := lab.count(`SELECT route_generation FROM codename.routes WHERE id=$1`, route)
+		if _, _, err := lab.prepare("planRouteDelete", route, map[string]any{"baseGeneration": base}); !errors.Is(err, errcode.RUN002) {
+			t.Fatalf("a live but stale connector's route deletion planned: %v", err)
+		}
+	})
+	// A revoked sibling connector does not retire a target that still has a
+	// live one.
+	t.Run("RevokedSiblingLiveConnectorDelete", func(t *testing.T) {
+		lab.exec(`INSERT INTO codename.agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,
+			enrollment_generation,trust_generation,approved_at,revoked_at)
+			SELECT org_id,'00000000-0000-4000-8000-0000000001ff',target_id,approved_roles,sha256('rv-sibling'::bytea),delivery_public_key,
+			enrollment_generation,trust_generation,approved_at,now() FROM codename.agents WHERE id=$1`, connectorAgent)
+		defer lab.exec(`DELETE FROM codename.agents WHERE id='00000000-0000-4000-8000-0000000001ff'`)
+		lab.exec(`UPDATE codename.agent_progress_checkpoints SET cluster_verified_at=now()-interval '1 minute' WHERE agent_id=$1`, connectorAgent)
+		defer lab.exec(`UPDATE codename.agent_progress_checkpoints SET cluster_verified_at=now() WHERE agent_id=$1`, connectorAgent)
+		base := lab.count(`SELECT route_generation FROM codename.routes WHERE id=$1`, route)
+		if _, _, err := lab.prepare("planRouteDelete", route, map[string]any{"baseGeneration": base}); !errors.Is(err, errcode.RUN002) {
+			t.Fatalf("a revoked sibling made a live connector's route deletion skip its checks: %v", err)
+		}
+	})
 	t.Run("SignedDelete", func(t *testing.T) { lab.checkSignedDelete(t, route) })
 	// The connector is now revoked: the deletions below are planned after it.
 	t.Run("RevokedBeforePlan", func(t *testing.T) { lab.checkRetiredDelete(t, restored) })
