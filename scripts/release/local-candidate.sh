@@ -164,9 +164,12 @@ set -euo pipefail
 : "${TRUSTED_PUB:?신뢰한 공개 키 파일 경로를 지정하세요.}"
 unset COSIGN_REPOSITORY
 export NO_PROXY="127.0.0.1,${NO_PROXY:-}" no_proxy="127.0.0.1,${no_proxy:-}"
-"$COSIGN" verify-blob --insecure-ignore-tlog --key "$TRUSTED_PUB" --bundle SHA256SUMS.sigstore.json SHA256SUMS
-sha256sum --strict --check SHA256SUMS
 VERIFY
+    # Embed the standalone verifier so both entry points enforce the same bundle checks.
+    # shellcheck disable=SC2016
+    printf '(\nset -- . %q "$COSIGN" "$TRUSTED_PUB"\n' "$sha"
+    cat -- "$repo/scripts/release/verify-local-candidate.sh"
+    printf ')\n'
     for target in "$image@$index_digest" "$image@$manifest_digest" "$package_ref"; do
         # The verifier resolves its trust inputs when run.
         # shellcheck disable=SC2016

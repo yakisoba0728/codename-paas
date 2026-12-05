@@ -155,11 +155,20 @@ func (b *imageBinding) checkAdoptionCoverage(t *testing.T, deployment func(*test
 WHERE (org_id,previous_operation_id,resource_id)=($1,$2,$3)`, b.org, parent, resource).Scan((*stringID)(&adoption)))
 
 	t.Run("AdoptionEvidenceApp", func(t *testing.T) {
-		const updateEvidence = `UPDATE codename.transition_adoptions SET evidence=jsonb_build_object('Application',$3::uuid)
+		const updateEvidence = `UPDATE codename.transition_adoptions SET evidence=jsonb_build_object('Application',$3::text)
 WHERE (org_id,adoption_operation_id)=($1,$2)`
-		t.Cleanup(func() { b.exec(t, updateEvidence, b.org, adoption, b.web) })
-		b.exec(t, updateEvidence, b.org, adoption, newFixtureID(t))
-		b.requireAdoptionConflict(t, deployment(t), parent, true)
+		for _, test := range []struct{ name, application string }{
+			{"DifferentUUID", newFixtureID(t).String()},
+			{"NonUUID", "not-a-uuid"},
+			{"Empty", ""},
+			{"InvalidHex", "00000000-0000-0000-0000-00000000000g"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				t.Cleanup(func() { b.exec(t, updateEvidence, b.org, adoption, b.web.String()) })
+				b.exec(t, updateEvidence, b.org, adoption, test.application)
+				b.requireAdoptionConflict(t, deployment(t), parent, true)
+			})
+		}
 	})
 	t.Run("SignedNonTransitionIntent", func(t *testing.T) {
 		// Leave a second signed intent for the same target and resource as the adoption.
@@ -194,28 +203,32 @@ WHERE (org_id,operation_id,step_no)=($1,$2,4)`, b.org, parent)
 		b.exec(t, updateSubject, b.org, adoption, newFixtureID(t))
 		b.requireAdoptionConflict(t, deployment(t), parent, true)
 	})
-	t.Run("WrongAdoptionOperationScope", func(t *testing.T) {
-		project, env := newFixtureID(t), newFixtureID(t)
-		b.exec(t, `INSERT INTO codename.projects(org_id,id,name) VALUES ($1,$2,'adoption-scope')`, b.org, project)
-		b.exec(t, `INSERT INTO codename.environments(org_id,project_id,id,name) VALUES ($1,$2,$3,'adoption-scope')`, b.org, project, env)
-		plan, operation := newFixtureID(t), newFixtureID(t)
-		b.exec(t, `INSERT INTO codename.change_plans(org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
- input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,
- risk_level,impact,change_count,phase,expires_at)
-SELECT org_id,$3,$4,$5,actor_id,actor_kind,action,subject_kind,subject_id,
- input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,
- risk_level,impact,change_count,phase,expires_at FROM codename.change_plans
-WHERE (org_id,id)=($1,(SELECT plan_id FROM codename.operations WHERE (org_id,id)=($1,$2)))`, b.org, adoption, plan, project, env)
-		b.exec(t, `INSERT INTO codename.operations(org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,
- subject_id,action,scope_kind,authority,authority_ref,trust_generation,policy_generation,phase,finished_at)
-SELECT org_id,$3,$4,$5,$6,plan_digest,actor_id,subject_kind,subject_id,action,scope_kind,authority,authority_ref,
- trust_generation,policy_generation,phase,finished_at FROM codename.operations WHERE (org_id,id)=($1,$2)`,
-			b.org, adoption, operation, project, env, plan)
-		const updateAdoption = `UPDATE codename.transition_adoptions SET adoption_operation_id=$3 WHERE (org_id,adoption_operation_id)=($1,$2)`
-		t.Cleanup(func() { b.exec(t, updateAdoption, b.org, operation, adoption) })
-		b.exec(t, updateAdoption, b.org, adoption, operation)
-		b.requireAdoptionConflict(t, deployment(t), parent, true)
-	})
+	otherProject, otherEnvironment := newFixtureID(t), newFixtureID(t)
+	b.exec(t, `INSERT INTO codename.projects(org_id,id,name) VALUES ($1,$2,'adoption-scope')`, b.org, otherProject)
+	b.exec(t, `INSERT INTO codename.environments(org_id,project_id,id,name) VALUES ($1,$2,$3,'adoption-scope')`,
+		b.org, b.project, otherEnvironment)
+	const updateScope = `UPDATE codename.operations SET project_id=$3,environment_id=$4 WHERE (org_id,id)=($1,$2)`
+	for _, test := range []struct {
+		name                 string
+		project, environment work.ID
+	}{
+		{"WrongAdoptionOperationProject", otherProject, b.environment},
+		{"WrongAdoptionOperationEnvironment", b.project, otherEnvironment},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// The schema ties environment to project and operation scope to the plan.
+			// Inject just the inconsistent operation scope in this fixture transaction.
+			require(t, pgx.BeginFunc(b.ctx, b.admin, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(b.ctx, "SET LOCAL session_replication_role = replica"); err != nil {
+					return err
+				}
+				_, err := tx.Exec(b.ctx, updateScope, b.org, adoption, test.project, test.environment)
+				return err
+			}))
+			t.Cleanup(func() { b.exec(t, updateScope, b.org, adoption, b.project, b.environment) })
+			b.requireAdoptionConflict(t, deployment(t), parent, true)
+		})
+	}
 }
 
 func (b *imageBinding) concurrentAdoptedDeployments(t *testing.T, plans [2]server.ChangePlan) server.Operation {
