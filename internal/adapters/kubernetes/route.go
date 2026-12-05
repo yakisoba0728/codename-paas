@@ -2,10 +2,12 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -72,17 +74,9 @@ func (e *Executor) removeRoute(ctx context.Context, stamp meta.ObjectMeta) error
 // missing Service or one before its first binding is unavailable (E-RUN-002);
 // a port name the Service does not serve is invalid (E-REQ-006).
 func (e *Executor) routeBackend(ctx context.Context, placement runtime.ID, portName string) (*core.Service, int32, error) {
-	stamp := e.metadata(runtime.ResourceRef{ID: placement})
-	backend, err := e.kube.CoreV1().Services(e.config.Namespace).Get(ctx, stamp.Name, meta.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, 0, ErrBackend
-	}
+	backend, err := e.stableService(ctx, placement)
 	if err != nil {
 		return nil, 0, err
-	}
-	if _, err := ownedStamp(backend, &stamp); err != nil || backend.DeletionTimestamp != nil || !allowedService(&backend.Spec) ||
-		backend.Annotations[initialBindingKey] != "" || !validSelector(placement, backend.Spec.Selector, stamp.Labels) {
-		return nil, 0, ErrBackend
 	}
 	for _, port := range backend.Spec.Ports {
 		if port.Name == portName && port.Port > 0 && port.Port <= 65535 {
@@ -90,6 +84,24 @@ func (e *Executor) routeBackend(ctx context.Context, placement runtime.ID, portN
 		}
 	}
 	return nil, 0, errcode.REQ006
+}
+
+// stableService is the placement's owned stable Service after its first
+// binding; any other state is unavailable (ErrBackend).
+func (e *Executor) stableService(ctx context.Context, placement runtime.ID) (*core.Service, error) {
+	stamp := e.metadata(runtime.ResourceRef{ID: placement})
+	backend, err := e.kube.CoreV1().Services(e.config.Namespace).Get(ctx, stamp.Name, meta.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, ErrBackend
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ownedStamp(backend, &stamp); err != nil || backend.DeletionTimestamp != nil || !allowedService(&backend.Spec) ||
+		backend.Annotations[initialBindingKey] != "" || !validSelector(placement, backend.Spec.Selector, stamp.Labels) {
+		return nil, ErrBackend
+	}
+	return backend, nil
 }
 
 func httpRoute(stamp meta.ObjectMeta, spec runtime.KubernetesRouteSpec, service string, port int32) *gateway.HTTPRoute {
@@ -127,28 +139,98 @@ func (e *Executor) confirmRoute(ctx context.Context, stamp meta.ObjectMeta, spec
 		if e.config.Probe == nil {
 			return true, nil
 		}
-		revision, err := work.ParseID(backend.Spec.Selector[revisionKey])
-		if err != nil {
-			return false, ErrBackend
-		}
-		// As activeRevision does, the selected revision decides ownership
-		// whatever stamp a later restart wrote.
-		stamp := e.metadata(runtime.ResourceRef{ID: spec.Placement, Generation: math.MaxUint64, Fence: math.MaxUint64})
-		deployment, err := e.revisionDeployment(ctx, stamp, revision)
-		if err != nil || deployment == nil || deployment.Spec.Replicas == nil {
-			return false, err
-		}
-		// The probe expects the stamp the serving Deployment carries, as Observe does.
-		resource, err := ownedStamp(deployment, &stamp)
-		if err != nil {
-			return false, err
-		}
-		expected := runtime.ExpectedService{Resource: resource, Revision: revision, Path: "/"}
-		return retryServing(e.serving(ctx, backend, deploymentTarget(deployment, *deployment.Spec.Replicas), spec.Hostname, expected))
+		return retryServing(e.routeServing(ctx, backend, spec.Placement, spec.Hostname))
 	})
 	if err != nil {
 		return errcode.New(errcode.RUN002, err)
 	}
+	return nil
+}
+
+// routeServing probes host through the stable Service for the revision its
+// selector names.
+func (e *Executor) routeServing(ctx context.Context, backend *core.Service, placement runtime.ID, host runtime.ApprovedHostname) (bool, error) {
+	revision, err := work.ParseID(backend.Spec.Selector[revisionKey])
+	if err != nil {
+		return false, ErrBackend
+	}
+	// As activeRevision does, the selected revision decides ownership
+	// whatever stamp a later restart wrote.
+	stamp := e.metadata(runtime.ResourceRef{ID: placement, Generation: math.MaxUint64, Fence: math.MaxUint64})
+	deployment, err := e.revisionDeployment(ctx, stamp, revision)
+	if err != nil || deployment == nil || deployment.Spec.Replicas == nil {
+		return false, err
+	}
+	// The probe expects the stamp the serving Deployment carries, as Observe does.
+	resource, err := ownedStamp(deployment, &stamp)
+	if err != nil {
+		return false, err
+	}
+	expected := runtime.ExpectedService{Resource: resource, Revision: revision, Path: "/"}
+	return e.serving(ctx, backend, deploymentTarget(deployment, *deployment.Spec.Replicas), host, expected)
+}
+
+// routeResource reads the HTTPRoute a route resource owns. Only a Gateway
+// connector issues routes.
+func (e *Executor) routeResource(ctx context.Context, stamp meta.ObjectMeta) (*gateway.HTTPRoute, runtime.ResourceRef, error) {
+	if e.config.Profile != runtime.ProfileGateway {
+		return nil, runtime.ResourceRef{}, nil
+	}
+	route, err := e.gateway.HTTPRoutes(e.config.Namespace).Get(ctx, stamp.Name, meta.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, runtime.ResourceRef{}, nil
+	}
+	if err != nil {
+		return nil, runtime.ResourceRef{}, err
+	}
+	ref, err := ownedStamp(route, &stamp)
+	if err != nil {
+		return nil, runtime.ResourceRef{}, err
+	}
+	return route, ref, nil
+}
+
+// observeRouteResource reports a route resource from its own HTTPRoute
+// (R-KR6): the current generation's parent conditions on the signed listener,
+// the Gateway programmed and the host probed through the stable Service. A
+// Kubernetes route carries no transition evidence and, without managed DNS,
+// no address evidence.
+func (e *Executor) observeRouteResource(ctx context.Context, route *gateway.HTTPRoute, ref runtime.ResourceRef, observation *runtime.Observation) error {
+	observation.Resource = ref
+	observation.Edge = &runtime.RouteObservation{Resource: ref}
+	observation.ObservedAt = time.Now().UTC()
+	capabilities := &observation.Kubernetes.Capabilities
+	// Capability diagnostics include a Gateway that is not programmed.
+	if route.DeletionTimestamp != nil || len(capabilities.Diagnostics) != 0 || len(route.Spec.Hostnames) != 1 || !e.routeAccepted(route) {
+		return nil
+	}
+	host := runtime.ApprovedHostname(route.Spec.Hostnames[0])
+	if !runtime.ValidKubernetesHostname(host) {
+		return nil
+	}
+	if !capabilities.AllowsKubernetesHostname(host) {
+		unverified(capabilities, "gateway_hostname")
+		observation.Conditions = append(observation.Conditions, work.ResourceIsolationDegraded)
+		return nil
+	}
+	placement, err := work.ParseID(route.Labels[backendKey])
+	if err != nil {
+		return ErrForeignResource
+	}
+	backend, err := e.stableService(ctx, placement)
+	if errors.Is(err, ErrBackend) || err == nil && !routeTargetsService(route, backend) || e.config.Probe == nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ready, err := e.routeServing(ctx, backend, placement, host)
+	if err != nil || !ready {
+		return err
+	}
+	observation.Ready = true
+	observation.Conditions = append(observation.Conditions, work.ResourceServing)
+	observation.Edge.ReadyAt = observation.ObservedAt
 	return nil
 }
 

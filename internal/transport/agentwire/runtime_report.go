@@ -164,6 +164,12 @@ func parseRouteReport(item *agentv1.ResourceObservation, result *runtime.Resourc
 			result.Route = &runtime.AppliedResource{OperationID: operation, Step: work.StepNumber(item.GetAppliedStep()),
 				Generation: result.Generation, WorkDigest: work.Digest(item.AppliedWorkDigest)}
 		}
+		if ready := item.GetPublicReadyAt(); ready != nil {
+			if ready.CheckValid() != nil {
+				return ErrFrame
+			}
+			result.RouteReady = true
+		}
 	}
 	return nil
 }

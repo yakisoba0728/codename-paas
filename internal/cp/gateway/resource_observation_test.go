@@ -275,3 +275,22 @@ func TestConnectorCandidateReportsDoNotShareInventoryCadence(t *testing.T) {
 		t.Fatal("a candidate reported again inside its admission interval")
 	}
 }
+
+// R-KR6: a cluster connector reports its Kubernetes route resources, which
+// carry the applied route work and no transition evidence.
+func TestGatewayQueuesConnectorRouteObservation(t *testing.T) {
+	f := newConnectorFixture(t)
+	now := time.Now()
+	f.stream.AgentReceiver = &inventoryReceiver{reports: []*agentwire.Observation{
+		f.edgeObservation(t, work.ID{1}, now, 1),
+		f.resourceObservation(t, work.ID{2}, work.ID{3}, now, 2),
+	}}
+	inbox, relay := new(resourceObservationInbox), new(observationRelay)
+	g := Gateway{Authority: inventoryAuthority{}, Inbox: inbox, Relay: relay}
+	if err := g.relay(t.Context(), f.stream, f.session); err != nil {
+		t.Fatalf("connector session ended after a route observation: %v", err)
+	}
+	if len(inbox.resources) != 2 || inbox.resources[0] != (work.ID{1}) || inbox.resources[1] != (work.ID{2}) || relay.observed != 0 {
+		t.Fatalf("queued resources = %v, relayed = %d", inbox.resources, relay.observed)
+	}
+}

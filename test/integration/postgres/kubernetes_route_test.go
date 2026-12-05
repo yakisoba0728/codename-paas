@@ -3,10 +3,16 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,13 +20,16 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/signer"
+	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 const (
@@ -252,12 +261,22 @@ func TestKubernetesGatewayRoute(t *testing.T) {
 	t.Run("Plan", func(t *testing.T) { lab.checkPlan(t, route) })
 	t.Run("Capability", func(t *testing.T) { lab.checkCapabilityLoss(t, route) })
 	t.Run("Sign", func(t *testing.T) { lab.checkSign(t, route) })
+	t.Run("Observation", func(t *testing.T) { lab.checkObservation(t, route) })
+	t.Run("PlacementRemoval", func(t *testing.T) { lab.checkPlacementRemoval(t, route, unissued, late) })
 	t.Run("ResultUnknown", func(t *testing.T) { lab.checkResultUnknown(t, late) })
 	t.Run("UnissuedDelete", func(t *testing.T) { lab.checkUnissuedDelete(t, unissued) })
 	t.Run("SignedDelete", func(t *testing.T) { lab.checkSignedDelete(t, route) })
 }
 
 func (lab *kubernetesRouteLab) checkPlan(t *testing.T, route work.ID) {
+	// Another cluster's group where the service also has a placement.
+	otherGroup := newFixtureID(t)
+	lab.exec(`INSERT INTO codename.placement_groups (org_id,id,name,runtime) VALUES ($1,$2,'k-route-other','kubernetes')`, observationOrg, otherGroup)
+	lab.exec(`INSERT INTO codename.placement_group_grants (org_id,project_id,environment_id,group_id) VALUES ($1,$2,$3,$4)`,
+		observationOrg, kRouteProject, kRouteEnv, otherGroup)
+	lab.exec(`INSERT INTO codename.placements (org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas)
+SELECT org_id,project_id,environment_id,application_id,$2,service_id,$3,'web-other',1 FROM codename.placements WHERE id=$1`,
+		connectorPlacement, newFixtureID(t), otherGroup)
 	typed, execution, err := lab.prepare("planRouteSet", route, kRouteRequest("k-route", "app.ledger.test", 1, nil))
 	require(t, err)
 	input, err := agentwire.DecodeEnvelopeInput(execution.CanonicalInput)
@@ -298,6 +317,11 @@ func (lab *kubernetesRouteLab) checkPlan(t *testing.T, route work.ID) {
 		}, nil, errcode.RUN002},
 		// T-KR2: a port name the service does not declare is refused at plan.
 		{"unknown port name", nil, func(spec map[string]any) { spec["port"] = "metrics" }, errcode.RES001},
+		// R-KR9: moving a K route to another group is not a K route change;
+		// the route is deleted and planned again.
+		{"group change", nil, func(spec map[string]any) {
+			spec["routing"] = map[string]any{"mode": "single", "groupRefs": []string{otherGroup.String()}}
+		}, errcode.RUN001},
 		// T-KR6: a plan cannot bind another application's placement.
 		{"other application", nil, func(spec map[string]any) { spec["applicationRef"] = newFixtureID(t).String() }, errcode.RES001},
 	} {
@@ -508,5 +532,209 @@ func (lab *kubernetesRouteLab) checkResultUnknown(t *testing.T, route work.ID) {
 	if n := lab.count(`SELECT count(*) FROM codename.operations o WHERE o.finished_at IS NULL AND o.subject_kind='Application'
 AND o.subject_id=$1 AND o.id<>$2`, connectorApp, ledgerOperation); n != 0 {
 		t.Fatalf("the held K route left %d application operations", n)
+	}
+	lab.checkRouteAdoption(t, route, operation)
+	lab.checkLateRouteReceipt(t, route, operation, fence, execution.Generation)
+}
+
+// checkRouteAdoption is T-KR11: an adoption plan of the held K route is
+// refused. A K route is not a transition, so the signer has nothing to review.
+func (lab *kubernetesRouteLab) checkRouteAdoption(t *testing.T, route, operation work.ID) {
+	reviewed := false
+	adoptions := postgres.TransitionAdoptions{Review: func(ctx context.Context, request ports.TransitionAdoptionRequest) (ports.TransitionAdoptionEvidence, error) {
+		return lab.signer.ReviewTransition(ctx, request, func(postgres.TransitionReview) (ports.TransitionAdoptionEvidence, error) {
+			reviewed = true
+			return ports.TransitionAdoptionEvidence{}, errcode.RUN002
+		})
+	}}
+	// An operation is read at generation 1.
+	input, err := json.Marshal(map[string]any{"baseGeneration": 1, "resourceRef": route.String(),
+		"targetRef": connectorTarget, "reason": "adopt the held K route"})
+	require(t, err)
+	ref := lab.scope.Ref()
+	err = lab.api.InTenantTx(lab.ctx, lab.scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		_, err := adoptions.Evaluate(ctx, tx, ports.ScopedResource{Scope: ref, Resource: work.ResourceRef{ID: operation}}, input)
+		return err
+	})
+	if !errors.Is(err, errcode.RUN002) || reviewed {
+		t.Fatalf("an adoption plan of a held K route returned %v (reviewed %t)", err, reviewed)
+	}
+}
+
+// checkLateRouteReceipt is T-KR11: the connector's late Completed receipt for
+// the signed route work confirms the held route operation and its generation.
+func (lab *kubernetesRouteLab) checkLateRouteReceipt(t *testing.T, route, operation work.ID, fence ports.LeaseFence, generation uint64) {
+	gateway, err := postgres.Open(lab.ctx, lab.dsns["gateway"], postgres.Gateway, 1)
+	require(t, err)
+	defer gateway.Close()
+	var resourceFence, sequence int64
+	require(t, lab.admin.QueryRow(lab.ctx, `SELECT i.resource_fence,i.sequence_no FROM codename.step_signing_intents i
+JOIN codename.signed_envelopes e USING (org_id,operation_id,step_no,sequence_no) WHERE i.operation_id=$1`, operation).
+		Scan(&resourceFence, &sequence))
+	frame := []byte("late K route receipt")
+	require(t, gateway.InsertReceipt(lab.ctx, lab.org, frame))
+	receipt := ports.StepReceipt{WorkDigest: fence.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeObserved,
+		Resource: work.ResourceRef{ID: route, Generation: work.Generation(generation), Fence: work.ResourceFence(resourceFence)}}}
+	processed, err := lab.worker.WithReceipt(lab.ctx, lab.scope, func(ctx context.Context, tx ports.TenantTx, frame []byte) error {
+		return tx.(interface {
+			RecordNodeReceipt(context.Context, ports.LeaseFence, ports.StepReceipt, ports.VerifiedReport, ports.ID, string, uint64, uint64, string, []byte, []byte) error
+		}).RecordNodeReceipt(ctx, fence, receipt, ports.VerifiedReport{Session: ports.AgentSessionRef{SessionID: lab.session,
+			AgentID: mustID(t, connectorAgent), EnrollmentGeneration: 2, TrustGeneration: 1}, Sequence: 1, Digest: sha256.Sum256(frame)},
+			mustID(t, connectorTarget), "Completed", uint64(sequence), 900, "k-route-connector", frame, bytes.Repeat([]byte{7}, 64))
+	})
+	if err != nil || !processed {
+		t.Fatalf("the late K route receipt was not recorded: %v", err)
+	}
+	var phase string
+	require(t, lab.admin.QueryRow(lab.ctx, `SELECT phase::text FROM codename.operations WHERE id=$1`, operation).Scan(&phase))
+	if phase != "Succeeded" || lab.count(`SELECT count(*) FROM codename.routes WHERE id=$1 AND observed_generation=$2`, route, int64(generation)) != 1 {
+		t.Fatalf("a late K route receipt left the operation %s and the route unconfirmed", phase)
+	}
+}
+
+// routeReport is the cluster connector's signed observation of a K route
+// resource under the signed route work, as its report loop sends it.
+func (lab *kubernetesRouteLab) routeReport(t *testing.T, key ed25519.PrivateKey, route work.ID, ready bool) (runtime.ResourceReport, runtime.SignedResourceReport) {
+	t.Helper()
+	var operation work.ID
+	var step, generation int64
+	var digest []byte
+	require(t, lab.admin.QueryRow(lab.ctx, `SELECT i.operation_id,i.step_no,i.resource_generation,i.work_digest FROM codename.step_signing_intents i
+JOIN codename.signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+WHERE i.resource_id=$1 AND i.role='cluster-connector' ORDER BY i.issued_at DESC LIMIT 1`, route).Scan(&operation, &step, &generation, &digest))
+	ref := work.ResourceRef{ID: route, Generation: work.Generation(generation), Fence: 1}
+	now := time.Now().UTC()
+	seen := runtime.Observation{Resource: ref, ObservedAt: now, Edge: &runtime.RouteObservation{Resource: ref}}
+	if ready {
+		seen.Ready, seen.Conditions, seen.Edge.ReadyAt = true, []work.ResourceCondition{work.ResourceServing}, now
+	}
+	report := agentwire.RuntimeObservation(ref, seen, runtime.AppliedResource{Generation: ref.Generation, OperationID: operation,
+		Step: work.StepNumber(step), WorkDigest: work.Digest(digest)})
+	challenge := work.SessionChallenge(lab.session)
+	keyID := sha256.Sum256(key.Public().(ed25519.PublicKey))
+	report.Sequence = 1
+	report.ReportProof = &workcodec.ReportProof{SessionId: lab.session.String(), AgentId: connectorAgent, KeyId: hex.EncodeToString(keyID[:]),
+		SessionChallenge: challenge[:], JournalCounter: 3, ReportSequence: 1}
+	preimage, err := workcodec.SigningInput(report)
+	require(t, err)
+	report.ReportProof.Signature = ed25519.Sign(key, preimage)
+	parsed, err := agentwire.ParseResourceObservation(report, time.Now())
+	require(t, err)
+	signed, err := agentwire.SignedResourceObservation(report)
+	require(t, err)
+	return parsed, signed
+}
+
+// checkObservation is R-KR6: the worker stores the cluster connector's signed
+// route observation under the route work it signed, and a passing probe of the
+// confirmed current generation becomes the route's last probe.
+func (lab *kubernetesRouteLab) checkObservation(t *testing.T, route work.ID) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	require(t, err)
+	fingerprint := sha256.Sum256(public)
+	lab.exec(`UPDATE codename.agent_certificates SET revoked_at=now() WHERE agent_id=$1 AND revoked_at IS NULL`, connectorAgent)
+	lab.exec(`UPDATE codename.agents SET public_key_fingerprint=$2 WHERE id=$1`, connectorAgent, fingerprint[:])
+	lab.certify(public, 2, true, false)
+	report := func(ready bool) (runtime.ResourceReport, runtime.SignedResourceReport) {
+		t.Helper()
+		parsed, signed := lab.routeReport(t, private, route, ready)
+		if parsed.Route == nil || parsed.RouteTransition != nil || parsed.RouteReady != ready {
+			t.Fatalf("parsed route report: %+v", parsed)
+		}
+		return parsed, signed
+	}
+	store := func(parsed runtime.ResourceReport, signed runtime.SignedResourceReport) {
+		t.Helper()
+		require(t, lab.worker.InTenantTx(lab.ctx, lab.scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+			rows, ok := tx.(interface {
+				RecordResourceObservation(context.Context, runtime.ResourceReport, runtime.SignedResourceReport, func([32]byte) bool) error
+			})
+			if !ok {
+				t.Fatal("the worker transaction cannot record resource observations")
+			}
+			return rows.RecordResourceObservation(ctx, parsed, signed, func(key [32]byte) bool {
+				return ed25519.Verify(key[:], signed.SigningBytes, signed.Signature)
+			})
+		}))
+	}
+	record := func(ready bool) { t.Helper(); store(report(ready)) }
+	stored := func() int {
+		return lab.count(`SELECT count(*) FROM codename.resource_observations WHERE agent_id=$1 AND observation->>'resource_id'=$2::text`,
+			connectorAgent, route.String())
+	}
+	probed := func() int {
+		return lab.count(`SELECT count(*) FROM codename.routes WHERE id=$1 AND last_probe_at IS NOT NULL`, route)
+	}
+	// Before the receipt confirms the generation, the probe is stored but not current.
+	lab.exec(`UPDATE codename.routes SET observed_generation=route_generation-1, last_probe_at=NULL WHERE id=$1`, route)
+	record(true)
+	if stored() != 1 || probed() != 0 {
+		t.Fatalf("unconfirmed route probe: stored=%d probed=%d", stored(), probed())
+	}
+	lab.exec(`UPDATE codename.routes SET observed_generation=route_generation WHERE id=$1`, route)
+	record(false)
+	if probed() != 0 {
+		t.Fatal("a failing route probe became the last probe")
+	}
+	record(true)
+	if stored() != 1 || probed() != 1 {
+		t.Fatalf("confirmed route probe: stored=%d probed=%d", stored(), probed())
+	}
+	// A report under work another role signed has no authority.
+	lab.exec(`UPDATE codename.routes SET last_probe_at=NULL WHERE id=$1`, route)
+	parsed, signed := report(true)
+	lab.exec(`UPDATE codename.step_signing_intents SET role='edge' WHERE resource_id=$1 AND role='cluster-connector'`, route)
+	store(parsed, signed)
+	lab.exec(`UPDATE codename.step_signing_intents SET role='cluster-connector' WHERE resource_id=$1 AND role='edge'`, route)
+	if probed() != 0 {
+		t.Fatal("a route report under another role's work became the last probe")
+	}
+}
+
+// checkPlacementRemoval is R-KR9 on the specification plan: removing the K
+// placement that routes point to is E-RES-002 and names those routes, so the
+// problem asks for their planRouteDelete instead of an operation.
+func (lab *kubernetesRouteLab) checkPlacementRemoval(t *testing.T, routes ...work.ID) {
+	var name string
+	var generation int64
+	var spec []byte
+	var registry work.ID
+	require(t, lab.admin.QueryRow(lab.ctx, `SELECT name::text,generation,spec,coalesce(registry_id,'00000000-0000-0000-0000-000000000000')
+FROM codename.applications WHERE id=$1`, connectorApp).Scan(&name, &generation, &spec, &registry))
+	var app map[string]any
+	require(t, json.Unmarshal(spec, &app))
+	// The K placement moves to another group, so nothing keeps it on its group.
+	placements := app["placements"].([]any)
+	moved := maps.Clone(placements[0].(map[string]any))
+	moved["name"], moved["groupRef"] = "moved", newFixtureID(t).String()
+	app["placements"] = []any{moved}
+	removed, err := json.Marshal(app)
+	require(t, err)
+	input, err := json.Marshal(plans.Specification{Documents: []plans.SpecificationDocument{{Kind: "Application", Name: name,
+		Spec: removed, Registry: registry}}, BaseGenerations: map[string]int64{"Application/" + name: generation}})
+	require(t, err)
+	// Release work in flight and active assignments refuse the removal
+	// first; the route check is what remains after they end.
+	var pending work.ID
+	var phase string
+	var reason *string
+	require(t, lab.admin.QueryRow(lab.ctx, `SELECT id,phase::text,reason FROM codename.operations
+WHERE subject_id=$1 AND release_id IS NOT NULL AND finished_at IS NULL`, connectorApp).Scan(&pending, &phase, &reason))
+	lab.exec(`UPDATE codename.operations SET phase='Succeeded',reason=NULL,finished_at=now() WHERE id=$1`, pending)
+	defer lab.exec(`UPDATE codename.operations SET phase=$2::codename.operation_phase,reason=$3,finished_at=NULL WHERE id=$1`, pending, phase, reason)
+	lab.exec(`UPDATE codename.assignments SET retired_at=now() WHERE placement_id=$1 AND retired_at IS NULL`, connectorPlacement)
+	defer lab.exec(`UPDATE codename.assignments SET retired_at=NULL WHERE placement_id=$1`, connectorPlacement)
+	ref := lab.scope.Ref()
+	// The refused evaluation rolls its transaction back.
+	err = lab.api.InTenantTx(lab.ctx, lab.scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		_, err := lab.edge.Evaluate(ctx, tx, "planSpecApply", ports.ScopedResource{Scope: ref,
+			Resource: work.ResourceRef{ID: ref.EnvironmentID}}, input)
+		return err
+	})
+	scope, named := errcode.DependentRoutes(err)
+	slices.SortFunc(routes, func(a, b work.ID) int { return bytes.Compare(a[:], b[:]) })
+	if !errors.Is(err, errcode.RES002) || errcode.BlockingOperation(err) != (work.ID{}) || !slices.Equal(named, routes) ||
+		scope != (errcode.RouteScope{Organization: ref.OrganizationID, Project: ref.ProjectID, Environment: ref.EnvironmentID}) {
+		t.Fatalf("removing a routed K placement returned %v naming %v in %+v, want routes %v", err, named, scope, routes)
 	}
 }

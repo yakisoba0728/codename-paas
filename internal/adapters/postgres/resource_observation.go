@@ -14,7 +14,7 @@ import (
 )
 
 const resourceObservationAuthority = `
-SELECT a.target_id, a.trust_generation::bigint, c.certificate_chain_der, a.public_key_fingerprint::bytea
+SELECT a.target_id, a.trust_generation::bigint, c.certificate_chain_der, a.public_key_fingerprint::bytea, t.runtime::text
 FROM agents a
 JOIN targets t ON (t.org_id, t.id) = (a.org_id, a.target_id)
 JOIN organizations org ON org.id = a.org_id
@@ -28,6 +28,20 @@ WHERE a.org_id=$1 AND a.id=$2 AND f.resource_id=$3 AND f.resource_generation >= 
     AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
     AND (
         (NOT $7::boolean AND NOT $13::boolean AND t.runtime='kubernetes' AND a.approved_roles @> ARRAY['cluster-connector']::agent_role[])
+        OR ($7 AND $11::uuid IS NULL AND NOT $13 AND t.runtime='kubernetes' AND a.approved_roles @> ARRAY['cluster-connector']::agent_role[]
+            AND EXISTS (
+            -- A Kubernetes route resource reports under the connector intent that issued its generation (R-KR6).
+            SELECT FROM routes r
+            JOIN step_signing_intents i ON (i.org_id,i.resource_id)=(r.org_id,r.id)
+            JOIN operations o ON (o.org_id,o.id)=(i.org_id,i.operation_id)
+            JOIN signed_envelopes signed ON (signed.org_id,signed.operation_id,signed.step_no,signed.sequence_no)
+                =(i.org_id,i.operation_id,i.step_no,i.sequence_no)
+            WHERE (r.org_id,r.id)=(a.org_id,$3) AND r.route_generation >= $4
+              AND (i.operation_id,i.step_no)=($8,$9) AND o.scope_kind='environment'
+              AND (o.project_id,o.environment_id,i.target_id,i.agent_id)=(r.project_id,r.environment_id,t.id,a.id)
+              AND (i.enrollment_generation,i.trust_generation)=(a.enrollment_generation,a.trust_generation)
+              AND i.authorized_action='ApplyRoute' AND i.role='cluster-connector' AND i.resource_generation=$4 AND i.work_digest=$10
+        ))
         OR ($13 AND t.runtime='docker' AND a.approved_roles=ARRAY['workload']::agent_role[] AND p.docker_serving_capable AND EXISTS (
             SELECT FROM placements pl
             JOIN assignments slot ON (slot.org_id,slot.placement_id,slot.target_id)=(pl.org_id,pl.id,t.id)
@@ -104,11 +118,12 @@ func (tx *tenantTx) RecordResourceObservation(ctx context.Context, report runtim
 	var target pgtype.UUID
 	var trust int64
 	var der, fingerprint []byte
+	var targetRuntime string
 	err := tx.raw.QueryRow(ctx, resourceObservationAuthority, tx.org(), postgresID(report.Agent), postgresID(report.Resource),
 		signedStepGeneration(uint64(report.Generation)), postgresID(report.Session), postgresID(tx.store.installation),
 		report.Route != nil || report.RouteTransition != nil, postgresID(applied.OperationID), signedStepNumber(uint32(applied.Step)),
 		applied.WorkDigest[:], group, hostname, report.DockerServing).
-		Scan(&target, &trust, &der, &fingerprint)
+		Scan(&target, &trust, &der, &fingerprint, &targetRuntime)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -123,5 +138,22 @@ func (tx *tenantTx) RecordResourceObservation(ctx context.Context, report runtim
 	_, err = tx.raw.Exec(ctx, saveResourceObservation, tx.org(), target, postgresID(report.Agent), postgresID(report.Resource),
 		timestamp(report.ObservedAt), trust, signed.Observation, signedStepGeneration(report.Counter), signed.ContentDigest[:],
 		digest[:], signed.SigningBytes, signed.KeyID, signed.Signature, postgresID(report.Session))
-	return databaseError("could not record resource observation", err)
+	if err != nil {
+		return databaseError("could not record resource observation", err)
+	}
+	if targetRuntime == "kubernetes" && report.Route != nil && report.RouteReady {
+		return tx.probeKubernetesRoute(ctx, report)
+	}
+	return nil
+}
+
+// probeKubernetesRoute records a connector's passing route probe as the route's
+// last probe. Only the confirmed current generation advances it, so a probe of
+// a superseded or pending generation never reads as current.
+func (tx *tenantTx) probeKubernetesRoute(ctx context.Context, report runtime.ResourceReport) error {
+	_, err := tx.raw.Exec(ctx, `UPDATE routes SET last_probe_at=$4
+		WHERE org_id=$1 AND id=$2 AND route_generation=$3 AND observed_generation=route_generation
+		  AND pending_operation_id IS NULL AND (last_probe_at IS NULL OR last_probe_at < $4)`,
+		tx.org(), postgresID(report.Resource), signedStepGeneration(uint64(report.Generation)), timestamp(report.ObservedAt))
+	return databaseError("could not record Kubernetes route probe", err)
 }

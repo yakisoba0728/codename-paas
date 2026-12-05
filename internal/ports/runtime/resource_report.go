@@ -15,6 +15,8 @@ type ResourceReport struct {
 	Route                              *AppliedResource
 	RouteTransition                    *RouteTransitionReport
 	DockerServing                      bool
+	// RouteReady marks a route report whose public probe passed.
+	RouteReady bool
 }
 
 type RouteTransitionReport struct {

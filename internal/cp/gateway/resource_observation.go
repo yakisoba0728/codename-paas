@@ -57,7 +57,11 @@ func (g *Gateway) recordResourceObservation(ctx context.Context, s stream, l liv
 		return agentwire.Denied()
 	}
 	seen, err := agentwire.ParseResourceObservation(report, now)
-	if err != nil || (seen.Route != nil || seen.RouteTransition != nil) != edgeObservationPeer(l) || l.mode != agentwire.Normal || l.resources == nil {
+	routeReport := seen.Route != nil || seen.RouteTransition != nil
+	// A cluster connector reports its Kubernetes route resources (R-KR6); they
+	// carry no transition evidence.
+	connectorRoute := seen.Route != nil && seen.RouteTransition == nil && agentwire.KubernetesInventoryPeer(l.peer.Identity)
+	if err != nil || routeReport != edgeObservationPeer(l) && !connectorRoute || l.mode != agentwire.Normal || l.resources == nil {
 		return nil
 	}
 	if !signedByPeer(s, report) {

@@ -41,8 +41,8 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 		return observation, err
 	}
 	if deployment == nil {
-		observation.Conditions = append(observation.Conditions, work.ResourceMissing)
-		return observation, nil
+		err = e.observeWithoutRevision(ctx, stamp, backend == nil, &observation)
+		return observation, err
 	}
 	observation.Resource, err = ownedStamp(deployment, &stamp)
 	if err != nil || deployment.DeletionTimestamp != nil {
@@ -60,6 +60,22 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 	}
 	err = e.observeServing(ctx, ref.ID, stamp, capabilities, gw, backend, deployment, &observation)
 	return observation, err
+}
+
+// observeWithoutRevision reports a resource with no serving revision. A route
+// resource is observed as a route (R-KR6); anything else is missing.
+func (e *Executor) observeWithoutRevision(ctx context.Context, stamp meta.ObjectMeta, noService bool, observation *runtime.Observation) error {
+	if noService {
+		route, owner, err := e.routeResource(ctx, stamp)
+		if err != nil {
+			return err
+		}
+		if route != nil {
+			return e.observeRouteResource(ctx, route, owner, observation)
+		}
+	}
+	observation.Conditions = append(observation.Conditions, work.ResourceMissing)
+	return nil
 }
 
 // observeServing reports a ready revision and, when the stable Service serves

@@ -317,12 +317,19 @@ func (a *apiFixture) seedReadyEndpoint(t *testing.T, executor *Executor, revisio
 		Items: []apps.ReplicaSet{{ObjectMeta: meta.ObjectMeta{Name: replicaSet, UID: replicaSet, Namespace: stamp.Namespace,
 			OwnerReferences: []meta.OwnerReference{fixtureOwner("apps/v1", "Deployment", deployment.Name, deployment.Name)}}}},
 	})
+	ports := []discovery.EndpointPort{{Name: new("http"), Port: new(int32(revision.Port))}}
+	if len(revision.Ports) != 0 {
+		ports = nil
+		for _, port := range revision.Ports {
+			ports = append(ports, discovery.EndpointPort{Name: new(port.Name), Port: new(int32(port.Port))})
+		}
+	}
 	a.putObject(t, "/apis/discovery.k8s.io/v1/namespaces/"+stamp.Namespace+"/endpointslices", &discovery.EndpointSliceList{
 		TypeMeta: meta.TypeMeta{APIVersion: discovery.SchemeGroupVersion.String(), Kind: "EndpointSliceList"},
 		Items: []discovery.EndpointSlice{{
 			ObjectMeta: meta.ObjectMeta{Labels: map[string]string{discovery.LabelManagedBy: endpointsController, discovery.LabelServiceName: stamp.Name},
 				OwnerReferences: []meta.OwnerReference{fixtureOwner("v1", "Service", stamp.Name, stamp.Name)}},
-			Ports: []discovery.EndpointPort{{Name: new("http"), Port: new(int32(revision.Port))}},
+			Ports: ports,
 			Endpoints: []discovery.Endpoint{{Conditions: discovery.EndpointConditions{Ready: new(true)},
 				Addresses: []string{pod.Status.PodIPs[0].IP},
 				TargetRef: &core.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID}}},
@@ -401,13 +408,8 @@ func (a *apiFixture) ServeHTTP(response http.ResponseWriter, request *http.Reque
 func (a *apiFixture) serveGet(response http.ResponseWriter, request *http.Request) {
 	switch request.URL.Path {
 	case appPath:
-		var items []json.RawMessage
-		for path, body := range a.objects {
-			if body != "" && strings.HasPrefix(path, appPath+"/") {
-				items = append(items, json.RawMessage(body))
-			}
-		}
-		_ = json.NewEncoder(response).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "DeploymentList", "items": items})
+		_ = json.NewEncoder(response).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "DeploymentList",
+			"items": a.selected(appPath, request.URL.Query().Get("labelSelector"))})
 	case routePath:
 		_ = json.NewEncoder(response).Encode(map[string]any{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRouteList",
 			"metadata": map[string]string{}, "items": a.selected(routePath, request.URL.Query().Get("labelSelector"))})

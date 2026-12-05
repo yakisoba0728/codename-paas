@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -187,5 +189,24 @@ func TestVerifiedReportInputRequiresTheNodeKey(t *testing.T) {
 		if got, err := check(); err == nil || got != nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// R-KR6: a route report whose public probe passed carries its ready time.
+func TestRouteObservationReportsPublicReady(t *testing.T) {
+	now := time.Unix(1000, 0)
+	report := resourceObservationFixture(now)
+	item := report.Resources[0]
+	item.RouteGeneration, item.RevisionId = new(item.ResourceGeneration), ""
+	if seen, err := ParseResourceObservation(report, now); err != nil || seen.RouteReady {
+		t.Fatalf("route without a probe: ready = %t, err = %v", seen.RouteReady, err)
+	}
+	item.PublicReadyAt = timestamppb.New(now)
+	if seen, err := ParseResourceObservation(report, now); err != nil || !seen.RouteReady {
+		t.Fatalf("probed route: ready = %t, err = %v", seen.RouteReady, err)
+	}
+	item.PublicReadyAt = &timestamppb.Timestamp{Nanos: -1}
+	if _, err := ParseResourceObservation(report, now); !errors.Is(err, ErrFrame) {
+		t.Fatalf("invalid ready time accepted: %v", err)
 	}
 }
