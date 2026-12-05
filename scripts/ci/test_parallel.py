@@ -210,6 +210,7 @@ class ParallelTest(unittest.TestCase):
             "product-docker-held-authority": "docker", "product-docker-held-retry": "docker",
             "product-k3s": "isolated", "product-k3s-transition": "isolated", "product-k3s-enrollment": "isolated",
             "product-runbuild": "docker", "product-runtime-e2e": "docker",
+            "product-runtime-advisories": "docker", "product-runtime-e2e-deploy": "docker",
             "product-cp-e2e": "docker",
         }
         self.assertEqual({name: job["lab"] for name, job in jobs.items()}, expected)
@@ -256,7 +257,9 @@ class ParallelTest(unittest.TestCase):
             "postgres-backup": ("backup", "restore", "checkpoint-rehearsal", "checkpoint-restore"),
             "postgres-routing": ("routing",),
             "postgres-queue": ("queue",),
-            "postgres-r2": ("r2",),
+            "postgres-r2-enrollment": ("r2",),
+            "postgres-r2-product": ("r2",),
+            "postgres-r2-route": ("r2",),
             "product-k3s-transition": ("s3-k3s",),
             "product-runbuild": ("runbuild",),
             "product-cp-e2e": ("cp",),
@@ -279,8 +282,9 @@ class ParallelTest(unittest.TestCase):
             for part in ("routing", "queue"):
                 job = next(job for job in jobs if job["id"] == f"postgres-{part}")
                 self.assertIn(f"{part}-core-coverage.out", job["files"])
-            r2_job = next(job for job in jobs if job["id"] == "postgres-r2")
-            self.assertIn("r2-agent-coverage.out", r2_job["files"])
+            for r2_job in (job for job in jobs if job.get("r2_part")):
+                self.assertIn("r2-agent-coverage.out", r2_job["files"])
+                self.assertIn("r2-agent-packages.txt", r2_job["files"])
 
             src = CI["MODULE"] + "/internal/adapters/postgres/receipt.go"
             gateway = CI["MODULE"] + "/internal/cp/gateway/gateway.go"
@@ -288,7 +292,7 @@ class ParallelTest(unittest.TestCase):
             adapter = results["postgres"] / "postgres-adapter-coverage.out"
             backup = results["postgres-backup"] / "postgres-backup-coverage.out"
             routing = results["postgres-routing"] / "postgres-routing-coverage.out"
-            r2 = results["postgres-r2"] / "postgres-r2-coverage.out"
+            r2 = results["postgres-r2-route"] / "postgres-r2-coverage.out"
             runbuild = results["product-runbuild"] / "postgres-runbuild-coverage.out"
             cp = results["product-cp-e2e"] / "postgres-cp-coverage.out"
             adapter.write_text(f"mode: atomic\n{src}:1.1,2.1 5 1\n{src}:3.1,4.1 1 0\n")
@@ -319,6 +323,112 @@ class ParallelTest(unittest.TestCase):
             backup.unlink()
             with self.assertRaises(FileNotFoundError):
                 CI["verify_postgres_coverage"](reference, results, destination)
+
+    def test_r2_parts_split_the_same_stages_and_merge_agent_coverage(self):
+        jobs = [job for job in CI["definitions"]("batch", 0) if job.get("r2_part")]
+        script = Path("test/integration/docker/r2-coverage").read_text()
+        accepted = script.split('case "$part" in', 1)[1].split(")", 1)[0].strip().split("|")
+        self.assertEqual(sorted(job["r2_part"] for job in jobs), sorted(set(accepted) - {"all"}))
+        stages = {}
+        for block in script.split("if in_part ")[1:]:
+            part = block.split(";", 1)[0]
+            for line in block.split("\nfi", 1)[0].splitlines():
+                if "phase_time r2.coverage." in line:
+                    stages.setdefault(part, []).append(line.split("phase_time r2.coverage.", 1)[1].split()[0])
+        self.assertEqual(sorted(stage for names in stages.values() for stage in names), sorted([
+            "private-image-pull", "enrollment", "product", "node-lifecycle", "return-and-route", "transition",
+            "release", "roles"]))
+        self.assertEqual({job["gates"][0] for job in jobs}, {"test-migrations-r2"})
+        with mock.patch.dict(CI["perform"].__globals__, {"command": mock.Mock()}) as scope:
+            CI["perform"](Path("plan"), Path("evidence"), jobs[0], {"ir": 0, "base": ""})
+            self.assertEqual(scope["command"].call_args.kwargs["env"]["CN_R2_PART"], jobs[0]["r2_part"])
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        destination = root / "aggregate"
+        destination.mkdir()
+        agent, session = CI["MODULE"] + "/cmd/codename-agent", CI["MODULE"] + "/internal/agent/session"
+        results = {}
+        for index, job in enumerate(jobs):
+            results[job["id"]] = root / job["id"]
+            results[job["id"]].mkdir()
+            (results[job["id"]] / "r2-agent-packages.txt").write_text(f"{agent}\n{session}\n")
+            (results[job["id"]] / "r2-agent-coverage.out").write_text(
+                f"mode: atomic\n{agent}/main.go:1.1,2.1 1 {int(index == 0)}\n{session}/s.go:1.1,2.1 1 {int(index == 2)}\n")
+        reference = {"jobs": jobs}
+        merged = CI["verify_r2_agent_coverage"](reference, results, destination)
+        self.assertEqual(merged.read_text().splitlines()[1:], [f"{agent}/main.go:1.1,2.1 1 1", f"{session}/s.go:1.1,2.1 1 1"])
+        (results[jobs[2]["id"]] / "r2-agent-coverage.out").write_text(f"mode: atomic\n{session}/s.go:1.1,2.1 1 0\n")
+        with self.assertRaisesRegex(RuntimeError, "미수집.*session"):
+            CI["verify_r2_agent_coverage"](reference, results, destination)
+        (results[jobs[1]["id"]] / "r2-agent-packages.txt").write_text(f"{agent}\n")
+        with self.assertRaisesRegex(RuntimeError, "서로 다릅니다"):
+            CI["verify_r2_agent_coverage"](reference, results, destination)
+
+    def test_runtime_e2e_jobs_keep_the_required_tests(self):
+        jobs = {job["id"]: job["product"] for job in CI["definitions"]("batch", 0)
+                if job.get("product", {}).get("runner") == "e2e-runtime"}
+        required = sorted(test for suite in jobs.values() for test in suite["required"])
+        self.assertEqual(required, sorted([
+            "TestStackServesTheOwner", "TestStackEnrollsANode", "TestStackEnrollsABuilder", "TestRuntimeAdvisories",
+            "TestHarnessWithholdsCredentials", "TestStackCleanupKeepsToItsRun"]))
+        self.assertEqual([test for suite in jobs.values() for test in suite.get("deploy_required", ())],
+                         ["TestDeployAdvisories"])
+        self.assertEqual(jobs["product-runtime-advisories"]["required"], ["TestRuntimeAdvisories"])
+
+    def test_runtime_e2e_parts_name_their_evidence(self):
+        product = runpy.run_path("scripts/ci/round-suites.py")["product_e2e"]
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        goose = root / "pinned-goose"
+        goose.touch()
+        env = {"CN_TEST_GOOSE": str(root / "goose")}
+        advisories, execute = mock.Mock(return_value=True), mock.Mock(return_value=True)
+        deploy = {"path": "test/e2e", "required": [], "deploy_required": ["TestDeployAdvisories"], "labs": ["postgres"]}
+        stack = {"path": "test/e2e", "required": ["TestHarnessWithholdsCredentials"], "ledger_cells": False,
+                 "labs": ["postgres"]}
+        with mock.patch.dict(product.__globals__, {"product_advisories": advisories, "execute": execute}), \
+             mock.patch("os.geteuid", return_value=1000), \
+             mock.patch("subprocess.check_output", return_value=str(goose)):
+            self.assertTrue(product(root, "product-runtime-e2e-deploy", deploy, root))
+            self.assertTrue(product(root, "product-runtime-e2e", stack, root))
+            with self.assertRaisesRegex(RuntimeError, "시험이 없습니다"):
+                product(root, "empty", {"path": "test/e2e", "required": [], "labs": []}, root)
+        advisories.assert_called_once_with(root, "product-runtime-e2e-deploy", "test/e2e", "deploy,integration",
+                                           ["TestDeployAdvisories"], ["postgres", "registry"], env=env)
+        self.assertEqual(execute.call_args.args[1], "product-runtime-e2e")
+        self.assertIn("^(TestHarnessWithholdsCredentials)$", execute.call_args.args[2])
+        self.assertEqual(execute.call_args.args[5], ["TestHarnessWithholdsCredentials"])
+
+    def test_workflow_matrices_start_every_planned_job_once(self):
+        jobs = CI["definitions"]("batch", 0)
+        roles = {job["id"]: CI["matrix"](job) for job in jobs}
+        self.assertEqual(roles["build-boot"], None)
+        self.assertEqual({name for name, role in roles.items() if role == "isolated"},
+                         {job["id"] for job in jobs if job.get("lab") == "isolated"})
+        self.assertEqual({name for name, role in roles.items() if role == "binaries"},
+                         {"product-runtime-e2e", "product-runtime-e2e-deploy"})
+        workflow = Path(".github/workflows/ci-parallel.yml").read_text()
+        for role in CI["MATRICES"]:
+            self.assertIn(f"fromJSON(needs.plan.outputs.{role})", workflow)
+            self.assertIn(f"{role}: ${{{{ steps.plan.outputs.{role} }}}}", workflow)
+
+    def test_binary_jobs_require_build_boot_digests(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = root / "jobs" / "build-boot" / "bin"
+        directory.mkdir(parents=True)
+        for binary in CI["BINARIES"]:
+            (directory / binary).write_bytes(binary.encode())
+        manifest = root / "jobs" / "build-boot" / "binaries.sha256"
+        CI["write"](manifest, CI["binaries_manifest"](directory))
+        job = next(job for job in CI["definitions"]("batch", 0) if job["id"] == "product-runtime-e2e")
+        self.assertEqual(CI["dependencies"](job), ["build-boot"])
+        with mock.patch.dict(CI["perform"].__globals__, {"command": mock.Mock()}) as scope:
+            CI["perform"](root, root / "evidence", job, {"ir": 0, "base": ""})
+            env = scope["command"].call_args.kwargs["env"]
+            self.assertEqual(Path(env["CN_TEST_VM_BINARY_DIR"]), directory)
+            self.assertEqual(Path(env["CN_TEST_VM_BINARY_SHA256"]), manifest)
+            (directory / "codename-agent").write_bytes(b"replaced")
+            with self.assertRaisesRegex(RuntimeError, "digest 불일치"):
+                CI["perform"](root, root / "evidence", job, {"ir": 0, "base": ""})
 
     def test_runbuild_retries_the_same_pinned_image_fetch(self):
         runbuild = runpy.run_path("scripts/ci/runbuild-lab.py")

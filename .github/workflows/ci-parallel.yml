@@ -50,6 +50,8 @@ jobs:
     outputs:
       plain: ${{ steps.plan.outputs.plain }}
       lab: ${{ steps.plan.outputs.lab }}
+      isolated: ${{ steps.plan.outputs.isolated }}
+      binaries: ${{ steps.plan.outputs.binaries }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -138,6 +140,77 @@ jobs:
           job: ${{ matrix.id }}
           lab: ${{ matrix.lab }}
 
+  # One job per run prepares the pinned k3s image archives that every disposable k3s job loads.
+  k3s-images:
+    if: ${{ !inputs.cache_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - id: key
+        run: printf 'key=codename-hosted-k3s-oci-v3-%s-%s\n' "$RUNNER_ARCH" "$(scripts/ci/prepare-runner k3s-images-key)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: dist/ci-k3s-images/
+          key: ${{ steps.key.outputs.key }}
+      # A restored archive set is accepted only after every blob matches its digest and the pinned manifests;
+      # otherwise the archives are fetched again, with one fresh retry, before any test starts.
+      - run: scripts/ci/prepare-runner k3s-images dist/ci-k3s-images
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-k3s-images-${{ github.run_id }}
+          overwrite: true
+          path: |
+            dist/ci-k3s-images/*.tar
+            dist/ci-k3s-images/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      # The archives are verified against the pins on every restore, so trusted non-PR runs on any branch may save them.
+      - if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: dist/ci-k3s-images/
+          key: ${{ steps.key.outputs.key }}
+
+  isolated:
+    needs: [plan, k3s-images]
+    name: ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.isolated) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-job
+        with:
+          job: ${{ matrix.id }}
+          lab: ${{ matrix.lab }}
+
+  binaries:
+    needs: [plan, build-boot]
+    name: ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.binaries) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-job
+        with:
+          job: ${{ matrix.id }}
+          lab: ${{ matrix.lab }}
+          binaries: 'true'
+
   build-boot:
     needs: plan
     runs-on: ubuntu-24.04
@@ -165,7 +238,7 @@ jobs:
 
   ci-required:
     if: always() && !inputs.cache_only
-    needs: [plan, plain, lab, build-boot, sbom]
+    needs: [plan, plain, lab, k3s-images, isolated, binaries, build-boot, sbom]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -203,9 +276,11 @@ jobs:
         with:
           name: ci-aggregate-${{ github.run_attempt }}
           path: dist/ci-parallel/aggregate/
-      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      # Package times only weight the race shards. This workflow has no pull_request trigger, and the guard keeps
+      # untrusted runs from saving them if one is ever added; batch branches keep their own history scope.
+      - if: github.event_name != 'pull_request'
         run: install -D dist/ci-parallel/aggregate/package-times.json dist/ci-parallel/history/package-times.json
-      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      - if: github.event_name != 'pull_request'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: dist/ci-parallel/history/package-times.json

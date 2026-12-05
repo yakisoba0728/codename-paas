@@ -54,20 +54,41 @@ product_coverage() {
     done
 }
 
+# CN_R2_PART runs one independent group of stages so CI can spread them over separate runners; the CI aggregate then
+# merges the parts' profiles and checks the agent packages over all of them. Without it every stage runs here.
+part=${CN_R2_PART:-all}
+case "$part" in
+    all|enrollment|product|route) ;;
+    *) printf 'R2 단계 묶음은 enrollment, product, route 가운데 하나여야 합니다 (%s)\n' "$part" >&2; exit 2 ;;
+esac
+in_part() { [[ $part == all || $part == "$1" ]]; }
+
 phase_time r2.coverage.build go test -tags integration -c -o "$binary" ./test/integration/docker
 : >"$evidence/r2-process.log"
-phase_time r2.coverage.private-image-pull product_coverage '^TestR4ProductPrivateImagePull$'
-phase_time r2.coverage.enrollment product_coverage '^TestR2(AgentEnrollmentCommand|RegistrationProcesses|SignerEnrollmentIndex)$'
-phase_time r2.coverage.product product_coverage \
-    '^Test(R2(ProductProcesses|WorkerRecoversAfterPostgresOutage|ProductRetriesExpiredUnsignedStep|ProductIssuesStageOne|LockedSessionReportsWithoutLeaseRenewal|IdentityQuarantineSurvivesGatewayRestart|GatewayRejectsPublicTLSKey)|R4Product(RecordsVerifiedPrepareReceipt|BindsRestartOrdinalToNodeReceipt))$'
-phase_time r2.coverage.node-lifecycle product_coverage \
-    '^TestR2(NodeRevocationClosesProductStream|NonWorkloadSessionCertificateRenewal|ReturnedTunnelEdgeRestartsWithoutItsOldKey)$'
-phase_time r2.coverage.return-and-route product_coverage '^Test(R2ReturnApprovalOverREST|R4ProductDockerLifecycle)$'
-phase_time r2.coverage.transition product_coverage '^TestS3Product(Direct)?DockerTransitionAdoption$' \
-    TestS3ProductDockerTransitionAdoption TestS3ProductDirectDockerTransitionAdoption
-phase_time r2.coverage.release product_coverage \
-    '^TestR4(RESTFirstDockerDeploymentReservesSlot|ProductWorkerRegistersPeriodicJobs)$' \
-    TestR4RESTFirstDockerDeploymentReservesSlot TestR4ProductWorkerRegistersPeriodicJobs
+if in_part enrollment; then
+    phase_time r2.coverage.private-image-pull product_coverage '^TestR4ProductPrivateImagePull$'
+    phase_time r2.coverage.enrollment product_coverage '^TestR2(AgentEnrollmentCommand|RegistrationProcesses|SignerEnrollmentIndex)$'
+fi
+if in_part product; then
+    phase_time r2.coverage.product product_coverage \
+        '^Test(R2(ProductProcesses|WorkerRecoversAfterPostgresOutage|ProductRetriesExpiredUnsignedStep|ProductIssuesStageOne|LockedSessionReportsWithoutLeaseRenewal|IdentityQuarantineSurvivesGatewayRestart|GatewayRejectsPublicTLSKey)|R4Product(RecordsVerifiedPrepareReceipt|BindsRestartOrdinalToNodeReceipt))$'
+fi
+if in_part enrollment; then
+    phase_time r2.coverage.node-lifecycle product_coverage \
+        '^TestR2(NodeRevocationClosesProductStream|NonWorkloadSessionCertificateRenewal|ReturnedTunnelEdgeRestartsWithoutItsOldKey)$'
+fi
+if in_part route; then
+    phase_time r2.coverage.return-and-route product_coverage '^Test(R2ReturnApprovalOverREST|R4ProductDockerLifecycle)$'
+fi
+if in_part product; then
+    phase_time r2.coverage.transition product_coverage '^TestS3Product(Direct)?DockerTransitionAdoption$' \
+        TestS3ProductDockerTransitionAdoption TestS3ProductDirectDockerTransitionAdoption
+fi
+if in_part enrollment; then
+    phase_time r2.coverage.release product_coverage \
+        '^TestR4(RESTFirstDockerDeploymentReservesSlot|ProductWorkerRegistersPeriodicJobs)$' \
+        TestR4RESTFirstDockerDeploymentReservesSlot TestR4ProductWorkerRegistersPeriodicJobs
+fi
 
 if grep -E '^[[:space:]]*--- SKIP:|warning: no tests to run' "$evidence/r2-process.log"; then
     printf '%s\n' 'R2 실환경 시험을 건너뛰었습니다.' >&2
@@ -81,7 +102,8 @@ for directory in "$coverage"/role-*; do
     fi
 done
 go tool covdata textfmt -i="$coverage_inputs" -o="$work/r2-process.out"
-awk -v packages="$agent_packages" -v agent="$evidence/r2-agent-coverage.out" -v product="$evidence/r2-product-coverage.out" '
+tr ',' '\n' <<<"$agent_packages" >"$evidence/r2-agent-packages.txt"
+awk -v packages="$agent_packages" -v enforce="$([[ $part == all ]] && echo 1 || echo 0)" -v agent="$evidence/r2-agent-coverage.out" -v product="$evidence/r2-product-coverage.out" '
     BEGIN { split(packages, selected, ","); for (i in selected) include[selected[i]] = 1 }
     NR == 1 { print > agent; print > product; next }
     {
@@ -94,7 +116,7 @@ awk -v packages="$agent_packages" -v agent="$evidence/r2-agent-coverage.out" -v 
     }
     END {
         for (package in include) {
-            if (!(package in hit)) {
+            if (!(package in hit) && enforce) {
                 print "R2 프로세스 커버리지 미수집: " package > "/dev/stderr"
                 missing = 1
             }
@@ -104,15 +126,19 @@ awk -v packages="$agent_packages" -v agent="$evidence/r2-agent-coverage.out" -v 
 ' "$work/r2-process.out"
 test "$(wc -l < "$evidence/r2-product-coverage.out")" -gt 1
 
-phase_time r2.coverage.roles go test -race -tags integration -count=1 -covermode=atomic \
-    -coverpkg=./internal/cp/gateway,./internal/cp/signer,./internal/cp/worker,./internal/transport/cpipc \
-    -coverprofile="$evidence/r2-roles-coverage.out" \
-    ./internal/cp/gateway ./internal/cp/signer ./internal/cp/worker ./internal/transport/cpipc \
-    ./test/integration/agent ./test/integration/pki | tee "$evidence/r2-roles.log"
+roles=()
+if in_part route; then
+    phase_time r2.coverage.roles go test -race -tags integration -count=1 -covermode=atomic \
+        -coverpkg=./internal/cp/gateway,./internal/cp/signer,./internal/cp/worker,./internal/transport/cpipc \
+        -coverprofile="$evidence/r2-roles-coverage.out" \
+        ./internal/cp/gateway ./internal/cp/signer ./internal/cp/worker ./internal/transport/cpipc \
+        ./test/integration/agent ./test/integration/pki | tee "$evidence/r2-roles.log"
+    roles=("$evidence/r2-roles-coverage.out")
+fi
 
 awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
      END { print "mode: atomic"; for (block in statements) print block, statements[block], hits[block] }' \
-    "$evidence/r2-product-coverage.out" "$evidence/r2-roles-coverage.out" >"$evidence/postgres-r2-coverage.out"
+    "$evidence/r2-product-coverage.out" "${roles[@]}" >"$evidence/postgres-r2-coverage.out"
 if [[ ${2:-} != --collect ]]; then
     python3 -I tools/quality/check-coverage.py "$evidence/postgres-r2-coverage.out" \
         internal/cp/gateway internal/cp/signer | tee "$evidence/r2-roles-coverage.txt"

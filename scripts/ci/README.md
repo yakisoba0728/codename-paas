@@ -51,7 +51,7 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 
 같은 Actions 실행의 계획·잡·빌드 산출물은 실행 ID로 이름을 고정한다. 실패 잡만 재실행하면 그 잡의 증거를 교체하고, 집계기는 이전에 통과한 잡의 증거를 같은 계획 해시와 커밋에 대조한다. `ci-aggregate-<시도>` 아티팩트의 `results.json`에 개별 게이트 실행 시간이 들어 있다. 체크아웃·러너 준비·캐시·증거 업로드를 포함한 벽시계는 Actions 잡 타임라인에 있다. 각 잡의 `phase-timings.jsonl`과 랩 프로세스 증거에서 내부 병목을 구분할 수 있다.
 
-PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API·체크포인트 서명 CLI), `postgres-backup`(백업 및 체크포인트 리허설·복원), `postgres-routing`, `postgres-queue`와 `postgres-r2`(역할·출시 프로세스·Docker 전환)에서 따로 보존한다. RunBuild, CP, k3s 전환 제품 검사도 PostgreSQL 프로필을 제공한다. 라우팅 시험은 에지 전용 gateway·signer 경로도 계측한다. `ci-required`는 모든 등록 PostgreSQL atomic 프로필을 합쳐 80% 기준을 적용하고 PostgreSQL 어댑터·gateway·signer의 증거를 확인한다. `make test-migrations`는 k3s 없이 실행할 수 있는 PostgreSQL 실환경 시험을 직렬로 같은 기준에 대조한다. R2 제품 에이전트·전송 프로필은 전체 핵심 패키지 집계와 `make cover`에 포함한다.
+PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API·체크포인트 서명 CLI), `postgres-backup`(백업 및 체크포인트 리허설·복원), `postgres-routing`, `postgres-queue`와 R2 세 묶음(`postgres-r2-enrollment`, `postgres-r2-product`, `postgres-r2-route`: 역할·출시 프로세스·Docker 전환)에서 따로 보존한다. R2 묶음은 `test/integration/docker/r2-coverage`의 독립 단계를 `CN_R2_PART`로 나눠 실행하고, `ci-required`가 세 묶음의 에이전트 프로세스 프로필을 합쳐 계측 패키지마다 실행 기록을 요구한다. `CN_R2_PART` 없이 실행하면 모든 단계를 한 러너에서 돈다. RunBuild, CP, k3s 전환 제품 검사도 PostgreSQL 프로필을 제공한다. 라우팅 시험은 에지 전용 gateway·signer 경로도 계측한다. `ci-required`는 모든 등록 PostgreSQL atomic 프로필을 합쳐 80% 기준을 적용하고 PostgreSQL 어댑터·gateway·signer의 증거를 확인한다. `make test-migrations`는 k3s 없이 실행할 수 있는 PostgreSQL 실환경 시험을 직렬로 같은 기준에 대조한다. R2 제품 에이전트·전송 프로필은 전체 핵심 패키지 집계와 `make cover`에 포함한다.
 
 고정된 초기 DDL과 후보 SHA의 전체 Goose 이관 결과는 필수 `postgres-equivalence` 잡에서 대조한다. PostgreSQL 18.7의 독립 DB 두 개에 설치 원본과 전체 이관을 각각 적용하고, 이관 버전·스키마·권한·트리거·큐 정책을 비교한다. 차이 또는 증거 누락은 `ci-required`를 실패시킨다. 로컬에서는 `make test-migrations-equivalence`를 실행하면 된다. 후보에 0152 채택 또는 0153 갱신 이관이 아직 없으면 비교용 초기 DDL에서 해당 절만 제외한다. 후보 커밋의 모든 이관은 적용한다.
 
@@ -67,18 +67,20 @@ PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API·체크포인
 | `product-k3s-transition` | 일회용 Gateway에서 승인된 전환 채택·사용과 제품 PostgreSQL 커버리지 | 25분 |
 | `product-k3s-enrollment` | 별도 일회용 Gateway에서 커넥터 등록과 출시 에이전트의 첫 배포 | 25분 |
 | `product-runbuild` | 전용 DinD 안의 rootless BuildKit·Distribution과 서명 영수증 | 20분 |
-| `product-runtime-e2e` | 출시 스택·노드 등록 및 RC 원장의 런타임 셀 | 25분 |
+| `product-runtime-e2e` | 출시 스택·노드·빌더 등록과 하네스 단언 (build-boot 바이너리 사용) | 20분 |
+| `product-runtime-advisories` | RC 원장의 런타임 셀(`TestRuntimeAdvisories`) | 25분 |
+| `product-runtime-e2e-deploy` | RC 원장의 배포 셀(`TestDeployAdvisories`, build-boot 바이너리 사용) | 20분 |
 | `product-cp-e2e` | RC 원장의 control-plane 셀과 PostgreSQL 프로필 | 25분 |
 
-k3s 잡은 실행별 kubeconfig를 쓰고 Secrets 저장 시 암호화 활성화를 확인한다. 등록한 커넥터는 출시 `codename-agent`로 클러스터 증거를 스스로 증명하고 첫 배포까지 마치며, 이 하위 시험(`CODENAME_TEST_CONNECTOR_FIRST_RELEASE=1`)도 필수다. 저장 암호화 증명 주석은 운영자 몫이라 시험이 일회용 k3s 서버의 암호화 설정 해시로 단다. RunBuild 잡은 고정 digest 이미지를 네트워크 연결이 없는 DinD에 적재한 뒤 실행한다. E2E 잡은 핀된 Goose로 출시 설치 명령을 실행하고, 런타임 셀은 `integration`, CP 셀은 `e2e,integration` 태그로 따로 실행하고 양쪽 모두 RC 원장에 연결된 하위 시험의 통과를 확인한다. 전체 회차와 실제 VM 시험은 기존 보호 게이트에서 실행한다.
+k3s 잡은 실행별 kubeconfig를 쓰고 Secrets 저장 시 암호화 활성화를 확인한다. 등록한 커넥터는 출시 `codename-agent`로 클러스터 증거를 스스로 증명하고 첫 배포까지 마치며, 이 하위 시험(`CODENAME_TEST_CONNECTOR_FIRST_RELEASE=1`)도 필수다. 저장 암호화 증명 주석은 운영자 몫이라 시험이 일회용 k3s 서버의 암호화 설정 해시로 단다. RunBuild 잡은 고정 digest 이미지를 네트워크 연결이 없는 DinD에 적재한 뒤 실행한다. E2E 잡은 핀된 Goose로 출시 설치 명령을 실행하고, 런타임 셀은 `integration`, CP 셀은 `e2e,integration` 태그로 따로 실행하고 양쪽 모두 RC 원장에 연결된 하위 시험의 통과를 확인한다. `product-runtime-e2e`와 `product-runtime-e2e-deploy`는 스택마다 바이너리를 다시 빌드하지 않고, build-boot 결과가 같은 계획에서 통과했고 바이너리가 build-boot의 `binaries.sha256`과 일치할 때만 `CN_TEST_VM_BINARY_DIR`로 받는다. 하네스는 바이너리를 복사할 때 `CN_TEST_VM_BINARY_SHA256`의 digest와 다시 대조한다. 전체 회차와 실제 VM 시험은 기존 보호 게이트에서 실행한다.
 
 ### 러너와 캐시
 
-Go 모듈과 빌드 객체는 별개 캐시다. 객체 키는 OS·아키텍처·Go·러너 이미지·컴파일러·도구 핀·잡 구성을 포함한다. Go가 자체 객체 키로 race·빌드 태그를 구분한다. golangci-lint와 Staticcheck 분석 캐시는 도구 핀과 린터 설정을 키에 포함한다. PR은 캐시를 복원한다. 기본 브랜치만 공유 캐시와 시간 이력을 갱신하며, 모듈·컴파일 객체 시드는 기본 브랜치 예약 실행에서 올린다. Full CI gates의 `cache_only=true` 수동 실행으로 기본 브랜치의 캐시를 준비할 수 있다. 이전 러너의 캐시와 GitHub-hosted 캐시는 키를 분리한다. Linux 린터는 고정 릴리스와 SHA-256을 대조해 설치한다.
+Go 모듈과 빌드 객체는 별개 캐시다. 객체 키는 OS·아키텍처·Go·러너 이미지·컴파일러·도구 핀·잡 구성을 포함한다. Go가 자체 객체 키로 race·빌드 태그를 구분한다. golangci-lint와 Staticcheck 분석 캐시는 도구 핀과 린터 설정을 키에 포함한다. PR은 캐시를 복원한다. 기본 브랜치만 공유 Go 캐시를 갱신한다. 패키지 시간 이력은 PR이 아닌 Full CI 실행(배치 분기 포함)이 통과하면 그 분기 범위에 저장해 다음 실행의 race 샤드 배정에 쓴다. 모듈·컴파일 객체 시드는 기본 브랜치 예약 실행에서 올린다. Full CI gates의 `cache_only=true` 수동 실행으로 기본 브랜치의 캐시를 준비할 수 있다. 이전 러너의 캐시와 GitHub-hosted 캐시는 키를 분리한다. Linux 린터는 고정 릴리스와 SHA-256을 대조해 설치한다.
 
 GitHub-hosted 런타임은 공개 저장소 표준 x64 Linux VM을 사용하며 현재 GitHub 문서상 4 vCPU·16 GB RAM이다. 비공개 저장소의 표준 러너는 같은 라벨에 다른 자원·과금 정책이 적용된다. 일반·실환경 잡은 GitHub의 동시 실행 한도 내에서 각자 실행된다. Docker가 핀 버전과 다르면 러너 VM에서 별도의 socket·storage를 가진 핀 데몬을 띄우고 종료 후 정리한다. 호스트 k3s 검증에 필요한 핀 k3s도 일회용 VM에서 준비한다. [GitHub-hosted 러너 사양](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
-Gateway와 Ingress 워크플로 잡은 `make ci-k3s-profile`을 거쳐 `make test-k3s-gateway`와 `make test-k3s-ingress`를 실행한다. 두 잡은 독립 클러스터를 만들며 Gateway에 제한 자격 스모크가 포함된다. CI는 `overlayfs`를 사용한다. 외부 러너 파일시스템도 overlay인 경우에는 일회용 k3s 컨테이너의 `/var/lib/rancher/k3s`에 한도가 있는 tmpfs를 직접 붙인다. `scripts/ci/prepare-runner k3s-images <경로>`는 핀 이미지와 CoreDNS·Pause를 플랫폼별 OCI 아카이브로 만든다. GHA 캐시에서 복원한 아카이브의 SHA-256과 이미지 레퍼런스를 확인하고, 별도로 준비한 자료는 `CODENAME_K3S_IMAGE_ARCHIVE_DIR`로 전달한다.
+Gateway와 Ingress 워크플로 잡은 `make ci-k3s-profile`을 거쳐 `make test-k3s-gateway`와 `make test-k3s-ingress`를 실행한다. 두 잡은 독립 클러스터를 만들며 Gateway에 제한 자격 스모크가 포함된다. CI는 `overlayfs`를 사용한다. 외부 러너 파일시스템도 overlay인 경우에는 일회용 k3s 컨테이너의 `/var/lib/rancher/k3s`에 한도가 있는 tmpfs를 직접 붙인다. `scripts/ci/prepare-runner k3s-images <경로>`는 핀 이미지와 CoreDNS·Pause를 플랫폼별 OCI 아카이브로 만든다. Full CI는 `k3s-images` 잡이 실행마다 한 번 아카이브를 만들거나 캐시(키는 해당 이미지 핀만의 해시)에서 복원해 아티팩트로 넘기고, 일회용 k3s 잡은 이를 내려받는다. 아카이브는 쓰기 전마다 tar를 끝까지 읽고 모든 blob의 digest, 핀 manifest의 이름, config·레이어 존재를 확인한다. 준비는 이미지마다 콘텐츠를 다시 받는 지수 백오프 재시도를 하고, 그래도 실패하면 새 containerd로 준비 전체를 한 번 더 한다. 시험 실패는 재시도하지 않는다. 별도로 준비한 자료는 `CODENAME_K3S_IMAGE_ARCHIVE_DIR`로 전달한다.
 
 일회용 프로필은 클러스터를 띄우기 전에 Go 시험 실행 파일을 만들고 그대로 실행한다. `k3s.prepare-go`는 빌드 시간을 기록한다. 전체 Gateway·Ingress 검증은 VM에서 최대 480초를 배정하며 제품 잡과 성능 프로필은 기존 한도를 적용한다. CI가 띄운 일회용 클러스터는 Traefik의 기존 Service를 유지하고 검증 요청만 별도 NodePort 서비스를 거쳐 VM loopback으로 연결한다.
 

@@ -67,9 +67,16 @@ runs:
         fi
         source=$(go env GOROOT)
         target="$HOME/.codename-ci/go/$(go env GOVERSION)"
+        # The policy checks the directories on the executable path, so new directories with hard links to the
+        # toolchain's files satisfy it in about a second; a full copy remains for a source on another file system
+        # or with files the runner user cannot link or restrict.
         install -d -m 0755 "$target"
-        cp -a --no-preserve=ownership -- "$source/." "$target/"
-        chmod -R go-w -- "$target"
+        if ! { cp -al -- "$source/." "$target/" && chmod -R go-w -- "$target"; } 2>/dev/null; then
+          rm -rf -- "$target"
+          install -d -m 0755 "$target"
+          cp -a --no-preserve=ownership -- "$source/." "$target/"
+          chmod -R go-w -- "$target"
+        fi
         chmod 0755 "$target/bin/go"
         python3 -I tools/quality/executable-paths.py "$target/bin"
         printf '%s\n' "$target/bin" >> "$GITHUB_PATH"

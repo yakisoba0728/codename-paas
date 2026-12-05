@@ -22,13 +22,57 @@ k3s_image_name() {
     esac
 }
 
+# Read the whole OCI archive: a truncated stream fails here, every blob must match its content address, and the
+# pinned manifest must reach a complete image (config and layers) inside the archive.
 verify_k3s_image() {
     local archive=$1 reference=$2 destination=$3
     [[ -f $archive && ! -L $archive ]] &&
-        tar -xOf "$archive" oci-layout | jq -e '.imageLayoutVersion == "1.0.0"' >/dev/null &&
-        tar -xOf "$archive" index.json |
-        jq -e --arg name "$destination" --arg digest "${reference##*@}" \
-            'any(.manifests[]; .digest == $digest and .annotations["io.containerd.image.name"] == $name)' >/dev/null
+        python3 -I - "$archive" "${reference##*@}" "$destination" <<'PY'
+import hashlib, json, sys, tarfile
+
+archive, pinned, name = sys.argv[1:]
+blobs, files = {}, {}
+try:
+    with tarfile.open(archive, "r:") as stream:
+        for member in stream:
+            if not member.isfile():
+                continue
+            data = stream.extractfile(member).read()
+            if len(data) != member.size:
+                sys.exit(f"OCI 아카이브 항목이 잘렸습니다: {member.name}")
+            path = member.name.removeprefix("./")
+            if path.startswith("blobs/sha256/"):
+                hexdigest = path.removeprefix("blobs/sha256/")
+                if hashlib.sha256(data).hexdigest() != hexdigest:
+                    sys.exit(f"OCI 아카이브 blob digest 불일치: {path}")
+                blobs["sha256:" + hexdigest] = data
+            else:
+                files[path] = data
+except (tarfile.TarError, EOFError, OSError) as error:
+    sys.exit(f"OCI 아카이브를 끝까지 읽지 못했습니다: {error}")
+try:
+    layout = json.loads(files["oci-layout"])
+    index = json.loads(files["index.json"])
+except (KeyError, ValueError) as error:
+    sys.exit(f"OCI 아카이브 메타데이터 누락: {error}")
+if layout.get("imageLayoutVersion") != "1.0.0":
+    sys.exit("OCI 레이아웃 버전 불일치")
+if not any(entry.get("digest") == pinned and entry.get("annotations", {}).get("io.containerd.image.name") == name
+           for entry in index.get("manifests", [])):
+    sys.exit(f"OCI 아카이브의 핀 또는 이름 불일치: {name}")
+
+def complete(digest, depth=0):
+    if digest not in blobs or depth > 2:
+        return False
+    document = json.loads(blobs[digest])
+    if "manifests" in document:
+        present = [entry["digest"] for entry in document["manifests"] if entry["digest"] in blobs]
+        return bool(present) and all(complete(child, depth + 1) for child in present)
+    return all(item["digest"] in blobs for item in [document["config"], *document.get("layers", [])])
+
+if not complete(pinned):
+    sys.exit(f"OCI 아카이브에 핀 이미지의 blob이 빠졌습니다: {name}")
+PY
 }
 
 verify_k3s_images() (
@@ -43,7 +87,7 @@ verify_k3s_images() (
         reference=$(image_pin "$name")
         destination=$(k3s_image_name "$name" "$reference")
         if ! verify_k3s_image "$directory/$name.tar" "$reference" "$destination"; then
-            printf 'k3s 이미지 아카이브의 핀 또는 이름이 일치하지 않습니다. %s\n' "$name" >&2
+            printf 'k3s 이미지 아카이브 검증 실패. %s\n' "$name" >&2
             return 1
         fi
     done
@@ -51,6 +95,7 @@ verify_k3s_images() (
 
 prepare_k3s_images() (
     local directory=$1 scratch container pin platform name reference destination attempt exported checksum
+    local -a fetch
     shift
     if (( $# > 0 )); then k3s_images=("$@"); fi
     mkdir -p -- "$directory"
@@ -93,12 +138,22 @@ prepare_k3s_images() (
     for name in "${k3s_images[@]}"; do
         reference=$(image_pin "$name")
         destination=$(k3s_image_name "$name" "$reference")
-        ctr content fetch --platform "$platform" --skip-metadata "$reference"
-        if [[ $destination != "$reference" ]]; then ctr images tag "$reference" "$destination"; fi
         exported="/tmp/codename-$name.tar"
-        for attempt in 1 2 3; do
+        # Each attempt fetches the content again, so a retry repairs missing blobs instead of exporting them again.
+        for attempt in 1 2 3 4; do
+            if (( attempt > 1 )); then
+                printf 'k3s 이미지 아카이브 재시도 %s/4 (%s초 후). %s\n' "$attempt" "$((1 << (attempt - 2)))" "$name" >&2
+                sleep "$((1 << (attempt - 2)))"
+                fetch=(ctr content fetch --platform "$platform" "$reference")
+            else
+                fetch=(ctr content fetch --platform "$platform" --skip-metadata "$reference")
+            fi
+            rm -f -- "$scratch/$name.tar"
             docker exec "$container" rm -f "$exported"
-            if ctr images export --platform "$platform" --skip-manifest-json "$exported" "$destination" &&
+            if "${fetch[@]}" >/dev/null &&
+                { [[ $destination == "$reference" ]] || ctr images tag --force "$reference" "$destination" >/dev/null; } &&
+                ctr images check "name==$destination" | grep -q ' complete (' &&
+                ctr images export --platform "$platform" --skip-manifest-json "$exported" "$destination" &&
                 checksum=$(docker exec "$container" sha256sum "$exported") &&
                 docker cp "$container:$exported" "$scratch/$name.tar" &&
                 printf '%s  %s\n' "${checksum%% *}" "$scratch/$name.tar" | sha256sum --strict -c - &&
@@ -118,6 +173,14 @@ prepare_k3s_images() (
     for name in "${k3s_images[@]}"; do mv -- "$scratch/$name.tar" "$directory/$name.tar"; done
     mv -- "$scratch/SHA256SUMS" "$directory/SHA256SUMS"
 )
+
+# Preparation runs before any test, so one fresh retry with a new containerd cannot hide a test failure.
+prepare_once_more() {
+    if "$@"; then return; fi
+    printf '%s\n' '이미지 아카이브 준비를 새 containerd로 한 번 더 시도합니다.' >&2
+    sleep 5
+    "$@"
+}
 
 prepare_k3s_go() (
     local profile=$1 directory=${2:-} tags=integration
@@ -155,9 +218,13 @@ case "${1:-}" in
         prepare_k3s_go gateway
         ;;
     k3s-go) prepare_k3s_go "${2:?일회용 k3s 프로필을 지정하세요.}" "${3:-}" ;;
-    k3s-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
-    dind-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" "${3:-whoami}" ;;
+    k3s-images) prepare_once_more prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
+    dind-images) prepare_once_more prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" "${3:-whoami}" ;;
     verify-k3s-images) verify_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
+    k3s-images-key)
+        # Only the pins that select the archived images name the archive cache, so unrelated pin changes keep it.
+        for name in k3s "${k3s_images[@]}"; do image_pin "$name"; done | sha256sum | cut -d ' ' -f 1
+        ;;
     images)
         shift
         for name in "$@"; do
@@ -167,7 +234,7 @@ case "${1:-}" in
         done
         ;;
     *)
-        printf '사용법: %s tools|go|k3s-go <프로필>|images [이름...]|k3s-images|dind-images|verify-k3s-images <경로>\n' "$0" >&2
+        printf '사용법: %s tools|go|k3s-go <프로필>|images [이름...]|k3s-images-key|k3s-images|dind-images|verify-k3s-images <경로>\n' "$0" >&2
         exit 2
         ;;
 esac

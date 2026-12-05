@@ -1,0 +1,32 @@
+name: Prepare a lab host for the RC ledger
+description: Size the RC ledger lanes to the runner and widen the system Docker address pools.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        # evidence.py runs this many independent ledger lanes (1-8); keep one vCPU for the control plane.
+        cpus=$(nproc)
+        lanes=$(( cpus >= 4 ? 3 : 2 ))
+        printf 'CODENAME_TEST_RC_LANES=%s\n' "$lanes" >> "$GITHUB_ENV"
+        printf 'vCPU %s, RC 원장 레인 %s\n' "$cpus" "$lanes"
+    - shell: bash
+      run: |
+        # Each lab creates its own networks; Docker's default pools allow about 30. The range avoids the k3s
+        # CIDRs in 10.68.0.0/16 and 10.69.0.0/16 and keeps every other daemon setting.
+        # runner-labs starts its pinned daemon with its own pool when the runner's Docker differs from the pin;
+        # this pool applies whenever the system daemon serves the lab.
+        config=/etc/docker/daemon.json
+        current='{}'
+        if sudo -n test -s "$config"; then current=$(sudo -n cat -- "$config"); fi
+        updated=$(jq -e '. + {"default-address-pools": [{"base": "10.200.0.0/14", "size": 24}]}' <<<"$current")
+        if [[ $(jq -S . <<<"$current") != $(jq -S . <<<"$updated") ]]; then
+          printf '%s\n' "$updated" | sudo -n install -D -m 0644 /dev/stdin "$config"
+          sudo -n systemctl restart docker
+        fi
+        for _ in $(seq 60); do
+          if timeout 5s docker info >/dev/null 2>&1; then break; fi
+          sleep 1
+        done
+        timeout 5s docker info >/dev/null
+        sudo -n cat -- "$config"
