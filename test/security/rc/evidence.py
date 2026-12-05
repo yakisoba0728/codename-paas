@@ -4,6 +4,7 @@ import csv
 from datetime import datetime
 import hashlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 
 DIRECTORY = Path(__file__).resolve().parent
 REPO = DIRECTORY.parents[2]
@@ -67,6 +70,57 @@ SECURITY_GATE = ("scripts/ci/check", "sec")
 # Logs are moved into place before the reports that reference them and removed after them.
 OUTPUTS = ("rc-go-test", "rc-security-gate.log", "rc-security.json", "rc-security-public.json")
 LATER = "후속 버전(미출시) 셀"
+# The groups run in lanes: each lane runs its groups one after another, and the lanes run side by side. A group that
+# owns a disposable k3s profile runs in the k3s chain, which one lane runs in order, so that at most one profile
+# cluster of the cells exists at a time. The judgement reads every group's events after all lanes end, so the lane
+# count changes when a group runs, never what the report says about it.
+LANES_ENV = "CODENAME_TEST_RC_LANES"
+DEFAULT_LANES = 3
+MAX_LANES = 8
+K3S_CHAIN = "k3s"
+GATEWAY_LAB = "k-gateway"
+RUN_ID_ENV = "CODENAME_INTEGRATION_RUN_ID"
+# Seconds each group took in the serial run of b3f8666f (2,833 s), including its build and profile setup; the plan
+# only uses them to balance the lanes. A group missing here counts as a short one.
+COSTS = {
+    "test.e2e+integration+TestBuilderAdvisories": 485,
+    "test.e2e+integration+TestRuntimeAdvisories": 481,
+    GATEWAY_LAB: 335,
+    "test.integration.docker+integration+k-gateway+TestGatewayHostAdvisories": 330,
+    "test.integration.docker+integration+k-gateway+TestGatewayRouteAdvisories": 290,
+    "test.integration.docker+integration+k-gateway+TestGatewayReleaseAdvisories": 255,
+    "test.e2e+deploy+integration": 194,
+    "test.e2e+e2e+integration": 182,
+    "test.integration.routing+integration+access-lab": 125,
+    "test.integration.agentupgrade+integration": 70,
+    "test.integration.docker+integration": 25,
+    "test.integration.postgres+integration": 15,
+}
+SHORT = 5
+# Docker networks from the predefined pools that a group holds at once, for the preflight: DinD makes one per node, the
+# PostgreSQL failover and the edge and spool labs one each, a k3s profile one. Groups under test/ not listed here count
+# as UNLISTED_NETWORKS; other packages run no Docker. The e2e labs take /29s of their own range, not of the pools.
+NETWORKS = {
+    "test.e2e+deploy+integration": 3,
+    "test.e2e+e2e+integration": 0,
+    "test.e2e+integration+TestBuilderAdvisories": 3,
+    "test.e2e+integration+TestRuntimeAdvisories": 3,
+    "test.integration.agentupgrade+integration": 0,
+    "test.integration.docker+integration": 4,
+    "test.integration.postgres+integration": 0,
+    "test.integration.routing+integration+access-lab": 4,
+    GATEWAY_LAB: 1,
+}
+K3S_PROFILE_NETWORKS = 7
+UNLISTED_NETWORKS = 4
+# Docker's predefined local address pools when the daemon sets none (172.17-31.0.0/16, 192.168.0.0/16 in /20).
+DOCKER_POOLS = [{"Base": f"172.{octet}.0.0/16", "Size": 16} for octet in range(17, 32)] + [
+    {"Base": "192.168.0.0/16", "Size": 20}]
+GIB = 1 << 30
+# Free space the run needs: the export, the test binaries and the profile copies under the temporary directory, and
+# the DinD, k3s and fixture images under Docker's root.
+MIN_FREE_TEMP = 10 * GIB
+MIN_FREE_DOCKER = 20 * GIB
 
 
 def require(condition, reason):
@@ -307,7 +361,71 @@ def same(path, mode, kind, oid):
     return hashlib.new("sha1" if len(oid) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest() == oid
 
 
-def execute(source, scratch, staging, cases):
+def stem(package, tags, shard):
+    """Return the name of a group's event log, which also names its job in the lanes."""
+    name = package.removeprefix(MODULE + "/").replace("/", ".") + "".join(f"+{tag}" for tag in tags)
+    return f"{name}{'+' + shard if shard else ''}"
+
+
+def k3s_group(shard):
+    return shard.startswith(K_GATEWAY_SHARD + "+") and os.getenv("CODENAME_TEST_RC_K3S") == "1"
+
+
+def lane_count(value=None):
+    """Return the lane count from the argument, else from CODENAME_TEST_RC_LANES, else the default."""
+    value = os.getenv(LANES_ENV, "") if value is None else value
+    if value in ("", None):
+        return DEFAULT_LANES
+    require(re.fullmatch(r"[1-9][0-9]*", str(value)) and int(value) <= MAX_LANES,
+            f"레인 수는 1~{MAX_LANES}의 정수여야 함: {value}")
+    return int(value)
+
+
+def plan(jobs, lanes):
+    """Assign (name, chain) jobs to lanes. A chain's jobs stay in one lane in their given order; chains go, longest
+    first, to the lane with the least estimated work, and ties go to the lower lane, so that the plan is stable."""
+    chains = {}
+    for name, chain in jobs:
+        chains.setdefault(chain, []).append(name)
+    loads, assigned = [0] * lanes, [[] for _ in range(lanes)]
+    for chain, names in sorted(chains.items(), key=lambda item: (-sum(COSTS.get(name, SHORT) for name in item[1]), item[0])):
+        lane = min(range(lanes), key=lambda index: (loads[index], index))
+        assigned[lane].extend(names)
+        loads[lane] += sum(COSTS.get(name, SHORT) for name in names)
+    return [lane for lane in assigned if lane]
+
+
+def run_lanes(lanes, functions, early=()):
+    """Run each lane's jobs in order while the lanes and the early jobs run side by side; return each job's result.
+
+    Every job runs to its end even when another one raised, so that no lab is left behind by an early return; the
+    first error is raised after all of them ended."""
+    results, errors = {}, []
+
+    def work(index, names):
+        for name in names:
+            started = time.monotonic()
+            try:
+                results[name] = functions[name]()
+            except BaseException as error:  # noqa: BLE001 - reraised after the other lanes ended
+                errors.append(error)
+            print(f"RC 원장 레인 {index} {name} {time.monotonic() - started:.0f}초", file=sys.stderr, flush=True)
+
+    threads = [threading.Thread(target=work, args=(f"앞당김 {index}", [name]), daemon=True)
+               for index, name in enumerate(early)]
+    threads += [threading.Thread(target=work, args=(index, names), daemon=True) for index, names in enumerate(lanes)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if errors:
+        raise errors[0]
+    return results
+
+
+def execute(source, scratch, staging, cases, lanes=DEFAULT_LANES):
+    """Run every group of the cases, the K Gateway lab and the security gate in lanes; return the group runs, the lab
+    result (None when the k3s cells are off) and the security gate result."""
     logs = staging / "rc-go-test"
     logs.mkdir()
     tests = {}
@@ -316,25 +434,31 @@ def execute(source, scratch, staging, cases):
     probe = go(["env", "GOVERSION", "GOOS", "GOARCH"], REPO, capture_output=True, text=True)
     require(probe.returncode == 0, "Go 도구 정보를 읽지 못함")
     toolchain = dict(zip(("go", "os", "arch"), probe.stdout.split()))
-    runs = {}
-    binaries = {}
-    for (package, tags, shard), names in sorted(tests.items()):
-        name = package.removeprefix(MODULE + "/").replace("/", ".") + "".join(f"+{tag}" for tag in tags)
+    binaries, building, guard = {}, {}, threading.Lock()
+
+    def build(package, tags):
+        """Build a (package, tags) test binary once; groups that share it wait for the first build."""
         key = package, tags
-        if key not in binaries:
-            path = scratch / f"{name}.test"
-            built = go(["test", "-c", "-trimpath", "-mod=readonly", f"-tags={','.join(tags)}", "-o", str(path), package],
-                       source, capture_output=True, text=True)
-            binaries[key] = path if not built.returncode and path.is_file() else None
-            if binaries[key] is None:
-                sys.stderr.write(built.stderr)
-        binary = binaries[key]
-        log = logs / f"{name}{'+' + shard if shard else ''}.json"
+        with guard:
+            lock = building.setdefault(key, threading.Lock())
+        with lock:
+            if key not in binaries:
+                name = stem(package, tags, "")
+                path = scratch / f"{name}.test"
+                built = go(["test", "-c", "-trimpath", "-mod=readonly", f"-tags={','.join(tags)}", "-o", str(path), package],
+                           source, capture_output=True, text=True)
+                binaries[key] = path if not built.returncode and path.is_file() else None
+                if binaries[key] is None:
+                    sys.stderr.write(built.stderr)
+            return binaries[key]
+
+    def run_group(package, tags, shard, names):
+        binary = build(package, tags)
+        log = logs / f"{stem(package, tags, shard)}.json"
         run = {"environment": dict(toolchain, tags=list(tags))}
         if binary is None:
-            runs[package, tags, shard] = dict(run, failure="후보 커밋의 시험 바이너리 빌드 실패")
-            continue
-        if shard.startswith(K_GATEWAY_SHARD + "+") and os.getenv("CODENAME_TEST_RC_K3S") == "1":
+            return dict(run, failure="후보 커밋의 시험 바이너리 빌드 실패")
+        if k3s_group(shard):
             status = gateway_cells(source, scratch / shard, binary, package, names, log)
             if status:
                 run["failure"] = f"일회용 K Gateway 프로필 실패(종료 코드 {status})"
@@ -348,10 +472,96 @@ def execute(source, scratch, staging, cases):
                     "-test.timeout=10m0s", f"-test.run=^({'|'.join(sorted(names))})$"],
                    source / package.removeprefix(MODULE + "/"), stdout=output)
         events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-        runs[package, tags, shard] = dict(run, candidate_digest=f"sha256:{fingerprint(binary)}", events=events,
-                                   log=f"{logs.name}/{log.name}", log_sha256=fingerprint(log),
-                                   passed=any(item["Action"] == "pass" and "Test" not in item for item in events))
-    return runs
+        return dict(run, candidate_digest=f"sha256:{fingerprint(binary)}", events=events,
+                    log=f"{logs.name}/{log.name}", log_sha256=fingerprint(log),
+                    passed=any(item["Action"] == "pass" and "Test" not in item for item in events))
+
+    jobs, functions, keys = [], {}, {}
+    for (package, tags, shard), names in sorted(tests.items()):
+        name = stem(package, tags, shard)
+        jobs.append((name, K3S_CHAIN if k3s_group(shard) else name))
+        functions[name] = lambda package=package, tags=tags, shard=shard, names=names: run_group(package, tags, shard, names)
+        keys[name] = package, tags, shard
+    lab = os.getenv("CODENAME_TEST_RC_K3S") == "1"
+    if lab:
+        # The lab owns its own disposable cluster, so that it may run beside the cells' profiles.
+        jobs.append((GATEWAY_LAB, GATEWAY_LAB))
+        functions[GATEWAY_LAB] = lambda: gateway_lab(source, staging)
+    functions["security-gate"] = lambda: security_gate(source, staging)
+    lanes = plan(jobs, lanes)
+    preflight(keys.values(), lab, lanes, scratch)
+    for index, names in enumerate(lanes):
+        print(f"RC 원장 레인 {index} 계획: {' → '.join(names)}", file=sys.stderr, flush=True)
+    results = run_lanes(lanes, functions, early=("security-gate",))
+    runs = {keys[name]: results[name] for name in keys}
+    return runs, results.get(GATEWAY_LAB), results["security-gate"]
+
+
+def docker(*args):
+    result = subprocess.run(["docker", *args], capture_output=True, text=True, check=False)
+    require(result.returncode == 0, f"사전 점검: docker {args[0]} 실패 {result.stderr.strip()}")
+    return result.stdout
+
+
+def free_pools(pools, used):
+    """Return the predefined subnets that no Docker network or host route overlaps."""
+    candidates = [subnet for pool in pools
+                  for subnet in ipaddress.ip_network(pool["Base"]).subnets(new_prefix=int(pool["Size"]))]
+    return [subnet for subnet in candidates if not any(subnet.overlaps(other) for other in used)]
+
+
+def used_subnets():
+    """Return the IPv4 subnets of every Docker network and every host route other than the default one."""
+    subnets = []
+    for network in docker("network", "ls", "-q").split():
+        # Other runs on the host remove their networks at any time; a network gone since the listing holds no subnet.
+        inspected = subprocess.run(["docker", "network", "inspect", "--format",
+                                    "{{range .IPAM.Config}}{{.Subnet}} {{end}}", network],
+                                   capture_output=True, text=True, check=False)
+        subnets += inspected.stdout.split() if inspected.returncode == 0 else []
+    if shutil.which("ip"):
+        routes = subprocess.run(["ip", "-4", "route", "show"], capture_output=True, text=True, check=False).stdout
+        subnets += [line.split(" ", 1)[0] for line in routes.splitlines() if not line.startswith("default")]
+    used = set()
+    for subnet in subnets:
+        try:
+            network = ipaddress.ip_network(subnet, strict=False)
+        except ValueError:
+            continue
+        if network.version == 4:
+            used.add(network)
+    return used
+
+
+def network_need(groups, lab, lanes):
+    """Return the networks the lanes may hold at once: each lane's largest group (the security gate holds none)."""
+    need = {GATEWAY_LAB: NETWORKS[GATEWAY_LAB]} if lab else {}
+    for package, tags, shard in groups:
+        name = stem(package, tags, shard)
+        unlisted = UNLISTED_NETWORKS if package.startswith(MODULE + "/test/") else 0
+        need[name] = K3S_PROFILE_NETWORKS if k3s_group(shard) else NETWORKS.get(name, unlisted)
+    return sum(max(need.get(name, 0) for name in lane) for lane in lanes)
+
+
+def preflight(groups, lab, lanes, scratch):
+    """Stop before the first build when Docker lacks the address pools or the disk the lanes need at once."""
+    groups = list(groups)
+    networks = network_need(groups, lab, lanes)
+    if not networks:
+        return
+    pools = json.loads(docker("info", "--format", "{{json .DefaultAddressPools}}"))
+    root = json.loads(docker("info", "--format", "{{json .DockerRootDir}}"))
+    free = free_pools(pools or DOCKER_POOLS, used_subnets())
+    require(len(free) >= networks,
+            f"사전 점검 실패: Docker 주소 풀 여유 {len(free)}개, 레인 {len(lanes)}개에 필요한 망 {networks}개. "
+            f"남은 시험 망을 정리하거나 default-address-pools를 넓히거나 --lanes를 줄이세요")
+    for path, minimum, label in ((scratch, MIN_FREE_TEMP, "임시 디렉터리"), (Path(root), MIN_FREE_DOCKER, "Docker 루트")):
+        try:
+            available = shutil.disk_usage(path).free
+        except OSError as error:
+            raise ValueError(f"사전 점검 실패: {label} {path} 여유 공간을 읽지 못함 {error}") from error
+        require(available >= minimum, f"사전 점검 실패: {label} {path} 여유 {available // GIB}GiB, 필요 {minimum // GIB}GiB")
+    print(f"RC 원장 사전 점검: 주소 풀 여유 {len(free)}개(필요 {networks}개), 레인 {len(lanes)}개", file=sys.stderr, flush=True)
 
 
 def gateway_cells(source, scratch, binary, package, names, log):
@@ -413,9 +623,14 @@ def security_gate(source, staging):
 
 def gateway_lab(source, staging):
     command = ["test/integration/kubernetes/run.sh", "isolated", "gateway"]
-    log = staging / "rc-go-test" / "k-gateway.log"
+    log = staging / "rc-go-test" / f"{GATEWAY_LAB}.log"
+    environment = dict(os.environ)
+    if environment.get(RUN_ID_ENV):
+        # The profiles of the cells name their cluster after the run ID; the lab may run beside one of them.
+        environment[RUN_ID_ENV] = environment[RUN_ID_ENV][:13] + "lab"
     with log.open("wb") as output:
-        status = subprocess.run(command, cwd=source, stdout=output, stderr=subprocess.STDOUT, check=False).returncode
+        status = subprocess.run(command, cwd=source, env=environment, stdout=output, stderr=subprocess.STDOUT,
+                                check=False).returncode
     return {"command": " ".join(command), "exit_code": status, "log": f"{log.parent.name}/{log.name}",
             "log_sha256": fingerprint(log)}
 
@@ -496,10 +711,11 @@ def clear(evidence):
             path.unlink()
 
 
-def main(evidence, strict=False, release=None):
+def main(evidence, strict=False, release=None, lanes=None):
     evidence.mkdir(parents=True, exist_ok=True)
     clear(evidence)
     require(release is None or release in RELEASES, f"지원하지 않는 출시 버전 {release}")
+    lanes = lane_count(lanes)
     sha, dirty = candidate()
     os.environ[CANDIDATE_ENV] = sha
     files = committed(sha)
@@ -529,10 +745,8 @@ def main(evidence, strict=False, release=None):
         private_required = os.getenv("CODENAME_TEST_PRIVATE_REGISTRY") == "1"
         if private_required:
             selected.append(PRIVATE_ARTIFACT)
-        runs = execute(source, scratch, staging, selected)
+        runs, gateway, gate = execute(source, scratch, staging, selected, lanes)
         private = observe(PRIVATE_ARTIFACT, runs[group(PRIVATE_ARTIFACT)], sha) if private_required else None
-        gateway = gateway_lab(source, staging) if os.getenv("CODENAME_TEST_RC_K3S") == "1" else None
-        gate = security_gate(source, staging)
         head, changed = candidate()
         require(head == sha, "검사 중 후보 HEAD가 바뀜")
         dirty = dirty or changed
@@ -589,8 +803,9 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--release", help="judge at a release not lower than the candidate's RELEASE file")
+    parser.add_argument("--lanes", help=f"lanes that run the groups side by side (default ${LANES_ENV} or {DEFAULT_LANES})")
     args = parser.parse_args()
     try:
-        sys.exit(main(args.directory.resolve(), args.strict, args.release))
+        sys.exit(main(args.directory.resolve(), args.strict, args.release, args.lanes))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, tarfile.TarError) as error:
         sys.exit(f"RC 원장 검사 실패 {error}")

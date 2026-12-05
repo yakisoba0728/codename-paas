@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -123,9 +125,9 @@ class LedgerTest(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "candidate")
 
-    def check(self, *args):
+    def check(self, *args, env=None):
         result = subprocess.run([sys.executable, "-I", self.repo / "test/security/rc/evidence.py", self.evidence, "--strict", *args],
-                                capture_output=True, text=True, check=False)
+                                capture_output=True, text=True, check=False, env=env)
         report = self.evidence / "rc-security.json"
         return result, json.loads(report.read_text(encoding="utf-8")) if report.exists() else None
 
@@ -620,6 +622,139 @@ class LedgerTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, "배정 규칙과 다른 셀 배정을 받았습니다.")
                 self.assertIn(f"배정 규칙과 다른 셀 배정 {advisory} {cell}", result.stderr)
                 self.assertIsNone(report)
+
+    def test_serial_and_parallel_runs_judge_every_cell_the_same(self):
+        """Cases spread over four packages run as eight groups; one lane and four lanes give the same judgement."""
+        cases = registry()
+        names = {}
+        for index, case in enumerate(case for rows in cases.values() for case in rows):
+            case["package"] = f"{PACKAGE}{index % 4}"
+            names.setdefault(case["package"], []).append(case["test"].removeprefix("TestLedger/"))
+        behavior = {names[f"{PACKAGE}{index}"][index]: kind for index, kind in enumerate(("fail", "skip", "silent"))}
+        for package, subtests_of_package in names.items():
+            test = self.repo / package.removeprefix(evidence.MODULE + "/") / "fixture_test.go"
+            test.parent.mkdir(parents=True, exist_ok=True)
+            test.write_text(source(subtests_of_package, behavior), encoding="utf-8")
+        self.candidate(cases, names=[])
+
+        def judged(lanes):
+            result, report = self.check("--lanes", str(lanes))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(len([line for line in result.stderr.splitlines() if " 계획: " in line]), lanes)
+            outcomes = {test: {key: outcome.get(key) for key in ("status", "reason", "observations", "candidate_digest", "log")}
+                        for test, outcome in self.results(report).items()}
+            files = sorted(path.name for path in (self.evidence / "rc-go-test").iterdir())
+            summary = [line for line in result.stdout.splitlines() if line.startswith("Critical 권고")]
+            return outcomes, report["reasons"], report["ready"], report["candidate_digests"], files, summary
+
+        serial, parallel = judged(1), judged(4)
+        self.assertEqual(len(serial[0]), sum(map(len, cases.values())))
+        self.assertEqual(len(serial[4]), 8)
+        self.assertEqual({outcome["status"] for outcome in serial[0].values()}, {"passed", "failed", "unrun"})
+        self.assertEqual(serial, parallel)
+
+    def test_plan_keeps_the_k3s_chain_in_one_lane_and_balances_the_rest(self):
+        registered = json.loads((DIRECTORY / "cases.json").read_text(encoding="utf-8"))
+        with mock.patch.dict(evidence.os.environ, {"CODENAME_TEST_RC_K3S": "1"}):
+            groups = sorted({evidence.group(case) for rows in registered.values() for case in rows})
+            jobs = [(evidence.stem(*key), evidence.K3S_CHAIN if evidence.k3s_group(key[2]) else evidence.stem(*key))
+                    for key in groups] + [(evidence.GATEWAY_LAB, evidence.GATEWAY_LAB)]
+        profiles = [name for name, chain in jobs if chain == evidence.K3S_CHAIN]
+        self.assertEqual(len(profiles), 3)
+        for lanes in range(1, evidence.MAX_LANES + 1):
+            planned = evidence.plan(jobs, lanes)
+            self.assertEqual(sorted(name for lane in planned for name in lane), sorted(name for name, _ in jobs))
+            self.assertEqual(len(planned), min(lanes, len({chain for _, chain in jobs})))
+            holding = [lane for lane in planned if set(profiles) & set(lane)]
+            self.assertEqual(len(holding), 1)
+            self.assertEqual([name for name in holding[0] if name in profiles], profiles)
+            self.assertEqual(planned, evidence.plan(jobs, lanes))
+        load = lambda lane: sum(evidence.COSTS.get(name, evidence.SHORT) for name in lane)
+        serial = load(evidence.plan(jobs, 1)[0])
+        three, four = evidence.plan(jobs, 3), evidence.plan(jobs, 4)
+        # The gateway lab runs beside the k3s chain in another lane; from four lanes on the chain bounds the run.
+        self.assertNotIn(evidence.GATEWAY_LAB, next(lane for lane in three if profiles[0] in lane))
+        self.assertLess(max(map(load, three)), serial / 2.5)
+        self.assertEqual(max(map(load, four)), load(profiles))
+
+    def test_lanes_run_side_by_side_and_chains_in_order(self):
+        spans, lock = {}, threading.Lock()
+
+        def job(name, seconds=0.2, error=None):
+            def run():
+                started = time.monotonic()
+                time.sleep(seconds)
+                with lock:
+                    spans[name] = (started, time.monotonic())
+                if error:
+                    raise error
+                return name
+            return run
+
+        functions = {name: job(name) for name in ("a1", "a2", "b", "c", "gate")}
+        with contextlib.redirect_stderr(io.StringIO()):
+            results = evidence.run_lanes([["a1", "a2"], ["b"], ["c"]], functions, early=("gate",))
+        self.assertEqual(results, {name: name for name in functions})
+        self.assertLessEqual(spans["a1"][1], spans["a2"][0])
+        for name in ("b", "c", "gate"):
+            self.assertLess(spans[name][0], spans["a1"][1], f"{name} did not run beside the first lane")
+
+        spans.clear()
+        functions = {"bad": job("bad", 0.05, OSError("lab failed")), "late": job("late", 0.3), "after": job("after", 0.05)}
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(OSError, "lab failed"):
+            evidence.run_lanes([["bad", "after"], ["late"]], functions)
+        self.assertEqual(set(spans), {"bad", "late", "after"}, "a failure stopped the other jobs")
+
+    def test_lane_count_comes_from_the_argument_or_the_environment(self):
+        with mock.patch.dict(evidence.os.environ, {evidence.LANES_ENV: ""}):
+            self.assertEqual(evidence.lane_count(), evidence.DEFAULT_LANES)
+            self.assertEqual(evidence.lane_count("2"), 2)
+        with mock.patch.dict(evidence.os.environ, {evidence.LANES_ENV: "4"}):
+            self.assertEqual(evidence.lane_count(), 4)
+            self.assertEqual(evidence.lane_count("1"), 1)
+        for value in ("0", "-1", "two", "1.5", str(evidence.MAX_LANES + 1)):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "레인 수"):
+                evidence.lane_count(value)
+        cases = registry()
+        self.candidate(cases)
+        result, report = self.check(env=dict(evidence.os.environ, **{evidence.LANES_ENV: "0"}))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("레인 수는", result.stderr)
+        self.assertIsNone(report)
+
+    def test_preflight_stops_before_the_lanes_without_pools_or_disk(self):
+        used = {evidence.ipaddress.ip_network(net) for net in ("172.17.0.0/16", "172.18.0.0/16", "192.168.10.0/24", "10.42.0.0/24")}
+        free = evidence.free_pools(evidence.DOCKER_POOLS, used)
+        self.assertEqual(len(free), 31 - 3)
+        self.assertNotIn(evidence.ipaddress.ip_network("192.168.0.0/20"), free)
+        self.assertEqual(len(evidence.free_pools([{"Base": "10.200.0.0/16", "Size": 24}], used)), 256)
+
+        docker_group = (evidence.MODULE + "/test/integration/docker", ("integration",), "")
+        profile = (evidence.K_GATEWAY_PACKAGE, ("integration",), evidence.K_GATEWAY_SHARD + "+TestGatewayHostAdvisories")
+        unit = (PACKAGE, (), "")
+        lanes = [[evidence.stem(*docker_group)], [evidence.stem(*profile), evidence.stem(*unit)]]
+        with mock.patch.dict(evidence.os.environ, {"CODENAME_TEST_RC_K3S": "1"}):
+            self.assertEqual(evidence.network_need([docker_group, profile, unit], False, lanes), 4 + 7)
+        self.assertEqual(evidence.network_need([unit], True, [[evidence.stem(*unit)]]), 0)
+
+        def docker(*args):
+            return {"DefaultAddressPools": "null\n", "DockerRootDir": '"/"\n'}[args[-1].split(".")[1].rstrip("}")]
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        many = [evidence.ipaddress.ip_network(f"172.{octet}.0.0/16") for octet in range(17, 32)]
+        with mock.patch.object(evidence, "docker", docker), mock.patch.object(evidence, "used_subnets", return_value=set(many)), \
+                mock.patch.dict(evidence.os.environ, {"CODENAME_TEST_RC_K3S": "1"}):
+            lanes = [[evidence.stem(*profile)], [evidence.stem(*docker_group)]]
+            with mock.patch.object(evidence, "K3S_PROFILE_NETWORKS", 13), \
+                    self.assertRaisesRegex(ValueError, "Docker 주소 풀 여유 16개, 레인 2개에 필요한 망 17개"):
+                evidence.preflight([docker_group, profile], False, lanes, scratch)
+            with mock.patch.object(evidence, "MIN_FREE_TEMP", 1 << 60), self.assertRaisesRegex(ValueError, "임시 디렉터리 .* 필요"):
+                evidence.preflight([docker_group], False, [[evidence.stem(*docker_group)]], scratch)
+            with mock.patch.object(evidence, "MIN_FREE_TEMP", 0), mock.patch.object(evidence, "MIN_FREE_DOCKER", 0), \
+                    contextlib.redirect_stderr(io.StringIO()) as output:
+                evidence.preflight([docker_group], False, [[evidence.stem(*docker_group)]], scratch)
+            self.assertIn("주소 풀 여유 16개(필요 4개)", output.getvalue())
+        with mock.patch.object(evidence, "docker", side_effect=AssertionError("Docker를 조회함")):
+            evidence.preflight([unit], False, [[evidence.stem(*unit)]], scratch)
 
     def test_cells_inherit_versions_and_release_is_cumulative(self):
         self.assertEqual(evidence.cells("v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱"), ["v0.1 CP", "v0.1 런타임", "v0.2 볼륨", "v0.2 앱"])
