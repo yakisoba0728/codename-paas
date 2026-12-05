@@ -256,6 +256,7 @@ class Suite:
         runtime = AI_DEPLOY_RUNTIME
         report["runtimeDisable"] = self.go("e2e-25-runtime-disable", (runtime,), "./test/e2e", tags="deploy,integration",
                                            timeout=600, required_subtests=(f"{runtime}/FirstAdministratorStepUp",
+                                                                          f"{runtime}/UnsignedBeforeDisable",
                                                                           f"{runtime}/ProviderWriteDisable",
                                                                           f"{runtime}/PersistedRiskEscalationMCP"))
         return report

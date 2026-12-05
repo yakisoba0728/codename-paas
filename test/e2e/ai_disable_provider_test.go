@@ -19,7 +19,7 @@ type approvedAITunnel struct {
 	plan  server.ChangePlan
 }
 
-func (s *fullStack) prepareProviderControls(provider *ch17Provider, account work.ID) approvedAITunnel {
+func (s *fullStack) prepareProviderControls(provider *ch17Provider, account work.ID) func() approvedAITunnel {
 	t := s.t
 	t.Helper()
 	org := "/api/v1/organizations/" + s.org
@@ -77,13 +77,15 @@ WHERE o.org_id=$1 AND o.id=$2 AND o.plan_id=$3 AND k.kind='ai'`,
 	}
 	t.Log("사람이 승인한 AI 터널 작업이 Cloudflare HTTPS POST 한 건을 보냈고, 응답의 원격 ID가 저장됐다")
 
-	treatment, edge, group := plan("e2e25-stopped")
-	// The OCI fixture restarts the same worker and loads the second test group's edge.
-	s.own(os.Geteuid(), "worker")
-	require(t, os.Remove(filepath.Join(s.dir, "worker", "tunnel-edge.json")))
-	s.writeTunnelEdge(edge, group)
-	s.own(workerUID, "worker")
-	return treatment
+	return func() approvedAITunnel {
+		treatment, edge, group := plan("e2e25-stopped")
+		// The OCI fixture restarts the same worker and loads the second test group's edge.
+		s.own(os.Geteuid(), "worker")
+		require(t, os.Remove(filepath.Join(s.dir, "worker", "tunnel-edge.json")))
+		s.writeTunnelEdge(edge, group)
+		s.own(workerUID, "worker")
+		return treatment
+	}
 }
 
 func (s *fullStack) stopProviderWorker() {

@@ -157,6 +157,12 @@ WHERE (org_id,previous_operation_id,resource_id)=($1,$2,$3)`, b.org, parent, res
 	t.Run("AdoptionEvidenceApp", func(t *testing.T) {
 		const updateEvidence = `UPDATE codename.transition_adoptions SET evidence=jsonb_build_object('Application',$3::text)
 WHERE (org_id,adoption_operation_id)=($1,$2)`
+		t.Run("Missing", func(t *testing.T) {
+			t.Cleanup(func() { b.exec(t, updateEvidence, b.org, adoption, b.web.String()) })
+			b.exec(t, `UPDATE codename.transition_adoptions SET evidence=evidence - 'Application'
+WHERE (org_id,adoption_operation_id)=($1,$2)`, b.org, adoption)
+			b.requireAdoptionConflict(t, deployment(t), parent, true)
+		})
 		for _, test := range []struct{ name, application string }{
 			{"DifferentUUID", newFixtureID(t).String()},
 			{"NonUUID", "not-a-uuid"},
