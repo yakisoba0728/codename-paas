@@ -94,8 +94,11 @@ func TestK3sProductRollout(t *testing.T) {
 	second := k3sRelease{plan: "00000000-0000-4000-8000-0000000001f0", operation: "00000000-0000-4000-8000-0000000001f1",
 		revision: "00000000-0000-4000-8000-0000000001f2", outbox: "00000000-0000-4000-8000-0000000001f3", generation: 2}
 	lab.seedRelease(first)
+	// The roles carry the edge signer, edge work relay and route completion
+	// sockets through which the product issues and finalizes K Gateway routes.
+	f.directRoutes, f.routeCompletion = true, true
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
-	lab.startConnector()
+	stopConnector := lab.startConnector()
 	approver := f.restApprover(3)
 	approver.waitClusterVerified(r2ID("00000000-0000-4000-8000-0000000001c0"))
 
@@ -154,11 +157,15 @@ ON CONFLICT (org_id,placement_id) DO UPDATE SET active_revision_id=excluded.acti
 	t.Log("리비전 전환: signer가 직전 SHIFT 영수증에서 기대 리비전을 정해 서명, 전환 뒤 이전 리비전 회수, 모든 서명 작업에 Completed 영수증")
 	t.Log("커넥터 세션: 첫 SHIFT 뒤 끊기지 않음, 서명된 관측이 자원당 한 행으로 기록되고 현재 리비전을 가리킴")
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
+	f.kubernetesRoute = f.signerKubernetesRoute()
 	api, _, _ := lab.startR4REST(work.Digest(must(hex.DecodeString(k3sImage))))
 	lab.assertK3sRestart(api, second)
 	lab.assertK3sRollback(api, first, second)
 	f.sql("UPDATE environments SET protected=true WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	lab.assertApprovedAIRelease(approver, first.revision)
+	route := lab.confirmK3sRouteReady(api, first.revision)
+	stopConnector()
+	lab.deleteRevokedK3sRoute(api, route)
 }
 
 func (lab *k3sLab) assertApprovedAIRelease(a *r2RESTApprover, revision string) {
@@ -357,6 +364,9 @@ func (f *r2Fixture) seedK3sProduct(namespace, gateway string) *k3sLab {
 				Routing: kubeexec.Config{
 					Namespace: namespace, Profile: runtime.ProfileGateway, Class: namespace, Controller: "traefik.io/gateway-controller",
 					GatewayName: "r3b-gateway", GatewayNamespace: gateway, GatewayListener: "websecure", Listener: "websecure", TLSSecret: "r3b-tls",
+					// The lab has no public DNS for its hosts: the probe sends the
+					// approved Host and SNI to the disposable Gateway instead.
+					Probe: newK3sGatewayProbe(f.t),
 					Evidence: func(context.Context, runtime.TargetRef) kubeexec.Evidence {
 						return kubeexec.Evidence{
 							ExpiresAt: time.Now().Add(time.Minute), NetworkPolicyEnforced: os.Getenv("R3B_CNI_VERIFIED") == "1",
@@ -384,7 +394,9 @@ func (lab *k3sLab) seedRelease(release k3sRelease) {
 
 // startConnector serves the product connector assembly from the test process
 // and reopens it whenever its gateway session ends, as its service unit would.
-func (lab *k3sLab) startConnector() {
+// startConnector serves the in-process connector until the test ends or the
+// returned stop is called.
+func (lab *k3sLab) startConnector() func() {
 	lab.t.Helper()
 	ctx, cancel := context.WithCancel(lab.ctx)
 	var done sync.WaitGroup
@@ -402,10 +414,12 @@ func (lab *k3sLab) startConnector() {
 			}
 		}
 	})
-	lab.t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		done.Wait()
 	})
+	lab.t.Cleanup(stop)
+	return stop
 }
 
 func (lab *k3sLab) wait(label string, limit time.Duration, probe func() bool) {

@@ -139,13 +139,14 @@ func (lab *k3sLab) planK3sProductRoute(api r4REST, target, agent work.ID, revisi
 WHERE operation_id=$1 AND phase<>'Accepted'`, &receipt, operation)
 	var observed bool
 	lab.query(`SELECT observed_generation=route_generation FROM routes WHERE id=$1`, &observed, route)
-	switch {
-	case phase == "Failed" && (receipt != "Rejected:E-ROUTE-002" || len(lab.ownedHTTPRoutes(route)) != 0 || observed):
-		lab.t.Fatalf("the unconfirmed K route was not restored: %s, HTTPRoutes %d, observed %t", receipt, len(lab.ownedHTTPRoutes(route)), observed)
-	case phase == "Succeeded" && (len(lab.ownedHTTPRoutes(route)) != 1 || !observed):
-		lab.t.Fatalf("the confirmed K route left HTTPRoutes %d, observed %t", len(lab.ownedHTTPRoutes(route)), observed)
+	// The released connector confirms the host through public DNS, which has
+	// no lab host, so its confirmation fails and R-KR12 restores the starting
+	// state. TestK3sProductRollout confirms the route Ready through the lab
+	// Gateway probe.
+	if phase != "Failed" || receipt != "Rejected:E-ROUTE-002" || len(lab.ownedHTTPRoutes(route)) != 0 || observed {
+		lab.t.Fatalf("the unconfirmed K route was not restored: %s %s, HTTPRoutes %d, observed %t", phase, receipt, len(lab.ownedHTTPRoutes(route)), observed)
 	}
-	lab.t.Logf("T-KR1·T-KR14(a) 제품 경로: 계획 201 -> 적용 202 -> signer(cluster-connector) 서명 -> 커넥터 HTTPRoute %s, Gateway Accepted·ResolvedRefs, 호스트 서빙 -> 작업 %s(%s), 남은 HTTPRoute %d",
+	lab.t.Logf("T-KR1·T-KR14(a) 제품 경로(출시 커넥터): 계획 201 -> 적용 202 -> signer(cluster-connector) 서명 -> 커넥터 HTTPRoute %s, Gateway Accepted·ResolvedRefs, 호스트 서빙 -> 공개 탐침 미확인 -> 복원, 작업 %s(%s), 남은 HTTPRoute %d",
 		routes[0].Name, phase, receipt, len(lab.ownedHTTPRoutes(route)))
 	lab.assertPlanAfterNextVerification(api, operation, stale)
 	lab.assertK3sForeignHost(api)
