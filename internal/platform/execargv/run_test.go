@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -196,8 +197,24 @@ func TestSecurity_ApprovedPathIdentity(t *testing.T) {
 	}
 }
 
+// approveChild approves the re-executed test binary. A coverage build of the child
+// writes its counters to GOCOVERDIR at exit and otherwise adds a warning to stderr,
+// so a coverage run passes a private directory that the product environment policy
+// refuses. Other runs approve through Approve unchanged.
+func approveChild(t *testing.T, policy Policy) (ApprovedExecutable, error) {
+	t.Helper()
+	if testing.CoverMode() == "" {
+		return Approve(policy)
+	}
+	const coverDir = "GOCOVERDIR="
+	policy.Env = append(slices.Clone(policy.Env), coverDir+t.TempDir())
+	return approve(policy, func(env []string) bool {
+		return validEnv(slices.DeleteFunc(slices.Clone(env), func(entry string) bool { return strings.HasPrefix(entry, coverDir) }))
+	})
+}
+
 func TestRunWithOutputReturnsBoundedStderrOnExit(t *testing.T) {
-	executable, err := Approve(argvPolicy(t))
+	executable, err := approveChild(t, argvPolicy(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -616,7 +616,9 @@ func TestStackEnrollsABuilder(t *testing.T) {
 	s := startFullStack(t)
 	_, daemons := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-e2e-build-", UnixSocket: true, Standalone: true})
 	daemon := daemons[0]
+	// The builder's startup check requires both pinned images on its engine and never pulls them.
 	require(t, daemon.LoadPinnedImage(t.Context(), buildkit.NetworkImage))
+	require(t, daemon.LoadPinnedImage(t.Context(), buildkit.Image))
 	node := s.registerNode(t, "builder-a", daemon, "builder")
 	engine, err := daemon.NewClient()
 	require(t, err)
