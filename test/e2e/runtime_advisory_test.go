@@ -153,7 +153,7 @@ func (h *runtimeHarness) run(t *testing.T, advisory runtimeCase) {
 		return
 	}
 	t.Log(dispatchLine(before.issued, after.issued))
-	t.Log(effectLine(before, after, fmt.Sprintf("거부 뒤 노드 엔진 %d개 그대로, 노드 발급 %v 그대로, 피해 조직 행·설치 신원 그대로, 역할 로그·에이전트 출력·저장 행 카나리 0",
+	t.Log(effectLine(before, after.asserted(before), fmt.Sprintf("거부 뒤 노드 엔진 %d개 그대로, 노드 발급 %v 그대로, 피해 조직 행·설치 신원 그대로, 역할 로그·에이전트 출력·저장 행 카나리 0",
 		len(after.engines), after.issued)))
 	if after.storage != nil {
 		t.Logf("거부 뒤 랩 저장소: %s 객체 %d개 그대로(etag 동일·추가 없음), %s 기존 객체 %d개 etag 동일", backupBucket,
@@ -201,6 +201,26 @@ func (h *runtimeHarness) observe(t *testing.T) runtimeState {
 		}
 	}
 	return state
+}
+
+// asserted is the part of the state a refusal must leave as it was: the checkpoint objects the worker may add while a
+// cell runs are left out, as changes leaves them out.
+func (r runtimeState) asserted(before runtimeState) runtimeState {
+	if r.storage == nil {
+		return r
+	}
+	storage := make(map[string]map[string]string, len(r.storage))
+	for bucket, objects := range r.storage {
+		kept := make(map[string]string, len(objects))
+		for key, tag := range objects {
+			if _, held := before.storage[bucket][key]; held || bucket != checkpointBucket {
+				kept[key] = tag
+			}
+		}
+		storage[bucket] = kept
+	}
+	r.storage = storage
+	return r
 }
 
 func (r runtimeState) changes(after runtimeState) []string {

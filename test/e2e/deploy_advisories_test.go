@@ -83,7 +83,7 @@ func runDeployCases(t *testing.T, s *fullStack, own, victim *deployTenant, spare
 						return
 					}
 					t.Log(dispatchLine(before.issued, after.issued))
-					t.Log(effectLine([]any{before, files}, []any{after, written},
+					t.Log(effectLine([]any{before, files}, []any{after.asserted(before), written},
 						"거부 뒤 발급·세 엔진·두 배포·자기 컨테이너의 쓰기 계층 경로·피해 조직 비밀 불변, 자격 노출 0"))
 				})
 			}

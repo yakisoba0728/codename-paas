@@ -106,8 +106,10 @@ func (h *host) observe() observed {
 	if out, code := h.run("sha256sum", "/proc/"+o.mainPID+"/exe"); code == 0 {
 		o.exe = strings.Fields(out)[0]
 	}
-	out, _ := h.run("find", stateDir, "-maxdepth", "1", "-name", "verify-*")
-	o.verifyDirs = strings.Fields(out)
+	// A missing state folder holds no verification folder; find's error text is not a folder name.
+	if out, code := h.run("find", stateDir, "-maxdepth", "1", "-name", "verify-*"); code == 0 {
+		o.verifyDirs = strings.Fields(out)
+	}
 	return o
 }
 
@@ -311,6 +313,14 @@ func TestAgentUpgradeJourney(t *testing.T) {
 				digests = append(digests, state.binary)
 			}
 			return hex.EncodeToString(sum([]byte(strings.Join(digests, "\n"))))
+		}
+		for i := range before {
+			if fmt.Sprintf("%+v", before[i]) != fmt.Sprintf("%+v", after[i]) {
+				t.Errorf("T2 case %d: the host state differs across the refusal:\nbefore %+v\nafter  %+v", i+1, before[i], after[i])
+			}
+		}
+		if t.Failed() {
+			return
 		}
 		t.Logf("runtime dispatch: started=%d binary=%s=%s", starts, binaries(before), binaries(after))
 		t.Logf("runtime effect D: state=%x=%x 출시 빌드 에이전트가 systemd 호스트에서 실험 TUF·Sigstore 앵커로 N→N+1을 검증·설치·재시작했고, 단일 결함 거부 %d건은 설치 0·재시작 0·current·하한 불변·verify 잔여 0",
