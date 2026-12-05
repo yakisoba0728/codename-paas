@@ -209,6 +209,8 @@ message ApplyRoute {
   string tls_secret_name = 10;
   // 채택 기준에서 처음 전환할 때 쓰는 현재 전체 구성의 SHA-256이다. 일반 전환에서는 비운다.
   bytes expected_route_transition_digest = 11;
+  // K Gateway 프로필의 승인 listener(sectionName)다. signer가 cluster_bindings에서 채우고 에지·터널은 비운다.
+  string gateway_listener = 12;
 }
 
 message BackendEndpoint {
@@ -221,6 +223,8 @@ message BackendEndpoint {
   string revision_id = 6;
   string placement_id = 7;
   string workload_target_id = 8;
+  // K 안정 Service의 포트 이름이다. K에서는 port를 0으로 두고, 에지·터널은 비운다.
+  string port_name = 9;
 }
 
 message BackendHealth {

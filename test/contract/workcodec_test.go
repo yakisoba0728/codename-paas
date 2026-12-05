@@ -50,6 +50,7 @@ func TestAgentVectors(t *testing.T) {
 		"work-input":                                &agentv1.WorkInput{},
 		"work-input-edge-binding":                   &agentv1.WorkInput{},
 		"work-input-route-transition":               &agentv1.WorkInput{},
+		"work-input-kubernetes-route":               &agentv1.WorkInput{},
 		"route-backend-health":                      &agentv1.WorkInput{},
 		"kubernetes-revision-prepare":               &agentv1.WorkInput{},
 		"kubernetes-revision-shift":                 &agentv1.WorkInput{},

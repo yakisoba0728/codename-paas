@@ -1848,8 +1848,10 @@ type ApplyRoute struct {
 	TlsSecretName    string                 `protobuf:"bytes,10,opt,name=tls_secret_name,json=tlsSecretName,proto3" json:"tls_secret_name,omitempty"`
 	// 채택 기준에서 처음 전환할 때 쓰는 현재 전체 구성의 SHA-256이다. 일반 전환에서는 비운다.
 	ExpectedRouteTransitionDigest []byte `protobuf:"bytes,11,opt,name=expected_route_transition_digest,json=expectedRouteTransitionDigest,proto3" json:"expected_route_transition_digest,omitempty"`
-	unknownFields                 protoimpl.UnknownFields
-	sizeCache                     protoimpl.SizeCache
+	// K Gateway 프로필의 승인 listener(sectionName)다. signer가 cluster_bindings에서 채우고 에지·터널은 비운다.
+	GatewayListener string `protobuf:"bytes,12,opt,name=gateway_listener,json=gatewayListener,proto3" json:"gateway_listener,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ApplyRoute) Reset() {
@@ -1959,6 +1961,13 @@ func (x *ApplyRoute) GetExpectedRouteTransitionDigest() []byte {
 	return nil
 }
 
+func (x *ApplyRoute) GetGatewayListener() string {
+	if x != nil {
+		return x.GatewayListener
+	}
+	return ""
+}
+
 type BackendEndpoint struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Uid            string                 `protobuf:"bytes,1,opt,name=uid,proto3" json:"uid,omitempty"`
@@ -1970,8 +1979,10 @@ type BackendEndpoint struct {
 	RevisionId       string `protobuf:"bytes,6,opt,name=revision_id,json=revisionId,proto3" json:"revision_id,omitempty"`
 	PlacementId      string `protobuf:"bytes,7,opt,name=placement_id,json=placementId,proto3" json:"placement_id,omitempty"`
 	WorkloadTargetId string `protobuf:"bytes,8,opt,name=workload_target_id,json=workloadTargetId,proto3" json:"workload_target_id,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// K 안정 Service의 포트 이름이다. K에서는 port를 0으로 두고, 에지·터널은 비운다.
+	PortName      string `protobuf:"bytes,9,opt,name=port_name,json=portName,proto3" json:"port_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BackendEndpoint) Reset() {
@@ -2056,6 +2067,13 @@ func (x *BackendEndpoint) GetPlacementId() string {
 func (x *BackendEndpoint) GetWorkloadTargetId() string {
 	if x != nil {
 		return x.WorkloadTargetId
+	}
+	return ""
+}
+
+func (x *BackendEndpoint) GetPortName() string {
+	if x != nil {
+		return x.PortName
 	}
 	return ""
 }
@@ -2945,7 +2963,7 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"size_bytes\x18\x02 \x01(\x04R\tsizeBytes\x12(\n" +
 	"\x10owner_service_id\x18\x03 \x01(\tR\x0eownerServiceId\x12\x10\n" +
 	"\x03uid\x18\x04 \x01(\rR\x03uid\x12\x10\n" +
-	"\x03gid\x18\x05 \x01(\rR\x03gid\"\xc8\x03\n" +
+	"\x03gid\x18\x05 \x01(\rR\x03gid\"\xf3\x03\n" +
 	"\n" +
 	"ApplyRoute\x12\x19\n" +
 	"\broute_id\x18\x01 \x01(\tR\arouteId\x12\x19\n" +
@@ -2959,7 +2977,8 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\x11gateway_namespace\x18\t \x01(\tR\x10gatewayNamespace\x12&\n" +
 	"\x0ftls_secret_name\x18\n" +
 	" \x01(\tR\rtlsSecretName\x12G\n" +
-	" expected_route_transition_digest\x18\v \x01(\fR\x1dexpectedRouteTransitionDigest\"\xaf\x02\n" +
+	" expected_route_transition_digest\x18\v \x01(\fR\x1dexpectedRouteTransitionDigest\x12)\n" +
+	"\x10gateway_listener\x18\f \x01(\tR\x0fgatewayListener\"\xcc\x02\n" +
 	"\x0fBackendEndpoint\x12\x10\n" +
 	"\x03uid\x18\x01 \x01(\tR\x03uid\x12'\n" +
 	"\x0fprivate_address\x18\x02 \x01(\tR\x0eprivateAddress\x12\x12\n" +
@@ -2969,7 +2988,8 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\vrevision_id\x18\x06 \x01(\tR\n" +
 	"revisionId\x12!\n" +
 	"\fplacement_id\x18\a \x01(\tR\vplacementId\x12,\n" +
-	"\x12workload_target_id\x18\b \x01(\tR\x10workloadTargetId\"\xa1\x02\n" +
+	"\x12workload_target_id\x18\b \x01(\tR\x10workloadTargetId\x12\x1b\n" +
+	"\tport_name\x18\t \x01(\tR\bportName\"\xa1\x02\n" +
 	"\rBackendHealth\x120\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1c.codename.agent.v1.ProbeKindR\x04kind\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x12\n" +
