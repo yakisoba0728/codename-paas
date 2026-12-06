@@ -42,8 +42,11 @@ func (g *Gateway) checkQuarantine(ctx context.Context, peer Peer) error {
 		return nil
 	}
 	_, active, err := g.Quarantine.ActiveQuarantine(ctx, quarantineRef(peer))
-	if err != nil || active {
-		return agentwire.Denied()
+	switch {
+	case err != nil:
+		return ended(reasonQuarantineError, agentwire.Denied())
+	case active:
+		return ended(reasonQuarantineActive, agentwire.Denied())
 	}
 	return nil
 }

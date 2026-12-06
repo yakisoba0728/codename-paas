@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"math"
 	"slices"
 	"time"
@@ -98,10 +99,29 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 	case errors.Is(err, errcode.AGENT003), errors.Is(err, postgres.ErrTenantScope), errors.Is(err, trust.ErrDenied):
 		return nil, cpipc.ErrDenied
 	case err != nil:
+		// The gateway reads anything but ErrDenied as a check that reached no
+		// decision; the label names the failure without the raw error.
+		slog.WarnContext(ctx, "agent authority call failed without a decision",
+			"verb", string(verb), "reason", authorityFailureReason(err))
 		return nil, err
 	default:
 		a.confirmRetryHello(verb, req, outgoing)
 		return outgoing, nil
+	}
+}
+
+// authorityFailureReason labels a signer failure that is not a refusal with
+// a fixed string: the caller's cancellation or deadline, or the store.
+func authorityFailureReason(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, cpipc.ErrUnavailable):
+		return "unavailable"
+	default:
+		return "store"
 	}
 }
 
