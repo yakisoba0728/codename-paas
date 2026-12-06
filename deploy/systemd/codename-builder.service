@@ -9,7 +9,10 @@ EnvironmentFile=/etc/codename/builder.env
 ExecStart=/usr/local/bin/codename-agent --gateway ${CODENAME_GATEWAY}
 Restart=on-failure
 RestartSec=5s
-DynamicUser=yes
+# firewalld monitoring needs a UID that dbus-daemon can resolve.
+DynamicUser=no
+User=codename-builder
+Group=codename-builder
 SupplementaryGroups=docker
 # Build checkouts are bind-mounted by the host Docker engine, which does not see
 # the service's private /tmp. They live under the state directory instead.
@@ -17,6 +20,8 @@ StateDirectory=codename-builder codename-builder/tmp
 StateDirectoryMode=0700
 Environment=TMPDIR=%S/codename-builder/tmp
 NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
 CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 ProtectSystem=strict
