@@ -18,7 +18,10 @@ func (g *Gateway) beginRotation(ctx context.Context, s stream, l live, message *
 		return err
 	}
 	result, err := g.Rotation.BeginRotation(ctx, l.peer, l.checkpoint.SessionId, message)
-	if err != nil || result == nil {
+	if err != nil {
+		return authorityEnd(err)
+	}
+	if result == nil {
 		return agentwire.Denied()
 	}
 	return s.Send(result)
@@ -29,7 +32,10 @@ func (g *Gateway) finishRotation(ctx context.Context, s stream, l live, message 
 		return err
 	}
 	result, err := g.Rotation.FinishRotation(ctx, l.peer, l.checkpoint.SessionId, message)
-	if err != nil || result == nil {
+	if err != nil {
+		return authorityEnd(err)
+	}
+	if result == nil {
 		return agentwire.Denied()
 	}
 	return s.Send(result)

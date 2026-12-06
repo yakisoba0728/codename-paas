@@ -675,7 +675,12 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 			return err
 		}
 		result, err := g.Renewal.Renew(ctx, l.peer, message)
-		if err != nil || result == nil {
+		if err != nil {
+			// The signer may have issued before its answer was lost; the
+			// node asks again on its next session.
+			return authorityEnd(err)
+		}
+		if result == nil {
 			return agentwire.Denied()
 		}
 		return s.Send(result)
