@@ -97,7 +97,7 @@ func (db *tenantTx) missingDockerPlacements(ctx context.Context, app work.ID, op
 	rows, err := db.raw.Query(ctx, `
 SELECT p.id,p.server_pin,p.desired_replicas,
        coalesce(NOT (r.immutable_spec->'services'->s.name::text ?| ARRAY['volumes','resources','probes']),false)
-       AND (`+dockerReservedSecretEnvironment+`)
+       AND (`+dockerReservationEnvironmentPredicate+`)
        AND NOT EXISTS (
            SELECT FROM jsonb_array_elements(r.immutable_spec->'placements') declared
            WHERE declared->>'name'=p.name::text AND declared->'scheduling' ? 'require'

@@ -98,7 +98,7 @@ revision_secrets AS (
     SELECT $3::uuid AS org_id, $6::uuid AS id, NULL::timestamptz AS archived_at, false AS needs_review,
            NULL::uuid AS project_id, NULL::uuid AS environment_id
 )
-SELECT `+dockerReservedSecretEnvironment+` FROM r,s`, spec, postgresID(revision), postgresID(org), postgresID(service),
+SELECT `+dockerReservationEnvironmentPredicate+` FROM r,s`, spec, postgresID(revision), postgresID(org), postgresID(service),
 				postgresID(version), postgresID(secret), tc.row).Scan(&supported))
 			if supported != tc.want {
 				t.Fatalf("최초 Docker 예약 허용=%v, 기대=%v", supported, tc.want)

@@ -17,7 +17,7 @@ import (
 
 const runtimeSecretVersionsField = "runtimeSecretVersions"
 
-const dockerReservedSecretEnvironment = `
+const dockerReservationEnvironmentPredicate = `
 NOT (r.immutable_spec->'services'->s.name::text ? 'env') OR
 (jsonb_typeof(r.immutable_spec->'services'->s.name::text->'env') = 'object'
  AND r.immutable_spec->'services'->s.name::text->'env' <> '{}'::jsonb
