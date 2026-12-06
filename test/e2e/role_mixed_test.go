@@ -42,9 +42,10 @@ func TestE2E11IndependentRuntime(t *testing.T) {
 	digest := r.installRoleImage(t, "independent", key)
 	operation := r.releaseImage(t, digest)
 	s.waitProductOperation(t, operation.Metadata.Uid, server.OperationPhaseSucceeded)
-	if running := r.runningOn(t, r.node); len(running) != 1 || !strings.HasSuffix(running[0].Image, "@"+digest) || connector.session.running() {
-		t.Fatal("the separate Docker application failed to advance during the Kubernetes session outage")
+	if connector.session.running() {
+		t.Fatal("the Kubernetes connector reconnected before the independent deployment finished")
 	}
+	r.assertRunningDigest(t, digest)
 	assertRoleCanaries(t, s)
 	t.Log("등록·검증된 Kubernetes 커넥터 세션을 끊은 상태에서 같은 설치의 다른 Docker 앱이 새 digest로 전진함")
 }

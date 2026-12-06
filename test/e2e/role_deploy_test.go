@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -47,6 +48,25 @@ func (r *deployTenant) runningOn(t *testing.T, node *stackNode) []container.Summ
 	return slices.DeleteFunc(list.Items, func(item container.Summary) bool {
 		return item.Labels["codename.example/uplink-resource"] != ""
 	})
+}
+
+func (r *deployTenant) assertRunningDigest(t *testing.T, digest string) {
+	t.Helper()
+	rows := r.runningOn(t, r.node)
+	if len(rows) != 1 {
+		t.Fatalf("expected one running workload at %s, found %d", digest, len(rows))
+	}
+	engine, err := r.node.daemon.NewClient()
+	require(t, err)
+	defer func() { require(t, engine.Close()) }()
+	origin := cmp.Or(r.registryEndpoint, r.stack.registryOrigin())
+	ref := strings.TrimPrefix(origin, "https://") + "/" + r.repository + "@" + digest
+	image, err := engine.ImageInspect(t.Context(), ref)
+	require(t, err)
+	if rows[0].ImageID != image.ID || rows[0].Labels["codename.example/digest"] != strings.TrimPrefix(digest, "sha256:") {
+		t.Fatalf("expected one running workload at %s, found image %s with digest label %q", digest, rows[0].ImageID,
+			rows[0].Labels["codename.example/digest"])
+	}
 }
 
 func TestE2E10(t *testing.T) {
@@ -177,9 +197,7 @@ func TestE2E15(t *testing.T) {
 	})
 	s.waitProductOperation(t, resumed.Metadata.Uid, server.OperationPhaseSucceeded)
 	for _, tenant := range []*deployTenant{own, other} {
-		if rows := tenant.runningOn(t, tenant.node); len(rows) != 1 || !strings.HasSuffix(rows[0].Image, "@"+next) {
-			t.Fatal("deployments did not each leave exactly one running instance at the next digest")
-		}
+		tenant.assertRunningDigest(t, next)
 	}
 	stream := own.owner.get(t, "read own cancelled operation stream", path+"/stream")
 	decode(t, stream, http.StatusOK, "cancel stream", nil)
