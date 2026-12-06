@@ -131,11 +131,15 @@ ORDER BY p.id`, db.org(), row.ReleaseID, operation)
 }
 
 func (s *Store) reserveInitialDockerSlot(ctx context.Context, scope model.TenantScope, op model.OperationID, selected initialDockerPlacement) error {
+	if selected.replicas < 1 || !selected.reservable() {
+		return errcode.RUN002
+	}
+	replicas := uint32(selected.replicas)
 	store := ReservationStore{Store: s, IDs: id.Random{}, Capacity: func(ctx context.Context, tx ports.TenantTx, group work.ID) ([]placement.Candidate, error) {
 		return tx.(*tenantTx).dockerReservationCandidates(ctx, op, selected.id, group)
 	}}
 	_, err := store.Reserve(ctx, scope, op, selected.id, func(snapshot placement.Snapshot) (placement.Plan, error) {
-		request := placement.Request{PlacementID: selected.id, Runtime: work.RuntimeDocker, Replicas: uint32(selected.replicas), ServerPin: selected.pin}
+		request := placement.Request{PlacementID: selected.id, Runtime: work.RuntimeDocker, Replicas: replicas, ServerPin: selected.pin}
 		return placement.Resolve(request, snapshot)
 	})
 	return err
