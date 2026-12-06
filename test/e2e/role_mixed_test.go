@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -26,9 +25,6 @@ func TestE2E11IndependentRuntime(t *testing.T) {
 	}
 	// profile.sh launches the prebuilt product binary from test/integration/docker.
 	t.Chdir("../../e2e")
-	// The profile uses 077 for kubeconfig. The stack stages executables and public CAs for other UIDs.
-	previousUmask := syscall.Umask(0o022)
-	t.Cleanup(func() { syscall.Umask(previousUmask) })
 	s := startFullStack(t, prepareDeployStack)
 	r := prepareDeployTenant(t, s, "e2e/independent-runtime")
 	key := newRoleDeploy(t, s, r)
@@ -111,7 +107,7 @@ func (r *deployTenant) startMixedConnector(t *testing.T, namespace, gateway stri
 			"routing": map[string]any{"Namespace": namespace, "Profile": "gateway", "Class": namespace,
 				"Controller": "traefik.io/gateway-controller", "gatewayName": "r3b-gateway", "gatewayNamespace": gateway,
 				"gatewayListener": "websecure", "listener": "websecure", "TLSSecret": "r3b-tls",
-				"networkProbeImage": strings.Replace(testkit.OCIImage, "busybox:1.37.0@", "busybox@", 1)},
+				"networkProbeImage": roleProbeImage(t)},
 		},
 	}, nil)
 	node.session.until(t, "the product verifies the enrolled Kubernetes connector", func() bool {

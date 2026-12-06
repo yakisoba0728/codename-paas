@@ -322,7 +322,10 @@ class Suite:
         check(command(["go", "test", "-tags=deploy,integration", "-c", "-o", str(prebuilt) + "/",
                        "./internal/testkit", "./test/e2e"],
                       env, compile_log) == 0, f"혼합 여정 픽스처 빌드 실패 ({compile_log.name})")
-        (prebuilt / "e2e.test").rename(prebuilt / "docker.test")
+        # The profile keeps kubeconfig private. Use the stack fixture's usual mask in its own process.
+        entrypoint = prebuilt / "docker.test"
+        entrypoint.write_text('#!/bin/sh\numask 022\nexec "${0%/*}/e2e.test" "$@"\n')
+        entrypoint.chmod(0o700)
         independent = "TestE2E11IndependentRuntime"
         outage_log = self.evidence / "e2e-11-outage.log"
         outage_env = dict(env, R3B_TEST_RUN=f"^{independent}$", R3B_PREBUILT_TEST_DIR=str(prebuilt))
