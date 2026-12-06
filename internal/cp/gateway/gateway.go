@@ -111,6 +111,20 @@ type connection struct {
 	logSession string
 	// failure is the labelled check failure that canceled the connection.
 	failure sessionFailure
+	closing sync.Once
+	closeBy time.Time
+}
+
+// closeDeadline is the one deadline of the signer calls the gateway makes as
+// a session ends, fixed by the first of them: a renewal candidate's replay
+// clear and the session close share closeTimeout, which the frame bounds
+// leave for them, instead of taking it one after the other.
+func (c *connection) closeDeadline() time.Time {
+	if c == nil {
+		return time.Now().Add(closeTimeout)
+	}
+	c.closing.Do(func() { c.closeBy = time.Now().Add(closeTimeout) })
+	return c.closeBy
 }
 
 func (g *Gateway) Operations(certificate tls.Certificate, clientCA *x509.CertPool) (*http.Server, error) {
@@ -208,7 +222,7 @@ func (g *Gateway) promote(ctx context.Context, conn *connection, session string)
 
 func (g *Gateway) finishConnection(ctx context.Context, conn *connection, session string) {
 	g.release(conn)
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	bounded, cancel := context.WithDeadline(context.WithoutCancel(ctx), conn.closeDeadline())
 	defer cancel()
 	_ = g.Authority.CloseSession(bounded, conn.peer, session)
 }
