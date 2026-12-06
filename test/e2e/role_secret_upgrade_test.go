@@ -17,7 +17,10 @@ import (
 	"github.com/codename-dev/codename/internal/platform/update"
 )
 
-const runtimeSecretAgentCandidate = "0.1.1"
+const (
+	runtimeSecretAgentInstalled = "v0.1.0"
+	runtimeSecretAgentCandidate = "v0.1.1"
+)
 
 // This fixture verifies a local signature over the candidate's version and
 // bytes, then uses the product updater with the enrolled node's real state.
@@ -56,16 +59,19 @@ func runtimeSecretUpgradeMessage(version string, digest [sha256.Size]byte) []byt
 func (r *deployTenant) upgradeRuntimeSecretAgent(t *testing.T) {
 	t.Helper()
 	node := r.node
-	active := filepath.Join(t.TempDir(), "codename-agent")
+	dir := t.TempDir()
+	require(t, os.Chmod(dir, 0o755))
+	active := filepath.Join(dir, "codename-agent")
 	before, err := update.ReadFile(r.stack.binary("codename-agent"), 128<<20)
 	require(t, err)
 	require(t, update.WriteFile(active, before, 0o755))
-	candidatePath := filepath.Join(t.TempDir(), "candidate")
+	candidatePath := filepath.Join(dir, "candidate")
 	out, err := execargv.RunProductFixtureGo(t.Context(), "build", "-trimpath", "-ldflags=-buildid=codename-e2e10-candidate",
 		"-o", candidatePath, "../../cmd/codename-agent")
 	if err != nil {
 		t.Fatalf("서명 후보 에이전트를 빌드할 수 없습니다: %s: %s", redacted(err.Error()), redacted(out))
 	}
+	require(t, os.Chmod(candidatePath, 0o755))
 	candidate, err := update.ReadFile(candidatePath, 128<<20)
 	require(t, err)
 	digest := sha256.Sum256(candidate)
@@ -99,7 +105,7 @@ func (r *deployTenant) upgradeRuntimeSecretAgent(t *testing.T) {
 			return nil
 		},
 	}
-	require(t, upgrader.Apply(t.Context(), "0.1.0", &update.Pin{Version: runtimeSecretAgentCandidate, BinarySHA256: digest[:]}))
+	require(t, upgrader.Apply(t.Context(), runtimeSecretAgentInstalled, &update.Pin{Version: runtimeSecretAgentCandidate, BinarySHA256: digest[:]}))
 	got, err := upgrader.ReadActive()
 	require(t, err)
 	if got != digest {

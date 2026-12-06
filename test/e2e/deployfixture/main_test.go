@@ -14,18 +14,18 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
-	"golang.org/x/net/websocket"
+	"github.com/codename-dev/codename/internal/platform/validate"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 func TestServeWorkload(t *testing.T) {
 	if os.Getenv("CN_E2E_DEPLOY_FIXTURE") != "1" {
 		t.Skip("HTTP workload for the deploy fixture")
 	}
-	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, stop := signal.NotifyContext(t.Context(), testkit.TerminationSignal, os.Interrupt)
 	defer stop()
 	variant := os.Getenv("CN_E2E_DEPLOY_VARIANT")
 	if variant == "unready" {
@@ -42,15 +42,7 @@ func TestServeWorkload(t *testing.T) {
 		w.Header().Set("X-Codename-Fixture-Instance", os.Getenv("HOSTNAME"))
 		_, _ = io.WriteString(w, "codename deploy fixture\n")
 	})
-	mux.Handle("GET /ws", websocket.Handler(func(conn *websocket.Conn) {
-		defer func() { _ = conn.Close() }()
-		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-		conn.MaxPayloadBytes = 1024
-		var message string
-		if websocket.Message.Receive(conn, &message) == nil {
-			_ = websocket.Message.Send(conn, message)
-		}
-	}))
+	mux.HandleFunc("GET /ws", echoWebSocket)
 	server := &http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 2 * time.Second}
 	result := make(chan error, 1)
 	go func() { result <- server.ListenAndServe() }()
@@ -106,7 +98,7 @@ func TestInspectWorkloadSecret(t *testing.T) {
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o400 {
 		t.Fatal("the runtime secret is not a 0400 file")
 	}
-	if owner, ok := info.Sys().(*syscall.Stat_t); !ok || owner.Uid != 10000 || owner.Gid != 10000 {
+	if !validate.OwnerAndGroupAre(info, 10000, 10000) {
 		t.Fatal("the runtime secret does not belong to the workload user")
 	}
 	if !secretTmpfs() {

@@ -2,33 +2,27 @@ package secretfiles
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"io"
 	"os"
 	"strings"
 
-	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
-// RunDockerEntrypoint receives secrets on the one-shot Docker stdin stream.
-// Only the final workload process receives the compat environment values.
-func RunDockerEntrypoint(ctx context.Context, args []string) (int, error) {
+// PrepareDockerEntrypoint receives secrets on the one-shot Docker stdin stream.
+// The returned environment is for the workload process.
+func PrepareDockerEntrypoint(args []string) ([]string, []string, error) {
 	if os.Getuid() != runtime.WorkloadUID || os.Getgid() != runtime.WorkloadGID || !isTmpfs(runtime.WorkloadSecretDir) {
-		return 2, ErrVolume
+		return nil, nil, ErrVolume
 	}
 	root, err := os.OpenRoot(runtime.WorkloadSecretDir)
 	if err != nil {
-		return 2, ErrVolume
+		return nil, nil, ErrVolume
 	}
-	program, env, err := loadDockerSecrets(root, os.Stdin, args, os.Environ())
-	_ = root.Close()
-	if err != nil {
-		return 2, err
-	}
-	return execargv.RunContainerWorkload(ctx, program, env)
+	defer func() { _ = root.Close() }()
+	return loadDockerSecrets(root, os.Stdin, args, os.Environ())
 }
 
 func loadDockerSecrets(root *os.Root, input io.Reader, args, env []string) ([]string, []string, error) {

@@ -122,6 +122,10 @@ func EncodeImagePullDelivery(ensure work.StepNumber, image work.Digest, input Bu
 	return workcodec.EncodeImagePullDelivery(ensure, image, input)
 }
 
+func EncodeDockerSecretDelivery(target work.ID, ref work.RuntimeSecret, input BuildDeliveryInput) ([]byte, error) {
+	return workcodec.EncodeDockerSecretDelivery(target, ref, input)
+}
+
 func BuildDeliveryBinding(key work.WorkKey, agent work.ID, generation work.Generation,
 	keyID work.Digest, secret, version work.ID, purpose string) ([]byte, error) {
 	return workcodec.BuildDeliveryBinding(key, agent, generation, keyID, secret, version, purpose)

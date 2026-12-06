@@ -66,7 +66,7 @@ func Enrollment(certificate tls.Certificate, intake agentwire.EnrollmentIntake, 
 	if intake == nil || audit == nil {
 		return nil, errors.New("incomplete enrollment configuration")
 	}
-	path, handler := agentwire.EnrollmentHandler(decidedIntake{intake})
+	path, handler := agentwire.EnrollmentHandler(agentwire.EnrollmentIntake(decidedIntake{intake}))
 	mux := http.NewServeMux()
 	mux.Handle(path, handler)
 	limit := new(attempts)

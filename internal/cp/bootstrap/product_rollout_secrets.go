@@ -14,7 +14,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
-	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 func (d productReleaseDispatch) issueRuntimeSecretRevision(ctx context.Context, app rollout.Application, cmd releases.Command,
@@ -100,7 +99,7 @@ func (d productReleaseDispatch) sealedRuntimeSecret(ctx context.Context, key por
 		func(scope model.ScopeRef, version ports.SecretVersionRef, payload ports.StorageCiphertext, public [32]byte) error {
 			identity := work.WorkKey{InstallationID: scope.InstallationID, OrganizationID: key.OrganizationID,
 				OperationID: work.ID(key.OperationID), Step: key.Step, TargetID: source.Target}
-			header, err := workcodec.BuildDeliveryBinding(identity, source.Agent, work.Generation(source.Enrollment),
+			header, err := agentwire.BuildDeliveryBinding(identity, source.Agent, work.Generation(source.Enrollment),
 				source.PullKey, version.SecretID, version.VersionID, work.RuntimeSecretPurpose)
 			if err != nil {
 				return errcode.SECRET001
@@ -109,7 +108,7 @@ func (d productReleaseDispatch) sealedRuntimeSecret(ctx context.Context, key por
 			if err != nil {
 				return errcode.SECRET001
 			}
-			raw, err = workcodec.EncodeDockerSecretDelivery(source.Target, ref.Ref, workcodec.BuildDeliveryInput{
+			raw, err = agentwire.EncodeDockerSecretDelivery(source.Target, ref.Ref, agentwire.BuildDeliveryInput{
 				Secret: version.SecretID, Version: version.VersionID, KeyID: source.PullKey, Sealed: sealed,
 			})
 			return err
