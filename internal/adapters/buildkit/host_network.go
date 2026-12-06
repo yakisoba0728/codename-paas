@@ -3,6 +3,7 @@ package buildkit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -68,11 +69,11 @@ func scopedHostRules(rules, bridge string) (string, error) {
 		if line == wanted[chain] {
 			found[chain] = true
 		} else if !otherBuilderRule(fields, bridge) {
-			return "", ErrBuild
+			return "", fmt.Errorf("%w: unexpected rule ahead of the %s hook", ErrBuild, chain)
 		}
 	}
 	if len(found) != len(wanted) || policy.Len() == 0 {
-		return "", ErrBuild
+		return "", fmt.Errorf("%w: missing a host hook or the builder chain", ErrBuild)
 	}
 	return policy.String(), nil
 }

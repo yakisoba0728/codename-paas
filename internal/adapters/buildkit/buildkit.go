@@ -283,10 +283,12 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 	}()
 
 	create, stop := context.WithTimeout(ctx, commandTimeout)
+	networkStarted := time.Now()
 	filter, err := session.startNetwork(create)
 	if err != nil {
 		stop()
-		return errors.Join(ErrBuildInterrupted, ErrIsolationHeld, sessionError("network setup", err))
+		return errors.Join(ErrBuildInterrupted, ErrIsolationHeld, sessionError(fmt.Sprintf("network setup after %s, create timeout %s",
+			time.Since(networkStarted).Round(time.Millisecond), commandTimeout), err))
 	}
 	args := append([]string{"create", "--name", session.name, "--label", "codename.build=" + session.name,
 		"--pull=never", "--network=container:" + session.name + "-net", "--cap-drop=NET_RAW"}, rootlessArgs...)
