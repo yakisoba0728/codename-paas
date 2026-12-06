@@ -32,10 +32,21 @@ AI_EFFECT_CONTROL = "중지 전 같은 AI 경로의 실제 서명·공급자 쓰
 HELD_MCP = "보류 해소 계획의 비신뢰 출력과 MCP 조회 경계"
 FIRST_OWNER_MFA = "같은 새 설치에서 첫 관리자의 시크릿·백업 목적지 step-up"
 
+ROLE_GATE = {
+    "required": ["E2E-02", "E2E-03", "E2E-05", "E2E-06", "E2E-09", "E2E-10", "E2E-11", "E2E-14", "E2E-23"],
+    "evidence_only": {
+        "E2E-04": "제품 여정의 Docker ACME·Kubernetes cert-manager 실제 발급 미연결",
+        "E2E-15": "실제 앱 로그 스풀·상한과 중단된 작업 임대 회수 단언 미연결",
+        "E2E-29": "실제 1 GiB 참조 VM과 독립 외부 관측기 미연결",
+    },
+}
+
 Scenario = namedtuple("Scenario", "name first checks journey rest units remaining toggles")
 
 
 def scenario(name, first="v0.1", checks=(), journey=None, rest=(), units=(), remaining="", toggles=()):
+    if isinstance(units, str):
+        units = (units,)
     return Scenario(name, first, tuple(checks), journey, tuple(rest), tuple(units), remaining, tuple(toggles))
 
 
@@ -56,7 +67,7 @@ SCENARIOS = {
                        rest=("planSourceConnect", "receiveGitHubWebhook", "planArtifactSubmit", "listArtifact"),
                        remaining="서명·저장소·SHA 일치, 중복 이벤트의 승인 작업 1건"),
     "E2E-04": role_scenario("e2e-04", "OCI·HTTPS·WebSocket", checks=("docker", "k3s-namespace", "k3s-routes", "routing"),
-                       rest=("planArtifactSubmit", "planRouteSet", "getRoute"), units=("D ACME·K cert-manager 실제 발급",),
+                       rest=("planArtifactSubmit", "planRouteSet", "getRoute"), units=(ROLE_GATE["evidence_only"]["E2E-04"],),
                        remaining="라우트 세대·실제 인증서·HTTPS·WebSocket 응답"),
     "E2E-05": role_scenario("e2e-05", "Docker 백엔드 장애·복구", checks=("docker", "edge-load"),
                        rest=("planServerAdd", "approveEnrollment", "planPlacementGroupSet", "planAppScale"),
@@ -70,7 +81,7 @@ SCENARIOS = {
                        remaining="정상 요청을 보내며 실제 준비·drain, QR-04·05와 §1.3 원시 기록"),
     "E2E-10": role_scenario("e2e-10", "시크릿 변경·삭제", checks=("secrets", "observability"),
                        rest=("planSecretSet", "planSecretRevoke", "planSecretBind", "listSecrets", "getSecret", "planAppRestart"),
-                       units=("IR-6 D 업그레이드 도구"), remaining="삭제 상태 유지, 공개 표면·관측 경로 카나리 0"),
+                       remaining="재시작·에이전트 업그레이드 뒤 삭제 상태 유지, 공개 표면·관측 경로 카나리 0"),
     "E2E-11": role_scenario("e2e-11", "D/K 혼합 배포", checks=("docker", "k3s-namespace", "k3s-routes"),
                        rest=("planClusterConnect", "verifyCluster", "planPlacementGroupSet"),
                        remaining="동일 digest·서로 다른 그룹, 단절 런타임 외 작업 진전", toggles=("CODENAME_E2E_K3S_ROUTES",)),
@@ -84,6 +95,7 @@ SCENARIOS = {
                        remaining="온라인 60초 drain·격리, 승인 범위·시크릿 목록·소유 자원 관측"),
     "E2E-15": role_scenario("e2e-15", "동시 배포·재연결·로그", checks=("queue", "agent-wire", "observability"),
                        rest=("listOperations", "streamOperation", "planOperationCancel", "getAppLogs", "listEvents"),
+                       units=(ROLE_GATE["evidence_only"]["E2E-15"],),
                        remaining="취소·재개·회수의 진전, 타 조직 처리 유지"),
     "E2E-16": scenario("제거 시 비소유 자원 보존", checks=("docker",), units=("IR-6 D 호스트 제거·재설치 명령",),
                        remaining="제거 범위와 재설치 증거"),
@@ -117,9 +129,12 @@ SCENARIOS = {
     "E2E-26": scenario("named volume 정지 백업·복원", first="v0.2"),
     "E2E-27": scenario("릴리스 명령 실행 ID", first="v0.3"),
     "E2E-28": scenario("로컬 이미지 digest 배포", first="v0.2"),
-    "E2E-29": role_scenario("e2e-29", "evaluation 1 GiB 배포", rest=("planArtifactSubmit", "planRouteSet", "planBuildPoolSet"), units=(VM,),
+    "E2E-29": role_scenario("e2e-29", "evaluation 1 GiB 배포", rest=("planArtifactSubmit", "planRouteSet", "planBuildPoolSet"),
+                       units=(ROLE_GATE["evidence_only"]["E2E-29"],),
                        remaining="사전 준비 이미지 배포·외부 HTTPS, 처리 전 빌드 거부와 2 GiB 표기", toggles=("CODENAME_E2E_VM",)),
 }
+
+ROLE_CHECKS = tuple(SCENARIOS[key].journey for key in sorted((*ROLE_GATE["required"], *ROLE_GATE["evidence_only"])))
 
 Chaos = namedtuple("Chaos", "name layer first checks evidence rest units injection harness")
 

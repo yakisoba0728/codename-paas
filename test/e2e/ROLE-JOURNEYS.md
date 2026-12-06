@@ -61,7 +61,17 @@ GitHub 웹훅은 로컬 설치 프로필에서 기존 공개 수신 핸들러를
 
 ### CI에서 실행할 때
 
-기준 `ir6-e2e` 작업은 3,295.632초가 걸렸다. [`round-suites.json`](../../scripts/ci/round-suites.json#L26)의 한도는 70분이고 [`e2e_suite`](../../scripts/ci/round-suites.py#L475)는 기존 권고 원장과 함께 `make test-e2e` 한 번으로 실행한다. 새 여정들을 직렬로 추가하면 이 한도를 넘을 수 있다. 후속 CI 작업에서 전용 빌더 이미지 준비, `CODENAME_E2E_K3S_ROUTES=1`과 격리 k3s 준비, 역할 여정 실행 분할 및 증거 수집을 검토해야 한다. 이번에는 로컬 하네스만 검증했다.
+RC 6의 `ir6-e2e-roles`는 기존 원장을 실행하는 `ir6-e2e`와 병렬로 실행된다. 전용 빌더의 고정 이미지와 `CODENAME_E2E_K3S_ROUTES=1`로 격리 k3s를 준비한다. 잡 출력은 필수 목록과 증거 수집 대상의 제외 사유를 표시한다. `ci-job-ir6-e2e-roles-<run id>` 아티팩트의 `e2e-results.json`과 `scenario-status.tsv`에 각 여정의 실제 판정이 남는다.
+
+**잡 통과에 필요한 여정**은 E2E-02·03·05·06·09·10·11·14·23이다. 각각 기존 시나리오 판정에서 `passed`여야 한다. E2E-10은 폐기 뒤 앱을 재시작하고 로컬 서명 후보로 에이전트를 업그레이드한 다음 시크릿이 제거된 리비전과 카나리 비노출을 확인한다. [여정 단언](role_deploy_test.go#L129) · [업그레이드 적용과 새 세션 검증](role_secret_upgrade_test.go#L89)
+
+**증거 수집 여정**도 같은 잡에서 실행한다. 각 시나리오의 `skipped`, `partial`, `failed` 판정은 그대로 기록하며 잡 통과 요건에서 제외한다.
+
+| 여정 | 남은 전제 |
+|---|---|
+| E2E-04 | 제품 여정에서 Docker ACME·Kubernetes cert-manager 실제 발급 |
+| E2E-15 | 실제 앱 로그 스풀·상한과 중단된 작업 임대 회수의 결속 단언 |
+| E2E-29 | 실제 1 GiB 참조 VM과 독립 외부 관측기 |
 
 ### 실행 증거
 

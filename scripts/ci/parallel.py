@@ -72,6 +72,7 @@ def definitions(profile, round_number):
         jobs.append({
             "id": "ir6-e2e-roles", "class": "lab", "lab": "isolated", "timeout": 90,
             "gates": ["test-e2e-roles"], "files": ["e2e-results.json", "scenario-status.tsv"],
+            "role_gate": runpy.run_path("test/e2e/scenarios.py")["ROLE_GATE"],
         })
     ids = [job["id"] for job in jobs]
     if len(set(ids)) != len(ids):
