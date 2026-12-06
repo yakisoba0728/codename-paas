@@ -147,7 +147,8 @@ JOIN environments AS env ON (env.org_id, env.id) = (o.org_id, o.environment_id)
 JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
   AND (revision.id = restart.revision_id
        OR (o.action = 'planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
-           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')
+           OR (p.typed_input ? 'oci' AND (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id
+               OR revision.id = release.revision_id))
            OR (` + approvedGitRevision + `)))
        OR (o.action IN ('planReleaseRollback','planResolveHeldOperation') AND revision.id = release.revision_id))
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
