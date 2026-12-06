@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -261,14 +262,67 @@ func (s *configuredSession) run(ctx context.Context, gateway string) error {
 		return err
 	}
 	defer release()
-	return current.connect(ctx, gateway)
+	return defaultReconnect.run(ctx, func(ctx context.Context, attempt int) error {
+		identity := current.pins.identity
+		if attempt > 0 {
+			identity = current.installedIdentity()
+		}
+		return current.connect(ctx, gateway, identity)
+	})
 }
 
-func (s *configuredSession) connect(ctx context.Context, gateway string) error {
+// installedIdentity is the certificate the node holds now: a renewal in an
+// earlier session installed its certificate under the same key. The pinned
+// identity stands when the installed one cannot be read or has another key.
+func (s *configuredSession) installedIdentity() tls.Certificate {
+	installed, err := tls.LoadX509KeyPair(s.config.CertificateFile, s.config.KeyFile)
+	pinned, ok := s.pins.identity.PrivateKey.(ed25519.PrivateKey)
+	if err != nil || installed.Leaf == nil || !ok || !pinned.Equal(installed.PrivateKey) {
+		return s.pins.identity
+	}
+	return installed
+}
+
+// reconnectPolicy paces the sessions a node opens again after the CP ended
+// one as unavailable (session.Transient): the pause starts at first, doubles
+// up to max, and starts over after a session that lasted settled.
+type reconnectPolicy struct{ first, max, settled time.Duration }
+
+var defaultReconnect = reconnectPolicy{first: time.Second, max: 30 * time.Second, settled: time.Minute}
+
+// run opens sessions until one ends for any reason but the CP ending it as
+// unavailable. A refusal (permission_denied), a diverged journal or a local
+// failure still ends the node's session as before.
+func (p reconnectPolicy) run(ctx context.Context, connect func(context.Context, int) error) error {
+	delay := p.first
+	for attempt := 0; ; attempt++ {
+		started := time.Now()
+		err := connect(ctx, attempt)
+		if !session.Transient(err) || ctx.Err() != nil {
+			return err
+		}
+		if time.Since(started) >= p.settled {
+			delay = p.first
+		}
+		// The reason is a fixed label, never the raw error.
+		slog.WarnContext(ctx, "agent session ended as unavailable; connecting again",
+			"reason", session.FailureReason(err), "retry_in", delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		delay = min(2*delay, p.max)
+	}
+}
+
+func (s *configuredSession) connect(ctx context.Context, gateway string, identity tls.Certificate) error {
 	pins := s.pins
 	renewal := sessionConfig{Certificate: s.config.CertificateFile,
 		EnrollmentGeneration: s.config.EnrollmentGeneration, TrustGeneration: s.config.TrustGeneration}
-	return runRenewingSession(ctx, pins.identity, func(ctx context.Context, cert tls.Certificate, replacement bool,
+	return runRenewingSession(ctx, identity, func(ctx context.Context, cert tls.Certificate, replacement bool,
 		ready func(context.Context) error, next chan<- tls.Certificate) error {
 		client, err := agentwire.NewClient(gateway, pins.root, pins.fingerprint, cert)
 		if err != nil {

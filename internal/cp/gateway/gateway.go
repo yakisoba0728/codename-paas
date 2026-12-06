@@ -107,6 +107,8 @@ type connection struct {
 	peer             Peer
 	cancel           context.CancelFunc
 	logSession       string
+	// failure is the labelled check failure that canceled the connection.
+	failure sessionFailure
 }
 
 func (g *Gateway) Operations(certificate tls.Certificate, clientCA *x509.CertPool) (*http.Server, error) {

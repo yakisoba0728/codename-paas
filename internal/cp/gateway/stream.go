@@ -158,7 +158,8 @@ func (g *Gateway) watch(ctx context.Context, conn *connection) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			if g.check(ctx, conn.peer, "") != nil {
+			if err := g.check(ctx, conn.peer, ""); err != nil {
+				conn.failure.record(err)
 				conn.cancel()
 				return
 			}
@@ -171,12 +172,19 @@ func (g *Gateway) check(ctx context.Context, peer Peer, session string) error {
 		return err
 	}
 	if time.Now().After(peer.ExpiresAt) {
-		return agentwire.Denied()
+		return ended(reasonCertExpired, agentwire.Denied())
 	}
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	if err := g.Authority.Check(bounded, peer, session); err != nil {
-		return agentwire.Denied()
+	err := retryCheck(bounded, reasonAuthorityUnavailable, func(ctx context.Context) error {
+		err := g.Authority.Check(ctx, peer, session)
+		if err != nil && deniedByAuthority(err) {
+			return ended(reasonAuthorityDenied, agentwire.Denied())
+		}
+		return err
+	})
+	if err != nil {
+		return err
 	}
 	if err := g.checkQuarantine(bounded, peer); err != nil {
 		return err
@@ -303,7 +311,7 @@ func (g *Gateway) relay(parent context.Context, s stream, l live) (err error) {
 	for {
 		select {
 		case <-ctx.Done():
-			return relayEnd(eof)
+			return relayEnd(eof, l.connection)
 		case input, open := <-frames:
 			if !open || errors.Is(input.err, io.EOF) {
 				return nil
@@ -334,11 +342,12 @@ func (g *Gateway) relay(parent context.Context, s stream, l live) (err error) {
 }
 
 // logRelayEnd warns when the gateway ended the session; a stream the agent
-// closes returns nil and logs nothing.
+// closes returns nil and logs nothing. reason is the fixed label of a refused
+// session check (cert-expired, authority-denied, ...) or "none".
 func logRelayEnd(ctx context.Context, l live, stage *string, err *error) {
 	if *err != nil {
 		slog.WarnContext(ctx, "agent session ended by the gateway", "agent_id", l.scope().Agent,
-			"stage", *stage, "code", agentwire.StreamEndCode(*err))
+			"stage", *stage, "code", agentwire.StreamEndCode(*err), "reason", endReason(*err))
 	}
 }
 
@@ -351,13 +360,18 @@ func inputStage(in incoming) string {
 	return "input:" + string(in.message.ProtoReflect().Descriptor().Name())
 }
 
-func relayEnd(eof <-chan struct{}) error {
+func relayEnd(eof <-chan struct{}, conn *connection) error {
 	select {
 	case <-eof:
 		return nil
 	default:
-		return agentwire.Denied()
 	}
+	if conn != nil {
+		if err := conn.failure.cause(); err != nil {
+			return err
+		}
+	}
+	return agentwire.Denied()
 }
 
 func (g *Gateway) relayInput(ctx context.Context, s stream, l live, state *relayState, in incoming) error {
@@ -446,8 +460,11 @@ func (g *Gateway) clearRenewalReplay(ctx context.Context, l live) {
 }
 
 func (g *Gateway) renewalHeartbeat(ctx context.Context, s stream, l live, state *relayState, h *agentwire.Heartbeat) error {
-	if !validHeartbeat(l, h, 0) || g.check(ctx, l.peer, l.checkpoint.SessionId) != nil {
+	if !validHeartbeat(l, h, 0) {
 		return agentwire.Denied()
+	}
+	if err := g.check(ctx, l.peer, l.checkpoint.SessionId); err != nil {
+		return err
 	}
 	select {
 	case <-l.inputClosed:
@@ -634,7 +651,7 @@ func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentw
 	if proof == nil || proof.AgentId != scope.Agent || proof.SessionId != scope.Session ||
 		receipt.AgentId != scope.Agent || receipt.TargetId != l.peer.Identity.TargetId ||
 		receipt.EnrollmentGeneration != scope.EnrollmentGeneration || receipt.TrustGeneration != scope.TrustGeneration {
-		return agentwire.Denied()
+		return ended(reasonReceiptMismatch, agentwire.Denied())
 	}
 	if err := g.check(ctx, l.peer, l.checkpoint.SessionId); err != nil {
 		return err
