@@ -103,6 +103,16 @@ class ParallelTest(unittest.TestCase):
         self.assertEqual(CI["matrix"](job), "isolated")
         self.assertEqual(job["lab"], "host")
 
+    def test_role_journeys_use_an_independent_isolated_rc_job(self):
+        job = next(job for job in CI["definitions"]("rc", 6) if job["id"] == "ir6-e2e-roles")
+        self.assertEqual(CI["matrix"](job), "isolated")
+        self.assertEqual(job["lab"], "isolated")
+        self.assertEqual(CI["dependencies"](job), [])
+        self.assertEqual(job["gates"], ["test-e2e-roles"])
+        self.assertEqual(job["files"], ["e2e-results.json", "scenario-status.tsv"])
+        for profile, round_number in (("rc", 5), ("nightly", 6), ("batch", 0), ("pr", 0)):
+            self.assertNotIn(job["id"], {item["id"] for item in CI["definitions"](profile, round_number)})
+
     def test_required_jobs_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

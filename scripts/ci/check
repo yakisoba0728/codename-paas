@@ -400,15 +400,15 @@ unavailable() {
 
 # The full-stack fixture prepares its database with the shipped `install database`, which runs the pinned goose.
 test_e2e() (
-    local goose work result=0
+    local selection=${1:-} goose work result=0
     local -a ledger=(python3 -I test/security/rc/evidence.py)
     goose=$("$install_tool" goose)
     work=$(mktemp -d /tmp/cn-e2e-tools.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
     install -m 0700 "$goose" "$work/goose"
     export CN_TEST_GOOSE="$work/goose"
-    python3 -E -B test/e2e/run.py "$evidence" || result=$?
-    if [[ -f "$evidence/e2e-results.json" ]]; then
+    python3 -E -B test/e2e/run.py "$evidence" "$selection" || result=$?
+    if [[ -z $selection && -f "$evidence/e2e-results.json" ]]; then
         if [[ ${CI_JOB:-} == ir6-e2e && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
             ledger=(phase_time rc-ledger scripts/ci/run-rc-ledger)
         fi
@@ -510,6 +510,7 @@ dispatch() {
             k3s_profile host
             ;;
         test-e2e) test_e2e ;;
+        test-e2e-roles) test_e2e roles ;;
         test-upgrade-restore)
             cosign=$("$install_tool" cosign)
             CODENAME_TEST_COSIGN=$cosign \
@@ -559,7 +560,7 @@ fi
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
-    ci-pr|ci-round|cover|test-race|test-migrations|test-migrations-equivalence|test-migrations-database|test-migrations-labs|test-migrations-backup|test-migrations-routing|test-migrations-queue|test-migrations-r2|test-parity|test-regression|test-security|test-providers|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|test-upgrade-restore|vuln|sec|scan-security|sbom)
+    ci-pr|ci-round|cover|test-race|test-migrations|test-migrations-equivalence|test-migrations-database|test-migrations-labs|test-migrations-backup|test-migrations-routing|test-migrations-queue|test-migrations-r2|test-parity|test-regression|test-security|test-providers|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|test-e2e-roles|test-upgrade-restore|vuln|sec|scan-security|sbom)
         evidence_root=${CI_EVIDENCE_ROOT:-dist/ci}
         mkdir -p "$evidence_root"
         evidence=$(mktemp -d "$evidence_root/run.XXXXXXXX")

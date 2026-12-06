@@ -5,6 +5,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/cp/rest/release"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
@@ -25,6 +26,9 @@ func (s *strictServer) getRevision(ctx context.Context, req server.GetRevisionRe
 }
 
 func (s *strictServer) planAppDeploy(ctx context.Context, req server.PlanAppDeployRequestObject) (server.PlanAppDeployResponseObject, error) {
+	if s.config.IsolationProfile == "evaluation" && req.Body != nil && req.Body.Git != nil {
+		return nil, errcode.WithDetail(errcode.RUN002, "evaluation 프로필은 이미지 배포 전용입니다. Git 빌드에는 빌더 메모리 2 GiB 이상이 필요합니다.")
+	}
 	return s.deps.Releases.PlanAppDeploy(ctx, Principal(ctx), req)
 }
 

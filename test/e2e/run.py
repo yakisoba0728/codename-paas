@@ -322,7 +322,10 @@ class Suite:
         check(command(["go", "test", "-tags=deploy,integration", "-c", "-o", str(prebuilt) + "/",
                        "./internal/testkit", "./test/e2e"],
                       env, compile_log) == 0, f"혼합 여정 픽스처 빌드 실패 ({compile_log.name})")
-        (prebuilt / "e2e.test").rename(prebuilt / "docker.test")
+        # The profile keeps kubeconfig private. Use the stack fixture's usual mask in its own process.
+        entrypoint = prebuilt / "docker.test"
+        entrypoint.write_text('#!/bin/sh\numask 022\nexec "${0%/*}/e2e.test" "$@"\n')
+        entrypoint.chmod(0o700)
         independent = "TestE2E11IndependentRuntime"
         outage_log = self.evidence / "e2e-11-outage.log"
         outage_env = dict(env, R3B_TEST_RUN=f"^{independent}$", R3B_PREBUILT_TEST_DIR=str(prebuilt))
@@ -341,7 +344,7 @@ class Suite:
         self.observe("runtime-probe", self.runtime_probe)
         self.observe("management", lambda: compare(self.binaries, self.box("api"), self.env))
         self.observe("e2e-25", self.e2e25)
-        for name in ROLE_CHECKS:
+        for name in (name for name in ROLE_CHECKS if name in self.only):
             self.observe(name, lambda: self.role_journey(name))
         self.observe("chaos-postgres", lambda: chaos_postgres(self.binaries, self.box("chaos-postgres"), self.env, self.evidence,
                                                               self.run_id))
@@ -508,7 +511,7 @@ def interrupt(signum, _frame):
     raise SystemExit(128 + signum)
 
 
-def main(evidence, only=frozenset()):
+def main(evidence, only=frozenset(), require_role_pass=False):
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
     if not only or only.intersection((*ROLE_CHECKS, "e2e-25")):
@@ -536,13 +539,18 @@ def main(evidence, only=frozenset()):
                 print(ledger_line(key, record, suite.results), flush=True)
     unknown = only - suite.results.keys()
     check(not unknown, f"알 수 없는 점검 {sorted(unknown)}")
+    if require_role_pass:
+        incomplete = [f'{key}={record["status"]}' for key, record in records.items()
+                      if record["journey_check"] in only and record["status"] != "passed"]
+        check(not incomplete, f"필수 역할 여정 미통과 {', '.join(incomplete)}")
     return int(any(item["status"] == "failed" for item in suite.results.values()))
 
 
 if __name__ == "__main__":
     try:
-        # An optional second argument such as "e2e-25,plans" runs only those checks and the cleanup check.
-        selected = frozenset(filter(None, sys.argv[2].split(","))) if len(sys.argv) > 2 else frozenset()
-        sys.exit(main(Path(sys.argv[1]).resolve(), selected))
+        # "roles" requires every role journey to pass. A list runs individual diagnostics.
+        mode = sys.argv[2] if len(sys.argv) > 2 else ""
+        selected = frozenset(ROLE_CHECKS if mode == "roles" else filter(None, mode.split(",")))
+        sys.exit(main(Path(sys.argv[1]).resolve(), selected, require_role_pass=mode == "roles"))
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

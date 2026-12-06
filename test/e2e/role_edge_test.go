@@ -76,13 +76,16 @@ func (s *fullStack) startRoleEdge(t *testing.T, ranges []map[string]any) *roleEd
 		"--security-opt", "no-new-privileges", "--user", fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()),
 		"-v", root+":/routes:ro", pinnedImage(t, "traefik"), "--api.insecure=true", "--entrypoints.traefik.address="+r.management,
 		"--entrypoints.websecure.address="+r.public, "--providers.file.directory=/routes/dynamic", "--providers.file.watch=true")
+	management := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	s.wait("the edge management listener", role, func() bool {
-		conn, err := net.DialTimeout("tcp4", r.management, time.Second)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+r.management+"/api/version", nil)
+		require(t, err)
+		res, err := management.Do(req)
 		if err != nil {
 			return false
 		}
-		_ = conn.Close()
-		return true
+		_ = res.Body.Close()
+		return res.StatusCode == http.StatusOK
 	})
 	caPath := filepath.Join(root, "trusted.pem")
 	require(t, os.WriteFile(caPath, pemBlock("CERTIFICATE", s.lab.ca.Raw), 0o644))
@@ -124,12 +127,21 @@ func (r *deployTenant) enrollRouteWorkload(t *testing.T, name string, daemon tes
 	address, gateway := r.stack.nodeRouteNetwork(t, daemon)
 	node := r.stack.registerNodeAt(t, name, daemon, "workload", address.String())
 	config := node.workloadConfig(t)
-	// The uplink's API takes the repository and digest, without the fixture's human-readable tag.
-	image := strings.Replace(testkit.OCIImage, "busybox:1.37.0@", "busybox@", 1)
+	image := roleProbeImage(t)
 	require(t, daemon.LoadPinnedImage(t.Context(), image))
 	config["dockerUplink"] = map[string]any{"address": address, "peers": []netip.Addr{gateway}, "image": image}
 	node.startSession(t, config, node.sessionEnvironment())
 	return node
+}
+
+func roleProbeImage(t *testing.T) string {
+	t.Helper()
+	repository, digest, _ := strings.Cut(pinnedImage(t, "busybox"), "@")
+	// The runtime's probe configuration takes a digest reference without a tag.
+	if tag := strings.LastIndex(repository, ":"); tag > strings.LastIndex(repository, "/") {
+		repository = repository[:tag]
+	}
+	return repository + "@" + digest
 }
 
 // prepareRoutedApp uses a fixture-owned host, like the preverified host in the product lifecycle fixture. The rollout
@@ -255,13 +267,15 @@ func (r *roleEdge) checkWebSocket(t *testing.T) {
 	defer cancel()
 	config, err := websocket.NewConfig("wss://"+roleRouteHost+"/ws", "https://"+roleRouteHost)
 	require(t, err)
-	dialer := tls.Dialer{Config: r.tls}
-	conn, err := dialer.DialContext(ctx, "tcp", r.public)
+	dial := testkit.LoopbackDialer(netip.MustParseAddr("127.0.0.1"))
+	conn, err := dial(ctx, "tcp", r.public)
 	require(t, err)
 	defer func() { _ = conn.Close() }()
 	deadline, _ := ctx.Deadline()
 	require(t, conn.SetDeadline(deadline))
-	ws, err := websocket.NewClient(config, conn)
+	socket := tls.Client(conn, r.tls)
+	require(t, socket.HandshakeContext(ctx))
+	ws, err := websocket.NewClient(config, socket)
 	require(t, err)
 	defer func() { _ = ws.Close() }()
 	const message = "codename-role-websocket"
