@@ -33,13 +33,15 @@ func TestSignerRequiresRuntimeSecretReceiptForExactDeployStep(t *testing.T) {
 		step      work.StepNumber
 		version   work.ID
 		session   work.ID
+		accepted  work.ID
 		ok        bool
 	}{
-		{"같은 배포·단계·버전·세션", evidence.Lease.Key.OperationID, step, secret.Ref.Version, session, true},
-		{"다른 배포", ports.OperationID(restartEvidenceID(12)), step, secret.Ref.Version, session, false},
-		{"다른 단계", evidence.Lease.Key.OperationID, step + 1, secret.Ref.Version, session, false},
-		{"다른 버전", evidence.Lease.Key.OperationID, step, restartEvidenceID(13), session, false},
-		{"이전 세션", evidence.Lease.Key.OperationID, step, secret.Ref.Version, restartEvidenceID(14), false},
+		{"같은 배포·단계·버전·세션", evidence.Lease.Key.OperationID, step, secret.Ref.Version, session, session, true},
+		{"다른 배포", ports.OperationID(restartEvidenceID(12)), step, secret.Ref.Version, session, session, false},
+		{"다른 단계", evidence.Lease.Key.OperationID, step + 1, secret.Ref.Version, session, session, false},
+		{"다른 버전", evidence.Lease.Key.OperationID, step, restartEvidenceID(13), session, session, false},
+		{"이전 세션", evidence.Lease.Key.OperationID, step, secret.Ref.Version, restartEvidenceID(14), restartEvidenceID(14), false},
+		{"새 세션으로 재생한 이전 완료", evidence.Lease.Key.OperationID, step, secret.Ref.Version, session, restartEvidenceID(14), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			proposed := secret
@@ -52,17 +54,25 @@ func TestSignerRequiresRuntimeSecretReceiptForExactDeployStep(t *testing.T) {
 			}
 			key := evidence.Lease.Key
 			key.Step, key.OperationID = tc.step, tc.operation
-			proof := makeRuntimeSecretReceipt(t, installation, evidence, key, tc.session, raw, private)
-			stage := postgres.ImagePullStage{Proof: proof, Phase: "Completed", Session: session, Fresh: true}
-			if ok := store.matchesRuntimeDelivery(evidence, node, stage, step, secret); ok != tc.ok {
+			proof := makeRuntimeSecretReceipt(t, installation, evidence, key, tc.session, raw, private, false)
+			accepted := makeRuntimeSecretReceipt(t, installation, evidence, key, tc.accepted, raw, private, true)
+			stage := postgres.DockerSecretStage{Step: tc.step, Seal: node.SealID, Accepted: accepted,
+				ImagePullStage: postgres.ImagePullStage{Proof: proof, Phase: "Completed", Session: session, Fresh: true}}
+			if ok := store.matchesRuntimeDelivery(evidence, node, stage, 0, secret); ok != tc.ok {
 				t.Fatalf("전달 영수증 승인=%v, 기대=%v", ok, tc.ok)
+			}
+			if tc.accepted != session {
+				next, _ := work.NextDockerSecretStep(step)
+				if decision, index, selected := nextRuntimeDelivery(evidence.Lease.Key.Step, node.SealID, []postgres.DockerSecretStage{stage}); decision != runtimeSend || index != 0 || selected != next {
+					t.Fatal("이전 세션의 전달에 새로 봉인할 단계를 배정하지 않았습니다")
+				}
 			}
 		})
 	}
 }
 
 func makeRuntimeSecretReceipt(t *testing.T, installation work.ID, e postgres.ManagedStepEvidence, key ports.StepKey, session work.ID,
-	input []byte, private ed25519.PrivateKey) postgres.RestartReceipt {
+	input []byte, private ed25519.PrivateKey, accepted bool) postgres.RestartReceipt {
 	t.Helper()
 	parsed, err := agentwire.DecodeSignerInput(input)
 	if err != nil {
@@ -80,6 +90,9 @@ func makeRuntimeSecretReceipt(t *testing.T, installation work.ID, e postgres.Man
 		AgentId: e.Agent.String(), TargetId: e.Target.String(), TrustGeneration: 1, EnrollmentGeneration: 1,
 		ReportProof: &agentwire.ReportProof{AgentId: e.Agent.String(), SessionId: session.String(),
 			KeyId: "node-key", JournalCounter: 1, ReportSequence: 1},
+	}
+	if accepted {
+		receipt.ReceiptPhase, receipt.ObservedGeneration, receipt.ResourceIds = agentwire.Accepted, 0, nil
 	}
 	signing, err := agentwire.SigningInput(receipt)
 	if err != nil {

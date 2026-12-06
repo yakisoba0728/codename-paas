@@ -15,6 +15,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
@@ -148,14 +149,22 @@ func (e *Executor) copySecretWrapper(ctx context.Context, id string) error {
 
 func (e *Executor) removeSecretWrapper(ctx context.Context, input runtime.ResolvedPlacement) error {
 	name := secretWrapperName(input)
-	volume, err := e.engine.VolumeInspect(ctx, name, client.VolumeInspectOptions{})
+	result, err := e.engine.VolumeInspect(ctx, name, client.VolumeInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		return nil
+	}
 	if err != nil {
 		return removal(ctx, err)
 	}
-	if !labelsMatch(volume.Volume.Labels, secretWrapperLabels(input)) {
+	volume := result.Volume
+	if volume.Name != name || volume.Driver != "local" || volume.Scope != "local" ||
+		len(volume.Options) != 0 || !labelsMatch(volume.Labels, secretWrapperLabels(input)) {
 		return conflict()
 	}
 	_, err = e.engine.VolumeRemove(ctx, name, client.VolumeRemoveOptions{})
+	if errdefs.IsNotFound(err) {
+		return nil
+	}
 	return removal(ctx, err)
 }
 

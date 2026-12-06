@@ -209,7 +209,6 @@ func (p *imagePullRuntime) clear() {
 	}
 	for key, entry := range p.runtimeSecrets {
 		entry.timer.Stop()
-		entry.value.Destroy()
 		delete(p.runtimeSecrets, key)
 	}
 }

@@ -4,9 +4,40 @@ import (
 	"encoding/json"
 	"testing"
 
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
+
+func TestSnapshotPinsImplicitRuntimeSecretToApprovedLatest(t *testing.T) {
+	service, secret, old, current := work.ID{1}, work.ID{2}, work.ID{3}, work.ID{4}
+	raw, err := json.Marshal(map[string]any{"env": map[string]any{
+		"OLD_KEY": map[string]work.ID{"secretRef": secret}, "CURRENT_KEY": map[string]work.ID{"secretRef": secret},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicit, err := json.Marshal(map[string]work.ID{"OLD_KEY": old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved := []ports.SupplySecret{
+		{Service: service, Generation: 1, Binding: ports.SecretVersionRef{SecretID: secret, VersionID: old, Purpose: "runtime"}},
+		{Service: service, Generation: 2, Binding: ports.SecretVersionRef{SecretID: secret, VersionID: current, Purpose: "runtime"}},
+	}
+	byKey, err := snapshotServiceRuntimePins(sqlgen.ReadSupplyServicesRow{
+		ID: postgresID(service), Spec: raw, SecretBindings: explicit,
+	}, approved)
+	if err != nil || byKey["OLD_KEY"] != old || byKey["CURRENT_KEY"] != current {
+		t.Fatalf("승인된 키별 버전을 보존하지 못했습니다: %v %v", byKey, err)
+	}
+	_, err = projectDockerSecretBindings(raw, []dockerSecretPin{
+		{secret: secret, version: old, allowed: true}, {secret: secret, version: current, allowed: true},
+	}, byKey)
+	if err != nil {
+		t.Fatalf("명시 버전과 최신 버전을 함께 실행 입력에 넣을 수 없습니다: %v", err)
+	}
+}
 
 func TestProjectDockerSecretBindingsUsesPinnedVersionsByKey(t *testing.T) {
 	secret, first, second := work.ID{1}, work.ID{2}, work.ID{3}

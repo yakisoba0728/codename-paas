@@ -107,6 +107,10 @@ func mutate(method, path, body string) exchange {
 	return exchange{method: method, path: path, status: 200, body: body}
 }
 
+func absentWrapper(in runtime.ResolvedPlacement) exchange {
+	return exchange{method: "GET", path: "/volumes/" + secretWrapperName(in), status: 404, body: `{"message":"volume not found"}`}
+}
+
 func engineVersion() exchange {
 	return get("/version", `{"Version":"29.10.1","ApiVersion":"1.57","Os":"linux"}`)
 }
@@ -245,7 +249,7 @@ func TestObserveAndRetire(t *testing.T) {
 	running := inspectFixture(in, "current", "running", containerLabels(in))
 	e := fakeExecutor(t, list, running, engineVersion(), list, running, list, running,
 		mutate("POST", "/containers/current/stop", ""), inspectFixture(in, "current", "exited", containerLabels(in)),
-		mutate("DELETE", "/containers/current", ""), get("/networks", "[]"))
+		mutate("DELETE", "/containers/current", ""), absentWrapper(in), get("/networks", "[]"))
 	root, lock, err := e.lock(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +279,7 @@ func TestRetireRemovesEmptyOwnedNetwork(t *testing.T) {
 	in := testPlacement()
 	in.Docker.Operation = runtime.DockerRetire
 	e := fakeExecutor(t, engineVersion(), get("/containers/json", "[]"), get("/containers/json", "[]"),
-		networkList(in), inspectNetworkFixture(in, true), get("/containers/json", "[]"), mutate("DELETE", "/networks/network-id", ""))
+		absentWrapper(in), networkList(in), inspectNetworkFixture(in, true), get("/containers/json", "[]"), mutate("DELETE", "/networks/network-id", ""))
 	assertApply(t, e, in, runtime.OutcomeObserved, nil)
 }
 

@@ -360,11 +360,9 @@ func (e *Executor) retire(ctx context.Context, input runtime.ResolvedPlacement) 
 		if err := removal(ctx, err); err != nil {
 			return err
 		}
-		if item.Config.Labels[secretWrapperLabel] == "true" {
-			if err := e.removeSecretWrapper(ctx, input); err != nil {
-				return err
-			}
-		}
+	}
+	if err := e.removeSecretWrapper(ctx, input); err != nil {
+		return err
 	}
 	return e.removeNetwork(ctx, input)
 }

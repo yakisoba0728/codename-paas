@@ -81,17 +81,29 @@ func snapshotServiceRuntimePins(row sqlgen.ReadSupplyServicesRow, approved []por
 		if err != nil {
 			return nil, err
 		}
-		version := requested[key]
-		index := slices.IndexFunc(approved, func(pin ports.SupplySecret) bool {
-			return pin.Service == row.ID.Bytes && pin.Binding.Purpose == work.RuntimeSecretPurpose &&
-				pin.Binding.SecretID == secret && (version == (work.ID{}) || version == pin.Binding.VersionID)
-		})
-		if index < 0 {
+		version := approvedRuntimeVersion(approved, row.ID.Bytes, secret, requested[key])
+		if version == (work.ID{}) {
 			return nil, errcode.SECRET001
 		}
-		keys[key] = approved[index].Binding.VersionID
+		keys[key] = version
 	}
 	return keys, nil
+}
+
+func approvedRuntimeVersion(approved []ports.SupplySecret, service, secret, version work.ID) work.ID {
+	var latest ports.SupplySecret
+	for _, pin := range approved {
+		if pin.Service != service || pin.Binding.SecretID != secret || pin.Binding.Purpose != work.RuntimeSecretPurpose {
+			continue
+		}
+		if version != (work.ID{}) && pin.Binding.VersionID == version {
+			return version
+		}
+		if version == (work.ID{}) && pin.Generation > latest.Generation {
+			latest = pin
+		}
+	}
+	return latest.Binding.VersionID
 }
 
 func withRuntimeSecretVersions(spec, versions []byte) ([]byte, error) {

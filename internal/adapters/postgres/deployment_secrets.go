@@ -51,11 +51,31 @@ func (db *tenantTx) supplySecrets(ctx context.Context, app work.ID, git *ports.D
 			bindings = append(bindings, pin)
 		}
 	}
+	if !consistentImplicitSecretPins(pins) {
+		return nil, errcode.PLAN003
+	}
 	if len(bindings) > 500 {
 		return nil, errcode.RUN002
 	}
 	slices.SortFunc(bindings, compareSourceSecret)
-	return bindings, nil
+	return slices.CompactFunc(bindings, func(a, b ports.SupplySecret) bool {
+		return compareSourceSecret(a, b) == 0
+	}), nil
+}
+
+// Latest and explicit pins are read in separate statements. If a newer
+// explicit pin appeared between them, require a new consistent approval.
+func consistentImplicitSecretPins(pins map[sourceSecretRef]ports.SupplySecret) bool {
+	for reference, pin := range pins {
+		if reference.version == (work.ID{}) {
+			continue
+		}
+		reference.version = work.ID{}
+		if latest, ok := pins[reference]; ok && pin.Generation > latest.Generation {
+			return false
+		}
+	}
+	return true
 }
 
 func readSourceSecretRefs(raw, pinned []byte, git *ports.DeploymentGitSource) ([]sourceSecretRef, error) {
