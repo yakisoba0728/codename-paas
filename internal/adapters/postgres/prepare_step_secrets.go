@@ -3,12 +3,14 @@ package postgres
 import (
 	"context"
 	"errors"
+	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func finishDockerStepSecrets(ctx context.Context, tx pgx.Tx, key ports.StepKey, rows pgx.Rows, source *DockerStep) error {
@@ -41,19 +43,91 @@ func loadDockerStepWithSecretDelivery(ctx context.Context, tx pgx.Tx, key ports.
 	return source, nil
 }
 
-func (store *Store) DockerSecretStages(ctx context.Context, key ports.StepKey, steps []work.StepNumber) ([]ImagePullStage, error) {
-	stages := make([]ImagePullStage, len(steps))
+type DockerSecretStage struct {
+	ImagePullStage
+	Step     work.StepNumber
+	Seal     work.Digest
+	Accepted RestartReceipt
+}
+
+func (store *Store) DockerSecretStages(ctx context.Context, key ports.StepKey, count int) ([]DockerSecretStage, bool, error) {
+	var stages []DockerSecretStage
+	var issued bool
 	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
-		for i, step := range steps {
-			var err error
-			stages[i], err = readImagePullStage(ctx, tx, key, step, "DeliverSecret")
-			if err != nil {
-				return err
-			}
+		err := tx.QueryRow(ctx, `
+SELECT EXISTS (SELECT FROM step_signing_intents intent JOIN signed_envelopes USING (org_id,operation_id,step_no,sequence_no)
+ WHERE (intent.org_id,intent.operation_id,intent.step_no,intent.trust_generation)=($1,$2,$3,$4)
+   AND intent.role='workload' AND intent.authorized_action='EnsureRevision')`,
+			postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step)),
+			signedStepGeneration(uint64(key.TrustGeneration))).Scan(&issued)
+		if err != nil || issued {
+			return databaseError("could not check the runtime secret consumer", err)
 		}
-		return nil
+		stages, err = readDockerSecretStages(ctx, tx, key, count, false)
+		return err
 	})
-	return stages, err
+	return stages, issued, err
+}
+
+func (tx *SigningStepTx) DockerSecretStages(ctx context.Context, ensure work.StepNumber, count int) ([]DockerSecretStage, error) {
+	key := tx.key
+	key.Step = ensure
+	return readDockerSecretStages(ctx, tx.tx, key, count, true)
+}
+
+func readDockerSecretStages(ctx context.Context, tx pgx.Tx, key ports.StepKey, count int, includeInput bool) ([]DockerSecretStage, error) {
+	base, ok := work.DockerSecretStep(key.Step, 0)
+	if !ok || count < 1 || count > work.MaxRuntimeSecrets {
+		return nil, errcode.SECRET001
+	}
+	rows, err := tx.Query(ctx, `
+WITH latest AS (
+    SELECT DISTINCT ON (item_index) intent.*, mod(intent.step_no-$4::integer,$5::integer) AS item_index
+    FROM step_signing_intents intent JOIN signed_envelopes USING (org_id,operation_id,step_no,sequence_no)
+    WHERE (intent.org_id,intent.operation_id,intent.trust_generation)=($1,$2,$3)
+      AND intent.step_no >= $4 AND intent.step_no < $4 + $5 * $6::integer
+      AND mod(intent.step_no-$4,$5) < $7::integer
+      AND intent.role='workload' AND intent.authorized_action='DeliverSecret' AND intent.delivery_purpose='runtime'
+    ORDER BY item_index,intent.step_no DESC,intent.sequence_no DESC
+)
+SELECT i.item_index,i.step_no,i.delivery_key_id,c.active_session_id,
+       CASE WHEN $8::boolean THEN i.canonical_input END,
+       accepted.report_signing_bytes,accepted.report_signature,terminal.report_signing_bytes,terminal.report_signature,
+       coalesce(terminal.phase,'pending'),coalesce(terminal.result_code,''),
+       coalesce(accepted.committed_at > statement_timestamp() - make_interval(secs => $9),false),
+       i.expires_at <= statement_timestamp() - interval '120 seconds'
+FROM latest i
+LEFT JOIN work_receipts accepted ON (accepted.org_id,accepted.operation_id,accepted.step_no,accepted.sequence_no)
+    =(i.org_id,i.operation_id,i.step_no,i.sequence_no) AND accepted.phase='Accepted'
+LEFT JOIN work_receipts terminal ON (terminal.org_id,terminal.operation_id,terminal.step_no,terminal.sequence_no)
+    =(i.org_id,i.operation_id,i.step_no,i.sequence_no) AND terminal.phase IN ('Completed','Rejected','ResultUnknown')
+LEFT JOIN agent_progress_checkpoints c ON (c.org_id,c.agent_id,c.enrollment_generation,c.trust_generation)
+    =(i.org_id,i.agent_id,i.enrollment_generation,i.trust_generation)`,
+		postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)), signedStepGeneration(uint64(key.TrustGeneration)),
+		signedStepNumber(uint32(base)), work.DockerSecretRoundSize, work.DockerSecretRounds, count, includeInput,
+		(work.RuntimeSecretStagingTTL - 30*time.Second).Seconds())
+	if err != nil {
+		return nil, databaseError("could not read Docker runtime secret stages", err)
+	}
+	defer rows.Close()
+	stages := make([]DockerSecretStage, count)
+	for rows.Next() {
+		var index, physical int32
+		var session pgtype.UUID
+		var seal []byte
+		var stage DockerSecretStage
+		if err := rows.Scan(&index, &physical, &seal, &session, &stage.Proof.Input,
+			&stage.Accepted.SigningBytes, &stage.Accepted.Signature, &stage.Proof.SigningBytes, &stage.Proof.Signature,
+			&stage.Phase, &stage.Code, &stage.Fresh, &stage.Expired); err != nil {
+			return nil, databaseError("could not read Docker runtime secret stage", err)
+		}
+		if index < 0 || int(index) >= count || len(seal) != len(stage.Seal) {
+			return nil, errcode.SECRET001
+		}
+		stage.Step, stage.Session, stage.Seal = work.StepNumber(unsignedStepNumber(physical)), session.Bytes, work.Digest(seal)
+		stages[index] = stage
+	}
+	return stages, databaseError("could not finish Docker runtime secret stages", rows.Err())
 }
 
 func (store *Store) DockerSecretDraft(ctx context.Context, key ports.StepKey, binding DockerSecretBinding, seal work.Digest) ([]byte, error) {

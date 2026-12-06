@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/trust"
@@ -49,7 +50,7 @@ func (s workEvidenceStore) approveDockerSecrets(ctx context.Context, tx *postgre
 		if err != nil || !match {
 			return trust.ErrDenied
 		}
-		return nil
+		return s.approveRuntimeSecretRefresh(ctx, tx, *e, binding, node)
 	}
 	if len(e.Signature) != 0 || bindings == "" {
 		return nil
@@ -58,31 +59,75 @@ func (s workEvidenceStore) approveDockerSecrets(ctx context.Context, tx *postgre
 	if err != nil {
 		return err
 	}
+	stages, err := tx.DockerSecretStages(ctx, e.Lease.Key.Step, len(refs))
+	if err != nil {
+		return err
+	}
 	for i, ref := range refs {
-		step, ok := work.DockerSecretStep(e.Lease.Key.Step, i)
-		if !ok {
-			return trust.ErrDenied
-		}
-		stage, err := tx.ImagePullStage(ctx, step, "DeliverSecret")
-		if err != nil || !s.matchesRuntimeDelivery(*e, node, stage, step, ref) {
+		if !s.matchesRuntimeDelivery(*e, node, stages[i], i, ref) {
 			return trust.ErrDenied
 		}
 	}
 	return nil
 }
 
+func (s workEvidenceStore) approveRuntimeSecretRefresh(ctx context.Context, tx *postgres.SigningStepTx,
+	e postgres.ManagedStepEvidence, binding postgres.DockerSecretBinding, node postgres.AgentIdentityRow) error {
+	ensure, index, ok := work.ParseDockerSecretStep(e.Lease.Key.Step)
+	base, baseOK := work.DockerSecretStep(ensure, index)
+	if !ok || !baseOK {
+		return trust.ErrDenied
+	}
+	if base == e.Lease.Key.Step || len(e.Signature) != 0 {
+		return nil
+	}
+	stages, err := tx.DockerSecretStages(ctx, ensure, index+1)
+	if err != nil {
+		return err
+	}
+	prior := stages[index]
+	next, ok := work.NextDockerSecretStep(prior.Step)
+	accepted, completed, verified := s.verifiedRuntimeDelivery(e, node, prior, binding)
+	if !ok || next != e.Lease.Key.Step || !verified || prior.Session == (work.ID{}) ||
+		currentRuntimeDelivery(prior, node.SealID, accepted, completed) {
+		return trust.ErrDenied
+	}
+	return nil
+}
+
 func (s workEvidenceStore) matchesRuntimeDelivery(e postgres.ManagedStepEvidence, node postgres.AgentIdentityRow,
-	stage postgres.ImagePullStage, step work.StepNumber, binding postgres.DockerSecretBinding) bool {
-	ensure, _, valid := work.ParseDockerSecretStep(step)
-	if !valid || ensure != e.Lease.Key.Step || !stage.Fresh || stage.Session == (work.ID{}) {
+	stage postgres.DockerSecretStage, index int, binding postgres.DockerSecretBinding) bool {
+	ensure, deliveryIndex, valid := work.ParseDockerSecretStep(stage.Step)
+	if !valid || ensure != e.Lease.Key.Step || deliveryIndex != index {
 		return false
 	}
-	report, ok := s.pullStageReport(e, node.PublicKey, stage, step)
-	if !ok || !succeeded(report) || report.GetReportProof().GetSessionId() != stage.Session.String() {
-		return false
+	accepted, completed, ok := s.verifiedRuntimeDelivery(e, node, stage, binding)
+	return ok && currentRuntimeDelivery(stage, node.SealID, accepted, completed)
+}
+
+func (s workEvidenceStore) verifiedRuntimeDelivery(e postgres.ManagedStepEvidence, node postgres.AgentIdentityRow,
+	stage postgres.DockerSecretStage, binding postgres.DockerSecretBinding) (*agentwire.Receipt, *agentwire.Receipt, bool) {
+	if stage.Phase != "Completed" {
+		return nil, nil, false
 	}
-	approved, err := runtimeDeliveryInput(e.Target, node.SealID, binding, stage.Proof.Input)
-	return err == nil && bytes.Equal(approved, stage.Proof.Input)
+	accepted, completed, valid := runtimeDeliveryReceipts(stage)
+	if !valid || !sameRuntimeDeliveryAttempt(accepted, completed) ||
+		!ed25519.Verify(node.PublicKey[:], stage.Accepted.SigningBytes, stage.Accepted.Signature) {
+		return nil, nil, false
+	}
+	if _, ok := s.pullStageReport(e, node.PublicKey, stage.ImagePullStage, stage.Step); !ok {
+		return nil, nil, false
+	}
+	approved, err := runtimeDeliveryInput(e.Target, stage.Seal, binding, stage.Proof.Input)
+	return accepted, completed, err == nil && bytes.Equal(approved, stage.Proof.Input)
+}
+
+func sameRuntimeDeliveryAttempt(a, b *agentwire.Receipt) bool {
+	return a.OperationId == b.OperationId && a.Step == b.Step && a.Sequence == b.Sequence && a.Attempt == b.Attempt &&
+		a.AgentId == b.AgentId && a.GetReportProof().GetAgentId() == b.AgentId && a.TargetId == b.TargetId &&
+		a.TrustGeneration == b.TrustGeneration && a.EnrollmentGeneration == b.EnrollmentGeneration &&
+		a.LeaseFence == b.LeaseFence && a.ResourceGeneration == b.ResourceGeneration && a.ResourceFence == b.ResourceFence &&
+		bytes.Equal(a.WorkDigest, b.WorkDigest)
 }
 
 func approvedRuntimeBinding(e postgres.ManagedStepEvidence) (postgres.DockerSecretBinding, error) {

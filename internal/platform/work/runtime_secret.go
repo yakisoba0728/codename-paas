@@ -3,12 +3,15 @@ package work
 import (
 	"regexp"
 	"strings"
+	"time"
 )
 
 const (
 	RuntimeSecretPurpose = "runtime"
 	MaxRuntimeSecrets    = 500
 	MaxRuntimeSecretSize = 120 << 10
+	// Only authenticated ciphertext can wait this long for the other inputs.
+	RuntimeSecretStagingTTL = 30 * time.Minute
 )
 
 var runtimeSecretKey = regexp.MustCompile("^[A-Z_][A-Z0-9_]{0,63}$")

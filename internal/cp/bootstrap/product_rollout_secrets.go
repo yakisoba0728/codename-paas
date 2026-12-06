@@ -18,48 +18,114 @@ import (
 
 func (d productReleaseDispatch) issueRuntimeSecretRevision(ctx context.Context, app rollout.Application, cmd releases.Command,
 	logical, ensure ports.StepKey, source postgres.DockerStep) error {
-	bindings, err := source.RuntimeSecrets.Bindings()
-	if err != nil || len(bindings) == 0 || d.keys == nil || d.keys() == nil {
-		return d.settle(ctx, app, cmd, logical, releases.Failed)
-	}
-	steps := make([]work.StepNumber, len(bindings))
-	for i := range steps {
-		var ok bool
-		steps[i], ok = work.DockerSecretStep(ensure.Step, i)
-		if !ok {
-			return d.settle(ctx, app, cmd, logical, releases.Failed)
-		}
-	}
-	stages, err := d.store.DockerSecretStages(ctx, ensure, steps)
-	if err != nil {
+	ready, err := d.prepareRuntimeSecretWindow(ctx, app, cmd, logical, ensure, source)
+	if !ready || err != nil {
 		return err
-	}
-	for i, stage := range stages {
-		switch stage.Phase {
-		case "", "pending":
-			delivery := ensure
-			delivery.Step = steps[i]
-			if err := d.issueRuntimeSecretDelivery(ctx, app.Scope.Ref(), delivery, source, bindings[i]); err != nil {
-				return err
-			}
-			return stagePending(time.Second)
-		case "Completed":
-			if !currentDelivery(stage) {
-				return d.settle(ctx, app, cmd, logical, releases.Failed)
-			}
-		case "ResultUnknown":
-			return d.settle(ctx, app, cmd, logical, releases.Unknown)
-		default:
-			return d.settle(ctx, app, cmd, logical, releases.Failed)
-		}
 	}
 	return d.issue(ctx, app, cmd, ensure, retiredInstance{})
 }
 
-func currentDelivery(stage postgres.ImagePullStage) bool {
-	report, err := agentwire.DecodeCommittedReceipt(stage.Proof.SigningBytes, stage.Proof.Signature)
-	return err == nil && stage.Fresh && stage.Session != (work.ID{}) && succeeded(report) &&
-		report.GetReportProof().GetSessionId() == stage.Session.String()
+func (d productReleaseDispatch) prepareRuntimeSecretWindow(ctx context.Context, app rollout.Application, cmd releases.Command,
+	logical, ensure ports.StepKey, source postgres.DockerStep) (bool, error) {
+	bindings, err := source.RuntimeSecrets.Bindings()
+	if err != nil || len(bindings) == 0 || d.keys == nil || d.keys() == nil {
+		return false, d.settle(ctx, app, cmd, logical, releases.Failed)
+	}
+	stages, issued, err := d.store.DockerSecretStages(ctx, ensure, len(bindings))
+	if err != nil || issued {
+		return issued, err
+	}
+	decision, index, step := nextRuntimeDelivery(ensure.Step, source.PullKey, stages)
+	switch decision {
+	case runtimeReady:
+		return true, nil
+	case runtimeWait:
+		return false, stagePending(time.Second)
+	case runtimeUnknown:
+		return false, d.settle(ctx, app, cmd, logical, releases.Unknown)
+	case runtimeFailed:
+		return false, d.settle(ctx, app, cmd, logical, releases.Failed)
+	case runtimeSend:
+		delivery := ensure
+		delivery.Step = step
+		if err := d.issueRuntimeSecretDelivery(ctx, app.Scope.Ref(), delivery, source, bindings[index]); err != nil {
+			return false, err
+		}
+		return false, stagePending(time.Second)
+	}
+	return false, errcode.WORK001
+}
+
+type runtimeDeliveryDecision uint8
+
+const (
+	runtimeReady runtimeDeliveryDecision = iota
+	runtimeWait
+	runtimeSend
+	runtimeUnknown
+	runtimeFailed
+)
+
+func nextRuntimeDelivery(ensure work.StepNumber, seal work.Digest, stages []postgres.DockerSecretStage) (runtimeDeliveryDecision, int, work.StepNumber) {
+	// A pending delivery owns the resource fence even when an earlier receipt
+	// belongs to a closed session. Wait for its terminal evidence first.
+	for _, stage := range stages {
+		switch stage.Phase {
+		case "pending":
+			if stage.Expired {
+				return runtimeUnknown, 0, 0
+			}
+			return runtimeWait, 0, 0
+		case "ResultUnknown":
+			return runtimeUnknown, 0, 0
+		}
+	}
+	for i, stage := range stages {
+		decision, step := nextRuntimeSecretStage(ensure, i, seal, stage)
+		if decision != runtimeReady {
+			return decision, i, step
+		}
+	}
+	return runtimeReady, 0, 0
+}
+
+func nextRuntimeSecretStage(ensure work.StepNumber, index int, seal work.Digest, stage postgres.DockerSecretStage) (runtimeDeliveryDecision, work.StepNumber) {
+	var step work.StepNumber
+	var ok bool
+	switch stage.Phase {
+	case "":
+		step, ok = work.DockerSecretStep(ensure, index)
+	case "Completed":
+		accepted, completed, valid := runtimeDeliveryReceipts(stage)
+		if !valid {
+			return runtimeFailed, 0
+		}
+		if stage.Session == (work.ID{}) {
+			return runtimeWait, 0
+		}
+		if currentRuntimeDelivery(stage, seal, accepted, completed) {
+			return runtimeReady, 0
+		}
+		step, ok = work.NextDockerSecretStep(stage.Step)
+	}
+	if !ok {
+		return runtimeFailed, 0
+	}
+	return runtimeSend, step
+}
+
+func runtimeDeliveryReceipts(stage postgres.DockerSecretStage) (accepted, completed *agentwire.Receipt, ok bool) {
+	accepted, aerr := agentwire.DecodeCommittedReceipt(stage.Accepted.SigningBytes, stage.Accepted.Signature)
+	completed, cerr := agentwire.DecodeCommittedReceipt(stage.Proof.SigningBytes, stage.Proof.Signature)
+	return accepted, completed, aerr == nil && cerr == nil && accepted.GetReceiptPhase() == agentwire.Accepted && succeeded(completed)
+}
+
+func currentRuntimeDelivery(stage postgres.DockerSecretStage, seal work.Digest, accepted, completed *agentwire.Receipt) bool {
+	session := stage.Session.String()
+	// A terminal receipt may be re-signed during journal replay. The recorded
+	// acceptance preceded opening the value and must belong to this session too.
+	return stage.Fresh && stage.Seal == seal && stage.Session != (work.ID{}) &&
+		accepted.GetReportProof().GetSessionId() == session && completed.GetReportProof().GetSessionId() == session
 }
 
 func (d productReleaseDispatch) issueRuntimeSecretDelivery(ctx context.Context, scope model.ScopeRef, key ports.StepKey,

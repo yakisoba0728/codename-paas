@@ -27,10 +27,10 @@ type runtimeSecretKey struct {
 }
 
 type heldRuntimeSecret struct {
-	fence   work.ResourceFence
-	value   secretvalue.Value
-	expires time.Time
-	timer   *time.Timer
+	fence    work.ResourceFence
+	envelope runtime.VerifiedEnvelope
+	expires  time.Time
+	timer    *time.Timer
 }
 
 func (p *imagePullRuntime) deliverRuntimeSecret(ctx context.Context, envelope runtime.VerifiedEnvelope,
@@ -43,32 +43,43 @@ func (p *imagePullRuntime) deliverRuntimeSecret(ctx context.Context, envelope ru
 	key.Step = delivery.Ensure
 	entry := runtimeSecretKey{scope: runtimeSecretScope{key: key, agent: envelope.Target().AgentID,
 		resource: resource.ID, gen: resource.Generation, scope: delivery.Scope}, ref: delivery.Ref}
-	material := secretfiles.BuildMaterial{Generation: delivery.Scope.Enrollment, KeyID: delivery.KeyID,
-		Secret: delivery.Secret, Version: delivery.Ref.Version, Purpose: work.RuntimeSecretPurpose, Sealed: delivery.Sealed}
-	err := p.node.OpenBuildMaterial(ctx, envelope, material, workcodec.BuildDeliveryBinding,
-		func(raw []byte) error { return p.holdRuntimeSecret(entry, resource.Fence, raw) })
+	err := p.openRuntimeSecret(ctx, envelope, delivery, func(raw []byte) error {
+		if len(raw) == 0 || len(raw) > work.MaxRuntimeSecretSize || delivery.Ref.Compat && bytes.IndexByte(raw, 0) >= 0 {
+			return errcode.RUN002
+		}
+		return p.holdRuntimeSecret(entry, resource.Fence, envelope)
+	})
 	if err != nil {
 		return rejectedPull(resource), nil
 	}
 	return runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: resource}, nil
 }
 
-func (p *imagePullRuntime) holdRuntimeSecret(key runtimeSecretKey, fence work.ResourceFence, value []byte) error {
-	if len(value) == 0 || len(value) > work.MaxRuntimeSecretSize || key.ref.Compat && bytes.IndexByte(value, 0) >= 0 {
-		return errcode.RUN002
-	}
+func (p *imagePullRuntime) openRuntimeSecret(ctx context.Context, envelope runtime.VerifiedEnvelope,
+	delivery workcodec.DockerSecretDelivery, use func([]byte) error) error {
+	material := secretfiles.BuildMaterial{Generation: delivery.Scope.Enrollment, KeyID: delivery.KeyID,
+		Secret: delivery.Secret, Version: delivery.Ref.Version, Purpose: work.RuntimeSecretPurpose, Sealed: delivery.Sealed}
+	return p.node.OpenBuildMaterial(ctx, envelope, material, workcodec.BuildDeliveryBinding, use)
+}
+
+func (p *imagePullRuntime) holdRuntimeSecret(key runtimeSecretKey, fence work.ResourceFence, envelope runtime.VerifiedEnvelope) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.runtimeSecrets) >= 2*work.MaxRuntimeSecrets || p.runtimeSecrets[key] != nil {
+	prior := p.runtimeSecrets[key]
+	if prior == nil && len(p.runtimeSecrets) >= 2*work.MaxRuntimeSecrets || prior != nil && prior.fence >= fence {
 		return errcode.RUN002
 	}
-	entry := &heldRuntimeSecret{fence: fence, value: secretvalue.New(value), expires: time.Now().Add(imagePullMaterialTTL)}
-	entry.timer = time.AfterFunc(imagePullMaterialTTL, func() {
+	if prior != nil {
+		prior.timer.Stop()
+	}
+	// Keep the authenticated envelope, including its sealed input. Opening the
+	// last input need not precede the plaintext expiry of the first input.
+	entry := &heldRuntimeSecret{fence: fence, envelope: envelope, expires: time.Now().Add(work.RuntimeSecretStagingTTL)}
+	entry.timer = time.AfterFunc(work.RuntimeSecretStagingTTL, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.runtimeSecrets[key] == entry {
 			delete(p.runtimeSecrets, key)
-			entry.value.Destroy()
 		}
 	})
 	p.runtimeSecrets[key] = entry
@@ -95,49 +106,54 @@ func (p *imagePullRuntime) ensureRuntimeSecrets(ctx context.Context, envelope ru
 		defer cancel()
 		ctx = bounded
 	}
-	values, deadline := p.takeRuntimeSecrets(envelope, placement)
-	if len(values) == 0 {
+	staged := p.takeRuntimeSecrets(envelope, placement)
+	if len(staged) == 0 || p.node == nil {
 		return rejectedPull(placement.Resource), nil
 	}
+	bounded, cancel := context.WithTimeout(ctx, imagePullMaterialTTL)
+	defer cancel()
+	values := make([]runtime.DockerSecretValue, 0, len(staged))
 	defer func() {
 		for _, value := range values {
 			value.Value.Destroy()
 		}
 	}()
-	bounded, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
+	for _, entry := range staged {
+		delivery := entry.envelope.Action().(workcodec.DockerSecretDelivery)
+		if err := p.openRuntimeSecret(bounded, entry.envelope, delivery, func(raw []byte) error {
+			values = append(values, runtime.DockerSecretValue{Ref: delivery.Ref, Value: secretvalue.New(raw)})
+			return nil
+		}); err != nil {
+			return rejectedPull(placement.Resource), nil
+		}
+	}
 	if bounded.Err() != nil {
 		return rejectedPull(placement.Resource), nil
 	}
 	return executor.ApplyWithRuntimeSecrets(bounded, envelope, credential, values)
 }
 
-func (p *imagePullRuntime) takeRuntimeSecrets(envelope runtime.VerifiedEnvelope,
-	placement runtime.ResolvedPlacement) ([]runtime.DockerSecretValue, time.Time) {
+func (p *imagePullRuntime) takeRuntimeSecrets(envelope runtime.VerifiedEnvelope, placement runtime.ResolvedPlacement) []*heldRuntimeSecret {
 	spec, resource := placement.Docker, placement.Resource
 	scope := runtimeSecretScope{key: envelope.Key(), agent: envelope.Target().AgentID, resource: resource.ID, gen: resource.Generation,
 		scope: workcodec.BuildScope{Project: spec.SecretScope.Project, Environment: spec.EnvironmentID, Trust: spec.SecretScope.Trust,
 			Enrollment: spec.SecretScope.Enrollment}}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var deadline time.Time
 	now := time.Now()
 	for _, ref := range spec.Secrets {
 		entry := p.runtimeSecrets[runtimeSecretKey{scope, ref}]
 		if entry == nil || entry.fence >= resource.Fence || !now.Before(entry.expires) {
-			return nil, time.Time{}
-		}
-		if deadline.IsZero() || entry.expires.Before(deadline) {
-			deadline = entry.expires
+			return nil
 		}
 	}
-	values := make([]runtime.DockerSecretValue, 0, len(spec.Secrets))
+	staged := make([]*heldRuntimeSecret, 0, len(spec.Secrets))
 	for _, ref := range spec.Secrets {
 		key := runtimeSecretKey{scope, ref}
 		entry := p.runtimeSecrets[key]
 		delete(p.runtimeSecrets, key)
 		entry.timer.Stop()
-		values = append(values, runtime.DockerSecretValue{Ref: ref, Value: entry.value})
+		staged = append(staged, entry)
 	}
-	return values, deadline
+	return staged
 }

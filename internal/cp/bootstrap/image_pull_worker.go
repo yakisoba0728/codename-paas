@@ -42,6 +42,13 @@ func (d productReleaseDispatch) issuePrivateRevision(ctx context.Context, app ro
 		case pullWait:
 			return stagePending(time.Second)
 		case pullDeliver:
+			// Open the short-lived pull window only after all sealed runtime
+			// inputs are staged. A pending pull already owns the resource fence.
+			if stage.Phase == "" && source.RuntimeSecrets != "" {
+				if ready, err := d.prepareRuntimeSecretWindow(ctx, app, cmd, logical, ensure, source); !ready || err != nil {
+					return err
+				}
+			}
 			return d.requestPullDelivery(ctx, app, cmd, logical, delivery, ensure.Step, source)
 		}
 	}
