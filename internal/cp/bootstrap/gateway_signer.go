@@ -411,8 +411,11 @@ func (s *GatewaySessionSigner) workKey(ctx context.Context, tx *postgres.Gateway
 	return tx.WorkKey(ctx, public[:], now, until)
 }
 
+// gatewaySignerError sends a refusal the signer decided (a revoked or unknown
+// node, a scope or state the identity refuses) as cpipc.ErrDenied; any other
+// failure crosses as one without a decision.
 func gatewaySignerError(err error) error {
-	if errcode.Of(err) == errcode.AGENT003 {
+	if errcode.Of(err) == errcode.AGENT003 || signerRefusal(err) || errors.Is(err, postgres.ErrNotFound) {
 		return cpipc.ErrDenied
 	}
 	return err

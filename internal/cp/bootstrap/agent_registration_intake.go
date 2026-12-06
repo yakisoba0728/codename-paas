@@ -42,7 +42,19 @@ func (a *agentAuthority) configureRegistry(keyFile string, endpoint cpipc.Endpoi
 	return err
 }
 
-func (a agentAuthority) Enroll(ctx context.Context, req *agentwire.EnrollRequest) (*agentwire.EnrollResponse, error) {
+// enrollmentEnd is how an enrollment call's failure crosses the IPC: a
+// refusal the signer decided as cpipc.ErrDenied, any other failure (a store
+// error, a deadline) as one without a decision, which the gateway answers as
+// unavailable so the node polls again.
+func enrollmentEnd(err error) error {
+	if err != nil && signerRefusal(err) {
+		return cpipc.ErrDenied
+	}
+	return err
+}
+
+func (a agentAuthority) Enroll(ctx context.Context, req *agentwire.EnrollRequest) (_ *agentwire.EnrollResponse, err error) {
+	defer func() { err = enrollmentEnd(err) }()
 	if a.registry == nil {
 		return nil, cpipc.ErrDenied
 	}
