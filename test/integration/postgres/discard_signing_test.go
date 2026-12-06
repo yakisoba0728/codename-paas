@@ -3,6 +3,7 @@
 package postgres_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -48,6 +49,9 @@ func TestSignerReadsDiscardRecords(t *testing.T) {
 		}
 		if record.Server != server || record.Pending || len(record.Signed) != 0 {
 			t.Fatalf("signer read discard routes %+v", record)
+		}
+		if other, err := tx.DiscardRoutes(ctx, newFixtureID(t), []postgres.DockerRouteShift{route}); !errors.Is(err, postgres.ErrNotFound) || other.Server != (work.ID{}) {
+			t.Fatalf("알 수 없는 워크로드 대상을 정리할 서버로 승인했습니다: %+v, %v", other, err)
 		}
 		retirements, err := tx.OperationRetirements(ctx, target)
 		if err != nil || len(retirements) != 0 {

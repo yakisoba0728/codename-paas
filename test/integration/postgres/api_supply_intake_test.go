@@ -80,6 +80,7 @@ FROM codename.applications WHERE org_id=$1 AND name='scoped-ci'`, ref.Organizati
 		fixture.checkConflictingSupplyFinalization(t, f.workerDSN)
 	})
 	t.Run("CollectedImageIsRefusedAtApproval", fixture.checkCollectedImageRefused)
+	t.Run("RuntimeSecretVersionPins", fixture.checkRuntimeSecretVersionPins)
 }
 
 // An OCI release of a digest the registry collector still holds is refused
