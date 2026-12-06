@@ -11,6 +11,26 @@ image_pin() {
     awk -F '|' -v name="$1" '$1=="image" && $2==name {print $3 "@" $4; found++} END {exit found!=1}' tools/versions.lock
 }
 
+prepare_images() {
+    local name reference
+    for name in "$@"; do
+        reference=$(image_pin "$name")
+        docker image pull "$reference"
+        # RepoDigests omits tags and can shorten the default registry and namespace.
+        docker image inspect "$reference" --format '{{json .RepoDigests}}' | grep -Fq "@${reference##*@}\""
+    done
+}
+
+prepare_rc_images() {
+    local -a images=(postgres busybox docker buildkit registry traefik k3s)
+    case "$1" in
+        ir6-e2e) images+=(minio netshoot pebble pebble-challtestsrv ubuntu) ;;
+        ir6-e2e-roles) ;;
+        *) printf '등록되지 않은 RC 이미지 준비 잡입니다. %s\n' "$1" >&2; return 2 ;;
+    esac
+    prepare_images "${images[@]}"
+}
+
 k3s_image_name() {
     local name=$1 reference=$2 repository=${2%@*}
     case "$name" in
@@ -77,13 +97,15 @@ PY
 
 verify_k3s_images() (
     local directory=$1 name reference destination
+    shift
+    if (( $# == 0 )); then set -- "${k3s_images[@]}"; fi
     shopt -s nullglob
     local -a archives=("$directory"/*.tar)
-    if (( ${#archives[@]} != ${#k3s_images[@]} )); then
+    if (( ${#archives[@]} != $# )); then
         printf 'k3s 이미지 아카이브 목록이 핀과 일치하지 않습니다. %s\n' "$directory" >&2
         return 1
     fi
-    for name in "${k3s_images[@]}"; do
+    for name in "$@"; do
         reference=$(image_pin "$name")
         destination=$(k3s_image_name "$name" "$reference")
         if ! verify_k3s_image "$directory/$name.tar" "$reference" "$destination"; then
@@ -97,13 +119,13 @@ prepare_k3s_images() (
     local directory=$1 scratch container pin platform name reference destination attempt exported checksum
     local -a fetch
     shift
-    if (( $# > 0 )); then k3s_images=("$@"); fi
+    if (( $# == 0 )); then set -- "${k3s_images[@]}"; fi
     mkdir -p -- "$directory"
     exec 9>"$directory/.lock"
     flock 9
     if [[ -f $directory/SHA256SUMS ]] &&
         (cd -- "$directory" && sha256sum --strict -c SHA256SUMS) &&
-        verify_k3s_images "$directory"; then
+        verify_k3s_images "$directory" "$@"; then
         return
     fi
 
@@ -135,7 +157,7 @@ prepare_k3s_images() (
         return 1
     fi
 
-    for name in "${k3s_images[@]}"; do
+    for name in "$@"; do
         reference=$(image_pin "$name")
         destination=$(k3s_image_name "$name" "$reference")
         exported="/tmp/codename-$name.tar"
@@ -168,9 +190,9 @@ prepare_k3s_images() (
             return 1
         fi
     done
-    verify_k3s_images "$scratch"
+    verify_k3s_images "$scratch" "$@"
     (cd -- "$scratch" && sha256sum -- *.tar > SHA256SUMS)
-    for name in "${k3s_images[@]}"; do mv -- "$scratch/$name.tar" "$directory/$name.tar"; done
+    for name in "$@"; do mv -- "$scratch/$name.tar" "$directory/$name.tar"; done
     mv -- "$scratch/SHA256SUMS" "$directory/SHA256SUMS"
 )
 
@@ -230,17 +252,10 @@ case "${1:-}" in
         # Only the pins that select the archived images name the archive cache, so unrelated pin changes keep it.
         for name in k3s "${k3s_images[@]}"; do image_pin "$name"; done | sha256sum | cut -d ' ' -f 1
         ;;
-    images)
-        shift
-        for name in "$@"; do
-            reference=$(image_pin "$name")
-            docker image pull "$reference"
-            # RepoDigests omits tags and can shorten the default registry and namespace.
-            docker image inspect "$reference" --format '{{json .RepoDigests}}' | grep -Fq "@${reference##*@}\""
-        done
-        ;;
+    images) shift; prepare_images "$@" ;;
+    rc-images) prepare_rc_images "${2:?RC 잡 이름을 지정하세요.}" ;;
     *)
-        printf '사용법: %s tools|go|k3s-go <프로필>|images [이름...]|k3s-images-key|k3s-images|dind-images <경로> [이름...]|verify-k3s-images <경로>\n' "$0" >&2
+        printf '사용법: %s tools|go|k3s-go <프로필>|images [이름...]|rc-images <잡>|k3s-images-key|k3s-images|dind-images <경로> [이름...]|verify-k3s-images <경로>\n' "$0" >&2
         exit 2
         ;;
 esac

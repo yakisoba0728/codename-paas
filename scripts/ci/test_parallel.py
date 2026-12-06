@@ -110,6 +110,33 @@ class RunnerPrerequisitesTest(unittest.TestCase):
         self.assertTrue(update.endswith("update -qq"))
         self.assertTrue(install.endswith("install -y -qq --no-install-recommends libc6-dev python3-yaml"))
 
+    def test_rc_jobs_prepare_their_locked_docker_images(self):
+        commands = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        docker = commands / "docker"
+        docker.write_text("""#!/bin/sh
+set -eu
+test "$1" = image
+printf '%s\t%s\n' "$2" "$3" >> "$CN_TEST_DOCKER_CALLS"
+case "$2" in
+    pull) ;;
+    inspect) printf '["%s"]\n' "$3" ;;
+    *) exit 2 ;;
+esac
+""")
+        docker.chmod(0o755)
+        log = commands / "calls"
+        env = os.environ | {"PATH": f"{commands}{os.pathsep}{os.environ['PATH']}", "CN_TEST_DOCKER_CALLS": str(log)}
+        pins = runpy.run_path("scripts/ci/lab_resources.py")["pins"]()
+        roles = ("postgres", "busybox", "docker", "buildkit", "registry", "traefik", "k3s")
+        ledger = (*roles, "minio", "netshoot", "pebble", "pebble-challtestsrv", "ubuntu")
+        for job, images in (("ir6-e2e-roles", roles), ("ir6-e2e", ledger)):
+            with self.subTest(job=job):
+                log.unlink(missing_ok=True)
+                subprocess.run(["scripts/ci/prepare-runner", "rc-images", job], env=env, check=True, capture_output=True)
+                references = ["@".join(pins["image", image][:2]) for image in images]
+                self.assertEqual(log.read_text().splitlines(),
+                                 [f"{operation}\t{reference}" for reference in references for operation in ("pull", "inspect")])
+
 
 class ParallelTest(unittest.TestCase):
     def test_shards_use_observations_and_preserve_the_package_set(self):
