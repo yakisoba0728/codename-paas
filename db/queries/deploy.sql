@@ -14,10 +14,10 @@ JOIN registry_accounts registry ON registry.org_id = a.org_id AND registry.id = 
 JOIN applications application ON application.org_id = r.org_id AND application.id = r.application_id
 LEFT JOIN source_connections source ON source.org_id = application.org_id AND source.id = application.source_id
 WHERE r.org_id = $1 AND r.application_id = $2 AND r.id = $3
-    AND NOT EXISTS (
+    AND (sqlc.arg(observed_only)::boolean OR NOT EXISTS (
         SELECT FROM revision_secrets rs JOIN secret_versions sv ON sv.org_id = rs.org_id AND sv.id = rs.version_id
         WHERE rs.org_id = r.org_id AND rs.revision_id = r.id AND sv.revoked_at IS NOT NULL
-    )
+    ))
 ORDER BY a.id LIMIT 2;
 
 -- name: DeploymentRevisionMatchesRegistry :one

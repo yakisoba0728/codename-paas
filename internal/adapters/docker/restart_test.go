@@ -41,7 +41,7 @@ func TestSameOrdinalConvergesAndNextOrdinalReplaces(t *testing.T) {
 		return runtime.PublicProbe{Revision: item.RevisionID, StatusCode: 200, TLSValid: true,
 			Connectivity: runtime.Connectivity{Reachable: true}}, nil
 	}
-	if err := e.ensureRevision(t.Context(), input, observed, secretvalue.Value{}); err != nil {
+	if err := e.ensureRevision(t.Context(), input, observed, secretvalue.Value{}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -59,7 +59,7 @@ func TestSameOrdinalConvergesAndNextOrdinalReplaces(t *testing.T) {
 		}
 		return e.readiness(ctx, item)
 	}
-	if err := replacement.ensureRevision(t.Context(), input, observed, secretvalue.Value{}); err != nil || calls != 2 {
+	if err := replacement.ensureRevision(t.Context(), input, observed, secretvalue.Value{}, nil); err != nil || calls != 2 {
 		t.Fatalf("교체 준비 검사 결과: %v, 탐침 %d회", err, calls)
 	}
 }
@@ -78,7 +78,7 @@ func TestStatefulRestartRestoresRunningInstanceOnStartFailure(t *testing.T) {
 		exchange{method: "POST", path: "/containers/failed/start", status: 500},
 		mutate("POST", "/containers/failed/stop", ""), inspectFixture(input, "failed", "exited", containerLabels(input)),
 		mutate("DELETE", "/containers/failed", ""), mutate("POST", "/containers/prior/start", ""), oldRunning)
-	if err := e.ensureRevision(t.Context(), input, observed, secretvalue.Value{}); !errors.Is(err, errcode.RUN002) {
+	if err := e.ensureRevision(t.Context(), input, observed, secretvalue.Value{}, nil); !errors.Is(err, errcode.RUN002) {
 		t.Fatalf("기존 인스턴스 복구 후 결과: %v", err)
 	}
 }

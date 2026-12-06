@@ -65,3 +65,16 @@ func SealRegistryPull(keys *StorageKeyring, scope model.ScopeRef, ref ports.Secr
 	})
 	return sealed, err
 }
+
+func SealRuntimeSecret(keys *StorageKeyring, scope model.ScopeRef, ref ports.SecretVersionRef, ciphertext ports.StorageCiphertext,
+	public [32]byte, keyID work.Digest, binding []byte) ([]byte, error) {
+	if keys == nil || ref.Purpose != work.RuntimeSecretPurpose {
+		return nil, ErrBinding
+	}
+	value, err := decryptStorage(keys, ref.Purpose, versionContext(scope, ref), Ciphertext(ciphertext))
+	if err != nil {
+		return nil, err
+	}
+	defer value.Destroy()
+	return sealDeliveryValue(ref, public, keyID, binding, value)
+}

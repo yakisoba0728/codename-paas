@@ -42,6 +42,9 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 		if err != nil {
 			return err
 		}
+		if err := s.approveDockerSecrets(ctx, tx, &evidence, node); err != nil {
+			return err
+		}
 		retired, route, err := s.approvedEffect(ctx, tx, evidence, node)
 		if err != nil {
 			return err
@@ -86,8 +89,10 @@ func (s workEvidenceStore) approvedEffect(ctx context.Context, tx *postgres.Sign
 		retired, err := s.retiring(ctx, tx, evidence, node.PublicKey)
 		return retired, nil, err
 	case postgres.StagePrepare:
-		if err := s.approvePrivatePrepare(ctx, tx, evidence, node); err != nil {
-			return retiredInstance{}, nil, err
+		if !runtimeSecretDelivery(evidence) {
+			if err := s.approvePrivatePrepare(ctx, tx, evidence, node); err != nil {
+				return retiredInstance{}, nil, err
+			}
 		}
 		if evidence.Action != "planAppRestart" {
 			return retiredInstance{}, nil, nil
@@ -197,11 +202,11 @@ func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEv
 		if evidence.PullDelivery {
 			return approvedPullDelivery(view, row.SealID)
 		}
+		if runtimeSecretDelivery(evidence) {
+			return approvedRuntimeDelivery(view, row.SealID)
+		}
 		view.action = work.ActionEnsureRevision
-		view.approvedInput, view.approvedBytes, err = agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
-			Application: evidence.Application, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
-			Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, PullVersion: evidence.PullVersion, Port: checkedEvidencePort(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
-		})
+		view.approvedInput, view.approvedBytes, err = approvedDockerRevision(evidence)
 	case postgres.StageVerify:
 		return nil, trust.ErrDenied
 	}

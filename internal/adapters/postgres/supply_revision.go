@@ -35,9 +35,17 @@ func (s SupplyIntake) registerSupplyRevision(ctx context.Context, db *tenantTx, 
 	if err != nil {
 		return work.ID{}, err
 	}
+	versions, err := db.snapshotRuntimeSecretVersions(ctx, job)
+	if err != nil {
+		return work.ID{}, err
+	}
+	versionMatch, err := json.Marshal(versions)
+	if err != nil {
+		return work.ID{}, err
+	}
 	existing, err := db.queries.FindSupplyRevision(ctx, sqlgen.FindSupplyRevisionParams{
 		OrgID: db.org(), ApplicationID: row.SubjectID, ArtifactID: postgresID(artifact),
-		SpecDigest: approved.source.AppSpecDigest, SourceSha: sourceSHA, BuildRef: build, Secrets: secretMatch,
+		SpecDigest: approved.source.AppSpecDigest, SourceSha: sourceSHA, BuildRef: build, Secrets: secretMatch, RuntimeVersions: versionMatch,
 	})
 	if err == nil {
 		return existing.Bytes, nil
@@ -49,9 +57,13 @@ func (s SupplyIntake) registerSupplyRevision(ctx context.Context, db *tenantTx, 
 	if err != nil {
 		return work.ID{}, err
 	}
+	immutableSpec, err := withRuntimeSecretVersions(approved.source.Spec, versionMatch)
+	if err != nil {
+		return work.ID{}, err
+	}
 	err = db.queries.InsertSupplyRevision(ctx, sqlgen.InsertSupplyRevisionParams{
 		OrgID: db.org(), ProjectID: row.ProjectID, EnvironmentID: row.EnvironmentID, ApplicationID: row.SubjectID,
-		ID: postgresID(revision), SpecDigest: approved.source.AppSpecDigest, ImmutableSpec: approved.source.Spec,
+		ID: postgresID(revision), SpecDigest: approved.source.AppSpecDigest, ImmutableSpec: immutableSpec,
 		SourceSha: sourceSHA, OriginOperationID: rowID(job), OriginPlanID: row.PlanID, VerifiedBuildRef: build,
 	})
 	if err != nil {

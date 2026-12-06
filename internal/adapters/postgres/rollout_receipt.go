@@ -58,7 +58,7 @@ func (store *Store) BindRolloutReceipt(ctx context.Context, scope model.TenantSc
 }
 
 func (tx *tenantTx) lockRolloutReceipt(ctx context.Context, key ports.StepKey) (*rolloutReceipt, error) {
-	if _, delivery, pull := work.DockerPullStep(key.Step); pull && delivery {
+	if _, delivery, pull := work.DockerPullStep(key.Step); pull && delivery || isDockerSecretDelivery(key.Step) {
 		return nil, nil
 	}
 	return tx.lockOperationRollout(ctx, key, tx.session.Scope().Ref().InstallationID)

@@ -26,6 +26,7 @@ const (
 	WorkloadUID        = 10000
 	WorkloadGID        = 10000
 	WorkloadEntrypoint = "/usr/local/bin/codename-entrypoint"
+	WorkloadSecretDir  = "/run/secrets"
 )
 
 type DockerPlacement struct {
@@ -37,6 +38,8 @@ type DockerPlacement struct {
 	Operation      DockerOperation
 	Repository     string
 	Pull           DockerImagePull
+	Secrets        []work.RuntimeSecret
+	SecretScope    DockerSecretScope
 	Port           uint16
 	Replicas       uint32
 	Volumes        []DockerVolume
@@ -44,6 +47,11 @@ type DockerPlacement struct {
 	FixedPort      uint16
 	Readiness      BackendHealth
 	DrainTimeout   time.Duration
+}
+
+type DockerSecretScope struct {
+	Project           ID
+	Trust, Enrollment work.Generation
 }
 
 type DockerImagePull struct {
@@ -132,7 +140,16 @@ func RestartInterruption(availability string, fixedPort, volume bool) string {
 func validDockerWorkload(input ResolvedPlacement) bool {
 	spec := input.Docker
 	return input.ImageDigest != (Digest{}) && validate.OCIRepository(spec.Repository) && spec.Pull.valid() &&
-		spec.Port != 0 && spec.Replicas == 1 && ValidDockerVolumes(input)
+		spec.Port != 0 && spec.Replicas == 1 && ValidDockerVolumes(input) && validDockerSecrets(spec)
+}
+
+func validDockerSecrets(spec *DockerPlacement) bool {
+	if len(spec.Secrets) == 0 {
+		return spec.SecretScope == (DockerSecretScope{})
+	}
+	scope := spec.SecretScope
+	return scope.Project != (ID{}) && scope.Trust != 0 && scope.Enrollment != 0 &&
+		!spec.StopBeforeStart() && work.ValidRuntimeSecrets(spec.Secrets)
 }
 
 func (p DockerImagePull) valid() bool {
@@ -183,6 +200,7 @@ func cloneDockerPlacement(input ResolvedPlacement) ResolvedPlacement {
 	if input.Docker != nil {
 		spec := *input.Docker
 		spec.Volumes = slices.Clone(spec.Volumes)
+		spec.Secrets = slices.Clone(spec.Secrets)
 		input.Docker = &spec
 	}
 	return input

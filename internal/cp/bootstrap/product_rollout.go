@@ -162,6 +162,9 @@ func (d productReleaseDispatch) issueRevision(ctx context.Context, app rollout.A
 	if step.PullVersion != (work.ID{}) {
 		return d.issuePrivateRevision(ctx, app, cmd, key, step)
 	}
+	if step.RuntimeSecrets != "" {
+		return d.issueRuntimeSecretRevision(ctx, app, cmd, key, key, step)
+	}
 	return d.issue(ctx, app, cmd, key, retiredInstance{})
 }
 

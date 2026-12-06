@@ -54,17 +54,19 @@ WHERE r.org_id = $1 AND r.application_id = $2 AND r.spec_digest = $3::bytea
   AND (SELECT coalesce(jsonb_agg(jsonb_build_array(s.service_id, s.version_id, s.purpose)
         ORDER BY s.service_id, s.version_id, s.purpose), '[]'::jsonb)
     FROM revision_secrets s WHERE (s.org_id, s.revision_id) = (r.org_id, r.id)) = $7::jsonb
+  AND coalesce(r.immutable_spec->'runtimeSecretVersions','{}'::jsonb) = $8::jsonb
 ORDER BY r.created_at, r.id LIMIT 1
 `
 
 type FindSupplyRevisionParams struct {
-	OrgID         pgtype.UUID
-	ApplicationID pgtype.UUID
-	SpecDigest    []byte
-	ArtifactID    pgtype.UUID
-	SourceSha     pgtype.Text
-	BuildRef      pgtype.UUID
-	Secrets       []byte
+	OrgID           pgtype.UUID
+	ApplicationID   pgtype.UUID
+	SpecDigest      []byte
+	ArtifactID      pgtype.UUID
+	SourceSha       pgtype.Text
+	BuildRef        pgtype.UUID
+	Secrets         []byte
+	RuntimeVersions []byte
 }
 
 func (q *Queries) FindSupplyRevision(ctx context.Context, arg FindSupplyRevisionParams) (pgtype.UUID, error) {
@@ -76,6 +78,7 @@ func (q *Queries) FindSupplyRevision(ctx context.Context, arg FindSupplyRevision
 		arg.SourceSha,
 		arg.BuildRef,
 		arg.Secrets,
+		arg.RuntimeVersions,
 	)
 	var id pgtype.UUID
 	err := row.Scan(&id)

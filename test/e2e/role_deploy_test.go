@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
@@ -75,11 +77,19 @@ func TestE2E10(t *testing.T) {
 	r := prepareDeployTenant(t, s, "e2e/role-secret")
 	key := newRoleDeploy(t, s, r)
 	layout, digest := s.deployImage(t)
-	r.deploy(t, s.daemons()[0], layout, digest, key)
+	daemon := s.daemons()[0]
+	r.publishImage(t, layout, digest, "workload", key)
+	r.connectRegistry(t, daemon)
+	r.node = s.enrollNode(t, "runtime-secret-node", daemon)
+	r.declareApp(t, r.node)
+	r.submitArtifact(t, digest)
+	require(t, s.admin.QueryRow(s.ctx, `SELECT id::text FROM codename.placements
+WHERE org_id=$1 AND application_id=$2 AND name='default'`, s.org, r.application).Scan(&r.placement))
 
 	const env = "RUNTIME_TEST_TOKEN"
 	var secretRef string
-	for i := 0; i < 2; i++ {
+	var priorContainer, priorRevision string
+	for i, mode := range []server.SecretBindingPlanDelivery{"file", "compat"} {
 		canary := rand.Text()
 		s.canary(fmt.Sprintf("runtime secret v%d", i+1), []byte(canary))
 		op := s.planApply(t, r.orgPath()+"/secret-refs/value/plan", map[string]any{
@@ -89,12 +99,15 @@ func TestE2E10(t *testing.T) {
 		require(t, s.admin.QueryRow(s.ctx, `SELECT id::text FROM codename.secret_refs WHERE org_id=$1 AND secret_key=$2`, s.org, env).Scan(&secretRef))
 		bind := s.planApply(t, r.orgPath()+"/secret-refs/"+secretRef+"/bind/plan", server.SecretBindingPlan{
 			ApplicationRef: server.UID(parseID(t, r.application)), BaseGeneration: r.appGeneration(t), Key: env,
-			Delivery: "file", Service: "web", Version: i + 1,
+			Delivery: mode, Service: "web", Version: i + 1,
 		})
 		s.waitProductOperation(t, bind.Metadata.Uid, server.OperationPhaseSucceeded)
 		op = r.releaseImage(t, digest)
 		s.waitProductOperation(t, op.Metadata.Uid, server.OperationPhaseSucceeded)
-		r.checkRuntimeSecret(t, env, canary)
+		r.checkRuntimeDeliveryOrder(t, op.Metadata.Uid, env, secretRef, i+1, mode == "compat")
+		container, revision := r.checkRuntimeSecret(t, env, canary, string(mode))
+		r.checkSecretRevisionReplaced(t, priorContainer, priorRevision, revision)
+		priorContainer, priorRevision = container, revision
 	}
 
 	secretPath := r.orgPath() + "/secret-refs/" + secretRef
@@ -102,8 +115,9 @@ func TestE2E10(t *testing.T) {
 	decode(t, r.owner.get(t, "read rotated metadata", secretPath), http.StatusOK, "rotated secret", &meta)
 	op := s.planApply(t, secretPath+"/revoke/plan", map[string]any{"baseGeneration": meta.Metadata.Generation})
 	s.waitProductOperation(t, op.Metadata.Uid, server.OperationPhaseSucceeded)
-	decode(t, r.owner.get(t, "read revoked metadata", secretPath), http.StatusOK, "revoked secret", &meta)
-	if meta.Status == nil || meta.Status.Version != nil {
+	var afterRevoke server.SecretRef
+	decode(t, r.owner.get(t, "read revoked metadata", secretPath), http.StatusOK, "revoked secret", &afterRevoke)
+	if afterRevoke.Status == nil || afterRevoke.Status.Version != nil {
 		t.Fatal("revoked secret still has a current usable version")
 	}
 	var revoked int
@@ -116,18 +130,31 @@ func TestE2E10(t *testing.T) {
 	s.applyDeclarationGeneration(t, r.environment, "Application", "deploy-app", r.appSpec(), r.appGeneration(t))
 	op = r.releaseImage(t, digest)
 	s.waitProductOperation(t, op.Metadata.Uid, server.OperationPhaseSucceeded)
-	r.checkRuntimeSecret(t, env, "")
+	_, revision := r.checkRuntimeSecret(t, env, "", "")
+	r.checkSecretRevisionReplaced(t, priorContainer, priorRevision, revision)
 	op = s.planApply(t, r.appPath()+"/restart/plan", map[string]any{"baseGeneration": r.appGeneration(t), "placementRef": r.placement})
 	s.waitProductOperation(t, op.Metadata.Uid, server.OperationPhaseSucceeded)
-	r.checkRuntimeSecret(t, env, "")
+	_, restarted := r.checkRuntimeSecret(t, env, "", "")
+	if revision != restarted {
+		t.Fatal("재시작이 폐기 뒤 리비전을 바꿨습니다")
+	}
+	r.upgradeRuntimeSecretAgent(t)
+	_, upgraded := r.checkRuntimeSecret(t, env, "", "")
+	if upgraded != revision {
+		t.Fatal("에이전트 업그레이드가 실행 중인 앱 리비전을 바꿨습니다")
+	}
 	for _, path := range []string{r.appPath(), r.appPath() + "/logs", r.environment + "/spec/export", r.orgPath() + "/secret-refs"} {
-		decode(t, r.owner.get(t, "scan the released surface for runtime canaries", path), http.StatusOK, "secret redaction control", nil)
+		reply := r.owner.get(t, "scan the released surface for runtime canaries", path)
+		decode(t, reply, http.StatusOK, "secret redaction control", nil)
+		if leaks := s.leaksIn("API response", reply.body); len(leaks) != 0 {
+			t.Fatalf("secret canaries appeared on %v", leaks)
+		}
 	}
 	assertRoleCanaries(t, s)
-	t.Skip("여정 전제: 시크릿 폐기 뒤 같은 앱을 유지하는 서명 후보 업그레이드 픽스처 미연결")
+	r.checkRuntimeReceiptCanaries(t)
 }
 
-func (r *deployTenant) checkRuntimeSecret(t *testing.T, key, value string) {
+func (r *deployTenant) checkRuntimeSecret(t *testing.T, key, value, mode string) (id, revision string) {
 	t.Helper()
 	rows := r.runningOn(t, r.node)
 	if len(rows) != 1 {
@@ -138,7 +165,8 @@ func (r *deployTenant) checkRuntimeSecret(t *testing.T, key, value string) {
 		digest = "absent"
 	}
 	out, err := r.node.daemon.Docker(t.Context(), "exec", "-e", "CN_E2E_SECRET_PROBE_NAME="+key,
-		"-e", "CN_E2E_SECRET_PROBE_RESULT="+digest, rows[0].ID, "/responder", "-test.run=^TestInspectWorkloadSecret$")
+		"-e", "CN_E2E_SECRET_PROBE_RESULT="+digest, "-e", "CN_E2E_SECRET_PROBE_MODE="+mode,
+		rows[0].ID, "/responder", "-test.run=^TestInspectWorkloadSecret$")
 	if err != nil {
 		t.Fatalf("runtime secret probe: %s: %s", redacted(err.Error()), redacted(out))
 	}
@@ -149,6 +177,72 @@ func (r *deployTenant) checkRuntimeSecret(t *testing.T, key, value string) {
 	leaks := append(r.stack.leaksIn("Docker inspect", []byte(inspect)), r.stack.leaksIn("workload logs", []byte(logs))...)
 	if len(leaks) != 0 {
 		t.Fatalf("secret canaries appeared on %v", leaks)
+	}
+	return rows[0].ID, rows[0].Labels["codename.example/revision"]
+}
+
+func (r *deployTenant) checkSecretRevisionReplaced(t *testing.T, oldContainer, oldRevision, current string) {
+	t.Helper()
+	if current == "" || current == oldRevision {
+		t.Fatal("시크릿 변경 뒤 새 리비전이 실행되지 않았습니다")
+	}
+	if oldContainer != "" {
+		out, err := r.node.daemon.Docker(t.Context(), "inspect", oldContainer)
+		if err == nil || !strings.Contains(strings.ToLower(out+" "+err.Error()), "no such") {
+			t.Fatal("교체 전 컨테이너가 제거되지 않았습니다")
+		}
+	}
+}
+
+func (r *deployTenant) checkRuntimeDeliveryOrder(t *testing.T, operation server.UID, name, secret string, number int, compat bool) {
+	t.Helper()
+	var deliver, ensure int32
+	var input []byte
+	var version string
+	var deliveredBeforeEnsure bool
+	require(t, r.stack.admin.QueryRow(t.Context(), `
+SELECT d.step_no,e.step_no,e.canonical_input,d.delivery_secret_version_id::text,wr.committed_at<=signed.signed_at
+FROM codename.step_signing_intents d
+JOIN codename.secret_versions v ON (v.org_id,v.id)=(d.org_id,d.delivery_secret_version_id)
+JOIN codename.work_receipts wr ON (wr.org_id,wr.operation_id,wr.step_no,wr.sequence_no)=(d.org_id,d.operation_id,d.step_no,d.sequence_no)
+JOIN codename.step_signing_intents e ON (e.org_id,e.operation_id,e.target_id,e.agent_id)=(d.org_id,d.operation_id,d.target_id,d.agent_id)
+JOIN codename.signed_envelopes signed ON (signed.org_id,signed.operation_id,signed.step_no,signed.sequence_no)=(e.org_id,e.operation_id,e.step_no,e.sequence_no)
+JOIN codename.work_receipts applied ON (applied.org_id,applied.operation_id,applied.step_no,applied.sequence_no)=(e.org_id,e.operation_id,e.step_no,e.sequence_no)
+WHERE d.org_id=$1 AND d.operation_id=$2 AND d.authorized_action='DeliverSecret' AND d.delivery_purpose='runtime'
+  AND v.secret_id=$3 AND v.version_no=$4 AND wr.phase='Completed' AND wr.result_code IS NULL
+  AND e.authorized_action='EnsureRevision' AND applied.phase='Completed' AND applied.result_code IS NULL`,
+		r.stack.org, operation.String(), secret, number).Scan(&deliver, &ensure, &input, &version, &deliveredBeforeEnsure))
+	consumer, _, ok := work.ParseDockerSecretStep(work.StepNumber(deliver))
+	if !ok || consumer != work.StepNumber(ensure) || !deliveredBeforeEnsure {
+		t.Fatal("같은 배포에 결속한 전달 영수증 뒤에만 실행 서명이 발급되어야 합니다")
+	}
+	signed, err := agentwire.DecodeEnvelopeInput(input)
+	require(t, err)
+	refs := signed.GetEnsureRevision().GetSecrets()
+	if len(refs) != 1 || refs[0].GetVersionId() != version || refs[0].GetKey() != name ||
+		(refs[0].GetDelivery().String() == "SECRET_DELIVERY_MODE_COMPAT") != compat {
+		t.Fatal("실행 서명이 검토한 시크릿 버전과 모드를 포함하지 않습니다")
+	}
+}
+
+func (r *deployTenant) checkRuntimeReceiptCanaries(t *testing.T) {
+	t.Helper()
+	for _, raw := range r.stack.credentials() {
+		if len(raw) == 0 {
+			continue
+		}
+		var leaks int
+		require(t, r.stack.admin.QueryRow(t.Context(), `
+SELECT count(*) FROM (
+    SELECT canonical_input AS value FROM codename.step_signing_intents WHERE org_id=$1
+    UNION ALL SELECT report_signing_bytes FROM codename.work_receipts WHERE org_id=$1
+    UNION ALL SELECT convert_to(safe_evidence::text,'UTF8') FROM codename.work_receipts WHERE org_id=$1
+    UNION ALL SELECT ciphertext FROM codename.secret_payloads WHERE org_id=$1
+    UNION ALL SELECT convert_to(immutable_spec::text,'UTF8') FROM codename.revisions WHERE org_id=$1
+) surfaces WHERE position($2::bytea in value)>0`, r.stack.org, raw).Scan(&leaks))
+		if leaks != 0 {
+			t.Fatal("시크릿 카나리가 저장된 입력, 영수증 또는 암호문에 나타났습니다")
+		}
 	}
 }
 

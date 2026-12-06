@@ -398,7 +398,7 @@ func nodeReceiptCode(code string) pgtype.Text {
 }
 
 func (tx *tenantTx) finishNodeReceipt(ctx context.Context, key ports.StepKey, fence ports.LeaseFence, receipt ports.StepReceipt, cancelling bool) error {
-	if _, delivery, pull := work.DockerPullStep(key.Step); pull && delivery && !cancelling {
+	if _, delivery, pull := work.DockerPullStep(key.Step); (pull && delivery || isDockerSecretDelivery(key.Step)) && !cancelling {
 		return tx.finishVerifiedStep(ctx, fence, receipt.Result.Outcome != runtime.OutcomeUnknown)
 	}
 	if !cancelling && key.Step > 1 {

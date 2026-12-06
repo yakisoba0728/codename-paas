@@ -17,7 +17,7 @@ import (
 )
 
 func (e *Executor) ensureRevision(ctx context.Context, input runtime.ResolvedPlacement, applied runtime.AppliedResource,
-	credential secretvalue.Value) error {
+	credential secretvalue.Value, values []runtime.DockerSecretValue) error {
 	current, err := e.targetContainer(ctx, input)
 	if err != nil {
 		return err
@@ -57,7 +57,7 @@ func (e *Executor) ensureRevision(ctx context.Context, input runtime.ResolvedPla
 			return err
 		}
 	}
-	return e.cutover(ctx, input, current, netID, imageID, writers, replacing)
+	return e.cutover(ctx, input, current, netID, imageID, writers, replacing, values)
 }
 
 func (e *Executor) restartWriters(ctx context.Context, input runtime.ResolvedPlacement, ordinal uint64, writers []string) ([]string, error) {
@@ -102,7 +102,8 @@ func (e *Executor) inspectOwnedContainer(ctx context.Context, input runtime.Reso
 	return item, nil
 }
 
-func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement, current container.InspectResponse, netID, imageID string, writers []string, replacing bool) error {
+func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement, current container.InspectResponse,
+	netID, imageID string, writers []string, replacing bool, values []runtime.DockerSecretValue) error {
 	if current.ID == "" {
 		var err error
 		current, err = e.create(ctx, input, netID, imageID)
@@ -115,7 +116,7 @@ func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement,
 			return err
 		}
 	}
-	err := e.startRevision(ctx, input, current, netID, imageID)
+	err := e.startRevision(ctx, input, current, netID, imageID, values)
 	if err == nil {
 		return nil
 	}
@@ -131,10 +132,11 @@ func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement,
 	return err
 }
 
-func (e *Executor) startRevision(ctx context.Context, input runtime.ResolvedPlacement, current container.InspectResponse, netID, imageID string) error {
+func (e *Executor) startRevision(ctx context.Context, input runtime.ResolvedPlacement, current container.InspectResponse,
+	netID, imageID string, values []runtime.DockerSecretValue) error {
 	if current.State.Status != container.StateRunning {
-		if _, err := e.engine.ContainerStart(ctx, current.ID, client.ContainerStartOptions{}); err != nil {
-			return unknown(ctx)
+		if err := e.startWorkload(ctx, current.ID, values); err != nil {
+			return err
 		}
 	}
 	observed, err := e.inspectContainer(ctx, current.ID)
@@ -210,6 +212,11 @@ func (e *Executor) restoreRevision(ctx context.Context, input runtime.ResolvedPl
 	if _, err := e.engine.ContainerRemove(ctx, candidate, client.ContainerRemoveOptions{}); err != nil {
 		return unknown(ctx)
 	}
+	if len(input.Docker.Secrets) != 0 {
+		if err := e.removeSecretWrapper(ctx, input); err != nil {
+			return err
+		}
+	}
 	for _, prior := range writers {
 		if _, err := e.engine.ContainerStart(ctx, prior, client.ContainerStartOptions{}); err != nil {
 			return unknown(ctx)
@@ -238,7 +245,7 @@ func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, 
 	if input.Docker.FixedPort != 0 {
 		portBindings = network.PortMap{port: {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: strconv.Itoa(int(input.Docker.FixedPort))}}}
 	}
-	result, err := e.engine.ContainerCreate(ctx, client.ContainerCreateOptions{
+	options := client.ContainerCreateOptions{
 		Name: containerName(input), Image: imageID,
 		Config: &container.Config{
 			User: strconv.Itoa(runtime.WorkloadUID) + ":" + strconv.Itoa(runtime.WorkloadGID), Labels: labels,
@@ -252,7 +259,11 @@ func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, 
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
 			netID: {NetworkID: netID},
 		}},
-	})
+	}
+	if err := e.configureSecretWorkload(ctx, input, &options); err != nil {
+		return container.InspectResponse{}, err
+	}
+	result, err := e.engine.ContainerCreate(ctx, options)
 	if err != nil || result.ID == "" {
 		return container.InspectResponse{}, unknown(ctx)
 	}
@@ -260,7 +271,7 @@ func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, 
 }
 
 func matchesContainer(item container.InspectResponse, input runtime.ResolvedPlacement, netID, imageID string) bool {
-	if netID == "" || item.Config.Labels[specLabel] != specDigest(input) || item.Image != imageID ||
+	if netID == "" || item.Config.Labels[specLabel] != specDigest(input) || item.Image != imageID || !matchesSecretBindings(item, input) ||
 		item.NetworkSettings == nil || len(item.NetworkSettings.Networks) != 1 {
 		return false
 	}
@@ -348,6 +359,11 @@ func (e *Executor) retire(ctx context.Context, input runtime.ResolvedPlacement) 
 		_, err = e.engine.ContainerRemove(ctx, item.ID, client.ContainerRemoveOptions{})
 		if err := removal(ctx, err); err != nil {
 			return err
+		}
+		if item.Config.Labels[secretWrapperLabel] == "true" {
+			if err := e.removeSecretWrapper(ctx, input); err != nil {
+				return err
+			}
 		}
 	}
 	return e.removeNetwork(ctx, input)

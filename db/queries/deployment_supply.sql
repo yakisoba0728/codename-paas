@@ -81,6 +81,7 @@ WHERE r.org_id = $1 AND r.application_id = $2 AND r.spec_digest = sqlc.arg(spec_
   AND (SELECT coalesce(jsonb_agg(jsonb_build_array(s.service_id, s.version_id, s.purpose)
         ORDER BY s.service_id, s.version_id, s.purpose), '[]'::jsonb)
     FROM revision_secrets s WHERE (s.org_id, s.revision_id) = (r.org_id, r.id)) = sqlc.arg(secrets)::jsonb
+  AND coalesce(r.immutable_spec->'runtimeSecretVersions','{}'::jsonb) = sqlc.arg(runtime_versions)::jsonb
 ORDER BY r.created_at, r.id LIMIT 1;
 
 -- name: InsertSupplyRevision :exec

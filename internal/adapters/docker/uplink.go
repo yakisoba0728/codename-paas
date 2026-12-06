@@ -135,13 +135,25 @@ func (e *Executor) createUplink(ctx context.Context, name, netID, image string, 
 }
 
 func (e *Executor) copyUplinkBinary(ctx context.Context, relay string) error {
-	file, err := os.Open(e.uplink.Executable)
+	err := e.copyRuntimeBinary(ctx, relay, e.uplink.Executable, uplinkDirectory, uplinkBinaryName)
+	if err != nil && errcode.Of(err) != errcode.RUN002 {
+		return errcode.New(errcode.WORK002, fmt.Errorf("copy workload uplink executable: %w", err))
+	}
+	return err
+}
+
+func (e *Executor) copyRuntimeBinary(ctx context.Context, id, executable, directory, filename string) error {
+	root, err := os.OpenRoot(filepath.Dir(executable))
+	if err != nil {
+		return policy()
+	}
+	defer func() { _ = root.Close() }()
+	file, info, err := validate.OpenRegular(root, filepath.Base(executable))
 	if err != nil {
 		return policy()
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 128<<20 {
+	if info.Size() <= 0 || info.Size() > 128<<20 {
 		return policy()
 	}
 	reader, writer := io.Pipe()
@@ -149,7 +161,7 @@ func (e *Executor) copyUplinkBinary(ctx context.Context, relay string) error {
 	go func() {
 		defer close(done)
 		archive := tar.NewWriter(writer)
-		err := archive.WriteHeader(&tar.Header{Name: uplinkBinaryName, Size: info.Size(), Mode: 0o555})
+		err := archive.WriteHeader(&tar.Header{Name: filename, Size: info.Size(), Mode: 0o555})
 		if err == nil {
 			_, err = io.Copy(archive, file)
 		}
@@ -158,13 +170,13 @@ func (e *Executor) copyUplinkBinary(ctx context.Context, relay string) error {
 		}
 		_ = writer.CloseWithError(err)
 	}()
-	_, err = e.engine.CopyToContainer(ctx, relay, client.CopyToContainerOptions{
-		DestinationPath: uplinkDirectory, Content: reader, CopyUIDGID: true,
+	_, err = e.engine.CopyToContainer(ctx, id, client.CopyToContainerOptions{
+		DestinationPath: directory, Content: reader, CopyUIDGID: true,
 	})
 	_ = reader.Close()
 	<-done
 	if err != nil {
-		return errcode.New(errcode.WORK002, fmt.Errorf("copy workload uplink executable: %w", err))
+		return err
 	}
 	return nil
 }

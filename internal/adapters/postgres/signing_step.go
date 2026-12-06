@@ -20,6 +20,7 @@ type ManagedStepEvidence struct {
 	Project, Environment, Plan, Principal, Credential, Group, Resource, Placement, Service, Revision ports.ID
 	Application, Observation, VerifiedBuild, PullVersion, PullSecret                                 ports.ID
 	PullDelivery                                                                                     bool
+	RuntimeSecrets                                                                                   DockerSecretBindings
 	PlanDigest, ImageDigest                                                                          work.Digest
 	Port                                                                                             int32
 	Repository                                                                                       string
@@ -68,11 +69,11 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 		if err := lockNodeRevocation(ctx, tx, key.OrganizationID, false); err != nil {
 			return err
 		}
-		if logical, _, pull := work.DockerPullStep(key.Step); pull {
+		if logical, grouped := dockerSigningGroup(key.Step); grouped {
 			round := key
 			round.Step = logical
 			if err := q.LockStepSigning(ctx, sqlgen.LockStepSigningParams(stepParams(round))); err != nil {
-				return databaseError("could not lock private pull signing", err)
+				return databaseError("could not lock Docker prepare signing", err)
 			}
 		}
 		if err := q.LockStepSigning(ctx, sqlgen.LockStepSigningParams(stepParams(key))); err != nil {
@@ -126,7 +127,7 @@ FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id, a.authority) = (o.org_id, o.id, o.authority)
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
-` + dockerStageSQL("$3", approvedRestartTargets) + `
+` + dockerStageSQL("$6", approvedRestartTargets) + `
 LEFT JOIN approved_restart_steps AS restart
   ON (restart.org_id, restart.plan_id, restart.plan_digest, restart.step_no)
    = (o.org_id, o.plan_id, o.plan_digest, stage.target_index)
@@ -239,7 +240,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
   AND intent.trust_generation = o.trust_generation AND intent.policy_generation = o.policy_generation
   AND intent.role = CASE WHEN stage.phase = 2 THEN 'edge'::agent_role ELSE 'workload'::agent_role END AND intent.sequence_no = intent.attempt
-  AND intent.authorized_action = CASE WHEN stage.pull_delivery THEN 'DeliverSecret'
+  AND intent.authorized_action = CASE WHEN stage.pull_delivery OR $7::boolean THEN 'DeliverSecret'
       ELSE CASE stage.phase WHEN 0 THEN 'EnsureRevision' WHEN 2 THEN 'ApplyRoute' WHEN 3 THEN 'RetireRevision' END END
   AND (NOT stage.pull_delivery OR (intent.delivery_secret_id,intent.delivery_secret_version_id,intent.delivery_purpose)
         =(pull_version.secret_id,pull.version_id,'registry-pull'))
@@ -254,7 +255,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
           =(o.org_id,o.id,placement.id,target.id,target.generation,intent.agent_id,intent.enrollment_generation)
   ))
   AND NOT EXISTS (SELECT FROM service_volume_mounts v WHERE v.org_id = service.org_id AND v.service_id = service.id)
-  AND NOT EXISTS (SELECT FROM revision_secrets s WHERE s.org_id = revision.org_id AND s.revision_id = revision.id)
+  AND (NOT $7::boolean OR (` + dockerRuntimeDeliveryAuthority + `))
 LIMIT 2`
 
 func (tx *SigningStepTx) Evidence(ctx context.Context) (ManagedStepEvidence, error) {
@@ -279,8 +280,10 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 	if err := tx.bindSigningIssuer(ctx); err != nil {
 		return e, err
 	}
+	stageStep, secretDelivery := dockerSigningStage(tx.key.Step)
 	rows, err := tx.tx.Query(ctx, managedStepEvidence, postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)),
-		signedStepNumber(uint32(tx.key.Step)), postgresID(tx.installation), signedStepGeneration(uint64(tx.key.TrustGeneration)))
+		signedStepNumber(uint32(tx.key.Step)), postgresID(tx.installation), signedStepGeneration(uint64(tx.key.TrustGeneration)),
+		signedStepNumber(uint32(stageStep)), secretDelivery)
 	if err != nil {
 		return e, err
 	}

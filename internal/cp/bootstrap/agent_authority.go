@@ -738,6 +738,10 @@ func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, er
 	if evidence.Agent != a.scope.Agent {
 		return nil, cpipc.ErrDenied
 	}
+	secrets := workEvidenceStore{installation: a.scope.Installation}
+	if err := secrets.approveDockerSecrets(ctx, step, &evidence, a.row); err != nil {
+		return nil, err
+	}
 	var retired retiredInstance
 	if evidence.Stage == postgres.StageDrain {
 		if retired, err = proposedRetirement(evidence.Input); err != nil {

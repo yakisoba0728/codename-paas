@@ -88,11 +88,7 @@ func (s workEvidenceStore) approvePullRetry(ctx context.Context, tx *postgres.Si
 		if !ok || report.ReceiptPhase != agentwire.Rejected || report.Code != string(errcode.RUN002) {
 			return trust.ErrDenied
 		}
-		_, expected, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
-			Application: e.Application, Service: e.Service, Revision: e.Revision, Placement: e.Placement,
-			Slot: e.Slot, Repository: e.Repository, ImageDigest: e.ImageDigest,
-			PullVersion: e.PullVersion, Port: checkedEvidencePort(e.Port), RestartOrdinal: e.RestartOrdinal,
-		})
+		_, expected, err := approvedDockerRevision(e)
 		if err != nil || !bytes.Equal(expected, consumed.Proof.Input) {
 			return trust.ErrDenied
 		}

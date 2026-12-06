@@ -4,6 +4,7 @@
 package deployfixture
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -74,17 +76,88 @@ func TestInspectWorkloadSecret(t *testing.T) {
 		t.Fatal("unexpected secret file path")
 	}
 	value, err := os.ReadFile(path)
+	defer clear(value)
 	if os.Getenv("CN_E2E_SECRET_PROBE_RESULT") == "absent" {
 		if !errors.Is(err, os.ErrNotExist) || os.Getenv(key+"_FILE") != "" || os.Getenv(key) != "" {
 			t.Fatal("the previous secret is still present")
 		}
+		environ, err := workloadEnvironment()
+		if err != nil {
+			t.Fatal("could not observe the app process environment after secret revocation")
+		}
+		defer clear(environ)
+		for _, entry := range bytes.Split(environ, []byte{0}) {
+			if bytes.HasPrefix(entry, []byte(key+"=")) || bytes.HasPrefix(entry, []byte(key+"_FILE=")) {
+				t.Fatal("the app environment still refers to the revoked secret")
+			}
+		}
 		return
 	}
-	defer clear(value)
-	if err != nil || os.Getenv(key+"_FILE") != path || os.Getenv(key) != "" ||
+	compat := os.Getenv("CN_E2E_SECRET_PROBE_MODE") == "compat"
+	expectedPath := path
+	if compat {
+		expectedPath = ""
+	}
+	if err != nil || os.Getenv(key+"_FILE") != expectedPath || os.Getenv(key) != "" ||
 		fmt.Sprintf("%x", sha256.Sum256(value)) != os.Getenv("CN_E2E_SECRET_PROBE_RESULT") {
 		t.Fatal("the running workload did not get the reviewed file secret")
 	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o400 {
+		t.Fatal("the runtime secret is not a 0400 file")
+	}
+	if owner, ok := info.Sys().(*syscall.Stat_t); !ok || owner.Uid != 10000 || owner.Gid != 10000 {
+		t.Fatal("the runtime secret does not belong to the workload user")
+	}
+	if !secretTmpfs() {
+		t.Fatal("the runtime secret does not live on tmpfs")
+	}
+	environ, err := workloadEnvironment()
+	if err != nil {
+		t.Fatal("could not observe the app process environment")
+	}
+	defer clear(environ)
+	needle := append([]byte(key+"="), value...)
+	defer clear(needle)
+	hasCompatValue := false
+	for _, entry := range bytes.Split(environ, []byte{0}) {
+		hasCompatValue = hasCompatValue || bytes.Equal(entry, needle)
+	}
+	if hasCompatValue != compat {
+		t.Fatal("the app process environment did not match the reviewed delivery mode")
+	}
+}
+
+func workloadEnvironment() ([]byte, error) {
+	paths, err := filepath.Glob("/proc/[0-9]*/exe")
+	if err != nil {
+		return nil, err
+	}
+	self := fmt.Sprintf("/proc/%d/exe", os.Getpid())
+	for _, path := range paths {
+		if path == self {
+			continue
+		}
+		if exe, err := os.Readlink(path); err == nil && exe == "/responder" {
+			return os.ReadFile(filepath.Join(filepath.Dir(path), "environ"))
+		}
+	}
+	return nil, os.ErrNotExist
+}
+
+func secretTmpfs() bool {
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return false
+	}
+	for _, mount := range bytes.Split(mounts, []byte("\n")) {
+		before, after, ok := bytes.Cut(mount, []byte(" - "))
+		fields := bytes.Fields(before)
+		if ok && len(fields) >= 5 && string(fields[4]) == "/run/secrets" && bytes.HasPrefix(after, []byte("tmpfs ")) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestWorkloadHealth(t *testing.T) {
