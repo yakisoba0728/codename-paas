@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"crypto/tls"
 	"errors"
 	"slices"
 	"testing"
@@ -52,4 +53,25 @@ func TestReplacementCandidateFollowsTheReconnectPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Followup reverify M4: the gateway refusing the renewed certificate with a
+// TLS alert stops the candidate like a permission_denied end; it is not
+// opened again.
+func TestReplacementCandidateStopsOnATLSRefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refused := session.EndedByStream(tls.AlertError(42))
+		calls := 0
+		_, err := defaultReconnect.replacement(t.Context(), func() (*renewalConnection, error) {
+			calls++
+			if calls > 1 {
+				// Opened again: end the loop so the test fails at once.
+				return &renewalConnection{}, nil
+			}
+			return nil, refused
+		})
+		if !errors.Is(err, refused) || calls != 1 {
+			t.Fatalf("candidate refused by TLS ended %v after %d attempts; want one and its end", err, calls)
+		}
+	})
 }

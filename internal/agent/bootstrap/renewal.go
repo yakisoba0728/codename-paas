@@ -132,8 +132,9 @@ func (c *renewalConnection) nextCertificate(ctx context.Context) (tls.Certificat
 
 // replacementConnection opens sessions with the renewed certificate until
 // one is ready to take over from previous. It stops, like the node's
-// reconnects (reconnectPolicy), when the CP refuses the candidate or the
-// journal diverged; after any other failure it tries again at once, then
+// reconnects (reconnectPolicy), when the CP refuses the candidate (a
+// permission_denied end or a TLS refusal of its certificate) or the journal
+// diverged; after any other failure it tries again at once, then
 // after a pause that doubles up to the reconnect maximum and starts over
 // after a candidate that lasted settled.
 func replacementConnection(ctx context.Context, cert tls.Certificate, run renewalRun, previous *renewalConnection) (*renewalConnection, error) {

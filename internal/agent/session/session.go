@@ -79,8 +79,9 @@ func (s Session) Run(parent context.Context) (err error) {
 	err = l.handshake(ctx)
 	timeout.Stop()
 	if err != nil {
-		if parent.Err() == nil && ctx.Err() != nil {
-			// The CP answered nothing within the handshake's wait.
+		if parent.Err() == nil && ctx.Err() != nil && !Refused(err) {
+			// The CP answered nothing within the handshake's wait. A refusal
+			// that came as the wait ran out still stands.
 			return unanswered("handshake-wait")
 		}
 		return err

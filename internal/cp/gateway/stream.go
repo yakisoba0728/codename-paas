@@ -478,10 +478,13 @@ func (g *Gateway) relayRenewalInput(ctx context.Context, s stream, l live, state
 		if state.preparedLease != nil {
 			return agentwire.Denied()
 		}
-		if err := g.admitRenewalReplay(ctx, l, state); err != nil {
+		// The replay's first approval counts against the receipt's bound.
+		bounded, cancel := context.WithTimeout(ctx, frameBound(message))
+		defer cancel()
+		if err := g.admitRenewalReplay(bounded, l, state); err != nil {
 			return err
 		}
-		return g.handle(ctx, s, l, message, &state.leaseSequence)
+		return g.handle(bounded, s, l, message, &state.leaseSequence)
 	default:
 		return agentwire.Denied()
 	}
@@ -518,7 +521,7 @@ func (g *Gateway) clearRenewalReplay(ctx context.Context, l live) {
 	if !ok {
 		return
 	}
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
+	bounded, cancel := context.WithDeadline(context.WithoutCancel(ctx), l.connection.closeDeadline())
 	defer cancel()
 	_ = authority.ClearRenewalReplay(bounded, l.peer, l.checkpoint.SessionId)
 }
@@ -637,8 +640,9 @@ func (g *Gateway) handle(ctx context.Context, s stream, l live, frame agentwire.
 	return g.handleFrame(bounded, s.within(bounded), l, frame, leaseSequence)
 }
 
-// closeTimeout bounds the session close (finishConnection) the gateway makes
-// before the end of a stream leaves it.
+// closeTimeout bounds the signer calls the gateway makes before the end of a
+// stream leaves it: the session close (finishConnection) and, for a renewal
+// candidate, the replay clear, which share one deadline (closeDeadline).
 const closeTimeout = checkTimeout
 
 // frameBound is how long the gateway handles one frame, the write of its

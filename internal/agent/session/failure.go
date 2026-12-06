@@ -106,21 +106,27 @@ func trustFailure(err error) bool {
 		errors.As(err, &op) && op.Op == "remote error"
 }
 
-// Refused reports a session the control plane ended with a refusal
-// (permission_denied): a decision about the node, after which it does not
-// connect again.
+// Refused reports a session the control plane ended with a decision about
+// the node, after which it does not connect again: a refusal
+// (permission_denied), or a TLS trust failure (the gateway refused the
+// node's certificate with an alert, or its own did not verify).
 func Refused(err error) bool {
 	var end streamEnded
-	return errors.As(err, &end) && agentwire.IsDenied(end.err)
+	return errors.As(err, &end) && decidedEnd(end.err)
+}
+
+// decidedEnd reports a stream end that is a decision about the node.
+func decidedEnd(err error) bool {
+	return agentwire.IsDenied(err) || trustFailure(err)
 }
 
 // handshakeEnd names how the stream ended during the handshake: with the
 // CP's code (a check that reached no decision ends it as unavailable, a
 // refusal as permission_denied) or with a transport failure. The node tells
 // them apart to connect again (Transient). A session the node canceled
-// keeps its cancellation.
+// keeps its cancellation, unless the CP's decision ended the stream first.
 func handshakeEnd(ctx context.Context, err error) error {
-	if err == nil || ctx.Err() != nil {
+	if err == nil || ctx.Err() != nil && !decidedEnd(err) {
 		return err
 	}
 	return EndedByStream(err)
