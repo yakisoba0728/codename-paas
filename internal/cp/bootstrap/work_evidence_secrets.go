@@ -8,7 +8,6 @@ import (
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
-	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 func runtimeSecretDelivery(e postgres.ManagedStepEvidence) bool {
@@ -116,7 +115,7 @@ func runtimeDeliveryInput(target work.ID, seal work.Digest, binding postgres.Doc
 	if err != nil || input.GetDeliverSecret() == nil {
 		return nil, trust.ErrDenied
 	}
-	return workcodec.EncodeDockerSecretDelivery(target, binding.Ref, workcodec.BuildDeliveryInput{
+	return agentwire.EncodeDockerSecretDelivery(target, binding.Ref, agentwire.BuildDeliveryInput{
 		Secret: binding.Secret, Version: binding.Ref.Version, KeyID: seal, Sealed: input.GetDeliverSecret().GetSealedValue(),
 	})
 }

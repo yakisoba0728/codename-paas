@@ -17,7 +17,10 @@ import (
 	"github.com/codename-dev/codename/internal/platform/update"
 )
 
-const runtimeSecretAgentCandidate = "0.1.1"
+const (
+	runtimeSecretAgentInstalled = "v0.1.0"
+	runtimeSecretAgentCandidate = "v0.1.1"
+)
 
 // This fixture verifies a local signature over the candidate's version and
 // bytes, then uses the product updater with the enrolled node's real state.
@@ -99,7 +102,7 @@ func (r *deployTenant) upgradeRuntimeSecretAgent(t *testing.T) {
 			return nil
 		},
 	}
-	require(t, upgrader.Apply(t.Context(), "0.1.0", &update.Pin{Version: runtimeSecretAgentCandidate, BinarySHA256: digest[:]}))
+	require(t, upgrader.Apply(t.Context(), runtimeSecretAgentInstalled, &update.Pin{Version: runtimeSecretAgentCandidate, BinarySHA256: digest[:]}))
 	got, err := upgrader.ReadActive()
 	require(t, err)
 	if got != digest {

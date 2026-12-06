@@ -8,7 +8,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
-	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 func TestSignerRequiresRuntimeSecretReceiptForExactDeployStep(t *testing.T) {
@@ -45,7 +44,7 @@ func TestSignerRequiresRuntimeSecretReceiptForExactDeployStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			proposed := secret
 			proposed.Ref.Version = tc.version
-			raw, err := workcodec.EncodeDockerSecretDelivery(evidence.Target, proposed.Ref, workcodec.BuildDeliveryInput{
+			raw, err := agentwire.EncodeDockerSecretDelivery(evidence.Target, proposed.Ref, agentwire.BuildDeliveryInput{
 				Secret: proposed.Secret, Version: proposed.Ref.Version, KeyID: node.SealID, Sealed: []byte("sealed"),
 			})
 			if err != nil {

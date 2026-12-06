@@ -22,8 +22,8 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/test/fixtures/websocket"
 	"github.com/moby/moby/client"
-	"golang.org/x/net/websocket"
 )
 
 const roleRouteHost = "runtime.e2e.example.test"
@@ -265,23 +265,33 @@ func (r *roleEdge) checkWebSocket(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	config, err := websocket.NewConfig("wss://"+roleRouteHost+"/ws", "https://"+roleRouteHost)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+r.public+"/ws", nil)
 	require(t, err)
-	dial := testkit.LoopbackDialer(netip.MustParseAddr("127.0.0.1"))
-	conn, err := dial(ctx, "tcp", r.public)
+	req.Host = roleRouteHost
+	key := websocket.NewKey()
+	req.Header.Set("Origin", "https://"+roleRouteHost)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", key)
+	transport := &http.Transport{TLSClientConfig: r.tls, DialContext: testkit.LoopbackDialer(netip.MustParseAddr("127.0.0.1"))}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, CheckRedirect: r.client.CheckRedirect}
+	res, err := client.Do(req)
 	require(t, err)
-	defer func() { _ = conn.Close() }()
-	deadline, _ := ctx.Deadline()
-	require(t, conn.SetDeadline(deadline))
-	socket := tls.Client(conn, r.tls)
-	require(t, socket.HandshakeContext(ctx))
-	ws, err := websocket.NewClient(config, socket)
-	require(t, err)
-	defer func() { _ = ws.Close() }()
+	defer func() { _ = res.Body.Close() }()
+	stream, ok := res.Body.(io.ReadWriteCloser)
+	if !ok || res.StatusCode != http.StatusSwitchingProtocols ||
+		!strings.EqualFold(res.Header.Get("Upgrade"), "websocket") ||
+		res.Header.Get("Sec-WebSocket-Accept") != websocket.AcceptKey(key) {
+		t.Fatalf("the edge did not upgrade to WebSocket: HTTP %d", res.StatusCode)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
+	defer stop()
 	const message = "codename-role-websocket"
-	require(t, websocket.Message.Send(ws, message))
-	var answer string
-	require(t, websocket.Message.Receive(ws, &answer))
+	require(t, websocket.WriteText(stream, message, true))
+	answer, err := websocket.ReadText(stream, false)
+	require(t, err)
 	if answer != message {
 		t.Fatal("the deployed workload did not echo the WebSocket frame through TLS")
 	}

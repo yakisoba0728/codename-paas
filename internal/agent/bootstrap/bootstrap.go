@@ -12,6 +12,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/agent/secretfiles"
 	"github.com/codename-dev/codename/internal/agent/session"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/log"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/transport/egress/probe"
@@ -41,12 +42,7 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 			}
 			return 0
 		case "docker-entrypoint":
-			code, err := secretfiles.RunDockerEntrypoint(ctx, args[1:])
-			if err != nil {
-				_, _ = fmt.Fprintln(output, "workload secret initialization failed")
-				return 2
-			}
-			return code
+			return runDockerEntrypoint(ctx, args[1:], output)
 		case "runtime-uplink":
 			if err := uplink.Run(ctx, args[1:]); err != nil {
 				_, _ = fmt.Fprintln(output, "workload uplink failed")
@@ -56,6 +52,19 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		}
 	}
 	return runAgent(ctx, args, output)
+}
+
+func runDockerEntrypoint(ctx context.Context, args []string, output io.Writer) int {
+	program, env, err := secretfiles.PrepareDockerEntrypoint(args)
+	code := 2
+	if err == nil {
+		code, err = execargv.RunContainerWorkload(ctx, program, env)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(output, "workload secret initialization failed")
+		return 2
+	}
+	return code
 }
 
 func runAgent(ctx context.Context, args []string, output io.Writer) int {
