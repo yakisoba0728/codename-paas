@@ -19,7 +19,7 @@ func (db *tenantTx) dockerRouteShifts(ctx context.Context, app pgtype.UUID, plac
 		return nil, nil
 	}
 	query := `
-SELECT r.id, p.id, r.tunnel_id, r.exposure_mode, r.port_name::text, r.routing_mode,
+SELECT r.id, p.id, p.desired_replicas > 1, r.tunnel_id, r.exposure_mode, r.port_name::text, r.routing_mode,
        r.pending_operation_id IS NOT NULL, EXISTS (SELECT ` + dockerGroupEdgeTargets + `),
        r.exposure_mode <> 'tunnel' OR EXISTS (
            SELECT FROM tunnels t WHERE (t.org_id,t.id,t.group_id)=(r.org_id,r.tunnel_id,g.id)
@@ -45,12 +45,16 @@ ORDER BY r.id`
 	for rows.Next() {
 		var shift dockerRouteShift
 		var routing string
-		var pending, hasEdge, tunnelReady bool
-		if err := rows.Scan(&shift.route, &shift.placement, &shift.tunnel, &shift.profile, &shift.port, &routing, &pending, &hasEdge, &tunnelReady); err != nil {
+		var replicated, pending, hasEdge, tunnelReady bool
+		if err := rows.Scan(&shift.route, &shift.placement, &replicated, &shift.tunnel, &shift.profile, &shift.port, &routing,
+			&pending, &hasEdge, &tunnelReady); err != nil {
 			return nil, databaseError("could not read route for rollout approval", err)
 		}
 		if pending {
 			return nil, errcode.PLAN003
+		}
+		if _, routed := ports[shift.placement]; replicated && (routed || shift.profile == "tunnel") {
+			return nil, errReplicatedRouteSet
 		}
 		port, routed := ports[shift.placement]
 		if (shift.profile != "edge" && shift.profile != "tunnel") || routing != "single" ||
@@ -61,6 +65,31 @@ ORDER BY r.id`
 		routes[shift.route], ports[shift.placement] = true, shift.port
 	}
 	return shifts, databaseError("could not read routes for rollout approval", rows.Err())
+}
+
+// errReplicatedRouteSet refuses a route set the alpha cannot shift slot by slot.
+// Extra route work names no slot, so a placement with more than one replica
+// takes one edge route. D-012 keeps this a closed failure until replicated
+// multi-route shifts are implemented, and the plan refuses it before approval.
+var errReplicatedRouteSet = errcode.WithDetail(errcode.REQ006,
+	"복제본이 2개 이상인 Docker 배치에는 edge 라우트 하나만 연결할 수 있습니다. 알파는 복제 배치의 터널 라우트와 여러 라우트의 전환을 지원하지 않습니다.")
+
+// requireReplicableRoutes refuses, before approval, more than one replica for
+// a Docker placement that has a tunnel route or more than one route.
+func (db *tenantTx) requireReplicableRoutes(ctx context.Context, placement work.ID) error {
+	var refused bool
+	err := db.raw.QueryRow(ctx, `
+SELECT coalesce(count(*) > 1 OR bool_or(r.exposure_mode='tunnel'),false)
+FROM placements p
+JOIN routes r ON (r.org_id,r.application_id,r.service_id,r.selected_group_id)=(p.org_id,p.application_id,p.service_id,p.group_id)
+WHERE (p.org_id,p.id)=($1,$2)`, db.org(), postgresID(placement)).Scan(&refused)
+	if err != nil {
+		return databaseError("could not check the routes of a replicated placement", err)
+	}
+	if refused {
+		return errReplicatedRouteSet
+	}
+	return nil
 }
 
 // Leave room for the full Kubernetes sequence in a mixed rollout.

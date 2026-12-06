@@ -248,6 +248,11 @@ func reviewApplicationChange(ctx context.Context, tx *tenantTx, action model.Act
 			return err
 		}
 	}
+	if placement.GRuntime == "docker" && input.Replicas > 1 {
+		if err := tx.requireReplicableRoutes(ctx, input.Placement); err != nil {
+			return err
+		}
+	}
 	fingerprint.PlacementGeneration = work.Generation(unsignedCounter(placement.Generation))
 	fingerprint.Replicas = placement.DesiredReplicas
 	if input.Replicas == 0 && placement.DesiredReplicas > 0 {
