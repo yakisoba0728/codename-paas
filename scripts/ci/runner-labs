@@ -124,6 +124,10 @@ if [[ $actual != "$docker_version" || $image_store != overlayfs ]]; then
 fi
 
 export CODENAME_CI_DIND_NATIVE=1
+case "${CI_JOB:-}" in
+    ir6-e2e|ir6-e2e-roles) scripts/ci/prepare-runner rc-images "$CI_JOB" ;;
+esac
+
 if [[ $lab_scope == docker ]]; then
     python3 -I scripts/ci/live-labs.py --preflight docker
     "$@"
@@ -221,13 +225,10 @@ if [[ ${CI_JOB:-} == ir6-e2e ]]; then
     CODENAME_K3S_IMAGE_ARCHIVE_DIR=$(realpath -e -- "${CI_K3S_ARCHIVES_CACHE_DIR:?k3s 이미지 아카이브가 필요합니다.}")
     scripts/ci/prepare-runner k3s-images "$CODENAME_K3S_IMAGE_ARCHIVE_DIR"
     export CODENAME_K3S_IMAGE_ARCHIVE_DIR CODENAME_K3S_SNAPSHOTTER=overlayfs
-    # The builder fixture copies these pinned images from the outer engine to its private engine.
-    scripts/ci/prepare-runner images docker buildkit
 fi
 
 if [[ ${CI_JOB:-} == ir6-e2e-roles ]]; then
     export CODENAME_E2E_K3S_ROUTES=1
-    scripts/ci/prepare-runner images docker buildkit
 fi
 
 "$@"

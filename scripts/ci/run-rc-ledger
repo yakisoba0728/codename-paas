@@ -4,6 +4,17 @@ umask 022
 
 cd -- "$(dirname -- "$0")/../.."
 evidence=${1:?원장 증거 디렉터리를 지정하세요.}
+sha=$(git rev-parse --verify HEAD)
+# The upgrade target is pinned separately from the candidate under test.
+next_sha=41a8e62a87a2f03b80a2feb3f2c649af1888ce32
+if ! git cat-file -e "$next_sha^{commit}" 2>/dev/null; then
+    git fetch --no-tags --depth=1 origin "$next_sha"
+fi
+if [[ $(git rev-parse --verify "$next_sha^{commit}") != "$next_sha" ]]; then
+    printf '업그레이드 대상 커밋이 핀과 일치하지 않습니다. %s\n' "$next_sha" >&2
+    exit 1
+fi
+
 work=$(mktemp -d /tmp/cn-rc-tools.XXXXXXXX)
 candidate="$work/candidate"
 cleanup() {
@@ -18,7 +29,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-sha=$(git rev-parse --verify HEAD)
 cosign=$(scripts/ci/install-tool cosign)
 key="$work/candidate-key"
 COSIGN_PASSWORD='' "$cosign" generate-key-pair --output-key-prefix "$key"
@@ -28,7 +38,6 @@ rm -- "$key.key"
 
 # This is the distinct upgrade target used in the successful local ledger. Build its agent with the release
 # compiler flags from local-candidate.sh. The journey publishes these bytes in its own signed TUF repository.
-next_sha=41a8e62a87a2f03b80a2feb3f2c649af1888ce32
 next="$work/next"
 mkdir -p "$next/linux-amd64" "$work/source"
 git archive "$next_sha" | tar -x -C "$work/source"
