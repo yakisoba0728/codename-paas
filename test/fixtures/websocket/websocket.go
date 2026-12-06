@@ -74,12 +74,13 @@ func ReadText(r io.Reader, masked bool) (string, error) {
 }
 
 func WriteText(w io.Writer, message string, masked bool) error {
-	if len(message) > maxText || !utf8.ValidString(message) {
+	size := len(message)
+	if size > maxText || !utf8.ValidString(message) {
 		return errFrame
 	}
-	frame := []byte{0x81, byte(min(len(message), 126))}
-	if len(message) >= 126 {
-		frame = binary.BigEndian.AppendUint16(frame, uint16(len(message)))
+	frame := []byte{0x81, byte(min(size, 126))}
+	if size >= 126 {
+		frame = binary.BigEndian.AppendUint16(frame, uint16(size))
 	}
 	if masked {
 		var mask [4]byte

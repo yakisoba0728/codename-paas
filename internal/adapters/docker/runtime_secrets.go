@@ -188,11 +188,12 @@ func (e *Executor) startWorkload(ctx context.Context, id string, values []runtim
 }
 
 func writeSecretFrame(writer io.Writer, raw []byte) error {
-	if len(raw) == 0 || len(raw) > work.MaxRuntimeSecretSize {
+	size := len(raw)
+	if size == 0 || size > work.MaxRuntimeSecretSize {
 		return policy()
 	}
 	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(raw)))
+	binary.BigEndian.PutUint32(header[:], uint32(size))
 	if _, err := writer.Write(header[:]); err != nil {
 		return err
 	}

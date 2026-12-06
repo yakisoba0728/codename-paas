@@ -268,18 +268,36 @@ func signedReceipt(t *testing.T, receipt *agentv1.WorkReceipt, key ed25519.Priva
 
 func TestSecretDeliveryRejectsRetiredKey(t *testing.T) {
 	f := newWorkFixture(t)
-	node := &f.store.auth.Bindings[0].Node
-	delivery := &agentv1.DeliverSecret{
-		Secret:         &agentv1.SecretVersionRef{VersionId: identifier(32).String(), Purpose: "runtime"},
-		DestinationRef: node.TargetID.String(), SealedValue: []byte("sealed fixture"),
-		DeliveryKeyId: append([]byte(nil), node.SealingKeyID[:]...), SecretId: identifier(33).String(),
+	authority := &f.store.auth
+	node := &authority.Bindings[0].Node
+	step, ok := work.DockerSecretStep(f.ref.Key.Step, 0)
+	if !ok {
+		t.Fatal("Docker secret delivery step is invalid")
 	}
-	f.setInput(t, work.ActionDeliverSecret, &agentv1.WorkInput{Action: &agentv1.WorkInput_DeliverSecret{DeliverSecret: delivery}})
+	f.ref.Key.Step = step
+	f.store.proposal.Lease.Key = f.ref.Key
+	authority.Approval.Step = step
+	authority.Approval.Operation.Operation.Action = "planAppDeploy"
+	authority.Approval.Operation.Authorization.Action = "planAppDeploy"
+	authority.Approval.Plan.Action = "planAppDeploy"
+
+	key := node.SealingKeyID
+	ref := work.RuntimeSecret{Key: "TOKEN", Version: identifier(32)}
+	raw, err := workcodec.EncodeDockerSecretDelivery(node.TargetID, ref, workcodec.BuildDeliveryInput{
+		Secret: identifier(33), Version: ref.Version, KeyID: key, Sealed: []byte("sealed fixture"),
+	})
+	requireNoError(t, err)
+	input, err := workcodec.DecodeEnvelopeInput(raw)
+	requireNoError(t, err)
+	f.setInput(t, work.ActionDeliverSecret, input)
 	first := f.sign(t)
+	_, err = workcodec.BindDockerSecretDelivery(first)
+	requireNoError(t, err)
+
 	node.SealingKeyID[0] ^= 1
-	_, err := f.service.SignApprovedStep(t.Context(), f.ref)
+	_, err = f.service.SignApprovedStep(t.Context(), f.ref)
 	requireDenied(t, err)
-	if f.key.calls != 1 || len(first.Input.GetDeliverSecret().DeliveryKeyId) != 32 {
+	if f.key.calls != 1 || !bytes.Equal(first.GetInput().GetDeliverSecret().GetDeliveryKeyId(), key[:]) {
 		t.Fatal("signer authorized a retired sealing key")
 	}
 }
