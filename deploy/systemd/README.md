@@ -6,9 +6,18 @@
 
 ## 전용 빌더 에이전트
 
+등록과 서비스 기동 전에 저장소 루트에서 다음 명령으로 고정 시스템 사용자와 그룹 `codename-builder`를 만든다. 이 계정은 로그인할 수 없으며, 시스템 D-Bus에서 firewalld 재적재 신호를 구독할 때 사용할 UID를 제공한다. 전용 Docker 소켓은 `docker` 그룹이 접근할 수 있게 설정한다. 유닛은 서비스 프로세스에 `docker` 보조 그룹을 부여한다.
+
+```sh
+sudo install -D -m 0644 deploy/sysusers.d/codename-builder.conf /etc/sysusers.d/codename-builder.conf
+sudo systemd-sysusers /etc/sysusers.d/codename-builder.conf
+```
+
+`DynamicUser=yes`를 쓰던 설치에서는 기존 빌더 서비스를 중지한 뒤 계정을 만들고 새 유닛을 설치한다. `systemctl daemon-reload` 후 서비스를 시작하면 systemd가 기존 `StateDirectory`를 `/var/lib/codename-builder`로 옮기고 고정 계정 소유로 설정한다. 이 디렉터리 안의 등록 세션과 경로는 이어서 사용한다. 별도의 쓰기 허용 경로에 `artifactDir`을 둔 경우 서비스 기동 전에 그 디렉터리와 기존 아티팩트의 소유권을 새 계정으로 옮긴다.
+
 전용 빌더 호스트에서는 `codename-builder.service`가 `/etc/codename/builder.env`의 `CODENAME_GATEWAY`와 `CODENAME_AGENT_RUNTIME_CONFIG_JSON`을 읽는다. 런타임 구성에 `role: "builder"`, `runtime: "docker"`, 설치 및 대상 ID, 전용 Docker의 `dockerSocket`, 등록을 마친 세션 파일의 절대 경로인 `enrollmentFile`을 지정한다. `builder`에는 `dockerPath`, `artifactDir`과 `egress`가 필요하다. `egress.dns`는 공개 DNS IPv4 주소이며 `egress.protected`에는 관리·CP·노드 수신기의 모든 IPv4 대역을 넣는다. 필요한 경우에만 `egress.privateRegistries`에 승인된 IPv4:포트 목록을 지정한다.
 
-등록 구성에는 `Role: "builder"`를 지정한다. `ReturnDirectory`는 서비스 상태 디렉터리인 `/var/lib/codename-builder`로 설정하고, 인증서·신원 키·저널 경로를 그 아래에 둔다. 세션 구성의 `InstallationID`와 `TargetID`는 런타임 구성의 ID와 일치해야 한다. 관리 API에서 해당 대상의 `builder` 역할 등록 토큰을 발급받아 서비스 사용자로 `codename-agent enroll --bootstrap-config /etc/codename/builder-session.json`을 실행한다. 등록 명령에만 `CODENAME_AGENT_SESSION_CONFIG`를 `enrollmentFile`과 같은 경로로 지정하고 토큰은 표준 입력으로 전달한다. `DynamicUser`를 쓰면 동일한 `User=codename-builder`, `DynamicUser=yes`, `StateDirectory=codename-builder`, `StateDirectoryMode=0700` 속성의 일회성 systemd 서비스에서 등록 명령을 실행할 수 있다. 운영자가 명령이 출력한 지문을 승인하면 세션 파일과 봉인 키가 상태 디렉터리에 저장된다. 에이전트가 그 상태에서 현재 봉인 키를 읽으므로 런타임에는 `agentId`, `journalPath`, `session`, `sealingKeyFile`, `sealingPublicKey`를 지정하지 않는다.
+등록 구성에는 `Role: "builder"`를 지정한다. `ReturnDirectory`는 서비스 상태 디렉터리인 `/var/lib/codename-builder`로 설정하고, 인증서·신원 키·저널 경로를 그 아래에 둔다. 세션 구성의 `InstallationID`와 `TargetID`는 런타임 구성의 ID와 일치해야 한다. 관리 API에서 해당 대상의 `builder` 역할 등록 토큰을 발급받아 서비스 사용자로 `codename-agent enroll --bootstrap-config /etc/codename/builder-session.json`을 실행한다. 등록 명령에만 `CODENAME_AGENT_SESSION_CONFIG`를 `enrollmentFile`과 같은 경로로 지정하고 토큰은 표준 입력으로 전달한다. 일회성 systemd 서비스에서 등록할 때는 `User=codename-builder`, `Group=codename-builder`, `StateDirectory=codename-builder`, `StateDirectoryMode=0700`을 지정한다. 등록 서비스에도 `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `RestrictSUIDSGID=yes`, `RemoveIPC=yes`를 적용한다. 운영자가 명령이 출력한 지문을 승인하면 세션 파일과 봉인 키가 상태 디렉터리에 저장된다. 에이전트가 그 상태에서 현재 봉인 키를 읽으므로 런타임에는 `agentId`, `journalPath`, `session`, `sealingKeyFile`, `sealingPublicKey`를 지정하지 않는다.
 
 `artifactDir`은 서비스 소유의 0700 디렉터리이며, 여유 공간 판정에 출력과 캐시를 모두 반영할 수 있도록 Docker 데이터와 같은 파일시스템에 둔다. 빌드 소스 체크아웃은 `TMPDIR` 아래에 만들어지고 호스트 Docker 엔진이 이를 bind 마운트한다. 서비스의 `PrivateTmp=yes` 때문에 `/tmp`는 엔진에서 보이지 않으므로, 유닛은 `TMPDIR`을 상태 디렉터리의 `tmp`(0700, `/var/lib/codename-builder/tmp`)로 지정한다. `builder.env`에서 `TMPDIR`을 `/tmp`나 `/var/tmp` 아래로 바꾸지 않는다. systemd는 빌더 에이전트가 실패하면 재기동한다. 에이전트는 이전 세션을 정리하고 중단된 시도의 저널을 닫은 뒤 두 격리 층을 확인할 때까지 빌드를 보류한다.
 

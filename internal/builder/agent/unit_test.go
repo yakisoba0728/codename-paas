@@ -40,6 +40,41 @@ func builderService(t *testing.T) map[string][]string {
 	return settings
 }
 
+func TestBuilderUnitUsesStaticAccountForSystemBus(t *testing.T) {
+	settings := builderService(t)
+	// dbus-daemon can reject a dynamically allocated UID before firewalld monitoring starts.
+	for key, want := range map[string]string{
+		"DynamicUser":           "no",
+		"User":                  "codename-builder",
+		"Group":                 "codename-builder",
+		"SupplementaryGroups":   "docker",
+		"NoNewPrivileges":       "yes",
+		"CapabilityBoundingSet": "CAP_NET_ADMIN",
+		"AmbientCapabilities":   "CAP_NET_ADMIN",
+		"ProtectSystem":         "strict",
+		"ProtectHome":           "yes",
+		"PrivateTmp":            "yes",
+		"RestrictSUIDSGID":      "yes",
+		"RemoveIPC":             "yes",
+	} {
+		if got := settings[key]; !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: %s = %v, want %q", builderUnit, key, got, want)
+		}
+	}
+}
+
+func TestBuilderUnitShipsStaticAccount(t *testing.T) {
+	const sysusers = "../../../deploy/sysusers.d/codename-builder.conf"
+	data, err := os.ReadFile(sysusers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A u entry with an auto-allocated ID creates the named user and group.
+	if !slices.Equal(strings.Fields(string(data)), []string{"u", "codename-builder", "-"}) {
+		t.Fatalf("%s: want a local system user and group named codename-builder", sysusers)
+	}
+}
+
 // The host Docker engine bind-mounts each checkout as the build context and resolves
 // the path in the host mount namespace. With PrivateTmp=yes a checkout under the
 // service's /tmp or /var/tmp names a path that the engine cannot see, so every build
