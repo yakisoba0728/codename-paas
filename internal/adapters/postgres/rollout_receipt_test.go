@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestProductRolloutPrepareReceiptAdvancesOnlyItsMatchingCommand(t *testing.T) {
@@ -139,5 +141,50 @@ func TestKubernetesShiftReceiptRequiresItsConnector(t *testing.T) {
 	result, err := release.result(fence, receipt, target.TargetID, target.AgentID, now)
 	if err != nil || result.Token != token || result.Effect != releases.Succeeded {
 		t.Fatalf("서명된 커넥터의 전환 영수증 결과: %+v, %v", result, err)
+	}
+}
+
+func TestDockerCandidateDiscardQueuesItsDrainInsteadOfShift(t *testing.T) {
+	var state releases.State
+	op, org := work.ID{1}, work.ID{2}
+	target := releases.Target{Ref: work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{3}, AgentID: work.ID{4}},
+		ResourceID: work.ID{5}, HostID: work.ID{6}}
+	requireOK(t, state.Start(releases.Plan{OperationID: op, Generation: 1, Fence: 1, Deployments: []releases.Deployment{{
+		PlacementID: work.ID{7}, Revision: releases.Revision{ID: work.ID{8}, Digest: work.Digest{1}}, Targets: []releases.Target{target},
+	}}}))
+	for _, want := range []struct {
+		phase  releases.Phase
+		effect releases.Effect
+	}{{releases.Prepare, releases.Succeeded}, {releases.Verify, releases.Failed}} {
+		command, pending, err := state.Next(op)
+		requireOK(t, err)
+		if !pending || command.Token.Phase != want.phase {
+			t.Fatalf("예상한 단계 %v를 읽지 못했습니다: %+v", want.phase, command)
+		}
+		requireOK(t, state.Record(releases.Result{Token: command.Token, Effect: want.effect, ObservedAt: time.Now()}))
+	}
+	var queued []ports.DispatchNotice
+	store := &Store{}
+	store.ConfigureRolloutContinuation(func(_ context.Context, _ pgx.Tx, notice ports.DispatchNotice) error {
+		queued = append(queued, notice)
+		return nil
+	})
+	key := ports.StepKey{OperationID: ports.OperationID(op), OrganizationID: org, Step: 1, TrustGeneration: 4}
+	tx := &tenantTx{store: store}
+	requireOK(t, enqueueNextRollout(t.Context(), tx, &state, key))
+	if len(queued) != 1 || queued[0].Step != 3 || queued[0].OrganizationID != org ||
+		queued[0].OperationID != key.OperationID || queued[0].TrustGeneration != key.TrustGeneration || queued[0].OutboxID == (work.ID{}) {
+		t.Fatalf("실패한 Verify 뒤에 그 후보의 Drain만 발행해야 합니다: %+v", queued)
+	}
+	command, pending, err := state.Next(op)
+	requireOK(t, err)
+	if !pending || !command.Discard || command.Token.Phase != releases.Drain || command.Token.Sequence-1 != queued[0].Step {
+		t.Fatalf("저장된 정리 명령과 발행 단계가 다릅니다: %+v", command)
+	}
+	requireOK(t, state.Record(releases.Result{Token: command.Token, Effect: releases.Succeeded, ObservedAt: time.Now()}))
+	key.Step = queued[0].Step
+	requireOK(t, enqueueNextRollout(t.Context(), tx, &state, key))
+	if state.Run.Status != releases.Unsuccessful || len(queued) != 1 {
+		t.Fatalf("정리 완료 후 종료된 배포가 다음 단계로 진행했습니다: %v, %v", state.Run.Status, queued)
 	}
 }

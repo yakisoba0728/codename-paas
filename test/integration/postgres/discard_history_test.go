@@ -36,6 +36,11 @@ type signedRecord struct {
 
 func insertSignedRecord(t *testing.T, ctx context.Context, admin *pgx.Conn, r signedRecord) {
 	t.Helper()
+	insertSignedRecordForAgent(t, ctx, admin, r, historyTarget, historyAgent)
+}
+
+func insertSignedRecordForAgent(t *testing.T, ctx context.Context, admin *pgx.Conn, r signedRecord, target, agent string) {
+	t.Helper()
 	issued := "now()"
 	if r.expired {
 		issued = "now()-interval '2 minutes'"
@@ -45,12 +50,12 @@ func insertSignedRecord(t *testing.T, ctx context.Context, admin *pgx.Conn, r si
 		args []any
 	}{
 		{`INSERT INTO codename.operation_steps(org_id,operation_id,step_no,target_id,agent_id,work_digest)
-VALUES ($1,$2,$3,$4,$5,sha256($6::bytea))`, []any{historyOrg, r.operation, r.step, historyTarget, historyAgent, []byte(r.input)}},
+VALUES ($1,$2,$3,$4,$5,sha256($6::bytea))`, []any{historyOrg, r.operation, r.step, target, agent, []byte(r.input)}},
 		{`INSERT INTO codename.step_signing_intents(org_id,operation_id,step_no,sequence_no,attempt,target_id,agent_id,role,
 resource_id,resource_generation,resource_fence,work_digest,nonce,authorized_action,canonical_input,issued_at,expires_at,
 policy_generation,enrollment_generation,trust_generation,lease_fence)
 VALUES ($1,$2::uuid,$3::integer,1,1,$4,$5,$6,$7,$8,$9,sha256($10::bytea),sha256(convert_to($2::uuid::text||':'||$3::integer::text,'UTF8')),$11,$10,` + issued + `,` +
-			issued + `+interval '10 seconds',1,$12,$13,1)`, []any{historyOrg, r.operation, r.step, historyTarget, historyAgent, r.role,
+			issued + `+interval '10 seconds',1,$12,$13,1)`, []any{historyOrg, r.operation, r.step, target, agent, r.role,
 			r.resource, r.generation, r.fence, []byte(r.input), r.action, r.enrollment, r.trust}},
 		{`INSERT INTO codename.signed_envelopes(org_id,operation_id,step_no,sequence_no,key_id,signature,signed_at)
 VALUES ($1,$2,$3,1,'fixture',decode(repeat('00',64),'hex'),now()-make_interval(secs=>$4))`,
@@ -63,7 +68,7 @@ VALUES ($1,$2,$3,1,'fixture',decode(repeat('00',64),'hex'),now()-make_interval(s
 		}{`INSERT INTO codename.work_receipts(org_id,operation_id,step_no,work_digest,sequence_no,attempt,agent_id,target_id,phase,
 observed_generation,report_counter,report_content_digest,report_digest,report_signing_bytes,report_key_id,report_signature)
 VALUES ($1,$2,$3,sha256($4::bytea),1,1,$5,$6,$7,1,1,sha256($4::bytea),sha256($8::bytea),$8,'fixture',decode(repeat('00',64),'hex'))`,
-			[]any{historyOrg, r.operation, r.step, []byte(r.input), historyAgent, historyTarget, r.receipt, []byte("report " + r.input)}})
+			[]any{historyOrg, r.operation, r.step, []byte(r.input), agent, target, r.receipt, []byte("report " + r.input)}})
 	}
 	for _, statement := range statements {
 		if _, err := admin.Exec(ctx, statement.sql, statement.args...); err != nil {
