@@ -63,7 +63,7 @@ type Session struct {
 	VerifyCluster      func(context.Context) error
 }
 
-func (s Session) Run(parent context.Context) error {
+func (s Session) Run(parent context.Context) (err error) {
 	if s.Client == nil || s.Identity == nil || s.Journal == nil || s.Executor == nil ||
 		s.KeyID == "" || s.Sign == nil || s.Verify == nil {
 		return ErrAuthority
@@ -73,12 +73,13 @@ func (s Session) Run(parent context.Context) error {
 	defer func() { cancel(); _ = stream.CloseRequest(); _ = stream.CloseResponse() }()
 	l := &live{Session: s, stream: stream}
 	timeout := time.AfterFunc(15*time.Second, cancel)
-	err := l.handshake(ctx)
+	err = l.handshake(ctx)
 	timeout.Stop()
 	if err != nil {
 		return err
 	}
-	frames, stopped := receive(ctx, cancel, stream)
+	ends := &endRecorder{Stream: stream}
+	frames, stopped := receive(ctx, cancel, ends)
 	l.frames = frames
 	defer func() {
 		cancel()
@@ -87,6 +88,7 @@ func (s Session) Run(parent context.Context) error {
 		if l.logReplay != nil {
 			<-l.logReplay
 		}
+		err = ends.explain(parent, err)
 	}()
 	if l.writable {
 		if err := l.replay(ctx); err != nil {
