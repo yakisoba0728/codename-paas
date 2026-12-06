@@ -102,16 +102,30 @@ func (store *Store) FleetAgents(ctx context.Context, query ports.FleetQuery) ([]
 
 func (store *Store) FleetAssignments(ctx context.Context, query ports.FleetQuery) ([]ports.FleetAssignment, error) {
 	ref := query.Scope.Ref()
+	var serving map[work.ID]ports.FleetAssignmentServing
 	return fleetRows(ctx, store, query, func(tx *tenantTx) ([]sqlgen.ReadFleetAssignmentsRow, error) {
-		return tx.queries.ReadFleetAssignments(ctx, sqlgen.ReadFleetAssignmentsParams{
+		rows, err := tx.queries.ReadFleetAssignments(ctx, sqlgen.ReadFleetAssignmentsParams{
 			OrgID: tx.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID),
 			ID: postgresID(query.ID), AfterID: postgresID(query.After), PageLimit: query.Limit,
 			GroupID: postgresID(query.Group), TargetID: postgresID(query.Target),
 		})
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]pgtype.UUID, len(rows))
+		for i, row := range rows {
+			ids[i] = row.ID
+		}
+		serving, err = tx.assignmentServing(ctx, ids)
+		return rows, err
 	}, func(row sqlgen.ReadFleetAssignmentsRow) ports.FleetAssignment {
-		return ports.FleetAssignment{FleetObject: fleetObject(row.ID, "", row.Generation, row.CreatedAt, row.ObservedAt),
+		assignment := ports.FleetAssignment{FleetObject: fleetObject(row.ID, "", row.Generation, row.CreatedAt, row.ObservedAt),
 			Placement: row.PlacementID.Bytes, Server: row.ServerID.Bytes, Slot: int(row.Slot), CPUMillis: row.CpuMillicores,
 			MemoryBytes: row.MemoryBytes, Observed: fleetTime(row.ObservedAt), Retired: fleetTime(row.RetiredAt)}
+		if state, ok := serving[row.ID.Bytes]; ok && assignment.Retired == nil {
+			assignment.Serving = &state
+		}
+		return assignment
 	})
 }
 

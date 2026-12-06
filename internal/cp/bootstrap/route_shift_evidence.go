@@ -71,16 +71,62 @@ func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningSte
 	}
 	if len(e.Signature) != 0 {
 		previous := new(agentwire.WorkInput)
-		if agentwire.Decode(e.Input, previous) != nil || len(previous.GetApplyRoute().GetBackends()) != 1 {
+		if agentwire.Decode(e.Input, previous) != nil {
 			return nil, trust.ErrDenied
 		}
-		bound = bound && previous.GetApplyRoute().GetBackends()[0].GetRevisionId() != ""
+		ownBound, found := ownRouteBinding(previous, item.Server)
+		if !found || (e.Replicas <= 1 && len(previous.GetApplyRoute().GetBackends()) != 1) {
+			return nil, trust.ErrDenied
+		}
+		bound = bound && ownBound
 	}
 	if bound {
 		backend.Revision, backend.Placement, backend.Target = e.Revision, e.Placement, item.Target
 	}
-	raw, _, err := dockerRouteInput(e.Shift, backend, expected)
+	backends, err := s.shiftBackends(ctx, tx, e, backend)
+	if err != nil {
+		return nil, err
+	}
+	raw, _, err := dockerRouteInput(e.Shift, backends, expected)
 	return raw, err
+}
+
+// shiftBackends rebuilds the approved backend set. Another slot's backend is
+// carried only from the edge's verified successful completion of the latest
+// route work, so the signer never approves a backend it cannot trace to an
+// earlier signed approval of an active slot.
+func (s workEvidenceStore) shiftBackends(ctx context.Context, tx *postgres.SigningStepTx, e postgres.ManagedStepEvidence,
+	backend runtime.RouteWorkBackend) ([]runtime.RouteWorkBackend, error) {
+	var carried postgres.CarriedRoute
+	if e.Replicas > 1 {
+		var err error
+		if carried, err = tx.CarriedDockerRoute(ctx, e); err != nil {
+			return nil, err
+		}
+	}
+	if carried.Found {
+		succeeded, err := s.verifyRouteTerminal(ctx, tx, e.Lease.Key.TrustGeneration, e.Lease.Key.OrganizationID,
+			e.Project, e.Environment, e.Shift.ID, carried.Prior)
+		if err != nil || !succeeded || carried.Prior.Target != e.Shift.Target || carried.Prior.Agent != e.Shift.Agent {
+			return nil, trust.ErrDenied
+		}
+	}
+	backends, err := routeShiftBackends(e.Replicas, e.Placement, backend, carried)
+	if err != nil {
+		return nil, trust.ErrDenied
+	}
+	return backends, nil
+}
+
+// ownRouteBinding finds the shifting host's backend in an earlier attempt and
+// reports whether it carried a binding.
+func ownRouteBinding(input *agentwire.WorkInput, server work.ID) (bool, bool) {
+	for _, endpoint := range input.GetApplyRoute().GetBackends() {
+		if endpoint.GetUid() == server.String() {
+			return endpoint.GetRevisionId() != "", true
+		}
+	}
+	return false, false
 }
 
 type routeShiftLedger interface {

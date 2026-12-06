@@ -71,6 +71,17 @@ type FleetAssignment struct {
 	Slot                   int
 	CPUMillis, MemoryBytes int64
 	Observed, Retired      *time.Time
+	// Serving is the edge's signed view of a routed Docker slot. It is nil
+	// when no edge has reported the slot's route.
+	Serving *FleetAssignmentServing
+}
+
+// FleetAssignmentServing reports whether the edge serves this slot's backend
+// and how many of the placement's desired replicas it serves.
+type FleetAssignmentServing struct {
+	Ready                  bool
+	ReadyReplicas, Desired int
+	ObservedAt             time.Time
 }
 
 type FleetGroup struct {

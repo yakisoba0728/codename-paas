@@ -77,7 +77,17 @@ func (d productReleaseDispatch) shiftWithWork(ctx context.Context, app rollout.A
 	if expected != (work.Digest{}) && !bound {
 		return errcode.RUN002
 	}
-	raw, input, err := dockerRouteInput(shift, backend, expected)
+	var carried postgres.CarriedRoute
+	if step.Replicas > 1 {
+		if carried, err = d.store.CarriedDockerRoute(ctx, key, step, shift); err != nil {
+			return err
+		}
+	}
+	backends, err := routeShiftBackends(step.Replicas, step.Placement, backend, carried)
+	if err != nil {
+		return d.settleShiftFailure(ctx, app, cmd, parent, key)
+	}
+	raw, input, err := dockerRouteInput(shift, backends, expected)
 	if err != nil {
 		return d.settleShiftFailure(ctx, app, cmd, parent, key)
 	}
@@ -130,13 +140,18 @@ func (d productReleaseDispatch) settleShiftFailure(ctx context.Context, app roll
 	return d.settle(ctx, app, cmd, parent, shiftFailure(cmd))
 }
 
-func dockerRouteInput(shift postgres.DockerRouteShift, backend runtime.RouteWorkBackend, expected work.Digest) ([]byte, agentwire.SignerInput, error) {
-	if backend.Server == (work.ID{}) || !validate.PrivateBackendIP(backend.Address.Addr()) || backend.Address.Port() == 0 {
+func dockerRouteInput(shift postgres.DockerRouteShift, backends []runtime.RouteWorkBackend, expected work.Digest) ([]byte, agentwire.SignerInput, error) {
+	if len(backends) == 0 {
 		return nil, agentwire.SignerInput{}, errcode.ROUTE002
+	}
+	for _, backend := range backends {
+		if backend.Server == (work.ID{}) || !validate.PrivateBackendIP(backend.Address.Addr()) || backend.Address.Port() == 0 {
+			return nil, agentwire.SignerInput{}, errcode.ROUTE002
+		}
 	}
 	raw, err := agentwire.EncodeRouteWork(runtime.RouteWorkInput{
 		Route: shift.ID, Group: shift.Group, Host: shift.Host, Profile: shift.Profile, ExpectedTransition: expected,
-		Backends: []runtime.RouteWorkBackend{backend},
+		Backends: backends,
 	})
 	if err != nil {
 		return nil, agentwire.SignerInput{}, err

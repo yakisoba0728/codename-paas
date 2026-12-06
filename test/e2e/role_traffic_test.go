@@ -176,6 +176,12 @@ func TestE2E05(t *testing.T) {
 		t.Fatalf("QR-07 health exclusion within 15s and stable serving within 30s not observed (excluded=%v stable=%v streak=%d)",
 			excluded, stable, streak)
 	}
+	// The operator sees the excluded slot and the serving count, and Docker
+	// does not refill the slot on the surviving node.
+	r.waitSlotServing(t, map[work.ID]bool{nodes[0].server: false, nodes[1].server: true}, 1)
+	if len(r.runningOn(t, nodes[1])) != 1 {
+		t.Fatal("Docker refilled the excluded slot on the surviving node")
+	}
 	_, err = s.engine.ContainerUnpause(t.Context(), nodes[0].daemon.Name, client.ContainerUnpauseOptions{})
 	require(t, err)
 	paused = false
@@ -183,8 +189,45 @@ func TestE2E05(t *testing.T) {
 		backends, err := edge.servingBackends(s.ctx, route)
 		return err == nil && len(backends) == len(before)
 	})
+	r.waitSlotServing(t, map[work.ID]bool{nodes[0].server: true, nodes[1].server: true}, 2)
 	assertRoleCanaries(t, s)
-	t.Skip("여정 전제: 실제 두 Docker 노드의 장애·제외·복귀는 계측함. 운영자 결손 표시와 승인된 수동 재배치 단언 미연결")
+	t.Skip("여정 전제: 두 Docker 노드의 복제 배포·장애 제외·결손 표시·복귀는 계측함. 운영자 수동 재배치는 정본 API 계약에 경로가 없어 미연결")
+}
+
+// waitSlotServing waits until the assignment API shows the edge's signed view
+// of each slot and the placement's serving count.
+func (r *deployTenant) waitSlotServing(t *testing.T, want map[work.ID]bool, serving int) {
+	t.Helper()
+	message := fmt.Sprintf("edge serves %d of %d desired replicas", serving, len(want))
+	deadline := time.Now().Add(30 * time.Second)
+	var last []server.Assignment
+	for time.Now().Before(deadline) {
+		var page server.AssignmentPage
+		decode(t, r.owner.get(t, "read the slot serving view", r.environment+"/assignments?pageSize=50"), http.StatusOK, "assignment list", &page)
+		last = page.Items
+		matched := 0
+		for _, item := range page.Items {
+			ready, listed := want[work.ID(item.Spec.ServerRef)]
+			if !listed || item.Spec.PlacementRef.String() != r.placement || item.Status == nil ||
+				len(item.Status.Conditions) != 1 {
+				continue
+			}
+			condition := item.Status.Conditions[0]
+			reason, phase := "EdgeServing", server.CommonPhaseReconciled
+			if !ready {
+				reason, phase = "EdgeExcluded", server.CommonPhaseDegraded
+			}
+			if condition.Type == "Ready" && condition.Reason == reason && condition.Message != nil && *condition.Message == message &&
+				(item.Status.Phase == phase || (ready && item.Status.Phase == server.CommonPhasePending)) {
+				matched++
+			}
+		}
+		if matched == len(want) {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatalf("the assignment view never showed %d serving replicas of %d: %+v", serving, len(want), last)
 }
 
 type roleRollout struct {
