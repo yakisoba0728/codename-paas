@@ -95,11 +95,24 @@ func verifyPriorWork(installation work.ID, step postgres.ManagedStepEvidence, pu
 
 func verifyCompletedWork(installation work.ID, step postgres.ManagedStepEvidence, keys [][ed25519.PublicKeySize]byte,
 	prior postgres.RestartReceipt, role work.AgentRole) (priorWork, bool) {
+	return verifyFinishedWork(installation, step, keys, prior, role, succeeded)
+}
+
+// verifyPreparedWork accepts a completion with or without a failure code. A
+// discard retires what a failed Prepare may have left on the node.
+func verifyPreparedWork(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte,
+	prior postgres.RestartReceipt) (priorWork, bool) {
+	return verifyFinishedWork(installation, step, [][ed25519.PublicKeySize]byte{publicKey}, prior, work.RoleWorkload,
+		func(r *agentwire.Receipt) bool { return r.ReceiptPhase == agentwire.Completed })
+}
+
+func verifyFinishedWork(installation work.ID, step postgres.ManagedStepEvidence, keys [][ed25519.PublicKeySize]byte,
+	prior postgres.RestartReceipt, role work.AgentRole, accepts func(*agentwire.Receipt) bool) (priorWork, bool) {
 	r, ok := settledReceipt(receiptScope{
 		Installation: installation, Organization: step.Lease.Key.OrganizationID, Project: step.Project, Environment: step.Environment,
 		Resource: step.Resource, Target: step.Target, Agent: step.Agent, Role: role,
 	}, keys, prior.Input, prior.SigningBytes, prior.Signature)
-	if !ok || !succeeded(r) || r.ResourceFence >= step.Fence ||
+	if !ok || !accepts(r) || r.ResourceFence >= step.Fence ||
 		r.EnrollmentGeneration != step.Enrollment || r.TrustGeneration != uint64(step.Lease.Key.TrustGeneration) {
 		return priorWork{}, false
 	}

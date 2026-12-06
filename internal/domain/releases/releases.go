@@ -133,6 +133,10 @@ type Result struct {
 	Effect          Effect
 	ObservedAt      time.Time
 	PreviousStopped bool
+	// Completed reports that the node ran the work to completion. A failed
+	// effect that completed carries a failure code and can leave its instance
+	// behind, unlike a rejection.
+	Completed bool
 }
 
 type TargetProgress struct {

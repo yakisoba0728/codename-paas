@@ -3,6 +3,8 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"errors"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/trust"
@@ -34,6 +36,14 @@ func (s workEvidenceStore) discarding(ctx context.Context, tx *postgres.SigningS
 	if err != nil {
 		return retiredInstance{}, err
 	}
+	records, err := tx.InstanceHistory(ctx, evidence)
+	if err != nil {
+		return retiredInstance{}, err
+	}
+	history, err := s.instanceEvents(ctx, tx, evidence, records)
+	if err != nil {
+		return retiredInstance{}, err
+	}
 	routes, err := tx.DiscardRoutes(ctx, evidence.Target, shifts)
 	if err != nil {
 		return retiredInstance{}, err
@@ -53,7 +63,7 @@ func (s workEvidenceStore) discarding(ctx context.Context, tx *postgres.SigningS
 		}
 		routes.Served = append(routes.Served, served.Prior.Receipt.Input)
 	}
-	retired, ok := discardEvidence(s.installation, evidence, publicKey, receipts, routes)
+	retired, ok := discardEvidence(s.installation, evidence, publicKey, receipts, history, routes)
 	if !ok {
 		return retiredInstance{}, trust.ErrDenied
 	}
@@ -64,25 +74,27 @@ func (s workEvidenceStore) discarding(ctx context.Context, tx *postgres.SigningS
 // failed candidate. Every fact comes from a receipt the workload node signed or
 // from route work the signer signed. The worker's rollout state is not used.
 //
-//   - S-1 this operation prepared the instance on this slot.
-//   - S-2 the instance is not the one serving from an earlier operation.
+//   - S-1 this operation prepared the instance on this slot. A completion
+//     with a failure code counts, since a failed Prepare can leave it behind.
+//   - S-2 no other operation's signed work may have started the instance
+//     without a later verified retirement, and no served route names it.
 //   - S-3 no signed route work names the instance, and no route work is open.
 //   - S-4 this operation never shifted the instance (S-3 covers its route work).
 //   - S-5 the retirement fence follows the prepare receipt in the current
 //     trust and enrollment generations (checked by verifyPriorWork).
 func discardEvidence(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte,
-	receipts []postgres.RestartReceipt, routes postgres.DiscardRouteRecord) (retiredInstance, bool) {
+	receipts []postgres.RestartReceipt, history []instanceEvent, routes postgres.DiscardRouteRecord) (retiredInstance, bool) {
 	candidate := retiredInstance{Revision: step.Revision, Ordinal: step.RestartOrdinal}
 	if !discardTarget(step) || len(receipts) == 0 || routes.Pending || routes.Server == (work.ID{}) {
 		return retiredInstance{}, false
 	}
-	prepared, ok := verifyPriorWork(installation, step, publicKey, receipts[0])
+	prepared, ok := verifyPreparedWork(installation, step, publicKey, receipts[0])
 	if !ok || prepared.Operation != work.ID(step.Lease.Key.OperationID) || !matchesDockerPreparedStep(step, prepared.Step) ||
 		!ensuresRevision(prepared, step, step.RestartOrdinal) ||
 		!bytes.Equal(prepared.Input.GetEnsureRevision().GetImage().GetDigest(), step.ImageDigest[:]) {
 		return retiredInstance{}, false
 	}
-	if servedBefore(installation, step, publicKey, receipts[1:], prepared.Operation, candidate) {
+	if servedBefore(history, prepared.Operation, candidate) {
 		return retiredInstance{}, false
 	}
 	for _, raw := range routes.Signed {
@@ -98,33 +110,83 @@ func discardEvidence(installation work.ID, step postgres.ManagedStepEvidence, pu
 	return candidate, true
 }
 
-// servedBefore reports whether an earlier operation started the same instance
-// and no later retirement stopped it. Receipts are newest first. A receipt
-// that does not verify proves nothing either way.
-func servedBefore(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte,
-	receipts []postgres.RestartReceipt, operation work.ID, candidate retiredInstance) bool {
-	retired := false
-	for _, stored := range receipts {
-		done, ok := verifyPriorWork(installation, step, publicKey, stored)
-		if !ok {
+// instanceEvent is one signed start or retirement on the slot. Verified is
+// true only for a retirement whose successful completion the node signed.
+type instanceEvent struct {
+	Operation work.ID
+	Instance  retiredInstance
+	Retire    bool
+	Verified  bool
+	Malformed bool
+}
+
+// instanceEvents reads the signer's records of the slot. A retirement counts
+// only with a node-signed successful completion, verified with the keys of
+// the generation that ran it. The worker can store receipts, so an unverified
+// one never ends an instance.
+func (s workEvidenceStore) instanceEvents(ctx context.Context, tx *postgres.SigningStepTx, step postgres.ManagedStepEvidence,
+	records []postgres.InstanceRecord) ([]instanceEvent, error) {
+	events := make([]instanceEvent, 0, len(records))
+	for _, record := range records {
+		event := instanceEvent{Operation: record.Operation, Retire: record.Retire}
+		input, err := agentwire.DecodeEnvelopeInput(record.Receipt.Input)
+		if err != nil {
+			events = append(events, instanceEvent{Operation: record.Operation, Malformed: true})
 			continue
 		}
-		if done.Operation == operation {
-			// This operation prepares a slot once, so another receipt of it is unexpected.
-			return true
+		var revision string
+		if record.Retire {
+			revision, event.Instance.Ordinal = input.GetRetireRevision().GetRevisionId(), input.GetRetireRevision().GetRestartOrdinal()
+		} else {
+			revision, event.Instance.Ordinal = input.GetEnsureRevision().GetRevisionId(), input.GetEnsureRevision().GetRestartOrdinal()
 		}
-		if gone := done.Input.GetRetireRevision(); gone != nil {
-			if gone.GetRevisionId() == candidate.Revision.String() && gone.GetRestartOrdinal() == candidate.Ordinal {
-				retired = true
+		if event.Instance.Revision, err = work.ParseID(revision); err != nil {
+			events = append(events, instanceEvent{Operation: record.Operation, Malformed: true})
+			continue
+		}
+		if record.Retire && len(record.Receipt.Signature) != 0 {
+			keys, err := tx.CertifiedKeys(ctx, record.Agent, record.Trust, record.Enrollment)
+			if err != nil && !errors.Is(err, postgres.ErrNotFound) {
+				return nil, err
 			}
-			continue
+			event.Verified = retirementCompleted(s.installation, step, keys, record)
 		}
-		started := done.Input.GetEnsureRevision()
-		if started.GetRevisionId() == candidate.Revision.String() && started.GetRestartOrdinal() == candidate.Ordinal && !retired {
-			return true
+		events = append(events, event)
+	}
+	return events, nil
+}
+
+// retirementCompleted verifies a node-signed successful completion of exactly
+// the signed retirement record.
+func retirementCompleted(installation work.ID, step postgres.ManagedStepEvidence, keys [][ed25519.PublicKeySize]byte,
+	record postgres.InstanceRecord) bool {
+	report, ok := settledReceipt(receiptScope{Installation: installation, Organization: step.Lease.Key.OrganizationID,
+		Project: step.Project, Environment: step.Environment, Resource: step.Resource, Target: step.Target, Agent: record.Agent,
+		Role: work.RoleWorkload}, keys, record.Receipt.Input, record.Receipt.SigningBytes, record.Receipt.Signature)
+	return ok && succeeded(report) && report.OperationId == record.Operation.String() && report.ResourceFence == record.Fence &&
+		report.TrustGeneration == record.Trust && report.EnrollmentGeneration == record.Enrollment
+}
+
+// servedBefore reports whether another operation's signed work may have
+// started the candidate with no later verified retirement. Events are oldest
+// first and cover every generation, so neither an old enrollment nor a long
+// history hides an instance. A record that does not decode counts as a start.
+func servedBefore(history []instanceEvent, operation work.ID, candidate retiredInstance) bool {
+	live := false
+	for _, event := range history {
+		switch {
+		case event.Operation == operation:
+			// This operation's own work is the candidate S-1 checks.
+		case event.Malformed:
+			live = true
+		case event.Instance != candidate:
+		case !event.Retire:
+			live = true
+		case event.Verified:
+			live = false
 		}
 	}
-	return false
+	return live
 }
 
 // routeNames reports whether signed route work could route to the candidate.
