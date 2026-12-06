@@ -232,9 +232,13 @@ INSERT INTO agent_sealing_keys (org_id,agent_id,enrollment_generation,key_id,pub
 	if err != nil {
 		return databaseError("could not persist first enrolled seal", err)
 	}
+	// The signer stamps issued_at with its clock cut to the second, after this
+	// transaction began: the column default (the transaction's start) can fall
+	// before it across a second boundary and break activated_at >= issued_at.
 	_, err = t.agent.tx.Exec(ctx, `
-INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at)
-VALUES ($1,$2,$3,$4,1,$5,$6,$7)`, org, agent, cert.Serial, signedStepGeneration(enrollment.Trust), cert.Chain, cert.IssuedAt, cert.ExpiresAt)
+INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at,activated_at)
+VALUES ($1,$2,$3,$4,1,$5,$6,$7,greatest(statement_timestamp(),$6::timestamptz))`, org, agent, cert.Serial,
+		signedStepGeneration(enrollment.Trust), cert.Chain, cert.IssuedAt, cert.ExpiresAt)
 	if err != nil {
 		return databaseError("could not persist first enrollment certificate", err)
 	}

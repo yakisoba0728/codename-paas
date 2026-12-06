@@ -26,7 +26,7 @@ func (g *Gateway) openLogs(ctx context.Context, wire agentwire.AgentReceiver) er
 	if err != nil {
 		return err
 	}
-	s := stream{wire, transport}
+	s := stream{AgentReceiver: wire, transport: transport}
 	message, err := receiveLogFrame(s)
 	hello, ok := message.(*agentwire.DataStreamHello)
 	if err != nil || !ok || len(hello.Grant) == 0 || hello.SessionId == "" || hello.Cursor == nil || !g.logSessionActive(peer, hello.SessionId) {

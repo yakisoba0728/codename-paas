@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"time"
 
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -139,7 +140,7 @@ func (l *live) requestLease(ctx context.Context, renewalSignature []byte, allowP
 		return nil, err
 	}
 	var prepared *preparedRenewal
-	err = l.await(ctx, func(m workcodec.Message) (bool, error) {
+	err = l.await(ctx, agentwire.FrameAnswerWait, "lease-wait", func(m workcodec.Message) (bool, error) {
 		if problem, ok := m.(*workcodec.ProtocolProblem); ok && problem.Code == "observe-only" {
 			return true, l.problem(problem)
 		}

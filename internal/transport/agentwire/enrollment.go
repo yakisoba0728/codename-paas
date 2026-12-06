@@ -48,7 +48,13 @@ func (h enrollmentHandler) Return(ctx context.Context, request *connect.Request[
 	return enrollmentResponse(h.intake.Return(ctx, request.Msg))
 }
 
+// enrollmentResponse answers an enrollment call. A failure the intake marked
+// as unavailable (no decision was reached) stays unavailable, so the node
+// polls again; every other failure is a refusal.
 func enrollmentResponse[T any](response *T, err error) (*connect.Response[T], error) {
+	if err != nil && IsUnavailable(err) {
+		return nil, Unavailable()
+	}
 	if err != nil || response == nil {
 		return nil, Denied()
 	}

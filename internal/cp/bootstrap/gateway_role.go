@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -105,8 +106,16 @@ type gatewaySessionClient struct{ call cpipc.GatewaySessionCall }
 func (c gatewaySessionClient) Authenticate(ctx context.Context, cert *x509.Certificate) (gateway.Peer, error) {
 	identity := new(agentwire.Hello)
 	out, err := c.call(ctx, cpipc.GatewaySessionRequest{Action: "authenticate", Leaf: cert.Raw})
-	if err != nil || agentwire.Decode(out.Frame, identity) != nil {
-		return gateway.Peer{}, agentwire.Denied()
+	if err != nil {
+		// A refusal stays one; any other failure reached no decision, and the
+		// gateway asks again and then ends the stream as unavailable.
+		if errors.Is(err, cpipc.ErrDenied) {
+			return gateway.Peer{}, agentwire.Denied()
+		}
+		return gateway.Peer{}, err
+	}
+	if agentwire.Decode(out.Frame, identity) != nil {
+		return gateway.Peer{}, cpipc.ErrUnavailable
 	}
 	return gateway.Peer{Identity: identity, Leaf: cert.Raw, Fingerprint: sha256.Sum256(cert.Raw), ExpiresAt: cert.NotAfter,
 		Replaces: out.Replaces, RenewalCommitted: out.RenewalCommitted, RenewalOverlapUntil: out.RenewalOverlapUntil}, nil

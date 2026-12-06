@@ -27,7 +27,8 @@ func (a agentAuthority) auditEnrollment(ctx context.Context, attempt cpipc.Enrol
 	}
 }
 
-func (a agentAuthority) Return(ctx context.Context, req *agentwire.ReturnRequest) (*agentwire.ReturnResponse, error) {
+func (a agentAuthority) Return(ctx context.Context, req *agentwire.ReturnRequest) (_ *agentwire.ReturnResponse, err error) {
+	defer func() { err = enrollmentEnd(err) }()
 	if a.replacement == nil {
 		return nil, cpipc.ErrDenied
 	}

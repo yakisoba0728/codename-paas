@@ -66,7 +66,7 @@ func Enrollment(certificate tls.Certificate, intake agentwire.EnrollmentIntake, 
 	if intake == nil || audit == nil {
 		return nil, errors.New("incomplete enrollment configuration")
 	}
-	path, handler := agentwire.EnrollmentHandler(intake)
+	path, handler := agentwire.EnrollmentHandler(decidedIntake{intake})
 	mux := http.NewServeMux()
 	mux.Handle(path, handler)
 	limit := new(attempts)
@@ -102,4 +102,30 @@ func Enrollment(certificate tls.Certificate, intake agentwire.EnrollmentIntake, 
 			mux.ServeHTTP(w, r.WithContext(ctx))
 		}),
 	}, nil
+}
+
+// decidedIntake answers an enrollment call the signer refused as
+// permission_denied and one that reached no decision (the signer or its store
+// unavailable, a deadline) as unavailable.
+type decidedIntake struct{ intake agentwire.EnrollmentIntake }
+
+func (d decidedIntake) Enroll(ctx context.Context, req *agentwire.EnrollRequest) (*agentwire.EnrollResponse, error) {
+	response, err := d.intake.Enroll(ctx, req)
+	return response, enrollmentEnd(err)
+}
+
+func (d decidedIntake) Return(ctx context.Context, req *agentwire.ReturnRequest) (*agentwire.ReturnResponse, error) {
+	response, err := d.intake.Return(ctx, req)
+	return response, enrollmentEnd(err)
+}
+
+func enrollmentEnd(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case deniedByAuthority(err):
+		return agentwire.Denied()
+	default:
+		return agentwire.Unavailable()
+	}
 }

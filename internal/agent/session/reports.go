@@ -66,7 +66,7 @@ func (l *live) publish(ctx context.Context, receipt *workcodec.Receipt) error {
 	if err := l.sendReport(ctx, report, p); err != nil {
 		return err
 	}
-	return l.await(ctx, func(m workcodec.Message) (bool, error) {
+	return l.await(ctx, agentwire.ReceiptAnswerWait, "ack-wait", func(m workcodec.Message) (bool, error) {
 		ack, ok := m.(*workcodec.ReceiptAck)
 		if !ok || ack.CommittedReportSequence != p.ReportSequence {
 			return false, nil
@@ -96,15 +96,20 @@ func (l *live) ack(ctx context.Context, ack *workcodec.ReceiptAck) error {
 	return l.Journal.ConfirmAck(ctx, ack)
 }
 
-func (l *live) await(ctx context.Context, accept func(workcodec.Message) (bool, error)) error {
-	timer := time.NewTimer(agentwire.ReceiptAckWait)
+// await waits up to wait for the CP's answer to a frame the node sent. The
+// gateway answers or ends the session within a shorter bound
+// (agentwire.ReceiptAnswerBound, agentwire.FrameAnswerBound), so a wait that
+// runs out means the CP decided nothing: the session ends as unanswered and
+// the node connects again (Transient), never as a refusal.
+func (l *live) await(ctx context.Context, wait time.Duration, label unanswered, accept func(workcodec.Message) (bool, error)) error {
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			return authorityFailure("ack-wait")
+			return label
 		case m, open := <-l.frames:
 			if !open {
 				return io.EOF

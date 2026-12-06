@@ -17,6 +17,9 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
+// handshakeWait bounds the handshake from opening the stream to proving the journal.
+const handshakeWait = 15 * time.Second
+
 var (
 	ErrAuthority = errors.New("agent session authority check failed")
 	ErrDiverged  = errors.New("agent journal or CP history diverged")
@@ -72,10 +75,14 @@ func (s Session) Run(parent context.Context) (err error) {
 	stream := s.Client.Open(ctx)
 	defer func() { cancel(); _ = stream.CloseRequest(); _ = stream.CloseResponse() }()
 	l := &live{Session: s, stream: stream}
-	timeout := time.AfterFunc(15*time.Second, cancel)
+	timeout := time.AfterFunc(handshakeWait, cancel)
 	err = l.handshake(ctx)
 	timeout.Stop()
 	if err != nil {
+		if parent.Err() == nil && ctx.Err() != nil {
+			// The CP answered nothing within the handshake's wait.
+			return unanswered("handshake-wait")
+		}
 		return err
 	}
 	ends := &endRecorder{Stream: stream}
@@ -336,13 +343,15 @@ func (l *live) handshake(ctx context.Context) error {
 	rand.Read(h.ClientNonce)
 	l.hello = h
 	sent := time.Now()
-	if err := l.stream.Send(h); err != nil {
-		return err
+	if err := l.stream.Send(h); err != nil && !errors.Is(err, io.EOF) {
+		return handshakeEnd(ctx, err)
 	}
+	// A send that found the stream ended returns io.EOF; the receive returns
+	// how the CP ended it.
 	frame, err := l.stream.Receive()
 	received := time.Now()
 	if err != nil {
-		return err
+		return handshakeEnd(ctx, err)
 	}
 	cp, ok := frame.(*workcodec.HelloResult)
 	if !ok {
@@ -382,7 +391,7 @@ func (l *live) prove(ctx context.Context) error {
 	if regression != nil {
 		frame, err := l.stream.Receive()
 		if err != nil {
-			return err
+			return handshakeEnd(ctx, err)
 		}
 		p, ok := frame.(*workcodec.ProtocolProblem)
 		if !ok || p.Code != "journal-diverged" {

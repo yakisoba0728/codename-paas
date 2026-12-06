@@ -106,7 +106,9 @@ type connection struct {
 	ctx              context.Context
 	peer             Peer
 	cancel           context.CancelFunc
-	logSession       string
+	// request is the agent's request context: it ends when the agent leaves.
+	request    context.Context
+	logSession string
 	// failure is the labelled check failure that canceled the connection.
 	failure sessionFailure
 }
@@ -142,15 +144,37 @@ type peerTransport struct {
 	remote   netip.Addr
 }
 
+// authenticate binds the client certificate to the signer's identity. A
+// refusal, or an answer that does not match the certificate, ends the stream
+// as permission_denied; a call that reaches no decision is asked again within
+// the deadline and then ends it as unavailable, so a node that reconnects
+// while the signer is still down keeps its backoff instead of stopping.
 func (g *Gateway) authenticate(ctx context.Context, cert *x509.Certificate) (Peer, error) {
 	deadline, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	peer, err := g.Authority.Authenticate(deadline, cert)
-	if err != nil || peer.Identity == nil || peer.Fingerprint != sha256.Sum256(cert.Raw) {
-		return Peer{}, agentwire.Denied()
+	var peer Peer
+	err := retryCheck(deadline, reasonAuthorityUnavailable, func(ctx context.Context) error {
+		var err error
+		peer, err = g.Authority.Authenticate(ctx, cert)
+		if err != nil && deniedByAuthority(err) {
+			return ended(reasonAuthorityDenied, agentwire.Denied())
+		}
+		return err
+	})
+	if err != nil {
+		return Peer{}, err
+	}
+	if peer.Identity == nil || peer.Fingerprint != sha256.Sum256(cert.Raw) {
+		return Peer{}, ended(reasonAuthorityDenied, agentwire.Denied())
 	}
 	peer.ExpiresAt = cert.NotAfter
-	return peer, g.checkQuarantine(deadline, peer)
+	if time.Now().After(peer.ExpiresAt) {
+		return Peer{}, ended(reasonCertExpired, agentwire.Denied())
+	}
+	if err := g.checkQuarantine(deadline, peer); err != nil {
+		return Peer{}, err
+	}
+	return peer, nil
 }
 
 // SameIdentity compares the certificate-bound scope and approved roles.
@@ -168,13 +192,14 @@ func (g *Gateway) promote(ctx context.Context, conn *connection, session string)
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	if err := g.Authority.CheckActiveSession(bounded, conn.peer, session); err != nil {
-		return agentwire.Denied()
+		return authorityEnd(err)
 	}
 	if g.active == nil {
 		g.active = make(map[sessionIdentity]*connection)
 	}
 	key := sessionIdentityOf(conn.peer)
 	if old := g.active[key]; old != nil && old != conn {
+		old.failure.record(ended(reasonSuperseded, agentwire.Denied()))
 		old.cancel()
 	}
 	g.active[key] = conn
@@ -183,7 +208,7 @@ func (g *Gateway) promote(ctx context.Context, conn *connection, session string)
 
 func (g *Gateway) finishConnection(ctx context.Context, conn *connection, session string) {
 	g.release(conn)
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
 	defer cancel()
 	_ = g.Authority.CloseSession(bounded, conn.peer, session)
 }
