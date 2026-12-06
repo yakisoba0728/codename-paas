@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -129,9 +130,14 @@ func (c *renewalConnection) nextCertificate(ctx context.Context) (tls.Certificat
 	}
 }
 
+// replacementConnection opens sessions with the renewed certificate until
+// one is ready to take over from previous. It stops, like the node's
+// reconnects (reconnectPolicy), when the CP refuses the candidate or the
+// journal diverged; after any other failure it tries again at once, then
+// after a pause that doubles up to the reconnect maximum and starts over
+// after a candidate that lasted settled.
 func replacementConnection(ctx context.Context, cert tls.Certificate, run renewalRun, previous *renewalConnection) (*renewalConnection, error) {
-	firstAttempt := true
-	for {
+	return defaultReconnect.replacement(ctx, func() (*renewalConnection, error) {
 		candidate := startRenewalConnection(ctx, cert, true, run)
 		select {
 		case <-ctx.Done():
@@ -145,20 +151,40 @@ func replacementConnection(ctx context.Context, cert tls.Certificate, run renewa
 		case <-candidate.done:
 		}
 		candidate.stop()
-		if errors.Is(candidate.err, session.ErrDiverged) {
-			return nil, candidate.err
+		return nil, candidate.err
+	})
+}
+
+func (p reconnectPolicy) replacement(ctx context.Context, attempt func() (*renewalConnection, error)) (*renewalConnection, error) {
+	delay := time.Duration(0)
+	for {
+		started := time.Now()
+		candidate, err := attempt()
+		if candidate != nil {
+			return candidate, nil
 		}
-		if firstAttempt {
-			firstAttempt = false
-			continue
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		timer := time.NewTimer(time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
+		if errors.Is(err, session.ErrDiverged) || session.Refused(err) {
+			return nil, err
 		}
+		if time.Since(started) >= p.settled {
+			delay = 0
+		}
+		if delay > 0 {
+			// The reason is a fixed label, never the raw error.
+			slog.WarnContext(ctx, "renewal candidate session ended; connecting again",
+				"reason", session.FailureReason(err), "retry_in", delay)
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		delay = min(max(2*delay, p.first), p.max)
 	}
 }
 
