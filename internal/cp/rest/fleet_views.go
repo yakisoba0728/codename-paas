@@ -2,6 +2,7 @@ package rest
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -126,6 +127,11 @@ func fleetAssignmentView(scope ports.TenantScope, row ports.FleetAssignment) ser
 	}
 	if row.Retired != nil {
 		status.Phase = server.CommonPhaseDecommissioned
+	} else if row.Serving != nil {
+		status.Conditions = append(status.Conditions, assignmentServingCondition(*row.Serving))
+		if !row.Serving.Ready {
+			status.Phase = server.CommonPhaseDegraded
+		}
 	}
 	return server.Assignment{ApiVersion: server.CodenameExamplev1alpha1, Kind: "Assignment", Metadata: meta, Status: status,
 		Spec: server.AssignmentSpec{PlacementRef: server.UID(row.Placement), ServerRef: server.UID(row.Server), Slot: row.Slot,
@@ -171,4 +177,16 @@ func fleetQuarantineConnection(connection ports.IdentityConnection) server.Agent
 		CertificateFingerprint: "sha256:" + connection.CertificateFingerprint.String(),
 		RemoteAddress:          connection.Address.String(),
 	}
+}
+
+// assignmentServingCondition shows the edge's signed view of a routed Docker
+// slot. An excluded backend is a deficit of the placement: the operator
+// restores the node or reviews a relocation. Docker never refills it alone.
+func assignmentServingCondition(serving ports.FleetAssignmentServing) server.Condition {
+	condition := server.Condition{Type: "Ready", Status: "True", Reason: "EdgeServing", LastTransitionTime: serving.ObservedAt,
+		Message: new(fmt.Sprintf("edge serves %d of %d desired replicas", serving.ReadyReplicas, serving.Desired))}
+	if !serving.Ready {
+		condition.Status, condition.Reason = "False", "EdgeExcluded"
+	}
+	return condition
 }
