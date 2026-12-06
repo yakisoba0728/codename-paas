@@ -101,7 +101,7 @@ type Gateway struct {
 }
 
 type connection struct {
-	workloadReports  inventorySession
+	workloadReports  resourceReports
 	candidateReports resourceReports
 	ctx              context.Context
 	peer             Peer
