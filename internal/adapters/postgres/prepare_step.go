@@ -227,7 +227,8 @@ JOIN agents AS agent ON (agent.org_id, agent.target_id) = (target.org_id, target
 JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
     AND (revision.id::text = restart.change->>'Revision'
        OR (o.action = 'planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
-           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')
+           OR (p.typed_input ? 'oci' AND (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id
+               OR revision.id = release.revision_id))
            OR (` + approvedGitRevision + `)))
        OR (o.action IN ('planReleaseRollback','planResolveHeldOperation') AND revision.id = release.revision_id))
 LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)

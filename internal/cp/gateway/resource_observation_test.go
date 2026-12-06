@@ -276,6 +276,25 @@ func TestConnectorCandidateReportsDoNotShareInventoryCadence(t *testing.T) {
 	}
 }
 
+// A node that runs several Docker workloads reports each one every sweep. The
+// candidate of a second application must keep its ready interval.
+func TestDockerWorkloadReportsDoNotShareNodeCadence(t *testing.T) {
+	l := newConnectorFixture(t).session
+	l.connection = new(connection)
+	var gateway Gateway
+	now := time.Now()
+	for i := range 5 {
+		at := now.Add(time.Duration(i) * 5 * time.Second)
+		if !gateway.admitWorkloadEvidence(l, work.ID{1}, false, at) ||
+			!gateway.admitWorkloadEvidence(l, work.ID{2}, false, at.Add(10*time.Millisecond)) {
+			t.Fatalf("a workload ready report was dropped on tick %d", i)
+		}
+	}
+	if gateway.admitWorkloadEvidence(l, work.ID{2}, false, now.Add(21*time.Second)) {
+		t.Fatal("a workload reported again inside its admission interval")
+	}
+}
+
 // R-KR6: a cluster connector reports its Kubernetes route resources, which
 // carry the applied route work and no transition evidence.
 func TestGatewayQueuesConnectorRouteObservation(t *testing.T) {

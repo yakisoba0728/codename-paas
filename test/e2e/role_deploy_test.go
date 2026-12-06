@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/moby/moby/api/types/container"
@@ -177,6 +178,8 @@ func TestE2E15(t *testing.T) {
 	independent := other.releaseImage(t, next)
 	hidden(t, s.api.call(t, http.MethodGet, other.appPath(), s.owner.session, nil, nil))
 	path := "/api/v1/operations/" + queued.Metadata.Uid.String()
+	// Release acceptance advances the application generation after apply returns.
+	own.waitReleaseAccepted(t, queued)
 	competing := s.plan(t, own.appPath()+"/releases/plan", map[string]any{
 		"baseGeneration": own.appGeneration(t), "oci": map[string]string{"digest": next},
 	})
@@ -208,6 +211,23 @@ func TestE2E15(t *testing.T) {
 	hidden(t, own.owner.get(t, "reject cross-organization workload logs", other.appPath()+"/logs"))
 	assertRoleCanaries(t, s)
 	t.Skip("여정 전제: 실제 앱 로그 스풀·상한과 중단된 작업 임대 회수의 결속 단언 미연결")
+}
+
+func (r *deployTenant) waitReleaseAccepted(t *testing.T, op server.Operation) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for {
+		var accepted bool
+		require(t, r.stack.admin.QueryRow(t.Context(), `SELECT EXISTS (SELECT FROM codename.operations
+WHERE org_id=$1 AND id=$2 AND release_id IS NOT NULL)`, r.stack.org, op.Metadata.Uid.String()).Scan(&accepted))
+		if accepted {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("operation %s did not accept its release", op.Metadata.Uid)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 func (n *stackNode) sessionID(t *testing.T) string {

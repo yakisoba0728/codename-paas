@@ -60,14 +60,18 @@ func (g *Gateway) recordWorkloadEvidence(ctx context.Context, s stream, l live, 
 	return g.queueReport(ctx, l, frame)
 }
 
-// Connector candidates and node inventory report independently. Giving each
-// candidate its own cadence prevents inventory from breaking ready intervals.
+// workloadEvidenceInterval admits one ready report per resource within the
+// agent's report cadence, leaving room for transport jitter.
+const workloadEvidenceInterval = 3 * time.Second
+
+// Each prepared resource reports on its own cadence, apart from node inventory.
+// A node runs several workloads, and a shared cadence would let the first
+// reported workload starve another candidate's ready interval.
 func (g *Gateway) admitWorkloadEvidence(l live, resource work.ID, connector bool, now time.Time) bool {
 	if connector {
-		return l.connection.candidateReports.admitAfter(resource, work.Digest{}, now, 3*time.Second)
+		return l.connection.candidateReports.admitAfter(resource, work.Digest{}, now, workloadEvidenceInterval)
 	}
-	allowed, _, _ := g.inventoryLimits.admit(l.scope(), &l.connection.workloadReports, now)
-	return allowed
+	return l.connection.workloadReports.admitAfter(resource, work.Digest{}, now, workloadEvidenceInterval)
 }
 
 func (g *Gateway) receiveObservation(ctx context.Context, s stream, l live, message *agentwire.Observation) error {
