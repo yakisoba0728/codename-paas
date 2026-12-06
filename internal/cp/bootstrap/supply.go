@@ -42,17 +42,26 @@ func supplyDependencies(backing *postgres.PlanStore, config ReleaseDependencies)
 			if err != nil {
 				return nil, 0, err
 			}
+			var platforms []string
 			if source.PullCredential != (work.ID{}) {
 				if config.InspectPrivateRegistry == nil {
 					return nil, 0, errcode.PLATFORM002
 				}
-				platforms, err := config.InspectPrivateRegistry(ctx, ports.RegistryInspection{
+				platforms, err = config.InspectPrivateRegistry(ctx, ports.RegistryInspection{
 					Scope: source.Scope, Application: app, Registry: registryID, PullVersion: source.PullCredential,
 					ApplicationGeneration: work.Generation(base), RegistryGeneration: source.Generation, TrustGeneration: source.TrustGeneration, Digest: digest,
 				})
-				return platforms, source.Generation, registryInspectionError(err)
+				err = registryInspectionError(err)
+			} else {
+				platforms, err = inspect(ctx, source, digest)
 			}
-			platforms, err := inspect(ctx, source, digest)
+			if errors.Is(err, errcode.RES001) {
+				// A manifest the collector deleted is reported as in collection
+				// until the claim is released.
+				if reserved := backing.ArtifactCollectionReserved(ctx, tx, app, registryID, digest); reserved != nil {
+					return nil, 0, reserved
+				}
+			}
 			return platforms, source.Generation, err
 		}}
 }

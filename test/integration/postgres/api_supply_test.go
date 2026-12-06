@@ -31,6 +31,7 @@ import (
 	client "github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
@@ -65,6 +66,7 @@ func TestPostgresSupplyREST(t *testing.T) {
 	t.Run("Source", f.checkSupplySource)
 	t.Run("Artifact", f.checkSupplyArtifact)
 	t.Run("ArtifactCollectionConflict", f.checkArtifactCollectionConflict)
+	t.Run("CollectedManifestConflict", f.checkCollectedManifestConflict)
 	t.Run("Secret", f.checkSupplySecret)
 	t.Run("HumanSecretStepUp", f.checkHumanSecretStepUp)
 	t.Run("AISecret", f.checkAISecret)
@@ -126,8 +128,11 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 		StepUp: f.auth, Confirmation: f.auth.ConsumeConfirmationInTx, SecretStage: seal,
 		InspectPrivateRegistry: inspectPrivate,
 		InspectRegistry: func(_ context.Context, source postgres.ArtifactRegistry, digest work.Digest) ([]string, error) {
-			if source.Origin != "https://registry.example.test" || (digest != (work.Digest{1}) && digest != (work.Digest{2})) {
+			if source.Origin != "https://registry.example.test" || (digest != (work.Digest{1}) && digest != (work.Digest{2}) && digest != collectedManifest) {
 				return nil, fmt.Errorf("unexpected registry request")
+			}
+			if digest == collectedManifest {
+				return nil, errcode.RES001
 			}
 			return []string{"linux/amd64"}, nil
 		},
@@ -560,6 +565,34 @@ func (f *supplyFixture) checkArtifactCollectionConflict(t *testing.T) {
 		f.org.String(), f.registry.String(), digest[:])
 	// A conflict leaves the plan and idempotency key available for the republished image.
 	f.callHeaders(t, false, "POST", path, ci, map[string]string{}, headers, http.StatusAccepted, &server.Operation{})
+}
+
+// collectedManifest is a digest whose manifest the registry no longer serves.
+var collectedManifest = work.Digest{3}
+
+// A collector that deleted the manifest but has not released its claim keeps
+// the digest in collection, so resubmitting it is a conflict, not a missing
+// manifest.
+func (f *supplyFixture) checkCollectedManifestConflict(t *testing.T) {
+	digest := collectedManifest
+	f.exec(t, "INSERT INTO codename.registry_collection_claims(org_id, registry_id, digest) VALUES ($1,$2,$3)",
+		f.org.String(), f.registry.String(), digest[:])
+	f.tidyCollectionClaim(t, digest)
+	submit := f.envPath + "/applications/" + f.app.String() + "/artifacts/plan"
+	input := server.ArtifactPlan{BaseGeneration: 1, Digest: "sha256:" + digest.String(), RegistryRef: server.UID(f.registry)}
+	var problem server.Problem
+	f.callHeaders(t, false, "POST", submit, f.bearer, input, map[string]string{"Idempotency-Key": rand.Text()},
+		http.StatusConflict, &problem)
+	if problem.Code != "E-RES-002" {
+		t.Fatalf("collected manifest resubmission: %+v", problem)
+	}
+	f.exec(t, "UPDATE codename.registry_collection_claims SET deleted_at=clock_timestamp() WHERE org_id=$1 AND registry_id=$2 AND digest=$3",
+		f.org.String(), f.registry.String(), digest[:])
+	f.callHeaders(t, false, "POST", submit, f.bearer, input, map[string]string{"Idempotency-Key": rand.Text()},
+		http.StatusNotFound, &problem)
+	if problem.Code != "E-RES-001" {
+		t.Fatalf("released claim must report the missing manifest: %+v", problem)
+	}
 }
 
 func (f *supplyFixture) tidyCollectionClaim(t *testing.T, digest work.Digest) {

@@ -79,6 +79,32 @@ FROM codename.applications WHERE org_id=$1 AND name='scoped-ci'`, ref.Organizati
 	t.Run("ConflictingSupplyFinalizationFinishesOnlyItsOwnOperation", func(t *testing.T) {
 		fixture.checkConflictingSupplyFinalization(t, f.workerDSN)
 	})
+	t.Run("CollectedImageIsRefusedAtApproval", fixture.checkCollectedImageRefused)
+}
+
+// An OCI release of a digest the registry collector still holds is refused
+// when it is approved, before source intake could attach the image.
+func (f deploymentSupplyFixture) checkCollectedImageRefused(t *testing.T) {
+	image := work.Digest{97}
+	org := f.scope.Ref().OrganizationID
+	f.exec(t, "INSERT INTO codename.registry_collection_claims(org_id, registry_id, digest) VALUES ($1,$2,$3)",
+		org.String(), f.registry.String(), image[:])
+	defer f.exec(t, "DELETE FROM codename.registry_collection_claims WHERE org_id=$1 AND registry_id=$2 AND digest=$3",
+		org.String(), f.registry.String(), image[:])
+	input := deploy.Request{OCI: &deploy.OCIInput{Digest: "sha256:" + image.String(), RegistryRef: &f.registry}, BaseGeneration: f.generation(t)}
+	request := model.RequestID(newFixtureID(t))
+	plan, err := f.service.Create(f.ctx, plans.CreateRequest{Scope: f.scope, RequestID: request, Action: deploy.Action, Target: f.app,
+		IdempotencyKey: rand.Text(), Input: input})
+	require(t, err)
+	_, err = f.service.Apply(f.ctx, plans.ApplyRequest{Scope: f.scope, RequestID: request,
+		PlanID: plan.ID, IfMatch: plans.ETag(plan.Digest), IdempotencyKey: rand.Text()})
+	expectCode(t, err, errcode.RES002)
+	var accepted int
+	require(t, f.admin.QueryRow(f.ctx, "SELECT count(*) FROM codename.operations WHERE org_id=$1 AND plan_id=$2",
+		org, plan.ID).Scan(&accepted))
+	if accepted != 0 {
+		t.Fatalf("a collected image was approved as %d operations", accepted)
+	}
 }
 
 func (f deploymentSupplyFixture) checkDeploymentConflictDuringSourceIntake(t *testing.T) {
