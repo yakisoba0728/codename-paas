@@ -68,6 +68,11 @@ def definitions(profile, round_number):
                 "files": ([f"{name}-host.lab.json", "k3s-runtime-host-coverage.out", "k3s.lab.json", "round-suites.json"]
                           if path == K3S else ["round-suites.json"]),
             })
+    if profile == "rc" and round_number >= 6:
+        jobs.append({
+            "id": "ir6-e2e-roles", "class": "lab", "lab": "isolated", "timeout": 90,
+            "gates": ["test-e2e-roles"], "files": ["e2e-results.json", "scenario-status.tsv"],
+        })
     ids = [job["id"] for job in jobs]
     if len(set(ids)) != len(ids):
         raise RuntimeError("CI 잡 ID가 중복됩니다.")

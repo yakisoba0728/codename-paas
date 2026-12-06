@@ -225,4 +225,9 @@ if [[ ${CI_JOB:-} == ir6-e2e ]]; then
     scripts/ci/prepare-runner images docker buildkit
 fi
 
+if [[ ${CI_JOB:-} == ir6-e2e-roles ]]; then
+    export CODENAME_E2E_K3S_ROUTES=1
+    scripts/ci/prepare-runner images docker buildkit
+fi
+
 "$@"
