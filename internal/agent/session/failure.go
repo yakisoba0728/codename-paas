@@ -17,6 +17,16 @@ type authorityFailure string
 func (f authorityFailure) Error() string        { return ErrAuthority.Error() + ": " + string(f) }
 func (f authorityFailure) Is(target error) bool { return target == ErrAuthority }
 
+// unanswered is a session the node ended because the CP answered a frame
+// neither with its answer nor by ending the stream within the node's wait.
+// The CP decided nothing, so the node connects again (Transient). The value
+// is a fixed label naming the wait.
+type unanswered string
+
+func (u unanswered) Error() string {
+	return "agent session: no answer from the control plane: " + string(u)
+}
+
 // FailureReason names why a session ended with a fixed label that carries no
 // runtime data: the failed authority check, a diverged journal, the stream
 // closing, cancellation, or "other".
@@ -27,6 +37,10 @@ func FailureReason(err error) string {
 		return "none"
 	case errors.As(err, &authority):
 		return "authority:" + string(authority)
+	case errors.As(err, new(unanswered)):
+		var wait unanswered
+		errors.As(err, &wait)
+		return "unanswered:" + string(wait)
 	case errors.As(err, new(streamEnded)):
 		return "stream-ended:" + agentwire.StreamEndCode(err)
 	case errors.Is(err, ErrAuthority):
@@ -57,13 +71,37 @@ func (e streamEnded) Unwrap() error { return e.err }
 // as the stream's receive returned it.
 func EndedByStream(err error) error { return streamEnded{err: err} }
 
-// Transient reports a session the control plane ended as unavailable: it
-// decided nothing about the node, so the node connects again and sends its
-// unacknowledged receipts. A refusal, a diverged journal or any failure the
-// node found itself is not transient.
+// Transient reports a session the control plane ended as unavailable, or
+// left unanswered past the node's wait: it decided nothing about the node,
+// so the node connects again and sends its unacknowledged receipts. A
+// refusal, a diverged journal or any failure the node found itself is not
+// transient.
 func Transient(err error) bool {
 	var end streamEnded
-	return errors.As(err, &end) && agentwire.IsUnavailable(end.err)
+	return errors.As(err, &end) && agentwire.IsUnavailable(end.err) || errors.As(err, new(unanswered))
+}
+
+// Refused reports a session the control plane ended with a refusal
+// (permission_denied): a decision about the node, after which it does not
+// connect again.
+func Refused(err error) bool {
+	var end streamEnded
+	return errors.As(err, &end) && agentwire.IsDenied(end.err)
+}
+
+// handshakeEnd names how the CP ended the stream during the handshake, when
+// it ended it with a code: a session check that reached no decision ends it
+// as unavailable, which the node must tell from a refusal to connect again.
+// A canceled or closed stream and a local failure stay as they are.
+func handshakeEnd(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	switch agentwire.StreamEndCode(err) {
+	case "eof", "unknown", "canceled", "deadline_exceeded":
+		return err
+	}
+	return EndedByStream(err)
 }
 
 // endRecorder keeps the error the stream's receive ended with.

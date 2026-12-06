@@ -336,13 +336,15 @@ func (l *live) handshake(ctx context.Context) error {
 	rand.Read(h.ClientNonce)
 	l.hello = h
 	sent := time.Now()
-	if err := l.stream.Send(h); err != nil {
+	if err := l.stream.Send(h); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
+	// A send that found the stream ended returns io.EOF; the receive returns
+	// how the CP ended it.
 	frame, err := l.stream.Receive()
 	received := time.Now()
 	if err != nil {
-		return err
+		return handshakeEnd(ctx, err)
 	}
 	cp, ok := frame.(*workcodec.HelloResult)
 	if !ok {
@@ -382,7 +384,7 @@ func (l *live) prove(ctx context.Context) error {
 	if regression != nil {
 		frame, err := l.stream.Receive()
 		if err != nil {
-			return err
+			return handshakeEnd(ctx, err)
 		}
 		p, ok := frame.(*workcodec.ProtocolProblem)
 		if !ok || p.Code != "journal-diverged" {

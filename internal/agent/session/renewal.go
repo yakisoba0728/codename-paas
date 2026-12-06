@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -29,7 +30,7 @@ func (l *live) renewCertificate(ctx context.Context, request Renewal) error {
 	if err := l.sendReport(ctx, frame, frame.ReportProof); err != nil {
 		return err
 	}
-	return l.await(ctx, func(frame workcodec.Message) (bool, error) {
+	return l.await(ctx, agentwire.FrameAnswerWait, "renewal-wait", func(frame workcodec.Message) (bool, error) {
 		result, ok := frame.(*workcodec.CertificateResult)
 		if !ok {
 			return false, nil
