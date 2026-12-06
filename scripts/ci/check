@@ -401,6 +401,7 @@ unavailable() {
 # The full-stack fixture prepares its database with the shipped `install database`, which runs the pinned goose.
 test_e2e() (
     local goose work result=0
+    local -a ledger=(python3 -I test/security/rc/evidence.py)
     goose=$("$install_tool" goose)
     work=$(mktemp -d /tmp/cn-e2e-tools.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
@@ -408,7 +409,10 @@ test_e2e() (
     export CN_TEST_GOOSE="$work/goose"
     python3 -E -B test/e2e/run.py "$evidence" || result=$?
     if [[ -f "$evidence/e2e-results.json" ]]; then
-        python3 -I test/security/rc/evidence.py "$evidence" || result=$?
+        if [[ ${CI_JOB:-} == ir6-e2e && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+            ledger=(phase_time rc-ledger scripts/ci/run-rc-ledger)
+        fi
+        "${ledger[@]}" "$evidence" || result=$?
     fi
     return "$result"
 )

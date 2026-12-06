@@ -790,6 +790,11 @@ def main(evidence, strict=False, release=None, lanes=None):
         for name in OUTPUTS:
             (staging / name).rename(evidence / name)
     later = sum(len(row["out_of_release"]) for row in inventory)
+    cells = [case for row in inventory for case in row["cases"]]
+    passed = sum(case["result"]["status"] == "passed" for case in cells)
+    required_cells = len(cells) + sum(len(row["unbound_cases"]) for row in inventory)
+    advisories_passed = sum(row["status"] == "passed" for row in inventory)
+    print(f"RC 원장 ready={report['ready']}, 셀 {passed}/{required_cells}, 권고 {advisories_passed}/{len(inventory)}")
     print(f"Critical 권고 {len(inventory)}건(출시 {release}, 후보 {RELEASE_FILE} {declared}), "
           f"개별 시험 미등록 {len(missing)}건, 증거 미완료 {len(incomplete)}건, "
           f"부분 관측 시험 {partial}건, 해당 출시 범위 밖 {LATER} {later}건(둘 다 통과로 세지 않음)")

@@ -216,4 +216,13 @@ if (( ir >= 3 )); then
     fi
 fi
 
+if [[ ${CI_JOB:-} == ir6-e2e ]]; then
+    # The E2E namespace smoke uses the host cluster. Its route profiles and the ledger own disposable clusters.
+    CODENAME_K3S_IMAGE_ARCHIVE_DIR=$(realpath -e -- "${CI_K3S_ARCHIVES_CACHE_DIR:?k3s 이미지 아카이브가 필요합니다.}")
+    scripts/ci/prepare-runner k3s-images "$CODENAME_K3S_IMAGE_ARCHIVE_DIR"
+    export CODENAME_K3S_IMAGE_ARCHIVE_DIR CODENAME_K3S_SNAPSHOTTER=overlayfs
+    # The builder fixture copies these pinned images from the outer engine to its private engine.
+    scripts/ci/prepare-runner images docker buildkit
+fi
+
 "$@"

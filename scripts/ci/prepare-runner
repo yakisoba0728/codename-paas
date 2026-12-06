@@ -235,7 +235,8 @@ case "${1:-}" in
         for name in "$@"; do
             reference=$(image_pin "$name")
             docker image pull "$reference"
-            docker image inspect "$reference" --format '{{json .RepoDigests}}' | grep -Fq "\"$reference\""
+            # RepoDigests omits tags and can shorten the default registry and namespace.
+            docker image inspect "$reference" --format '{{json .RepoDigests}}' | grep -Fq "@${reference##*@}\""
         done
         ;;
     *)

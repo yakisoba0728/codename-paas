@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+cd -- "$(dirname -- "$0")/../.."
+evidence=${1:?원장 증거 디렉터리를 지정하세요.}
+work=$(mktemp -d /tmp/cn-rc-tools.XXXXXXXX)
+candidate="$work/candidate"
+cleanup() {
+    local status=$?
+    if [[ -f $candidate/REGISTRY_ID ]]; then
+        docker rm -fv "$(<"$candidate/REGISTRY_ID")" >/dev/null || status=1
+    fi
+    rm -rf -- "$work"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+sha=$(git rev-parse --verify HEAD)
+cosign=$(scripts/ci/install-tool cosign)
+key="$work/candidate-key"
+COSIGN_PASSWORD='' "$cosign" generate-key-pair --output-key-prefix "$key"
+COSIGN_PASSWORD='' CANDIDATE_KEY="$key.key" CANDIDATE_PUBLIC_KEY="$key.pub" CANDIDATE_OUT="$candidate" \
+    scripts/release/local-candidate.sh "$sha"
+rm -- "$key.key"
+
+# This is the distinct upgrade target used in the successful local ledger. Build its agent with the release
+# compiler flags from local-candidate.sh. The journey publishes these bytes in its own signed TUF repository.
+next_sha=41a8e62a87a2f03b80a2feb3f2c649af1888ce32
+next="$work/next"
+mkdir -p "$next/linux-amd64" "$work/source"
+git archive "$next_sha" | tar -x -C "$work/source"
+(
+    cd -- "$work/source"
+    GOENV=off GOFLAGS='' GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 \
+        go build -mod=readonly -trimpath -buildvcs=false -o "$next/linux-amd64/codename-agent" ./cmd/codename-agent
+)
+printf '%s\n' "$next_sha" > "$next/SOURCE_COMMIT"
+read -r digest _ < <(sha256sum -- "$next/linux-amd64/codename-agent")
+printf 'platform\tartifact\tdigest\nlinux/amd64\tcodename-agent\tsha256:%s\n' "$digest" > "$next/BOM.tsv"
+
+export CODENAME_TEST_AGENT_UPGRADE_CANDIDATE="$candidate" CODENAME_TEST_AGENT_UPGRADE_NEXT="$next"
+export CODENAME_TEST_RC_CANDIDATE_PUBLIC_KEY="$key.pub" CODENAME_TEST_COSIGN="$cosign"
+export CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 CODENAME_TEST_BUILDKIT=1 CODENAME_TEST_PRIVATE_REGISTRY=1
+export CODENAME_TEST_R2_PRODUCT=1 CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_K3S=1 CODENAME_TEST_RC_K3S=1
+export TESTCONTAINERS_RYUK_DISABLED=true GOFLAGS='-mod=readonly -p=2'
+run_id=$(openssl rand -hex 6)
+export CODENAME_INTEGRATION_RUN_ID="rc$run_id"
+
+make --no-print-directory test-rc-ledger RC_STRICT=1 RC_EVIDENCE_DIR="$evidence"

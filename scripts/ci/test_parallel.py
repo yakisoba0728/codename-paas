@@ -98,6 +98,11 @@ class ParallelTest(unittest.TestCase):
              mock.patch.dict(suite.__globals__, {"execute": execute, "candidate_release": lambda: "v0.1"}):
             self.assertTrue(suite(root, "ir6-e2e", {"ids": ["E2E-25"], "labs": ["postgres"]}))
 
+    def test_e2e_waits_for_k3s_archives_and_keeps_the_namespace_smoke_host(self):
+        job = next(job for job in CI["definitions"]("rc", 6) if job["id"] == "ir6-e2e")
+        self.assertEqual(CI["matrix"](job), "isolated")
+        self.assertEqual(job["lab"], "host")
+
     def test_required_jobs_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
