@@ -1,6 +1,6 @@
 """Run the IR-0 live labs and archive scoped Linux resource measurements."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -17,7 +18,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from host_k3s_lock import host_lock
-from lab_resources import KUBECONFIG, cgroup_stats, output, pins, preflight, residue, sample_docker, temporary_bytes
+from lab_resources import DOCKER, KUBECONFIG, cgroup_stats, output, pins, preflight, residue, sample_docker, temporary_bytes
 
 LABS = {
     "postgres": ("CODENAME_TEST_POSTGRES", ("TestPostgres_Bundle", "TestDocker_CanceledProvisioning", "TestLiveImagePins")),
@@ -25,6 +26,68 @@ LABS = {
     "k3s": ("CODENAME_TEST_K3S", ("TestK3s_NamespaceBoundary",)),
 }
 K3S_TEST = "TestK3s_NamespaceBoundary"
+
+
+def stop_diagnostic(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+@contextmanager
+def postgres_logs(path, label, since):
+    """Read the owned container's logs before the Go fixture removes it, even if it exits between samples."""
+    stopped = threading.Event()
+    with path.open("w") as trace, subprocess.Popen(
+        [*DOCKER, "events", "--since", since, "--filter", f"label={label}", "--filter", "type=container",
+         "--filter", "event=start", "--format", "{{.Actor.ID}}"],
+        text=True, stdout=subprocess.PIPE, stderr=trace,
+    ) as events:
+        def capture():
+            container = events.stdout.readline().strip()
+            if not container:
+                return
+            try:
+                target = '연결 대상={{json .NetworkSettings.Ports}}'
+                subprocess.run([*DOCKER, "inspect", "--format", target, container], timeout=3,
+                               stdout=trace, stderr=subprocess.STDOUT, check=False)
+                with subprocess.Popen([*DOCKER, "logs", "--follow", "--tail", "80", container],
+                                      stdout=trace, stderr=subprocess.STDOUT) as logs:
+                    while not stopped.wait(0.1) and logs.poll() is None:
+                        pass
+                    stop_diagnostic(logs)
+            except (OSError, subprocess.SubprocessError) as err:
+                print(f"PostgreSQL 컨테이너 진단 오류 {err}", file=trace, flush=True)
+
+        reader = threading.Thread(target=capture)
+        reader.start()
+        try:
+            yield
+        finally:
+            stopped.set()
+            stop_diagnostic(events)
+            reader.join()
+
+
+def postgres_failure(evidence, label, since, report):
+    print(f"postgres: 시험 종료 코드 {report.get('test_exit_code', '미실행')}, "
+          f"원인 {report.get('error', '계측 또는 정리 중 실패')}", file=sys.stderr, flush=True)
+    for name in ("postgres.test.jsonl", "postgres.container.log"):
+        path = evidence / name
+        if path.exists():
+            lines = path.read_text(errors="replace").splitlines()
+            print(f"{name} 마지막 {min(len(lines), 80)}줄", *lines[-80:], sep="\n", file=sys.stderr, flush=True)
+    try:
+        history = output(*DOCKER, "events", "--since", since, "--until", str(time.time()),
+                         "--filter", f"label={label}", "--filter", "type=container",
+                         "--format", '{{.Action}} {{.Actor.Attributes.name}} {{.Actor.Attributes.exitCode}}')
+        print("PostgreSQL 컨테이너 이벤트 (동작, 이름, 종료 코드)", history or "관측된 이벤트 없음",
+              sep="\n", file=sys.stderr, flush=True)
+    except (OSError, subprocess.SubprocessError) as err:
+        print(f"PostgreSQL 컨테이너 이벤트 조회 실패 {err}", file=sys.stderr, flush=True)
 
 
 def passed_tests(path, required, gate):
@@ -61,7 +124,7 @@ def passed_tests(path, required, gate):
             "config_map_uid": config_map_uid, "forbidden": forbidden}
 
 
-def execute(lab, evidence, gate, lock, report):
+def execute(lab, evidence, gate, lock, report, since):
     toggle, required = LABS[lab]
     env = {
         **os.environ, **dict.fromkeys((name for name, _ in LABS.values()), "0"),
@@ -103,8 +166,9 @@ def execute(lab, evidence, gate, lock, report):
                 "-test.run", "^(" + "|".join(required) + ")$",
             ]
             test_started = time.monotonic()
-            with subprocess.Popen(command, stdout=log, env=env, cwd="internal/testkit",
-                                  start_new_session=True) as proc:
+            diagnostics = postgres_logs(evidence / "postgres.container.log", label, since) if lab == "postgres" else nullcontext()
+            with diagnostics, subprocess.Popen(command, stdout=log, env=env, cwd="internal/testkit",
+                                               start_new_session=True) as proc:
                 try:
                     while proc.poll() is None:
                         report["test_temp_disk_sampled_peak_bytes"] = max(
@@ -129,6 +193,7 @@ def execute(lab, evidence, gate, lock, report):
                         except subprocess.TimeoutExpired:
                             os.killpg(proc.pid, signal.SIGKILL)
             report["test_seconds"] = round(time.monotonic() - test_started, 3)
+            report["test_exit_code"] = proc.returncode
             if proc.returncode:
                 raise RuntimeError(f"{lab}: 시험 종료 코드 {proc.returncode}")
             if k3s_pid:
@@ -141,8 +206,8 @@ def execute(lab, evidence, gate, lock, report):
             raise RuntimeError(f"{lab}: {report['sampling_error']}")
         if lab != "k3s" and len(peers) != {"postgres": 1, "dind": 6}[lab]:
             raise RuntimeError(f"{lab}: 컨테이너 자원 계측 누락")
-        if any(not complete_sample(peak) for peak in peers.values()):
-            raise RuntimeError(f"{lab}: 컨테이너 자원 계측값 없음")
+        if incomplete := {container: peak for container, peak in peers.items() if not complete_sample(peak)}:
+            raise RuntimeError(f"{lab}: 컨테이너 자원 계측값 없음 {incomplete}")
         report["passed_tests"] = list(required)
     finally:
         report["elapsed_seconds"] = round(time.monotonic() - started, 3)
@@ -161,17 +226,26 @@ def main(evidence, labs):
     evidence = Path(evidence).resolve()
     for lab in labs:
         gate = "cn-r0v2-" + uuid.uuid4().hex
+        since = str(time.time())
+        label = f"codename.example/ir0-gate={gate}"
         report = {"run": gate, "lab": lab, "status": "failed"}
         images = {"postgres": ("postgres",), "dind": ("docker", "busybox"), "k3s": ()}[lab]
         report["images"] = ["@".join(lock["image", name][:2]) for name in images]
         try:
             with host_lock(gate) if lab == "k3s" else nullcontext():
-                execute(lab, evidence, gate, lock, report)
+                execute(lab, evidence, gate, lock, report, since)
             report["status"] = "passed"
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as err:
+            report["error"] = str(err)
+            if lab == "postgres":
+                postgres_failure(evidence, label, since, report)
+            raise
         finally:
             report_file = evidence / f"{lab}.lab.json"
             report_file.write_text(json.dumps(report, indent=2) + "\n")
             print(f"{lab}: {report['status']} ({report_file})", flush=True)
+            if lab == "postgres" and report["status"] == "passed":
+                (evidence / "postgres.container.log").unlink(missing_ok=True)
 
 
 def interrupted(signum, _frame):
