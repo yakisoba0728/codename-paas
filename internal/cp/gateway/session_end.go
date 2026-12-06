@@ -19,6 +19,8 @@ const (
 	reasonQuarantineActive     = "quarantine-active"
 	reasonQuarantineError      = "quarantine-error"
 	reasonReceiptMismatch      = "receipt-mismatch"
+	reasonAckUnavailable       = "ack-unavailable"
+	reasonSuperseded           = "superseded"
 )
 
 // sessionEnd is the error the gateway ends a session with, labelled by the
@@ -64,6 +66,17 @@ func (f *sessionFailure) cause() error {
 // check that failed without a decision (an IPC or database failure).
 func deniedByAuthority(err error) bool {
 	return errors.Is(err, cpipc.ErrDenied) || agentwire.IsDenied(err)
+}
+
+// authorityEnd is how a signer call's failure ends the session: a refusal
+// the authority decided as permission_denied, any other failure (a dropped
+// IPC call, a database error, the call's deadline) as unavailable, so the
+// node connects again. Neither lets the frame through.
+func authorityEnd(err error) error {
+	if deniedByAuthority(err) {
+		return ended(reasonAuthorityDenied, agentwire.Denied())
+	}
+	return ended(reasonAuthorityUnavailable, agentwire.Unavailable())
 }
 
 // checkRetry is the first pause before the gateway repeats a session check

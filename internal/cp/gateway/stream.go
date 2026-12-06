@@ -15,10 +15,25 @@ import (
 type stream struct {
 	agentwire.AgentReceiver
 	transport peerTransport
+	// until, when set, is the deadline of the frame being answered: the
+	// answer's write ends by it too (agentwire.ReceiptAnswerBound).
+	until time.Time
+}
+
+// within bounds the writes on s by the deadline of ctx, if it has one.
+func (s stream) within(ctx context.Context) stream {
+	if deadline, ok := ctx.Deadline(); ok {
+		s.until = deadline
+	}
+	return s
 }
 
 func (s stream) Send(frame agentwire.Message) error {
-	if err := s.transport.response.SetWriteDeadline(time.Now().Add(checkTimeout)); err != nil {
+	deadline := time.Now().Add(checkTimeout)
+	if !s.until.IsZero() && s.until.Before(deadline) {
+		deadline = s.until
+	}
+	if err := s.transport.response.SetWriteDeadline(deadline); err != nil {
 		return err
 	}
 	defer func() { _ = s.transport.response.SetWriteDeadline(time.Time{}) }()
@@ -42,13 +57,13 @@ func (g *Gateway) connect(parent context.Context, wire agentwire.AgentReceiver) 
 	peer.remote = transport.remote
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	s := stream{wire, transport}
+	s := stream{AgentReceiver: wire, transport: transport}
 	hello, err := readHello(s, peer)
 	if err != nil {
 		return err
 	}
 	handshake, err := g.handshake(ctx, s, peer, hello)
-	conn := &connection{ctx: ctx, cancel: cancel, peer: peer}
+	conn := &connection{ctx: ctx, cancel: cancel, peer: peer, request: parent}
 	if handshake.checkpoint != nil {
 		defer g.finishConnection(ctx, conn, handshake.checkpoint.SessionId)
 	}
@@ -111,7 +126,10 @@ func (g *Gateway) handshake(ctx context.Context, s stream, peer Peer, hello *age
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	cp, err := g.Authority.Checkpoint(bounded, peer, hello, version, capabilities)
 	cancel()
-	if err != nil || cp == nil || cp.ProtocolVersion != version {
+	if err != nil {
+		return sessionHandshake{}, authorityEnd(err)
+	}
+	if cp == nil || cp.ProtocolVersion != version {
 		return sessionHandshake{}, agentwire.Denied()
 	}
 	if err := s.Send(cp); err != nil {
@@ -135,8 +153,9 @@ func (g *Gateway) handshake(ctx context.Context, s stream, peer Peer, hello *age
 	defer cancel()
 	mode, err := g.Authority.Confirm(bounded, peer, cp, proof)
 	if err != nil {
-		// The signer may have committed before the confirmation response was lost.
-		return sessionHandshake{checkpoint: cp}, agentwire.Denied()
+		// The signer may have committed before the confirmation response was
+		// lost, so the session is closed either way.
+		return sessionHandshake{checkpoint: cp}, authorityEnd(err)
 	}
 	if mode != agentwire.Diverged && (version == 0 || cp.ObservationMode != agentwire.Normal) {
 		mode = cp.ObservationMode
@@ -169,7 +188,7 @@ func (g *Gateway) watch(ctx context.Context, conn *connection) {
 
 func (g *Gateway) check(ctx context.Context, peer Peer, session string) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return undecided(err)
 	}
 	if time.Now().After(peer.ExpiresAt) {
 		return ended(reasonCertExpired, agentwire.Denied())
@@ -189,7 +208,28 @@ func (g *Gateway) check(ctx context.Context, peer Peer, session string) error {
 	if err := g.checkQuarantine(bounded, peer); err != nil {
 		return err
 	}
-	return bounded.Err()
+	// The certificate may have expired while the checks were asked again.
+	if time.Now().After(peer.ExpiresAt) {
+		return ended(reasonCertExpired, agentwire.Denied())
+	}
+	if err := ctx.Err(); err != nil {
+		return undecided(err)
+	}
+	if bounded.Err() != nil {
+		return ended(reasonAuthorityUnavailable, agentwire.Unavailable())
+	}
+	return nil
+}
+
+// undecided is how a check ends when its context is done before an answer:
+// a frame whose bound ran out reached no decision (unavailable); a canceled
+// session keeps the cancellation, which the relay replaces with the end of
+// the check that canceled it (settle).
+func undecided(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return ended(reasonAuthorityUnavailable, agentwire.Unavailable())
+	}
+	return err
 }
 
 type live struct {
@@ -318,14 +358,14 @@ func (g *Gateway) relay(parent context.Context, s stream, l live) (err error) {
 			}
 			stage = inputStage(input)
 			if err := g.relayInput(ctx, s, l, &state, input); err != nil {
-				return err
+				return settle(ctx, l.connection, err)
 			}
 		case now := <-auditExpiry:
 			g.flushInventoryAudits(ctx, l, &state.inventory, now, false)
 		case grant, open := <-state.logs:
 			stage = "log-grant"
 			if err := g.dispatchLogGrant(ctx, s, l, &state, grant, open); err != nil {
-				return err
+				return settle(ctx, l.connection, err)
 			}
 		case envelope, open := <-state.work:
 			if !open {
@@ -334,7 +374,7 @@ func (g *Gateway) relay(parent context.Context, s stream, l live) (err error) {
 			}
 			stage = "dispatch"
 			if err := g.dispatch(ctx, s, l, envelope); err != nil {
-				return err
+				return settle(ctx, l.connection, err)
 			}
 		}
 		stage = "canceled"
@@ -360,6 +400,25 @@ func inputStage(in incoming) string {
 	return "input:" + string(in.message.ProtoReflect().Descriptor().Name())
 }
 
+// settle is how a frame the relay was handling ends the session once the
+// session check running beside it canceled the connection: with that check's
+// labelled end (a refusal, or unavailable without a decision), not with the
+// cancellation it caused. A refusal the frame's own handling reached stands.
+func settle(ctx context.Context, conn *connection, err error) error {
+	var end sessionEnd
+	if conn == nil || ctx.Err() == nil || errors.As(err, &end) && agentwire.IsDenied(err) {
+		return err
+	}
+	if cause := conn.failure.cause(); cause != nil {
+		return cause
+	}
+	return err
+}
+
+// relayEnd is how the session ends once its context is done: nil when the
+// agent closed or left the stream (a normal stop, which logs nothing), the
+// labelled cause when a check or a newer session ended it, and a refusal
+// otherwise.
 func relayEnd(eof <-chan struct{}, conn *connection) error {
 	select {
 	case <-eof:
@@ -369,6 +428,9 @@ func relayEnd(eof <-chan struct{}, conn *connection) error {
 	if conn != nil {
 		if err := conn.failure.cause(); err != nil {
 			return err
+		}
+		if conn.request != nil && conn.request.Err() != nil {
+			return nil
 		}
 	}
 	return agentwire.Denied()
@@ -409,7 +471,9 @@ func (g *Gateway) relayEstablishedInput(ctx context.Context, s stream, l live, s
 func (g *Gateway) relayRenewalInput(ctx context.Context, s stream, l live, state *relayState, message agentwire.Message) error {
 	switch message := message.(type) {
 	case *agentwire.Heartbeat:
-		return g.renewalHeartbeat(ctx, s, l, state, message)
+		bounded, cancel := context.WithTimeout(ctx, frameBound(message))
+		defer cancel()
+		return g.renewalHeartbeat(bounded, s.within(bounded), l, state, message)
 	case *agentwire.Receipt:
 		if state.preparedLease != nil {
 			return agentwire.Denied()
@@ -441,7 +505,7 @@ func (g *Gateway) admitRenewalReplay(ctx context.Context, l live, state *relaySt
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	if err := authority.ConfirmRenewalReplay(bounded, l.peer, l.checkpoint, l.renewalProof); err != nil {
-		return agentwire.Denied()
+		return authorityEnd(err)
 	}
 	state.replayAdmitted = true
 	return nil
@@ -481,7 +545,7 @@ func (g *Gateway) renewalHeartbeat(ctx context.Context, s stream, l live, state 
 	defer cancel()
 	lease, err := authority.LeaseRenewal(bounded, l.peer, l.checkpoint, l.renewalProof, h, state.preparedLease)
 	if err != nil {
-		return agentwire.Denied()
+		return authorityEnd(err)
 	}
 	// A returned final lease means the signer already committed the takeover.
 	confirmed := state.preparedLease != nil && lease != nil
@@ -492,7 +556,7 @@ func (g *Gateway) renewalHeartbeat(ctx context.Context, s stream, l live, state 
 		}
 	}
 	if bounded.Err() != nil {
-		return agentwire.Denied()
+		return ended(reasonAuthorityUnavailable, agentwire.Unavailable())
 	}
 	if lease == nil {
 		return s.Send(&agentwire.ProtocolProblem{Code: "observe-only"})
@@ -557,8 +621,11 @@ func (g *Gateway) dispatch(ctx context.Context, s stream, l live, envelope *agen
 		bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 		defer cancel()
 		allowed, err := authority.CheckWork(bounded, l.peer)
-		if err != nil || !allowed {
-			return err
+		if err != nil {
+			return authorityEnd(err)
+		}
+		if !allowed {
+			return nil
 		}
 	}
 	return s.Send(envelope)
@@ -567,18 +634,25 @@ func (g *Gateway) dispatch(ctx context.Context, s stream, l live, envelope *agen
 func (g *Gateway) handle(ctx context.Context, s stream, l live, frame agentwire.Message, leaseSequence *uint64) error {
 	bounded, cancel := context.WithTimeout(ctx, frameBound(frame))
 	defer cancel()
-	return g.handleFrame(bounded, s, l, frame, leaseSequence)
+	return g.handleFrame(bounded, s.within(bounded), l, frame, leaseSequence)
 }
 
-// frameBound is how long the gateway handles one frame. A receipt inserts
-// within checkTimeout, waits for its ack as long as the node does
-// (agentwire.ReceiptAckWait, D-055 2항) and checks the session again within
-// checkTimeout before it relays the ack; every other frame keeps 2*checkTimeout.
+// closeTimeout bounds the session close (finishConnection) the gateway makes
+// before the end of a stream leaves it.
+const closeTimeout = checkTimeout
+
+// frameBound is how long the gateway handles one frame, the write of its
+// answer included. With the session close after it, the node hears the
+// answer or the end of the session within the bound it waits on
+// (agentwire.ReceiptAnswerBound, agentwire.FrameAnswerBound). A receipt
+// checks the session and inserts within checkTimeout each, waits for its ack
+// (agentwire.ReceiptAckWait, D-055 2항) and checks the session again in what
+// is left; every other frame makes at most two checkTimeout calls.
 func frameBound(frame agentwire.Message) time.Duration {
 	if _, ok := frame.(*agentwire.Receipt); ok {
-		return 2*checkTimeout + agentwire.ReceiptAckWait
+		return agentwire.ReceiptAnswerBound - closeTimeout
 	}
-	return 2 * checkTimeout
+	return agentwire.FrameAnswerBound - closeTimeout
 }
 
 func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agentwire.Message, leaseSequence *uint64) error {
@@ -630,8 +704,11 @@ func (g *Gateway) lease(ctx context.Context, s stream, l live, h *agentwire.Hear
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	lease, err := g.Authority.Lease(bounded, l.peer, l.checkpoint, h)
-	if err != nil || bounded.Err() != nil {
-		return agentwire.Denied()
+	if err != nil {
+		return authorityEnd(err)
+	}
+	if bounded.Err() != nil {
+		return ended(reasonAuthorityUnavailable, agentwire.Unavailable())
 	}
 	if lease == nil {
 		return s.Send(&agentwire.ProtocolProblem{Code: "observe-only"})
@@ -673,10 +750,15 @@ func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentw
 	started := time.Now()
 	ack, err := g.Authority.AwaitAck(waiting, l.peer, scope, proof.ReportSequence)
 	waited := time.Since(started)
+	if err != nil && deniedByAuthority(err) {
+		return ended(reasonAuthorityDenied, agentwire.Denied())
+	}
 	if err != nil || ack == nil {
+		// A check beside this frame may have canceled the wait; the relay
+		// then ends the session with that check's end (settle).
 		slog.WarnContext(ctx, "receipt ack not committed in time; the node sends the receipt again on its next session",
 			"agent_id", scope.Agent, "report_sequence", proof.ReportSequence, "waited", waited.Round(time.Millisecond), "error", err)
-		return agentwire.Unavailable()
+		return ended(reasonAckUnavailable, agentwire.Unavailable())
 	}
 	if waited > checkTimeout {
 		slog.WarnContext(ctx, "slow receipt ack", "agent_id", scope.Agent, "report_sequence", proof.ReportSequence,
