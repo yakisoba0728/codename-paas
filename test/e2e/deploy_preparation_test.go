@@ -5,14 +5,17 @@ package e2e
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,7 +44,7 @@ type deployRegistryTrust struct {
 	PublicKey              []byte
 }
 
-func (s *fullStack) configureDeployIntake(t *testing.T, trustKeys []deployRegistryTrust) {
+func (s *fullStack) configureDeployIntake(t *testing.T, trustKeys []deployRegistryTrust, workerConfigs ...map[string]any) {
 	t.Helper()
 	dir := filepath.Join(s.dir, "run", "deploy-intake")
 	require(t, os.Mkdir(dir, 0o750))
@@ -65,8 +68,11 @@ func (s *fullStack) configureDeployIntake(t *testing.T, trustKeys []deployRegist
 	s.roleOptions["api"] = append(s.roleOptions["api"], "-v", dir+":"+deployIntakeDir)
 	s.roleOptions["worker"] = append(s.roleOptions["worker"], "-e", "CODENAME_OCI_TRUST_KEYS_FILE=/etc/codename/worker/oci-trust.json")
 	s.startAPI()
-	s.startWorkerWith(map[string]any{"SupplyIntake": endpoint{socket, os.Geteuid()}},
-		[]string{"-v", dir + ":" + deployIntakeDir + ":ro"})
+	settings := map[string]any{"SupplyIntake": endpoint{socket, os.Geteuid()}}
+	for _, config := range workerConfigs {
+		maps.Copy(settings, config)
+	}
+	s.startWorkerWith(settings, []string{"-v", dir + ":" + deployIntakeDir + ":ro"})
 }
 
 func marshalDeploy(t *testing.T, value any) []byte {
@@ -79,13 +85,20 @@ func marshalDeploy(t *testing.T, value any) []byte {
 // deployImage packs the HTTP test workload into a single OCI layer for the external CI publisher.
 func (s *fullStack) deployImage(t *testing.T) (string, string) {
 	t.Helper()
+	return s.deployImageVariant(t, "default")
+}
+
+func (s *fullStack) deployImageVariant(t *testing.T, variant string) (string, string) {
+	t.Helper()
 	layout := filepath.Join(s.dir, "deploy-oci")
 	blobs := filepath.Join(layout, "blobs", "sha256")
 	require(t, os.MkdirAll(blobs, 0o755))
 	binary := filepath.Join(layout, "responder")
-	out, err := execargv.RunProductFixtureGo(s.ctx, "test", "-c", "-tags=deploy,integration", "-o", binary, "./deployfixture")
-	if err != nil {
-		t.Fatalf("build the HTTP fixture: %s: %s", redacted(err.Error()), redacted(out))
+	if _, err := os.Stat(binary); os.IsNotExist(err) {
+		out, err := execargv.RunProductFixtureGo(s.ctx, "test", "-c", "-tags=deploy,integration", "-o", binary, "./deployfixture")
+		if err != nil {
+			t.Fatalf("build the HTTP fixture: %s: %s", redacted(err.Error()), redacted(out))
+		}
 	}
 	responder, err := os.ReadFile(binary)
 	require(t, err)
@@ -105,7 +118,7 @@ func (s *fullStack) deployImage(t *testing.T) (string, string) {
 	config := writeBlob("application/vnd.oci.image.config.v1+json", marshalDeploy(t, map[string]any{
 		"os": "linux", "architecture": runtime.GOARCH,
 		"config": map[string]any{"Entrypoint": []string{"/responder", "-test.run=^TestServeWorkload$"}, "User": "65532:65532",
-			"Env": []string{"CN_E2E_DEPLOY_FIXTURE=1"}, "Healthcheck": map[string]any{"Test": []string{"CMD", "/responder", "-test.run=^TestWorkloadHealth$"},
+			"Env": []string{"CN_E2E_DEPLOY_FIXTURE=1", "CN_E2E_DEPLOY_VARIANT=" + variant}, "Healthcheck": map[string]any{"Test": []string{"CMD", "/responder", "-test.run=^TestWorkloadHealth$"},
 				"Interval": time.Second, "Timeout": 2 * time.Second, "Retries": 3}},
 		"rootfs": map[string]any{"type": "layers", "diff_ids": []string{content.Digest}},
 	}))
@@ -117,13 +130,18 @@ func (s *fullStack) deployImage(t *testing.T) (string, string) {
 
 func (s *fullStack) deployEnvironment(t *testing.T, node *stackNode) (string, work.ID) {
 	t.Helper()
+	edge, _ := s.addServer(t, "deploy-edge", "edge")
+	return s.deployGroup(t, edge, node.server.String())
+}
+
+func (s *fullStack) deployGroup(t *testing.T, edge work.ID, servers ...string) (string, work.ID) {
+	t.Helper()
 	org := "/api/v1/organizations/" + s.org
 	s.planApply(t, org+"/projects/plan", map[string]any{"name": "deploy-project", "baseGeneration": 0})
 	project := org + "/projects/" + s.namedUID(t, org+"/projects", "deploy-project").String()
 	s.planApply(t, project+"/environments/plan", map[string]any{"name": "deploy-env", "baseGeneration": 0})
 	env := project + "/environments/" + s.namedUID(t, project+"/environments", "deploy-env").String()
-	edge, _ := s.addServer(t, "deploy-edge", "edge")
-	group := groupPlan("deploy-group", node.server.String(), edge.String())["spec"].(map[string]any)
+	group := groupPlan("deploy-group", append(slices.Clone(servers), edge.String())...)["spec"].(map[string]any)
 	group["edgeServerRef"] = edge
 	s.applyDeclaration(t, env, "PlacementGroup", "deploy-group", group)
 	return env, s.namedUID(t, org+"/placement-groups", "deploy-group")
@@ -138,6 +156,8 @@ type deployTenant struct {
 	generation                                         server.Generation
 	environment, application, group, placement, secret string
 	operation                                          string
+	registryEndpoint                                   string
+	registryAuth                                       []byte
 }
 
 func (r *deployTenant) orgPath() string { return "/api/v1/organizations/" + r.stack.org }
@@ -177,6 +197,29 @@ func TestDeployAdvisories(t *testing.T) {
 func (r *deployTenant) deploy(t *testing.T, daemon testkit.DinDNode, layout, digest string, private ed25519.PrivateKey) {
 	t.Helper()
 	s := r.stack
+	r.publishImage(t, layout, digest, "workload", private)
+	r.connectRegistry(t, daemon)
+	r.node = s.enrollNode(t, "node-"+r.repository[strings.IndexByte(r.repository, '/')+1:], daemon)
+	r.declareApp(t, r.node)
+	r.submitArtifact(t, digest)
+	release := r.releaseImage(t, digest)
+	r.operation = "/api/v1/operations/" + work.ID(release.Metadata.Uid).String()
+	defer func() {
+		if t.Failed() {
+			t.Logf("deployment engine: %s", redacted(strings.Join(r.node.engineState(t), "\n")))
+		}
+	}()
+	s.waitProductOperation(t, release.Metadata.Uid, server.OperationPhaseSucceeded)
+	r.generation = r.appGeneration(t)
+	require(t, s.admin.QueryRow(s.ctx, `SELECT id::text FROM codename.placements
+WHERE org_id=$1 AND application_id=$2 AND name='default'`, s.org, r.application).Scan(&r.placement))
+	t.Logf("조직 %s의 출시 worker·에이전트 OCI 공급 확정과 배포 완료", s.org)
+	assertRoleCanaries(t, s)
+}
+
+func (r *deployTenant) publishImage(t *testing.T, layout, digest, tag string, private ed25519.PrivateKey) {
+	t.Helper()
+	s := r.stack
 	orgID := parseID(t, s.org)
 	registry := r.registry
 
@@ -184,66 +227,62 @@ func (r *deployTenant) deploy(t *testing.T, daemon testkit.DinDNode, layout, dig
 	require(t, err)
 	image := work.Digest(rawDigest)
 	proof := ports.OCIApproval{Platforms: []string{"linux/" + runtime.GOARCH}}
-	repository := s.registryOrigin() + "/" + r.repository
+	origin := cmp.Or(r.registryEndpoint, s.registryOrigin())
+	repository := origin + "/" + r.repository
 	message, err := attestation.OCIApprovalMessage(ports.SupplyJob{
 		Ref:    ports.SupplyWorkRef{Organization: orgID},
 		Source: ports.DeploymentSource{Registry: registry, RegistryGeneration: 1, Repository: repository, Image: image},
 	}, proof.Platforms)
 	require(t, err)
 	proof.Signature = ed25519.Sign(private, message)
-	host := s.lab.host(registryRole)
-	s.publish(layout, publishJob{Registry: host, Repository: r.repository, Tag: "workload", Image: digest,
-		Approval: string(marshalDeploy(t, proof))})
+	job := publishJob{Registry: strings.TrimPrefix(origin, "https://"), Repository: r.repository, Tag: tag, Image: digest,
+		Approval: string(marshalDeploy(t, proof))}
+	s.publish(layout, job, r.registryAuth)
+}
 
-	_, err = s.engine.NetworkConnect(s.ctx, s.lab.name, client.NetworkConnectOptions{Container: daemon.Name})
+func (r *deployTenant) connectRegistry(t *testing.T, daemon testkit.DinDNode) {
+	t.Helper()
+	s := r.stack
+	host := s.lab.host(registryRole)
+	_, err := s.engine.NetworkConnect(s.ctx, s.lab.name, client.NetworkConnectOptions{Container: daemon.Name})
 	require(t, err)
 	s.docker("exec", daemon.Name, "sh", "-c", "mkdir -p /etc/docker/certs.d/$1 && printf '%b' \"$2\" > /etc/docker/certs.d/$1/ca.crt",
 		"sh", host, strings.ReplaceAll(string(pemBlock("CERTIFICATE", s.lab.ca.Raw)), "\n", "\\n"))
-	r.node = s.enrollNode(t, "node-"+r.repository[strings.IndexByte(r.repository, '/')+1:], daemon)
-	environment, group := s.deployEnvironment(t, r.node)
+}
+
+func (r *deployTenant) declareApp(t *testing.T, node *stackNode) {
+	t.Helper()
+	s := r.stack
+	environment, group := s.deployEnvironment(t, node)
 	r.environment, r.group = environment, group.String()
 	s.applyDeclaration(t, environment, "Application", "deploy-app", r.appSpec())
 	r.application = s.namedUID(t, environment+"/applications", "deploy-app").String()
-	app := r.appPath()
-	s.planApply(t, app+"/artifacts/plan", map[string]any{"baseGeneration": 1, "digest": digest, "registryRef": registry})
-	release := s.planApply(t, app+"/releases/plan", map[string]any{"baseGeneration": 1, "oci": map[string]string{"digest": digest}})
-	r.operation = "/api/v1/operations/" + work.ID(release.Metadata.Uid).String()
-	deadline := time.NewTimer(3 * time.Minute)
-	defer deadline.Stop()
-	poll := time.NewTicker(time.Second)
-	defer poll.Stop()
-	var current server.Operation
-	for {
-		decode(t, s.api.call(t, http.MethodGet, r.operation, s.owner.session, nil, nil), http.StatusOK, "read the deployment operation", &current)
-		if current.Status != nil {
-			if current.Status.Phase == server.OperationPhaseSucceeded {
-				break
-			}
-			if current.Status.Phase == server.OperationPhaseFailed || current.Status.Phase == server.OperationPhaseHeld {
-				t.Fatalf("the OCI deployment failed: %s", redacted(marshalDeploy(t, current.Status)))
-			}
-		}
-		select {
-		case <-deadline.C:
-			t.Fatalf("the OCI deployment did not succeed: %s, engine: %s",
-				redacted(marshalDeploy(t, current.Status)), redacted(strings.Join(r.node.engineState(t), "\n")))
-		case <-poll.C:
-		}
-	}
+}
+
+func (r *deployTenant) appGeneration(t *testing.T) server.Generation {
+	t.Helper()
 	var application server.Application
-	decode(t, s.api.call(t, http.MethodGet, app, s.owner.session, nil, nil), http.StatusOK, "deployed application", &application)
-	r.generation = application.Metadata.Generation
-	require(t, s.admin.QueryRow(s.ctx, `SELECT id::text FROM codename.placements
-WHERE org_id=$1 AND application_id=$2 AND name='default'`, s.org, r.application).Scan(&r.placement))
-	t.Logf("조직 %s의 출시 worker·에이전트 OCI 공급 확정과 배포 완료", s.org)
-	if leaks := s.leakedCanaries(t); len(leaks) != 0 {
-		t.Fatalf("credential appears on %v", leaks)
-	}
+	decode(t, r.owner.get(t, "read deployed application", r.appPath()), http.StatusOK, "application", &application)
+	return application.Metadata.Generation
+}
+
+func (r *deployTenant) submitArtifact(t *testing.T, digest string) {
+	t.Helper()
+	r.stack.planApply(t, r.appPath()+"/artifacts/plan", map[string]any{
+		"baseGeneration": r.appGeneration(t), "digest": digest, "registryRef": r.registry,
+	})
+}
+
+func (r *deployTenant) releaseImage(t *testing.T, digest string) server.Operation {
+	t.Helper()
+	return r.stack.planApply(t, r.appPath()+"/releases/plan", map[string]any{
+		"baseGeneration": r.appGeneration(t), "oci": map[string]string{"digest": digest},
+	})
 }
 
 func (r *deployTenant) appSpec() map[string]any {
 	return map[string]any{
-		"source": map[string]any{"image": r.stack.lab.host(registryRole) + "/" + r.repository + ":workload"},
+		"source": map[string]any{"image": strings.TrimPrefix(cmp.Or(r.registryEndpoint, r.stack.registryOrigin()), "https://") + "/" + r.repository + ":workload"},
 		"services": map[string]any{"web": map[string]any{"type": "web", "availability": "replicated",
 			"ports": []map[string]any{{"name": "http", "port": 8080, "protocol": "http"}}}},
 		"placements": []map[string]any{{"name": "default", "service": "web", "groupRef": r.group, "replicas": 1}},

@@ -18,6 +18,7 @@ from chaos import backup_storage as chaos_backup, github_intake as chaos_github,
 from parity import journey as parity_journey
 from performance import docker, nearest_rank, run as edge_load
 from process import Wire, check, lifecycle, output, process
+from revision_image import locked_images
 from scenarios import AI_EFFECT_CONTROL, CHAOS, CURRENT, FIRST_OWNER_MFA, HELD_MCP, MCP_WRITE_JOURNEY, RELEASES, SCENARIOS
 from surfaces import compare
 from vm import install_samples
@@ -28,6 +29,16 @@ from lab_resources import KUBECONFIG
 
 
 AI_DEPLOY_RUNTIME = "TestE2E25DisablesStartedAIDeployment"
+ROLE_CHECKS = (
+    "e2e-02", "e2e-03", "e2e-04", "e2e-05", "e2e-06", "e2e-09", "e2e-10", "e2e-11",
+    "e2e-14", "e2e-15", "e2e-23", "e2e-29",
+)
+
+
+class CheckSkipped(RuntimeError):
+    def __init__(self, reason, observations):
+        super().__init__(reason)
+        self.observations = observations
 
 
 def write(path, value):
@@ -78,12 +89,13 @@ class Suite:
         check(command(["go", "test", "-tags=integration,e2e", "-c", "-o", self.binaries / "e2e.test", "./test/e2e"],
                       dict(self.env, CGO_ENABLED="0"), log) == 0, f"시험 픽스처 빌드 실패 ({log.name})")
 
-    def go(self, name, tests, *packages, tags="integration,e2e", timeout=300, required_subtests=()):
+    def go(self, name, tests, *packages, tags="integration,e2e", timeout=300, required_subtests=(),
+           extra_env=None, journey=False):
         log = self.evidence / f"{name}.test.jsonl"
         pattern = "^(" + "|".join(tests) + ")$"
         argv = ["go", "test", f"-tags={tags}", "-json", "-count=1", f"-timeout={timeout}s", "-run", pattern, *packages]
         shared = host_lock(self.run_id) if name == "k3s-namespace" else nullcontext()
-        env = self.env
+        env = dict(self.env, **(extra_env or {}))
         if name == "docker":
             images = self.box("dind-images")
             image_log = self.evidence / "dind-images.log"
@@ -94,6 +106,7 @@ class Suite:
             code = command(argv, env, log, timeout=timeout + 90)
         passed, skipped, failed = set(), set(), set()
         reasons = []
+        skip_reasons = []
         for line in log.read_text().splitlines():
             if not line.startswith("{"):
                 continue
@@ -104,13 +117,18 @@ class Suite:
                 failed.add(event["Test"])
             elif event["Action"] == "output" and "QR-11 " in event.get("Output", ""):
                 reasons.append(event["Output"].strip())
+            elif journey and event["Action"] == "output" and "여정 전제: " in event.get("Output", ""):
+                skip_reasons.append(event["Output"].partition("여정 전제: ")[2].strip())
             elif event["Action"] == "skip":
                 skipped.add(event.get("Test", event.get("Package")))
         missing = set((*tests, *required_subtests)) - passed - failed - skipped
+        observations = {"log": log.name, "tests": sorted(passed)}
+        if journey and not code and not failed and not missing and skipped == set(tests) and skip_reasons:
+            raise CheckSkipped(" · ".join(skip_reasons), observations)
         check(not code and not missing and not skipped,
               f"종료 {code}, 실패 {sorted(failed)}, 누락 {sorted(missing)}, skip {sorted(skipped)}"
               + (f" · {'; '.join(reasons)}" if reasons else f" · {log.name}"))
-        return {"log": log.name, "tests": sorted(passed)}
+        return observations
 
     def observe(self, name, run):
         if self.only and name not in self.only and name != "cleanup":
@@ -119,6 +137,8 @@ class Suite:
         self.results[name] = record
         try:
             record.update({"status": "passed", "observations": run()})
+        except CheckSkipped as error:
+            record.update(status="skipped", reason=str(error), observations=error.observations)
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             record["reason"] = str(error)
         print(f'{name}: {record["status"]}' + (f' ({record["reason"]})' if "reason" in record else ""), flush=True)
@@ -261,6 +281,59 @@ class Suite:
                                                                           f"{runtime}/PersistedRiskEscalationMCP"))
         return report
 
+    def role_journey(self, name):
+        manifest = self.scratch / "role-binaries.json"
+        write(manifest, {name: digest.removeprefix("sha256:") for name, digest in self.artifacts.items()})
+        env = {"CN_TEST_VM_BINARY_DIR": str(self.binaries), "CN_TEST_VM_BINARY_SHA256": str(manifest),
+               "CN_E2E_ROLE_EVIDENCE_DIR": str(self.evidence)}
+        if name == "e2e-11":
+            return self.mixed_roles(env)
+        if name in ("e2e-03", "e2e-06"):
+            images = locked_images("image")
+            unavailable = []
+            for image in ("buildkit", "docker"):
+                reference = "@".join(images[image])
+                result = subprocess.run(["docker", "image", "inspect", reference], env=self.env, timeout=15,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
+                if result.returncode and ("No such image" in result.stderr or "not found" in result.stderr):
+                    unavailable.append(reference)
+                else:
+                    check(result.returncode == 0, f"빌더 픽스처 이미지 확인 실패 ({image})")
+            if unavailable:
+                raise CheckSkipped("전용 빌더에 미리 적재할 고정 이미지 없음 " + ", ".join(unavailable), {})
+            env["CODENAME_TEST_BUILDKIT"] = "1"
+        return self.go(name, ("TestE2E" + name.removeprefix("e2e-"),), "./test/e2e", tags="deploy,integration",
+                       timeout=900, extra_env=env, journey=True)
+
+    def mixed_roles(self, env):
+        if os.getenv("CODENAME_E2E_K3S_ROUTES") != "1":
+            raise CheckSkipped("격리 k3s Gateway 여정에는 CODENAME_E2E_K3S_ROUTES=1이 필요", {})
+        tests = ("TestD035MixedReleaseProduct", "TestD035IndependentApprovalsProduct")
+        log = self.evidence.joinpath("e2e-11.log")
+        env = dict(self.env, **env, CODENAME_TEST_K3S_PRODUCT="1", R3B_PROFILE_BUDGET="450s")
+        argv = ["test/integration/kubernetes/run.sh", "isolated", "gateway"]
+        code = command(argv, dict(env, R3B_TEST_RUN="^(" + "|".join(tests) + ")$"), log, timeout=500)
+        evidence = log.read_text()
+        passed = [test for test in tests if f"--- PASS: {test} (" in evidence]
+        check(code == 0 and len(passed) == len(tests) and "일회용 k3s 리소스 정리 상태: 0" in evidence,
+              f"격리 D/K 제품 시험 종료 {code}, 통과 {passed} ({log.name})")
+        prebuilt = self.box("mixed-fixture")
+        compile_log = self.evidence / "e2e-11-build.log"
+        check(command(["go", "test", "-tags=deploy,integration", "-c", "-o", str(prebuilt) + "/",
+                       "./internal/testkit", "./test/e2e"],
+                      env, compile_log) == 0, f"혼합 여정 픽스처 빌드 실패 ({compile_log.name})")
+        (prebuilt / "e2e.test").rename(prebuilt / "docker.test")
+        independent = "TestE2E11IndependentRuntime"
+        outage_log = self.evidence / "e2e-11-outage.log"
+        outage_env = dict(env, R3B_TEST_RUN=f"^{independent}$", R3B_PREBUILT_TEST_DIR=str(prebuilt))
+        code = command(argv, outage_env, outage_log, timeout=500)
+        evidence = outage_log.read_text()
+        passed_outage = any(line.startswith("{") and (event := json.loads(line)).get("Action") == "pass"
+                            and event.get("Test") == independent for line in evidence.splitlines())
+        check(code == 0 and passed_outage and "일회용 k3s 리소스 정리 상태: 0" in evidence,
+              f"격리 D/K 단절 시험 종료 {code} ({outage_log.name})")
+        return {"logs": [log.name, outage_log.name], "tests": [*passed, independent]}
+
     def run(self):
         self.build()
         self.observe("boot", self.boot)
@@ -268,6 +341,8 @@ class Suite:
         self.observe("runtime-probe", self.runtime_probe)
         self.observe("management", lambda: compare(self.binaries, self.box("api"), self.env))
         self.observe("e2e-25", self.e2e25)
+        for name in ROLE_CHECKS:
+            self.observe(name, lambda: self.role_journey(name))
         self.observe("chaos-postgres", lambda: chaos_postgres(self.binaries, self.box("chaos-postgres"), self.env, self.evidence,
                                                               self.run_id))
         self.observe("chaos-github", lambda: chaos_github(self.binaries, self.box("chaos-github"), self.env, self.evidence,
@@ -371,10 +446,14 @@ def journeys(results):
                 units.remove(AI_EFFECT_CONTROL)
             if observation.get("mcpWriteJourney"):
                 units.remove(MCP_WRITE_JOURNEY)
+        status = journey_status(results, item, rest or units)
+        skip_reason = results.get(item.journey, {}).get("reason", " · ".join(rest + units))
+        if status == "skipped" and item.journey in ROLE_CHECKS and not skip_reason:
+            skip_reason = f"{item.journey} 여정 점검 미실행"
         records[key] = {
             "journey": item.name,
             **({"qr": {"QR-08": "unmeasured"}} if key == "E2E-18" else {}),
-            "status": journey_status(results, item, rest or units),
+            "status": status,
             "first_rc": item.first,
             "checks": list(item.checks),
             "journey_check": item.journey,
@@ -382,7 +461,7 @@ def journeys(results):
             # Operations exposed since the ledger was written are candidates for activating the journey.
             "exposed_rest": [operation for operation in item.rest if operation in exposed],
             "remaining": " · ".join(units) if key == "E2E-25" else item.remaining,
-            "dependency": " · ".join(rest + units),
+            "dependency": skip_reason if status == "skipped" else " · ".join(rest + units),
             "missing_opt_ins": [toggle for toggle in item.toggles if os.getenv(toggle) != "1"],
         }
     return records
@@ -421,6 +500,7 @@ def ledger_line(key, record, results):
             + (f' | 근거 {len(record["evidence"])}건' if "evidence" in record else "")
             + (f' | 미노출 REST {"·".join(blocked["rest"])}' if blocked["rest"] else "")
             + (f' | 차단 {" / ".join(blocked["units"])}' if blocked["units"] else "")
+            + (f' | 사유 {record["dependency"]}' if record.get("status") == "skipped" and record.get("journey_check") in ROLE_CHECKS else "")
             + (f' | 미설정 {", ".join(record["missing_opt_ins"])}' if record.get("missing_opt_ins") else ""))
 
 
@@ -431,10 +511,10 @@ def interrupt(signum, _frame):
 def main(evidence, only=frozenset()):
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
-    if not only or "e2e-25" in only:
+    if not only or only.intersection((*ROLE_CHECKS, "e2e-25")):
         goose = os.getenv("CN_TEST_GOOSE", "")
         check(goose and Path(goose).is_file() and os.access(goose, os.X_OK),
-              "E2E-25에는 실행 가능한 CN_TEST_GOOSE가 필요합니다 (scripts/ci/install-tool goose)")
+              "출시 스택 여정에는 실행 가능한 CN_TEST_GOOSE가 필요합니다 (scripts/ci/install-tool goose)")
     sha, dirty = checkout()
     with tempfile.TemporaryDirectory(prefix="cn-r6c-", dir="/tmp") as directory:
         suite = Suite(evidence, Path(directory), only)

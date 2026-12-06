@@ -14,9 +14,7 @@ CURRENT = "v0.1"
 RELEASES = ("v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "v0.8", "1.0")
 
 # Units that are not REST operations. REST operation IDs are listed separately and compared with exposure.yaml.
-ROLES = ("e2e 하네스가 worker·gateway·signer 운영 역할을 띄우지 않음(제품 배선은 있음: internal/cp/bootstrap/product.go:50 "
-         "runProductRole이 RunWorker internal/cp/bootstrap/worker.go:75, runGateway product.go:126, runSigner product.go:175를 연다. "
-         "run.py는 API 역할과 chaos-backup의 백업 worker만 실행)")
+ROLES = "이 여정에 worker·gateway·signer 운영 역할 미연결"
 WORKER_GITHUB = ("worker GitHub 공급 루프 하네스 미구성(운영 worker가 configureGitHubSupply internal/cp/bootstrap/supply_worker.go:31을 "
                  "호출하지만 e2e는 worker를 띄우지 않고, 접수 서명 검증과 head 수용 IPC만 시험 피어가 맡음): "
                  "실시간 head 조회·처리 표시·7일 보존 정리")
@@ -26,7 +24,7 @@ PROCESS_CLOCK = ("프로세스 시계 주입 훅 없음(internal/platform/clock�
 BACKUP_JOB = ("백업 작업 경로 하네스 미구성: 부분 업로드·복원 후보 제외 단언에는 worker 백업 큐(CODENAME_BACKUP_EXECUTOR_SOCKET,"
               " internal/cp/bootstrap/backup_job_worker.go:238)와 루트 실행기(codename-server backup run, euid 0,"
               " internal/cp/bootstrap/backup_archive.go:113)를 함께 띄워야 함")
-AGENT = "e2e 하네스에 에이전트 세션 없음(제품 진입점 internal/agent/bootstrap/bootstrap.go:23 Run의 gateway 세션 경로를 띄우지 않음)"
+AGENT = "이 여정에 제품 에이전트 세션 미연결"
 VM = "참조 VM 하네스"
 MCP_WRITE_JOURNEY = "P-9 MCP 쓰기 계획·승인 적용"
 
@@ -41,47 +39,52 @@ def scenario(name, first="v0.1", checks=(), journey=None, rest=(), units=(), rem
     return Scenario(name, first, tuple(checks), journey, tuple(rest), tuple(units), remaining, tuple(toggles))
 
 
+def role_scenario(journey, name, *, checks=(), rest=(), units=(), remaining="", toggles=()):
+    return scenario(name, checks=(*checks, journey), journey=journey, rest=rest, units=units,
+                    remaining=remaining, toggles=toggles)
+
+
 SCENARIOS = {
     "E2E-01": scenario("새 VM 설치·로컬 승인", checks=("boot", "install-preflight", "postgres", "identity", "api-process", "e2e-25",
                                                     "vm-install"),
                        units=("IR-6 D 새 VM 설치 명령과 비소유 자원 대조", VM),
                        remaining="새 VM 설치 시간, 고유 키, 두 번 실행해도 비소유 자원 변화 0", toggles=("CODENAME_E2E_VM",)),
-    "E2E-02": scenario("노드 등록·mTLS", checks=("enrollment", "agent-wire", "runtime-probe"),
-                       rest=("planServerAdd", "listEnrollment", "getEnrollment", "approveEnrollment"), units=(ROLES, AGENT),
+    "E2E-02": role_scenario("e2e-02", "노드 등록·mTLS", checks=("enrollment", "agent-wire", "runtime-probe"),
+                       rest=("planServerAdd", "listEnrollment", "getEnrollment", "approveEnrollment"),
                        remaining="토큰 1회 소비부터 지문 승인·mTLS 등록까지 실제 gateway·에이전트 여정"),
-    "E2E-03": scenario("Git·CI 배포", checks=("supply", "plans"),
-                       rest=("planSourceConnect", "receiveGitHubWebhook", "planArtifactSubmit", "listArtifact"), units=(ROLES, AGENT),
+    "E2E-03": role_scenario("e2e-03", "Git·CI 배포", checks=("supply", "plans"),
+                       rest=("planSourceConnect", "receiveGitHubWebhook", "planArtifactSubmit", "listArtifact"),
                        remaining="서명·저장소·SHA 일치, 중복 이벤트의 승인 작업 1건"),
-    "E2E-04": scenario("OCI·HTTPS·WebSocket", checks=("docker", "k3s-namespace", "k3s-routes", "routing"),
-                       rest=("planArtifactSubmit", "planRouteSet", "getRoute"), units=(ROLES, AGENT, "D ACME·K cert-manager 실제 발급"),
+    "E2E-04": role_scenario("e2e-04", "OCI·HTTPS·WebSocket", checks=("docker", "k3s-namespace", "k3s-routes", "routing"),
+                       rest=("planArtifactSubmit", "planRouteSet", "getRoute"), units=("D ACME·K cert-manager 실제 발급",),
                        remaining="라우트 세대·실제 인증서·HTTPS·WebSocket 응답"),
-    "E2E-05": scenario("Docker 백엔드 장애·복구", checks=("docker", "edge-load"),
-                       rest=("planServerAdd", "approveEnrollment", "planPlacementGroupSet", "planAppScale"), units=(ROLES, AGENT),
+    "E2E-05": role_scenario("e2e-05", "Docker 백엔드 장애·복구", checks=("docker", "edge-load"),
+                       rest=("planServerAdd", "approveEnrollment", "planPlacementGroupSet", "planAppScale"),
                        remaining="D-034 15초·30초, 결손 표시와 수동 재배치"),
-    "E2E-06": scenario("빌더·레지스트리·별도 노드", checks=("supply",),
-                       rest=("planBuildPoolSet", "planRegistrySet", "planSourceConnect", "planArtifactSubmit"), units=(ROLES, AGENT),
+    "E2E-06": role_scenario("e2e-06", "빌더·레지스트리·별도 노드", checks=("supply",),
+                       rest=("planBuildPoolSet", "planRegistrySet", "planSourceConnect", "planArtifactSubmit"),
                        remaining="승인 digest, 빌더 특권 분리, 활성·직전·진행 중 digest의 GC 보호"),
     "E2E-07": scenario("PR 프리뷰", first="v0.4"),
     "E2E-08": scenario("Docker PostgreSQL 복원", checks=("docker-postgres-restore",), journey="docker-postgres-restore"),
-    "E2E-09": scenario("반복 롤아웃·실패·롤백", checks=("rollout", "edge-load"), rest=("planArtifactSubmit",), units=(ROLES, AGENT),
+    "E2E-09": role_scenario("e2e-09", "반복 롤아웃·실패·롤백", checks=("rollout", "edge-load"), rest=("planArtifactSubmit",),
                        remaining="정상 요청을 보내며 실제 준비·drain, QR-04·05와 §1.3 원시 기록"),
-    "E2E-10": scenario("시크릿 변경·삭제", checks=("secrets", "observability"),
+    "E2E-10": role_scenario("e2e-10", "시크릿 변경·삭제", checks=("secrets", "observability"),
                        rest=("planSecretSet", "planSecretRevoke", "planSecretBind", "listSecrets", "getSecret", "planAppRestart"),
-                       units=(ROLES, AGENT, "IR-6 D 업그레이드 도구"), remaining="삭제 상태 유지, 공개 표면·관측 경로 카나리 0"),
-    "E2E-11": scenario("D/K 혼합 배포", checks=("docker", "k3s-namespace", "k3s-routes"),
-                       rest=("planClusterConnect", "verifyCluster", "planPlacementGroupSet"), units=(ROLES, AGENT),
-                       remaining="동일 digest·서로 다른 그룹, 단절 런타임 외 작업 진전"),
+                       units=("IR-6 D 업그레이드 도구"), remaining="삭제 상태 유지, 공개 표면·관측 경로 카나리 0"),
+    "E2E-11": role_scenario("e2e-11", "D/K 혼합 배포", checks=("docker", "k3s-namespace", "k3s-routes"),
+                       rest=("planClusterConnect", "verifyCluster", "planPlacementGroupSet"),
+                       remaining="동일 digest·서로 다른 그룹, 단절 런타임 외 작업 진전", toggles=("CODENAME_E2E_K3S_ROUTES",)),
     "E2E-12": scenario("무상태 이전·복귀", first="v0.8"),
     "E2E-13": scenario("CP 백업·새 VM 복원", checks=("backup-postgres", "backup-recovery"),
                        rest=("planBackupDestination", "verifyBackupDestination", "planBackupPolicySet", "planBackupCreate",
                              "planBackupVerify", "listBackup", "getBackup"),
                        units=("IR-5 E 새 VM 복구·재신뢰 조립", VM), remaining="RPO·RTO, 현재 세대 서명과 운영자 재승인",
                        toggles=("CODENAME_E2E_VM",)),
-    "E2E-14": scenario("서버 해체·폐기", checks=("enrollment", "agent-wire"), rest=("planServerRemove", "listServer", "getServer"),
-                       units=(ROLES, AGENT), remaining="온라인 60초 drain·격리, 승인 범위·시크릿 목록·소유 자원 관측"),
-    "E2E-15": scenario("동시 배포·재연결·로그", checks=("queue", "agent-wire", "observability"),
+    "E2E-14": role_scenario("e2e-14", "서버 해체·폐기", checks=("enrollment", "agent-wire"), rest=("planAgentRevoke", "planServerRemove", "listServer", "getServer"),
+                       remaining="온라인 60초 drain·격리, 승인 범위·시크릿 목록·소유 자원 관측"),
+    "E2E-15": role_scenario("e2e-15", "동시 배포·재연결·로그", checks=("queue", "agent-wire", "observability"),
                        rest=("listOperations", "streamOperation", "planOperationCancel", "getAppLogs", "listEvents"),
-                       units=(ROLES, AGENT), remaining="취소·재개·회수의 진전, 타 조직 처리 유지"),
+                       remaining="취소·재개·회수의 진전, 타 조직 처리 유지"),
     "E2E-16": scenario("제거 시 비소유 자원 보존", checks=("docker",), units=("IR-6 D 호스트 제거·재설치 명령",),
                        remaining="제거 범위와 재설치 증거"),
     "E2E-17": scenario("로컬 진단", checks=("boot", "management"), units=("IR-6 A·D 진단 명령과 정제된 운영 번들",),
@@ -99,8 +102,8 @@ SCENARIOS = {
     "E2E-21": scenario("eject 독립 실행", first="v0.8"),
     "E2E-22": scenario("export·import", rest=("exportSpec", "planImportBundle", "validateSpec", "diffSpec", "planSpecApply"),
                        units=("IR-5 E 자체 export/import 조립",), remaining="대상 정책·스키마 검증, 자기 범위 내용과 오류 대조"),
-    "E2E-23": scenario("만료 인증서 노드 복귀", checks=("enrollment", "agent-wire"),
-                       rest=("listEnrollment", "getEnrollment", "approveEnrollment"), units=(ROLES, AGENT),
+    "E2E-23": role_scenario("e2e-23", "만료 인증서 노드 복귀", checks=("enrollment", "agent-wire"),
+                       rest=("listEnrollment", "getEnrollment", "approveEnrollment"),
                        remaining="운영자 승인 뒤 기존 ID 복귀, 폐기·격리·세대 변경 대상 거부"),
     "E2E-24": scenario("NAT·폴링·실계정 터널", checks=("supply", "routing", "providers-contract"),
                        rest=("planSourceConnect", "planProviderAccountConnect", "planTunnelConnect", "planTunnelRotate",
@@ -114,7 +117,7 @@ SCENARIOS = {
     "E2E-26": scenario("named volume 정지 백업·복원", first="v0.2"),
     "E2E-27": scenario("릴리스 명령 실행 ID", first="v0.3"),
     "E2E-28": scenario("로컬 이미지 digest 배포", first="v0.2"),
-    "E2E-29": scenario("evaluation 1 GiB 배포", rest=("planArtifactSubmit", "planRouteSet", "planBuildPoolSet"), units=(ROLES, AGENT, VM),
+    "E2E-29": role_scenario("e2e-29", "evaluation 1 GiB 배포", rest=("planArtifactSubmit", "planRouteSet", "planBuildPoolSet"), units=(VM,),
                        remaining="사전 준비 이미지 배포·외부 HTTPS, 처리 전 빌드 거부와 2 GiB 표기", toggles=("CODENAME_E2E_VM",)),
 }
 
