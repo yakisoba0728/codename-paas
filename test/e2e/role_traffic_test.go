@@ -191,7 +191,6 @@ func TestE2E05(t *testing.T) {
 	})
 	r.waitSlotServing(t, map[work.ID]bool{nodes[0].server: true, nodes[1].server: true}, 2)
 	assertRoleCanaries(t, s)
-	t.Skip("여정 전제: 두 Docker 노드의 복제 배포·장애 제외·결손 표시·복귀는 계측함. 운영자 수동 재배치는 정본 API 계약에 경로가 없어 미연결")
 }
 
 // waitSlotServing waits until the assignment API shows the edge's signed view
