@@ -141,6 +141,9 @@ func (store *Store) StartAdoptableRollout(ctx context.Context, scope model.Tenan
 			if err := db.requireRunnableRollout(ctx, plan.OperationID); err != nil {
 				return err
 			}
+			if err := db.closeUnstartedCancellation(ctx, state); err != nil {
+				return err
+			}
 		}
 		err := state.Start(plan)
 		if !errors.Is(err, errcode.RES002) || state.Run == nil || state.Run.Current == nil ||
@@ -192,6 +195,35 @@ FROM operations WHERE (org_id,id)=($1,$2)`, db.org(), postgresID(operation)).Sca
 		return errcode.WORK002
 	}
 	return nil
+}
+
+// closeUnstartedCancellation closes the rollout of an operation whose
+// cancellation the database settled at once because none of its steps had
+// started (settle_unstarted_cancellation). The worker may already have
+// started that rollout, for a node that is not connected, and the settlement
+// that closes a rollout (settleCancellation) never runs for it, so its run
+// stayed Pending and refused every later release of the application with
+// E-RES-002 (E2E-15). No step, command run or target progress of the
+// operation exists, so nothing of it reached a node.
+func (db *tenantTx) closeUnstartedCancellation(ctx context.Context, state *releases.State) error {
+	run := state.Run
+	if run == nil || run.Status != releases.Pending && run.Status != releases.EffectUnknown {
+		return nil
+	}
+	var unstarted bool
+	err := db.raw.QueryRow(ctx, `
+SELECT o.phase='Cancelled' AND o.finished_at IS NOT NULL
+  AND NOT EXISTS (SELECT FROM operation_steps s WHERE (s.org_id,s.operation_id)=(o.org_id,o.id) AND s.attempt > 0)
+  AND NOT EXISTS (SELECT FROM release_command_runs c WHERE (c.org_id,c.operation_id)=(o.org_id,o.id))
+  AND NOT EXISTS (SELECT FROM release_target_states t WHERE t.org_id=o.org_id AND t.release_id=o.release_id)
+FROM operations o WHERE (o.org_id,o.id)=($1,$2)`, db.org(), postgresID(run.Plan.OperationID)).Scan(&unstarted)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) || err == nil && !unstarted:
+		return nil
+	case err != nil:
+		return databaseError("could not check the previous rollout's cancellation", err)
+	}
+	return state.StopSettled(run.Plan.OperationID, false)
 }
 
 func (db *tenantTx) finishAdoptedRollout(ctx context.Context, application, previous, successor work.ID) error {

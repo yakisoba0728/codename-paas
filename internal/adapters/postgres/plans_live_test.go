@@ -119,7 +119,7 @@ func TestPlanAcceptsWithActualRoleAndReplays(t *testing.T) {
 	next := acceptFixtureReplacement(t, ctx, store, scope, app, session, key, backend, replacement, 2)
 	accepted = append(accepted, next.Operation.ID)
 	verifyFixtureRollout(t, workerCtx, store, worker, scope, app, next.Operation.ID, nextGeneration, replacement)
-	accepted = append(accepted, verifyCancelledBeforeStart(t, ctx, workerCtx, store, worker, scope, app, session, key, backend))
+	accepted = append(accepted, verifyCancelledReleases(t, ctx, workerCtx, store, worker, scope, app, session, key, backend)...)
 	verifyPostgresWebhook(t, ctx, store, worker, scope, app)
 
 }
