@@ -77,6 +77,9 @@ func (s workEvidenceStore) approvedEffect(ctx context.Context, tx *postgres.Sign
 		if err == nil {
 			err = tx.LockCurrentRouteTransition(ctx, evidence.Shift)
 		}
+		if err == nil {
+			err = s.notDiscarded(ctx, tx, evidence)
+		}
 		return retiredInstance{}, route, err
 	case postgres.StageDrain:
 		if len(evidence.Signature) != 0 {
@@ -129,6 +132,9 @@ func (s workEvidenceStore) approveRestart(ctx context.Context, tx *postgres.Sign
 
 func (s workEvidenceStore) retiring(ctx context.Context, tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence,
 	publicKey [32]byte) (retiredInstance, error) {
+	if discardTarget(evidence) {
+		return s.discarding(ctx, tx, evidence, publicKey)
+	}
 	shifts, err := approvedRouteSet(ctx, tx, evidence)
 	if err != nil {
 		return retiredInstance{}, err

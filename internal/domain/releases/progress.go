@@ -65,6 +65,14 @@ func (r *Run) nextPosition(kind work.RuntimeKind) (Phase, work.StepNumber, error
 	if last.Sequence == math.MaxUint32 {
 		return 0, 0, errcode.WORK001
 	}
+	if r.Discarding {
+		// The candidate never reached its shift. Its retirement takes the
+		// target's planned Drain step, so the Shift step stays unissued.
+		if last.Phase != Verify || last.Target.Kind != work.RuntimeDocker || last.Sequence > math.MaxUint32-2 {
+			return 0, 0, errcode.WORK001
+		}
+		return Drain, last.Sequence + 2, nil
+	}
 	phase := Prepare
 	if r.Plan.Restart && last.Target.Kind == work.RuntimeKubernetes {
 		if result.Effect == Failed && last.Phase == Prepare {
@@ -78,6 +86,10 @@ func (r *Run) nextPosition(kind work.RuntimeKind) (Phase, work.StepNumber, error
 
 func (r *Run) setRetiring(command *Command, previous Revision) {
 	if command.Token.Phase != Drain && command.Token.Phase != Retire {
+		return
+	}
+	if r.Discarding {
+		command.Retiring, command.Discard = command.Desired, true
 		return
 	}
 	if r.Restoring {
@@ -144,8 +156,11 @@ func (s *State) recordCurrent(result Result) {
 	r := s.Run
 	command := *r.Current
 	index := r.progressIndex()
-	r.Progress[index].Phase = result.Token.Phase
-	r.Progress[index].Effect = result.Effect
+	if !command.Discard {
+		// A discard keeps the failed stage as the target's progress.
+		r.Progress[index].Phase = result.Token.Phase
+		r.Progress[index].Effect = result.Effect
+	}
 	r.Progress[index].ObservedAt = result.ObservedAt
 	if result.Effect == Unknown || (result.Token.Phase == RestoreSelector && result.Effect == Failed) {
 		r.Status, r.UncertainAt = EffectUnknown, result.ObservedAt
@@ -170,8 +185,15 @@ func (s *State) recordCurrent(result Result) {
 		}
 		return
 	}
+	if command.Discard {
+		s.settleDiscard(command, result.Effect)
+		return
+	}
 	if result.Effect == Failed {
 		switch {
+		case discardable(command, result.Token.Phase):
+			s.retainFailedCandidate(command, false)
+			r.Discarding, r.Status = true, Pending
 		case result.Token.Phase != VerifyServing:
 			s.retainFailedCandidate(command, result.PreviousStopped)
 			r.fail()
@@ -240,8 +262,40 @@ func (r *Run) fail() {
 	}
 }
 
+// discardable reports whether a failed stage left a separate Docker candidate
+// instance behind. A candidate equal to the instance that served before this
+// run only converged that instance, so it is never discarded. A restart keeps
+// its own failure handling.
+func discardable(command Command, phase Phase) bool {
+	return phase == Verify && !command.Restart && command.Token.Target.Kind == work.RuntimeDocker && command.Desired.valid() &&
+		(command.Previous != command.Desired || command.PreviousOrdinal != command.Ordinal)
+}
+
+// settleDiscard ends the run after the failed candidate's retirement settles.
+// Only a retired candidate leaves Retained. The last healthy revision and the
+// serving instance stay as they were.
+func (s *State) settleDiscard(command Command, effect Effect) {
+	if effect == Succeeded {
+		s.updateTarget(command, func(target *TargetState) {
+			if target.Serving != command.Retiring {
+				target.Retained = slices.DeleteFunc(target.Retained, func(r Revision) bool { return r == command.Retiring })
+			}
+		})
+	}
+	s.Run.fail()
+}
+
 func (s *State) finishTarget(command Command) {
-	s.updateTarget(command, func(target *TargetState) { target.Retained = nil })
+	// Only instances this drain retired or that now serve leave Retained.
+	// Another retained instance keeps its protection until it is retired.
+	s.updateTarget(command, func(target *TargetState) {
+		target.Retained = slices.DeleteFunc(target.Retained, func(r Revision) bool {
+			return r == command.Retiring || r == command.Desired || r == target.Serving
+		})
+		if len(target.Retained) == 0 {
+			target.Retained = nil
+		}
+	})
 	if s.Run.Restoring {
 		s.Run.Progress[s.Run.progressIndex()].Effect = Failed
 		s.Run.fail()

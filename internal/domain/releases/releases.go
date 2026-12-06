@@ -112,6 +112,9 @@ type Command struct {
 	PreviousOrdinal uint64
 	RouteShiftIndex uint32
 	Receipt         *ReceiptBinding
+	// Discard marks the retirement of this run's own failed candidate. The
+	// retired instance is Desired at Ordinal, not the previous instance.
+	Discard bool `json:",omitzero"`
 }
 
 // ReceiptBinding identifies the issued work that may settle this command.
@@ -154,6 +157,9 @@ type Run struct {
 	RestartOrdinals map[work.ID]uint64
 	UncertainAt     time.Time
 	Restoring       bool
+	// Discarding retires a Docker candidate that failed before its shift. The
+	// run ends Unsuccessful once that retirement settles.
+	Discarding bool `json:",omitzero"`
 }
 
 func (s *State) Start(plan Plan) error {

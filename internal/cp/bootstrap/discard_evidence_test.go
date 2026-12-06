@@ -1,0 +1,216 @@
+package bootstrap
+
+import (
+	"crypto/ed25519"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/releases"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+)
+
+type discardFixture struct {
+	installation work.ID
+	step         postgres.ManagedStepEvidence
+	public       [32]byte
+	private      ed25519.PrivateKey
+	server       work.ID
+}
+
+func newDiscardFixture(t *testing.T) discardFixture {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := discardFixture{installation: restartEvidenceID(1), public: [32]byte(public), private: private, server: restartEvidenceID(0x30)}
+	f.step = postgres.ManagedStepEvidence{
+		Action: "planAppDeploy", Project: restartEvidenceID(2), Environment: restartEvidenceID(3), Resource: restartEvidenceID(4),
+		Application: restartEvidenceID(13), Service: restartEvidenceID(5), Placement: restartEvidenceID(6), Revision: restartEvidenceID(7),
+		Target: restartEvidenceID(8), Agent: restartEvidenceID(9), ImageDigest: work.Digest{1},
+		Enrollment: 2, Fence: 20, Stage: postgres.StageDrain, LogicalStep: 7,
+		Limits: releases.Limits{MinReady: 10 * time.Second, DrainTimeout: 30 * time.Second},
+		Lease: ports.LeaseFence{Key: ports.StepKey{OrganizationID: restartEvidenceID(10), OperationID: ports.OperationID(restartEvidenceID(11)),
+			Step: 7, TrustGeneration: 1}},
+	}
+	f.step.Input = f.input(t, f.step.Revision, 0, true)
+	return f
+}
+
+func (f discardFixture) dockerStep(revision work.ID, ordinal uint64, stage postgres.RolloutStage) postgres.DockerStep {
+	return postgres.DockerStep{
+		Project: f.step.Project, Environment: f.step.Environment, Application: f.step.Application, Resource: f.step.Resource,
+		Service: f.step.Service, Revision: revision, Placement: f.step.Placement, Agent: f.step.Agent, Target: f.step.Target,
+		Slot: 1, Port: 8080, Repository: "registry.example.com/example/app", ImageDigest: f.step.ImageDigest, Generation: 1,
+		RestartOrdinal: ordinal, Stage: stage, Limits: f.step.Limits,
+	}
+}
+
+func (f discardFixture) input(t *testing.T, revision work.ID, ordinal uint64, retire bool) []byte {
+	t.Helper()
+	raw, _, err := f.work(revision, ordinal, retire, f.step.Lease.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func (f discardFixture) work(revision work.ID, ordinal uint64, retire bool, key ports.StepKey) ([]byte, work.Digest, error) {
+	if retire {
+		return prepareDockerInput(f.installation, key, f.dockerStep(revision, ordinal, postgres.StageDrain),
+			retiredInstance{Revision: revision, Ordinal: ordinal})
+	}
+	return prepareDockerInput(f.installation, key, f.dockerStep(revision, ordinal, postgres.StagePrepare), retiredInstance{})
+}
+
+// receipt signs a completed node report for work of an operation at a step and fence.
+func (f discardFixture) receipt(t *testing.T, operation work.ID, step work.StepNumber, fence uint64, revision work.ID, ordinal uint64,
+	retire bool) postgres.RestartReceipt {
+	t.Helper()
+	key := f.step.Lease.Key
+	key.OperationID, key.Step = ports.OperationID(operation), step
+	input, digest, err := f.work(revision, ordinal, retire, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := &agentwire.Receipt{
+		OperationId: operation.String(), Step: uint32(step), Sequence: 1, Attempt: 1, LeaseFence: 1,
+		ReceiptPhase: agentwire.Completed, WorkDigest: digest[:], ObservedGeneration: 1,
+		ResourceGeneration: 1, ResourceFence: fence, ResourceIds: []string{f.step.Resource.String()},
+		AgentId: f.step.Agent.String(), TargetId: f.step.Target.String(),
+		TrustGeneration: uint64(key.TrustGeneration), EnrollmentGeneration: f.step.Enrollment,
+		ReportProof: &agentwire.ReportProof{AgentId: f.step.Agent.String(), SessionId: restartEvidenceID(12).String(),
+			KeyId: "node-key", JournalCounter: 1, ReportSequence: 1},
+	}
+	raw, err := agentwire.SigningInput(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return postgres.RestartReceipt{Input: input, SigningBytes: raw, Signature: ed25519.Sign(f.private, raw)}
+}
+
+func (f discardFixture) prepared(t *testing.T) postgres.RestartReceipt {
+	return f.receipt(t, work.ID(f.step.Lease.Key.OperationID), 4, 19, f.step.Revision, 0, false)
+}
+
+func (f discardFixture) route(t *testing.T, backends ...runtime.RouteWorkBackend) []byte {
+	t.Helper()
+	shift := postgres.DockerRouteShift{ID: restartEvidenceID(0x50), Group: restartEvidenceID(0x51), Host: "app.example.test", Profile: "edge"}
+	raw, _, err := dockerRouteInput(shift, backends, work.Digest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func (f discardFixture) backend(revision work.ID, target work.ID) runtime.RouteWorkBackend {
+	backend := runtime.RouteWorkBackend{Server: f.server, Address: netip.MustParseAddrPort("10.0.0.8:31000")}
+	if revision != (work.ID{}) {
+		backend.Revision, backend.Placement, backend.Target = revision, f.step.Placement, target
+	}
+	return backend
+}
+
+func (f discardFixture) decide(receipts []postgres.RestartReceipt, routes postgres.DiscardRouteRecord) bool {
+	retired, ok := discardEvidence(f.installation, f.step, f.public, receipts, routes)
+	return ok && retired == (retiredInstance{Revision: f.step.Revision, Ordinal: f.step.RestartOrdinal})
+}
+
+type discardCase struct {
+	name     string
+	step     func(*discardFixture)
+	receipts func(discardFixture) []postgres.RestartReceipt
+	routes   func(*postgres.DiscardRouteRecord)
+	allowed  bool
+}
+
+// The signer retires this operation's own candidate only from node receipts
+// and its own route records.
+func TestDiscardEvidenceRetiresOnlyThisOperationsUnroutedCandidate(t *testing.T) {
+	base := newDiscardFixture(t)
+	served, earlier := restartEvidenceID(0x17), restartEvidenceID(0x21)
+	history := func(f discardFixture) []postgres.RestartReceipt {
+		return []postgres.RestartReceipt{f.prepared(t), f.receipt(t, earlier, 0, 10, served, 0, false)}
+	}
+	signed := func(backends ...runtime.RouteWorkBackend) func(*postgres.DiscardRouteRecord) {
+		return func(r *postgres.DiscardRouteRecord) { r.Signed = [][]byte{base.route(t, backends...)} }
+	}
+	for _, tc := range []discardCase{
+		{name: "this operation's unrouted candidate", allowed: true},
+		{name: "S-1 another operation's instance", receipts: func(f discardFixture) []postgres.RestartReceipt {
+			return []postgres.RestartReceipt{f.receipt(t, earlier, 4, 19, f.step.Revision, 0, false)}
+		}},
+		{name: "S-1 another ordinal", step: func(f *discardFixture) {
+			f.step.RestartOrdinal, f.step.Input = 3, f.input(t, f.step.Revision, 3, true)
+		}},
+		{name: "S-1 digest mismatch", step: func(f *discardFixture) { f.step.ImageDigest = work.Digest{2} },
+			receipts: func(discardFixture) []postgres.RestartReceipt { return history(base) }},
+		{name: "S-1 no prepare receipt", receipts: func(discardFixture) []postgres.RestartReceipt { return nil }},
+		{name: "S-1 tampered receipt", receipts: func(f discardFixture) []postgres.RestartReceipt {
+			tampered := f.prepared(t)
+			tampered.Signature[0] ^= 1
+			return []postgres.RestartReceipt{tampered}
+		}},
+		{name: "S-1 not this operation's candidate", step: func(f *discardFixture) { f.step.Input = f.input(t, served, 0, true) }},
+		{name: "S-2 serving instance", receipts: func(f discardFixture) []postgres.RestartReceipt {
+			return []postgres.RestartReceipt{f.prepared(t), f.receipt(t, earlier, 0, 10, f.step.Revision, 0, false)}
+		}},
+		{name: "S-2 the same instance retired since", allowed: true, receipts: func(f discardFixture) []postgres.RestartReceipt {
+			return []postgres.RestartReceipt{f.prepared(t), f.receipt(t, restartEvidenceID(0x22), 3, 12, f.step.Revision, 0, true),
+				f.receipt(t, earlier, 0, 10, f.step.Revision, 0, false)}
+		}},
+		{name: "S-3 bound route backend", routes: signed(base.backend(base.step.Revision, base.step.Target))},
+		{name: "S-3 unbound backend on the host", routes: signed(base.backend(work.ID{}, work.ID{}))},
+		{name: "S-3 malformed route record", routes: func(r *postgres.DiscardRouteRecord) { r.Signed = [][]byte{[]byte("not a route")} }},
+		{name: "S-3 open route work", routes: func(r *postgres.DiscardRouteRecord) { r.Pending = true }},
+		{name: "S-2 served route names the candidate", routes: func(r *postgres.DiscardRouteRecord) {
+			r.Served = [][]byte{base.route(t, base.backend(base.step.Revision, base.step.Target))}
+		}},
+		{name: "S-2 served unbound route of an earlier instance", allowed: true, routes: func(r *postgres.DiscardRouteRecord) {
+			r.Served = [][]byte{base.route(t, base.backend(work.ID{}, work.ID{}))}
+		}},
+		{name: "S-2 malformed served route", routes: func(r *postgres.DiscardRouteRecord) { r.Served = [][]byte{[]byte("bad")} }},
+		{name: "S-5 fence order", receipts: func(f discardFixture) []postgres.RestartReceipt {
+			return []postgres.RestartReceipt{f.receipt(t, work.ID(f.step.Lease.Key.OperationID), 4, 20, f.step.Revision, 0, false)}
+		}},
+		{name: "restart keeps its own drain rule", step: func(f *discardFixture) { f.step.Action = "planAppRestart" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := base
+			if tc.step != nil {
+				tc.step(&f)
+			}
+			receipts := history(f)
+			if tc.receipts != nil {
+				receipts = tc.receipts(f)
+			}
+			routes := postgres.DiscardRouteRecord{Server: f.server, Signed: [][]byte{f.route(t, f.backend(served, f.step.Target))}}
+			if tc.routes != nil {
+				tc.routes(&routes)
+			}
+			if got := f.decide(receipts, routes); got != tc.allowed {
+				t.Fatalf("정리 허용 %t, 기대 %t", got, tc.allowed)
+			}
+		})
+	}
+}
+
+// S-4: a shift is refused once its candidate's retirement was signed.
+func TestShiftIsRefusedAfterTheCandidateWasDiscarded(t *testing.T) {
+	f := newDiscardFixture(t)
+	candidate := retiredInstance{Revision: f.step.Revision}
+	if discardedCandidate([][]byte{f.input(t, restartEvidenceID(0x17), 0, true)}, candidate) {
+		t.Fatal("이전 인스턴스 은퇴가 전환을 막음")
+	}
+	if !discardedCandidate([][]byte{f.input(t, f.step.Revision, 0, true)}, candidate) {
+		t.Fatal("정리한 후보의 전환이 허용됨")
+	}
+	if !discardedCandidate([][]byte{[]byte("bad")}, candidate) {
+		t.Fatal("해석할 수 없는 은퇴 기록에서 전환이 허용됨")
+	}
+}

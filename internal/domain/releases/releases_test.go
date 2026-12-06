@@ -83,7 +83,11 @@ func TestMixedRolloutAndExplicitRollback(t *testing.T) {
 	}
 	complete(t, &state)
 	step(t, &state, Prepare, Succeeded)
-	step(t, &state, Verify, Failed)
+	verify := step(t, &state, Verify, Failed)
+	discard := step(t, &state, Drain, Succeeded)
+	if !discard.Discard || discard.Retiring != candidate || discard.Token.Sequence != verify.Token.Sequence+2 {
+		t.Fatalf("실패 후보 정리 명령 불일치: %+v", discard)
+	}
 	run := state.Run
 	if run.Status != PartiallyApplied || !state.Mixed() || run.Progress[0].Phase != Drain ||
 		run.Progress[1].Effect != Failed || run.Progress[2].Effect != 0 {
@@ -139,8 +143,12 @@ func TestUnknownWaitsForFreshBoundEvidence(t *testing.T) {
 		t.Fatalf("완료 관측 재전달 실패: %v", err)
 	}
 	step(t, &state, Verify, Failed)
-	if run.Status != Unsuccessful || !state.ProtectsDigest(request.Deployments[0].Revision.Digest) {
+	if run.Status != Pending || !run.Discarding || !state.ProtectsDigest(request.Deployments[0].Revision.Digest) {
 		t.Fatalf("전환 전 실패 또는 후보 보호 불일치: %+v", run)
+	}
+	step(t, &state, Drain, Succeeded)
+	if run.Status != Unsuccessful || state.ProtectsDigest(request.Deployments[0].Revision.Digest) {
+		t.Fatalf("정리한 후보의 종결 또는 보호 해제 불일치: %+v", run)
 	}
 }
 

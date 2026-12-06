@@ -148,7 +148,7 @@ func (d productReleaseDispatch) submitDocker(ctx context.Context, app rollout.Ap
 		if cmd.Retiring.ID == (work.ID{}) {
 			return d.settle(ctx, app, cmd, key, releases.Succeeded)
 		}
-		return d.issue(ctx, app, cmd, key, retiredInstance{Revision: cmd.Retiring.ID, Ordinal: cmd.PreviousOrdinal})
+		return d.issue(ctx, app, cmd, key, retiringInstance(cmd))
 	default:
 		return errcode.WORK001
 	}
@@ -255,4 +255,14 @@ func (d productReleaseDispatch) ready(ctx context.Context, installation work.ID,
 func (d productReleaseDispatch) settle(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,
 	effect releases.Effect) error {
 	return d.store.SettleRollout(ctx, app.Scope, app.ID, key, cmd.RouteShiftIndex, releases.Result{Token: cmd.Token, Effect: effect, ObservedAt: time.Now().UTC()})
+}
+
+// retiringInstance names the instance a Drain command retires. A discard
+// retires this run's own failed candidate, so it carries the candidate's
+// restart ordinal. A normal drain retires the instance that served before.
+func retiringInstance(cmd releases.Command) retiredInstance {
+	if cmd.Discard {
+		return retiredInstance{Revision: cmd.Retiring.ID, Ordinal: cmd.Ordinal}
+	}
+	return retiredInstance{Revision: cmd.Retiring.ID, Ordinal: cmd.PreviousOrdinal}
 }
