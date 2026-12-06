@@ -4,26 +4,87 @@
 package deployfixture
 
 import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/net/websocket"
 )
 
 func TestServeWorkload(t *testing.T) {
 	if os.Getenv("CN_E2E_DEPLOY_FIXTURE") != "1" {
 		t.Skip("HTTP workload for the deploy fixture")
 	}
+	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	variant := os.Getenv("CN_E2E_DEPLOY_VARIANT")
+	if variant == "unready" {
+		// Keep the candidate running without a listener so the default port probe also fails.
+		<-ctx.Done()
+		return
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Codename-Fixture-Variant", variant)
+		w.Header().Set("X-Codename-Fixture-Instance", os.Getenv("HOSTNAME"))
 		_, _ = io.WriteString(w, "codename deploy fixture\n")
 	})
+	mux.Handle("GET /ws", websocket.Handler(func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		conn.MaxPayloadBytes = 1024
+		var message string
+		if websocket.Message.Receive(conn, &message) == nil {
+			_ = websocket.Message.Send(conn, message)
+		}
+	}))
 	server := &http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 2 * time.Second}
-	t.Fatal(server.ListenAndServe())
+	result := make(chan error, 1)
+	go func() { result <- server.ListenAndServe() }()
+	select {
+	case err := <-result:
+		t.Fatal(err)
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdown); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestInspectWorkloadSecret(t *testing.T) {
+	key := os.Getenv("CN_E2E_SECRET_PROBE_NAME")
+	if key == "" {
+		t.Skip("secret observation runs inside a deployed fixture workload")
+	}
+	path := "/run/secrets/" + key
+	if os.Getenv(key+"_FILE") != "" && os.Getenv(key+"_FILE") != path {
+		t.Fatal("unexpected secret file path")
+	}
+	value, err := os.ReadFile(path)
+	if os.Getenv("CN_E2E_SECRET_PROBE_RESULT") == "absent" {
+		if !errors.Is(err, os.ErrNotExist) || os.Getenv(key+"_FILE") != "" || os.Getenv(key) != "" {
+			t.Fatal("the previous secret is still present")
+		}
+		return
+	}
+	defer clear(value)
+	if err != nil || os.Getenv(key+"_FILE") != path || os.Getenv(key) != "" ||
+		fmt.Sprintf("%x", sha256.Sum256(value)) != os.Getenv("CN_E2E_SECRET_PROBE_RESULT") {
+		t.Fatal("the running workload did not get the reviewed file secret")
+	}
 }
 
 func TestWorkloadHealth(t *testing.T) {

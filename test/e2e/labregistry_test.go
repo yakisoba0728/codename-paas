@@ -87,17 +87,30 @@ const publishedPrefix = "published "
 
 // publish runs the external CI in a container of its own at the lab's ci address with the image's OCI layout, and
 // returns the approval artifact's digest. The container ends with the publication.
-func (s *fullStack) publish(layout string, job publishJob) string {
+func (s *fullStack) publish(layout string, job publishJob, credential []byte) string {
 	s.t.Helper()
 	spec, err := json.Marshal(job)
 	require(s.t, err)
 	binary, err := os.Executable()
 	require(s.t, err)
 	s.removeOnCleanup(publisherRole)
-	args := append(append([]string{"--rm", "--name", s.container(publisherRole), "--network", s.lab.name,
-		"--ip", s.lab.hostAddress(publisherRole).String()}, s.lab.hosts()...),
+	args := []string{"--rm", "--name", s.container(publisherRole)}
+	if len(credential) == 0 {
+		args = append(args, "--network", s.lab.name, "--ip", s.lab.hostAddress(publisherRole).String())
+		args = append(args, s.lab.hosts()...)
+	} else {
+		// Every address in the private R6 subnet is already assigned to a running fixture.
+		args = append(args, "--network", "container:"+s.container(roleNetworkRole))
+	}
+	args = append(args,
 		"--user", fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()), "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--tmpfs", "/var/lib/postgresql", "-v", binary+":/probe:ro", "-v", layout+":"+publishDirectory+":ro")
+	if len(credential) != 0 {
+		file := filepath.Join(s.dir, "registry-fixture-auth")
+		require(s.t, os.WriteFile(file, credential, 0o400))
+		defer func() { require(s.t, os.Remove(file)) }()
+		args = append(args, "-v", file+":/registry-auth:ro", "-e", "CN_E2E_PUBLISH_AUTH=1")
+	}
 	args = append(append(args, s.lab.trust()...), "-e", "CN_E2E_PUBLISH="+string(spec), "--entrypoint", "/probe", verifyPeerImage,
 		"-test.run", "^TestLabRegistryPublisher$", "-test.v", "-test.timeout=5m")
 	out := s.run(args...)
@@ -122,6 +135,16 @@ func TestLabRegistryPublisher(t *testing.T) {
 	require(t, json.Unmarshal([]byte(spec), &job))
 	p := &publisher{t: t, ctx: fixtureContext(t), registry: "https://" + job.Registry,
 		client: &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second}}
+	if os.Getenv("CN_E2E_PUBLISH_AUTH") == "1" {
+		raw, err := os.ReadFile("/registry-auth")
+		require(t, err)
+		defer clear(raw)
+		user, password, valid := strings.Cut(string(raw), ":")
+		if !valid || user == "" || password == "" {
+			t.Fatal("invalid fixture registry credential")
+		}
+		p.user, p.password = user, password
+	}
 	p.base = p.registry + "/v2/" + job.Repository
 	p.ready()
 
@@ -187,6 +210,7 @@ type publisher struct {
 	ctx            context.Context
 	client         *http.Client
 	registry, base string
+	user, password string
 }
 
 // ready waits for the registry to answer the API's base endpoint.
@@ -291,6 +315,9 @@ func (p *publisher) request(method, address string, body []byte, header map[stri
 	}
 	for name, value := range header {
 		request.Header.Set(name, value)
+	}
+	if p.user != "" && method != http.MethodGet && method != http.MethodHead {
+		request.SetBasicAuth(p.user, p.password)
 	}
 	return request, nil
 }

@@ -113,6 +113,8 @@ type fullStack struct {
 	// roleOptions are the container options a scenario's preparation adds to a role each time the role starts.
 	roleOptions map[string][]string
 	apiEnv      map[string]string
+	gatewayEdge *endpoint
+	isolation   string
 	// tokenKey is the enrollment token key the signer and the API share.
 	tokenKey [32]byte
 
@@ -151,12 +153,17 @@ func (s *fullStack) in(t *testing.T) *fullStack {
 // their hosts with the lab and set what the roles take. It skips where the PostgreSQL fixture is not enabled.
 func startFullStack(t *testing.T, prepare ...func(*fullStack)) *fullStack {
 	t.Helper()
+	return startStackProfile(t, "standard", prepare...)
+}
+
+func startStackProfile(t *testing.T, isolation string, prepare ...func(*fullStack)) *fullStack {
+	t.Helper()
 	_, adminDSN := testkit.Postgres(t)
 	if os.Geteuid() == 0 {
 		t.Fatal("the stack needs a non-root user: control-plane roles refuse to run as root")
 	}
 	s := &fullStack{t: t, ctx: t.Context(), installation: newWorkID(t), prefix: "cn-e2e-" + strings.ToLower(rand.Text()[:10]),
-		commands: map[string][]string{}, record: &stackRecord{}}
+		commands: map[string][]string{}, record: &stackRecord{}, isolation: isolation}
 	s.labels = resourceLabels(s.prefix)
 	engine, err := client.New(client.FromEnv)
 	require(t, err)
@@ -387,7 +394,7 @@ func (s *fullStack) initialize() string {
 		require(s.t, os.WriteFile(filepath.Join(input, name), data, 0o600))
 	}
 	const script = `umask 077; mkdir -p /etc/codename; cp /in/identity.key /in/work.pub /etc/codename/; ` +
-		`/codename-server init --access local --installation "$1" --management-origin "$2" ` +
+		`/codename-server init --access local --isolation "$7" --installation "$1" --management-origin "$2" ` +
 		`--recovery-dsn-file "$6" --identity-key-file /etc/codename/identity.key ` +
 		`--work-key-id "$3" --work-public-key-file /etc/codename/work.pub --work-key-expires-at "$4"; ` +
 		`cp /etc/codename/setup-token /out/setup-token; chown "$5" /out/setup-token`
@@ -395,7 +402,7 @@ func (s *fullStack) initialize() string {
 		"-v", filepath.Join(s.dir, "db")+":"+databaseDirectory+":ro",
 		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script, "init",
 		s.installation.String(), s.origin(), stackSigningKey, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339),
-		fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()), roleDSNFile("recovery"))
+		fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()), roleDSNFile("recovery"), s.isolation)
 	s.expectPrinted("the install initialization", printed, "/etc/codename/setup-token\n")
 	require(s.t, os.RemoveAll(input))
 	token, err := os.ReadFile(filepath.Join(output, "setup-token"))
@@ -575,12 +582,16 @@ func (s *fullStack) startWorkerWith(config map[string]any, mounts []string) {
 
 func (s *fullStack) startGateway() {
 	s.t.Helper()
-	s.startConfigured("gateway", gatewayUID, map[string]any{
+	config := map[string]any{
 		"Listen":           net.JoinHostPort(s.address.String(), gatewayPort),
 		"EnrollmentListen": net.JoinHostPort(s.address.String(), enrollmentPort), "NodeCA": "/etc/codename/ca.pem",
 		"TLSKey": "/etc/codename/gateway/tls.key", "TLSCertificate": "/etc/codename/gateway/tls.crt",
 		"GatewaySocket": endpoint{sessionSocket, signerUID},
-	}, "-v", s.dir+"/run/session:/run/codename/session:ro")
+	}
+	if s.gatewayEdge != nil {
+		config["EdgeRelay"] = s.gatewayEdge
+	}
+	s.startConfigured("gateway", gatewayUID, config, "-v", s.dir+"/run/session:/run/codename/session:ro")
 	s.wait("the gateway's session and enrollment listeners", "gateway", func() bool {
 		return s.reaches("gateway") && s.reaches("enrollment")
 	})

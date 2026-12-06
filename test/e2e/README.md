@@ -190,9 +190,20 @@ CI(`scripts/ci/jobs.json`의 `product-runtime-e2e`)는 이 두 시험과 런타�
 
 부분 시험의 통과는 여정 통과로 올리지 않는다. 결과는 `e2e-results.json`의 `scenarios`와 `chaos`에 남는다.
 
+E2E-02·03·04·05·06·09·10·11·14·15·23·29는 전체 스택 픽스처를 사용한다. 실행기는 이번에 빌드한 바이너리의 해시를 픽스처에 넘기고, 전제 누락으로 끝난 여정은 `scenario-status.tsv`에도 사유를 기록한다. 최초 RC에서 건너뛴 20개 시나리오와 기존 증거는 [역할 여정 보고서](ROLE-JOURNEYS.md)에 있다.
+
+```sh
+evidence=$(mktemp -d)
+scripts/dev/preflight-heavy
+CODENAME_E2E_K3S_ROUTES=1 CN_TEST_GOOSE="$(scripts/ci/install-tool goose)" \
+  scripts/dev/heavy --weight 3 python3 -E -B test/e2e/run.py "$evidence" \
+  e2e-02,e2e-03,e2e-04,e2e-05,e2e-06,e2e-09,e2e-10,e2e-11,e2e-14,e2e-15,e2e-23,e2e-29
+```
+
 | 실행 입력 | 적용 |
 |---|---|
-| `CODENAME_E2E_K3S_ROUTES=1` | 별도 k3s의 Ingress·Gateway 및 TLS 런타임 시험 |
+| `CODENAME_E2E_K3S_ROUTES=1` | 별도 k3s의 Ingress·Gateway 및 TLS 런타임 시험과 E2E-11 D/K 혼합 여정 |
+| `tools/versions.lock`의 `buildkit`, `docker` 이미지 | 전용 빌더 네임스페이스에 미리 적재하는 E2E-03·06 픽스처 |
 | PostgreSQL 18의 `pg_dump`와 `pg_restore` | 격리 PostgreSQL 백업·복원 및 이력 역행 관측 |
 | `CODENAME_E2E_VM=1`, `CODENAME_E2E_VM_INSTALL_DRIVER` | 참조 VM 설치 측정 |
 | `CODENAME_E2E_CLOUDFLARE=1`, `CODENAME_E2E_TAILSCALE=1`, `CODENAME_E2E_VM=1` | E2E-24의 필수 옵트인. 현재는 공급자 계약과 로컬 Traefik 경계까지 관측 가능 |

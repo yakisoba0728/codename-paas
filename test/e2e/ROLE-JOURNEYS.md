@@ -1,0 +1,85 @@
+# v0.1 E2E 역할 여정과 참조 VM 증거
+
+기준 후보는 `508c2ec12143a7c1734b8bb107209e01cd2752b2`다. 당시 RC `47634977357`의 `ir6-e2e` 산출물 `scenario-status.tsv`에서 아래 20개 행의 건너뜀 사유를 확인했다. 합격선은 정본 `06-quality-release.md` §6.1과 D-019·034·056·065의 보강을 적용한다. 원장 셀과 구성 요소 점검은 해당 단언의 근거로 인용한다.
+
+## RC에서 건너뛴 20개
+
+표의 `역할·세션`은 당시 E2E 실행기가 출시 `worker`, `gateway`, `signer`와 에이전트 세션을 함께 띄우지 않았다는 뜻이다. 로컬 결과는 아래의 개별 실행 증거에 연결한다.
+
+| 시나리오 | RC 건너뜀 사유 | 여정에 필요한 실행·관측 | 이번 결과 |
+|---|---|---|---|
+| E2E-01 새 VM 설치 | IR-6 D 새 VM 설치 명령·비소유 자원 대조, 참조 VM | 새 VM에서 설치와 로컬 승인, 고유 키와 재실행 전후 인벤토리 및 시간 | 건너뜀 · 기존 증거 매핑 |
+| E2E-02 노드 등록 | 역할·세션 | 대상 결속, 토큰 동시 소비, 지문 승인, mTLS 체크포인트와 인증서 수명 | 통과 |
+| E2E-03 Git·CI 배포 | 역할·세션 | 서명한 웹훅, 승인 저장소·SHA와 실행 digest 결속, 중복 이벤트의 승인 작업 1건 | 통과 |
+| E2E-04 OCI·HTTPS·WebSocket | 역할·세션, D ACME·K cert-manager 실제 발급 | 승인 OCI, 제품 라우트의 세대·검증 TLS 체인·WSS, 양쪽 인증서 발급 | 건너뜀 · Docker 제품 라우트·HTTPS·WSS 통과, 제품 여정의 ACME·cert-manager 발급 연결 대기 |
+| E2E-05 Docker 장애 복구 | 역할·세션 | 두 실행 호스트 및 별도 에지, D-034 15·30초, 결손과 수동 재배치 | 실패 · 최초 2복제본 배포 `E-RUN-002` |
+| E2E-06 빌더·레지스트리 | 역할·세션 | 전용 빌더, 외부 OCI 레지스트리, 별도 실행 에이전트, GC 보호·응답 유실·재수집 | 실패 · 실제 Git 빌드·전용 빌더 분리 통과, GC 이력 준비용 배포가 `EnsureRevision` 이후 종료 |
+| E2E-09 반복 롤아웃 | 역할·세션 | 20 RPS HTTPS, 실제 준비·드레인, 실패 롤아웃과 롤백, QR-04·05 원시 요청 | 실패 · 10회 전환 및 후보 준비 실패 관측, 롤백 완료 뒤 실행 중 워크로드가 2개 |
+| E2E-10 시크릿 변경·삭제 | 역할·세션, IR-6 D 업그레이드 도구 | 실제 값 바인딩과 교체·폐기, 컨테이너 검사, 재시작·업그레이드, 카나리 0건 | 실패 · 바인딩 뒤 배포가 `Queued`에서 `E-PLATFORM-001` 재시도 |
+| E2E-11 D/K 혼합 배포 | 역할·세션 | 동일 CP의 한 계획에 D/K 두 배치, 독립 계획 `409 E-RES-002`, 단절 중 같은 CP 다른 앱의 진전 | 통과 |
+| E2E-13 CP 백업·복원 | IR-5 E 새 VM 복구·재신뢰 조립, 참조 VM | 암호화 백업을 새 VM에 복원, RPO·RTO, 키 회전·재신뢰·재승인 | 건너뜀 · 기존 증거 매핑 |
+| E2E-14 서버 해체·폐기 | 역할·세션 | 온라인 60초 내 서명·세션 차단, 승인 범위, 메타데이터와 노드 자원 관측 | 통과 |
+| E2E-15 동시 배포·재연결·로그 | 역할·세션 | 한 조직이 단절된 동안 다른 조직 배포, 취소·임대 회수·재개 및 로그 상한 | 실패 · 재연결 뒤 `E-WORK-001` 재시도, 재실행에서는 경합 계획의 `E-PLAN-003` |
+| E2E-16 제거 보존 | IR-6 D 호스트 제거·재설치 명령 | 적격 설치를 제거·재설치한 실제 호스트의 소유·비소유 인벤토리 대조 | 건너뜀 · 기존 증거 매핑 |
+| E2E-17 로컬 진단 | IR-6 A·D 진단 명령 및 정제된 운영 번들 | 정상 상태와 합성 장애에서 오류 코드·복구 안내·정제 번들 대조 | 건너뜀 · 기존 증거 매핑 |
+| E2E-18 업그레이드·복귀 | IR-6 D 서명된 이전 공개판·후보 및 업그레이드 도구, 참조 VM | 전체 설치의 호환 복귀·재개, QR-08과 §7 불변식, 에이전트 혼합 버전 | 건너뜀 · 기존 증거 매핑 |
+| E2E-19 오래된 백업 DR | IR-5 E 런타임 재신뢰·폐기 보존 조립, 참조 VM | 폐기 직전 백업으로 복원 뒤 구 CP·토큰·시크릿·터널 키에 의한 새 권한 0건 | 건너뜀 · 기존 증거 매핑 |
+| E2E-20 기존 Docker·k3s 공존 | IR-6 D 적격 설치와 호스트 인벤토리 대조, 참조 VM | 기존 워크로드·네트워크·멤버십의 전후 대조, 충돌 시 변경 전 차단 | 건너뜀 · 기존 증거 매핑 |
+| E2E-22 export·import | IR-5 E 자체 export/import 조립 | 서로 다른 지원 PostgreSQL 설치, 승인 경로에 따른 내용·오류 대조 | 건너뜀 · 기존 증거 매핑 |
+| E2E-23 만료 인증서 복귀 | 역할·세션 | 만료 인증서와 종전 노드 ID, 운영자 지문 승인, 구세대·폐기·격리 거부 | 통과 |
+| E2E-29 evaluation 1 GiB | 역할·세션, 참조 VM | 실제 1 GiB VM과 독립 관측기, 사전 준비 OCI HTTPS, 효과 전에 빌드 거부 및 2 GiB 표기 | 실패 · 사전 준비 OCI HTTPS 통과, `evaluation` 랩이 Git 자동·수동 빌드를 접수 |
+
+## 구현 범위 밖 8개의 기존 증거
+
+`RC`는 `47634977357`의 `e2e-results.json`이고, `VM 보고서`는 `review/final/d035-vm/REPORT.md`다. 셀 등록은 [`cases.json`](../security/rc/cases.json)에서 시나리오 ID를 기준으로 셌다. UP-F-02는 자체 이름으로 등록된 별도 셀이다.
+
+| 시나리오 | 원장·제품 시험에서 확인한 범위 | VM 보고서 및 남은 여정 |
+|---|---|---|
+| E2E-01 | v0.1 CP 셀 4개. RC `boot`, `install-preflight`, `postgres`, `identity`, `api-process`, `e2e-25` 통과. 기존 호스트 사전 확인, 초기 관리자 일회 승인과 로컬 경계를 관측했다. | 보고서 259–262행에서 로컬 cosign 후보를 설치한 CP·빌더 VM의 바이너리 해시를 확인했다. 새 VM의 프로필별 시간·기본 비공개·고유 키·동일 호스트 재실행과 비소유 자원 측정이 남았다. |
+| E2E-13 | CP·런타임 등록 셀 24개. RC `backup-postgres`, `backup-recovery` 통과. [`prepareBackups`](backup_runtime_test.go#L35)의 실제 백업·검증과 [`TestPostgresBackupRestore`](../integration/backup/postgres_test.go#L32), [`TestRestoreCLIProcess`](../integration/backup/restore_cli_test.go#L133)로 저장소·복원 실행·권한 경계를 확인한다. | 보고서 43행에서 정식 복원·복구 SLO를 미실행으로 기록했다. 새 VM에서 복구 키트로 기존 키 및 회전 전 키의 봉인 값을 읽고, 검토 표시·현재 세대 서명·운영자 재승인·RPO/RTO를 같은 실행에서 기록해야 한다. |
+| E2E-16 | 전용 원장 셀 0개. RC `docker` 통과. [`TestStackCleanupKeepsToItsRun`](cleanup_test.go#L23)은 실행별 라벨을 가진 픽스처 자원과 다른 실행의 컨테이너를 구분한다. | 보고서 314–320행은 랩 자원 정리 근거다. 제품 제거·재설치 명령을 돌린 실제 호스트의 비소유 앱, 네트워크, 볼륨 비교가 남았다. |
+| E2E-17 | 전용 원장 셀 0개. RC `boot`, `management` 통과. [`TestStatusUsesLocalSocket`](../../internal/cp/bootstrap/status_test.go#L17)과 `TestStatusRoutesSecretKeyChecks`는 로컬 상태 소켓 및 키 진단 분기를 확인한다. | 보고서의 원인 분석 로그에는 개별 증상이 있다. 로컬 지원 번들 생산, 정상·합성 장애의 오류 코드와 안내 비교, 번들 정제 검사가 남았다. |
+| E2E-18 | 전용 E2E 셀 0개. RC `upgrade-rehearsal`, `upgrade-frozen-journey`, `upgrade-queue-dind` 통과. [`TestE2E18FrozenReleaseJourney`](../../internal/cp/local/upgrade/journey_test.go#L131), [`TestUPF11SigkillRecovery`](../../internal/cp/local/upgrade/host_test.go#L1049), [`TestUPINV06UpgradeRetainsAcceptedWork`](../integration/queue/upgrade_test.go)는 동결 산출물, 중단 재개, 접수 작업 보존을 다룬다. | 보고서 110·159행의 UP-F-02 T5는 에이전트 업데이트 VM 증거다. 서명된 이전판·후보로 전체 CP를 전환하고 혼합 에이전트 버전으로 QR-08 및 §7을 재는 실행이 남았다. |
+| E2E-19 | 전용 원장 셀 0개. RC `backup-postgres`, `backup-recovery` 통과. [`TestRecoveryFencesOldGenerationAfterCheckpointReplay`](../../internal/domain/recovery/restore_test.go#L112), [`TestRecoveryStagedExecution`](../integration/backup/execution_test.go#L36), [`TestCheckpointRecoveryRevocationPermissions`](../integration/backup/revocation_test.go#L26)에서 재생·세대 울타리·폐기 권한을 본다. | 보고서 43행의 정식 복원은 미실행이다. 오래된 백업을 새 VM에서 복원하고 종전 CP·관리 토큰·시크릿·터널 키의 승인·연결·외부 효과가 0건인지 함께 확인해야 한다. |
+| E2E-20 | 전용 원장 셀 0개. RC `docker`, `k3s-namespace` 통과. [`TestDinD`](../integration/docker/docker_test.go#L33)와 [`TestConnectorNamespaceRBACOnK3s`](../integration/kubernetes/namespace_rbac_test.go#L30)는 격리 런타임과 제한 RBAC을 확인한다. | 보고서 104–105행에 별도 k3s VM의 경로와 부적격 설치 차단이 있다. 기존 호스트에서 성공한 적격 설치와 기존 인벤토리·멤버십을 대조한 기록이 남았다. |
+| E2E-22 | 전용 원장 셀 0개, RC 전용 점검 0개. [`checkEnvironmentSpecs`](../integration/postgres/api_edge_test.go#L143)와 `checkSpecInventoryApply`, [`TestSurfaceParity`](../integration/postgres/api_surface_parity_test.go#L92)는 자기 범위 export·스키마 검증·diff·apply와 표면 오류를 다룬다. | VM 보고서에 해당 실행이 없다. 두 독립 PostgreSQL 설치에서 합성 선언을 내보내고, 참조 매핑 및 대상 정책에 따라 가져온 뒤 내용과 오류를 대조해야 한다. |
+
+## 로컬 실행과 제품 확인 사항
+
+하네스는 출시 스택의 격리 네임스페이스와 고정 이미지를 재사용한다. `run.py`가 빌드한 세 실행 파일의 SHA-256을 역할 픽스처가 확인한다. GitHub와 OCI의 시험 피어는 일회용이며, Docker 라우트의 독립 요청은 호스트 루프백에서 TLS 체인과 호스트를 검증한다. 라우트용 호스트 예약은 통제된 DB 픽스처로 준비하고, 이후 배치·라우트 발행과 데이터 경로는 출시 역할로 실행한다. 참조 VM의 외부 네트워크 관측은 별도 전제다.
+
+GitHub 웹훅은 로컬 설치 프로필에서 기존 공개 수신 핸들러를 루프백에 연결한 시험 피어를 쓴다. 발급·승인과 런타임은 출시 역할이 처리한다. E2E-23은 만료 대기를 줄이기 위해 일회용 랩 CA로 동일한 일련번호의 만료 인증서를 만들어 만료 입력으로 제공한다. 복귀 승인 후 새 인증서 발급과 mTLS 세션은 출시 경로에서 확인한다.
+
+- E2E-04. 기준 RC의 `routing` 점검에 `TestApprovedRouteRiverDinDPebble`과 `TestPebbleHTTP01Provider` 통과가 있다. 격리 k3s 프로필은 `r3b-tls`의 cert-manager 발급까지 관측했다. 이 증거와 이번 Docker 제품 HTTPS·WSS 관측은 발급부터 응답까지 한 출시 여정으로 묶이지 않았다.
+- E2E-05. [`EnsureDockerRolloutReservations`](../../internal/adapters/postgres/rollout_reservations.go#L44)는 비어 있는 Docker 배치에 `replicas != 1`이면 `E-RUN-002`를 돌려준다. 두 노드가 등록된 실제 계획도 승인·적용 후 `Failed(resource)`로 끝났다. 최초 배포의 복제본 슬롯 일괄 예약과 노드별 승인 효과가 필요하다. 이후 장애 복구 단언에 도달할 수 있다.
+- E2E-06. 전용 빌더의 승인 Git digest가 별도 실행 노드에서 확인됐다. 같은 스택에서 등록한 GC 이력용 첫 OCI 릴리스는 `EnsureRevision`의 `Completed` 영수증 뒤 후속 단계 없이 `Failed`로 끝났다. 실패 응답에 `problem`이 없었다. [`product_rollout.go`](../../internal/cp/bootstrap/product_rollout.go#L205)의 준비 증거와 랩 워크로드 설정을 먼저 대조해야 원인을 구분할 수 있다. 삭제·재수집 단언은 도달하지 못했다. 기존 [`TestRegistryGCDeletesOnlyUnprotectedManifest`](../integration/supply/registry_gc_test.go#L29)는 레지스트리와 DB의 수집 경계를 다룬다.
+- E2E-09. `e2e-09-traffic.json`에 전체 7,035개 요청과 전환 10회의 준비 증거·이전 리비전 종료 영수증을 기록했다. 정상 전환 창의 4,170개 요청은 20.000 RPS였고 응답 불일치가 없었다. 포트를 열지 않은 후보는 `Failed`로 끝났다. 첫 명시적 롤백은 `Succeeded`와 이전 digest의 HTTPS를 보였지만 Docker에 같은 앱의 워크로드가 2개 남았다. [`product_rollout.go`](../../internal/cp/bootstrap/product_rollout.go#L206)의 준비 시간 만료 경로부터 서명된 정리 여부를 확인해야 한다. QR-05 p95에 필요한 10개 표본은 얻지 못했다.
+- E2E-10. 시크릿 없는 같은 앱의 OCI 배포는 완료됐다. `planSecretSet`, `planSecretBind`가 성공한 뒤 새 승인 OCI 릴리스는 `Queued`에서 `E-PLATFORM-001`을 반복했고 에이전트 영수증은 0건이었다. [`deployment_secrets.go`](../../internal/adapters/postgres/deployment_secrets.go#L23)의 바인딩 해석·공급 리비전 고정과 [`product_rollout.go`](../../internal/cp/bootstrap/product_rollout.go#L157)의 내역을 확인할 지점으로 남겼다. 런타임 시크릿 바인딩을 처리하거나, 미지원 조합을 승인 전에 설명 가능한 오류로 반환해야 한다. 삭제·재시작·업그레이드 관측은 이 지점 뒤에 남았다.
+- E2E-11. 첫 격리 클러스터에서 혼합 배포와 독립 계획 거부를 확인했다. 두 번째 격리 클러스터에서 등록·검증한 K 커넥터를 끊고 그 CP의 다른 Docker 앱이 새 digest로 전진하는지 확인했다. 두 실행의 클러스터·CP는 각각 일회용이다.
+- E2E-15. 첫 실행에서 두 조직 배포, `409 E-RES-002` 경합 거부, 단절 조직의 취소와 다른 조직의 진전이 관측됐다. 재연결 뒤 새 배포는 `Queued`에서 `E-WORK-001`을 반복했고 영수증은 0건이었다. 새 세션 ID 판정을 강화한 재실행은 경합 계획에서 `409 E-PLAN-003`으로 일찍 실패했다. [`product_rollout.go`](../../internal/cp/bootstrap/product_rollout.go#L91)와 [`rollout_receipt.go`](../../internal/adapters/postgres/rollout_receipt.go#L34)의 이전 작업 결속·새 작업 순서 및 경합 시점의 세대 변화를 추적해야 두 결과를 구분할 수 있다. 런타임 로그 수집·상한과 만료 임대 회수의 여정 연결도 남았다.
+- E2E-29. `init --isolation evaluation` 설치에서 미리 준비한 OCI가 HTTPS 200을 반환했다. Git 트리거가 먼저 작업을 만들었고, 그 작업을 취소한 뒤 수동 계획도 HTTP 201, 적용은 HTTP 202였다. 빌드 작업 수가 1개에서 2개로 늘었고 `RunBuild` 발급은 0건이었다. [`planAppDeploy`](../../internal/cp/rest/releases.go#L27)와 [`AdmitGitHubBuildHead`](../../internal/adapters/postgres/github_lookup.go#L47) 두 진입점이 `evaluation` 빌드를 접수 전에 차단하고 2 GiB 요건을 안내해야 한다. 1 GiB 참조 VM과 독립 외부 관측기는 아직 연결되지 않았다.
+
+### CI에서 실행할 때
+
+기준 `ir6-e2e` 작업은 3,295.632초가 걸렸다. [`round-suites.json`](../../scripts/ci/round-suites.json#L26)의 한도는 70분이고 [`e2e_suite`](../../scripts/ci/round-suites.py#L475)는 기존 권고 원장과 함께 `make test-e2e` 한 번으로 실행한다. 새 여정들을 직렬로 추가하면 이 한도를 넘을 수 있다. 후속 CI 작업에서 전용 빌더 이미지 준비, `CODENAME_E2E_K3S_ROUTES=1`과 격리 k3s 준비, 역할 여정 실행 분할 및 증거 수집을 검토해야 한다. 이번에는 로컬 하네스만 검증했다.
+
+### 실행 증거
+
+작업 시작은 2026-12-07 01:32:52 KST, 마지막 랩 종료는 02:39:24 KST로 실제 경과는 1시간 6분 32초다. 역할 여정 12개는 통과 5개, 실패 6개, 건너뜀 1개였다. 참조 VM·미조립 범위의 8개는 기존 증거를 매핑했다.
+
+랩마다 `scripts/dev/preflight-heavy`에서 Docker 주소 할당을 확인한 뒤 `scripts/dev/heavy --weight 3`으로 실행했다. 시나리오별 초는 Go 시험 이벤트의 실제 경과 시간이다. E2E-11은 두 k3s 프로필의 준비와 정리를 포함한 `date` 실측이다. `/tmp`의 실행 증거에는 바이너리 해시, 시험 이벤트와 시나리오 판정, 실행 라벨별 정리 결과가 있다. 변경 중 실행했으므로 해당 `e2e-results.json`은 실행 당시의 기준 SHA와 `dirty` 상태를 기록한다.
+
+| 시나리오 | 로컬 경과 | 증거 디렉터리 (`/tmp/` 아래) |
+|---|---:|---|
+| E2E-02 | 61.40초 | `cn-role-verify-basics.601X4Dza` |
+| E2E-03 | 283.09초 | `cn-role-verify-basics.601X4Dza` |
+| E2E-04 | 120.57초 | `cn-role-verify-routes.OLiE0VmC` |
+| E2E-05 | 175.18초 | `cn-role-routes.kXAOcvIz` |
+| E2E-06 | 437.72초 | `cn-role-verify-gc.cwKZJ2KQ` |
+| E2E-09 | 487.35초 | `cn-role-rollout-final.TP3jmh0K` |
+| E2E-10 | 268.23초 | `cn-role-verify-runtime.vOqsCoNJ` |
+| E2E-11 | 564초 | `cn-role-mixed-digest.XNOwiS2D` |
+| E2E-14 | 144.36초 | `cn-role-verify-basics.601X4Dza` |
+| E2E-15 | 315.39초 및 재실행 103.11초 | `cn-role-verify-runtime.vOqsCoNJ`, `cn-role-concurrency-final.B16hRxfA` |
+| E2E-23 | 150.64초 | `cn-role-verify-basics.601X4Dza` |
+| E2E-29 | 299.81초 | `cn-role-evaluation-final.bixF5yHV` |

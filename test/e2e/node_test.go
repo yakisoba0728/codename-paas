@@ -100,9 +100,18 @@ func parseID(t *testing.T, value string) work.ID {
 // addServer registers a Docker server over REST and returns its UID and the UID of the target its enrollments name.
 func (s *fullStack) addServer(t *testing.T, name, role string) (registered, target work.ID) {
 	t.Helper()
+	return s.addServerAt(t, name, role, "")
+}
+
+func (s *fullStack) addServerAt(t *testing.T, name, role, privateAddress string) (registered, target work.ID) {
+	t.Helper()
 	org := "/api/v1/organizations/" + s.org
 	plan := newServerPlan(name)
-	plan["spec"].(map[string]any)["roles"] = []string{role}
+	spec := plan["spec"].(map[string]any)
+	spec["roles"] = []string{role}
+	if privateAddress != "" {
+		spec["network"].(map[string]any)["privateAddress"] = privateAddress
+	}
 	decode(t, s.apply(t, s.plan(t, org+"/servers/plan", plan)), http.StatusAccepted, "apply the server plan", nil)
 	for _, item := range s.listed(t, org+"/servers") {
 		if item.Metadata.Name == name {
@@ -155,7 +164,11 @@ type enrollmentGrant struct {
 // grantEnrollment issues a one-time enrollment token for a server role with the owner's step-up.
 func (s *fullStack) grantEnrollment(t *testing.T, registered work.ID, role string) enrollmentGrant {
 	t.Helper()
-	body := map[string]any{"kind": "enrollment", "targetRef": map[string]string{"kind": "Server", "uid": registered.String()},
+	kind := "Server"
+	if role == "cluster-connector" {
+		kind = "Cluster"
+	}
+	body := map[string]any{"kind": "enrollment", "targetRef": map[string]string{"kind": kind, "uid": registered.String()},
 		"roles": []string{role}}
 	proof := s.stepUp(t, "createToken", work.ID{}, requestDigest(t, body))
 	var issued struct {
@@ -258,7 +271,12 @@ func (s *fullStack) enrollNode(t *testing.T, name string, daemon testkit.DinDNod
 
 func (s *fullStack) registerNode(t *testing.T, name string, daemon testkit.DinDNode, role string) *stackNode {
 	t.Helper()
-	registered, target := s.addServer(t, name, role)
+	return s.registerNodeAt(t, name, daemon, role, "")
+}
+
+func (s *fullStack) registerNodeAt(t *testing.T, name string, daemon testkit.DinDNode, role, privateAddress string) *stackNode {
+	t.Helper()
+	registered, target := s.addServerAt(t, name, role, privateAddress)
 	grant := s.grantEnrollment(t, registered, role)
 	node := s.layoutNode(t, name, daemon, s.org, registered, target, grant)
 	run := node.enroll(t, grant.token)
@@ -288,16 +306,33 @@ func (n *stackNode) identity(t *testing.T) (map[string]any, tls.Certificate) {
 // plane holds the session's first progress checkpoint.
 func (n *stackNode) connect(t *testing.T) {
 	t.Helper()
+	n.startWorkload(t)
+	n.waitFirstCheckpoint(t)
+}
+
+func (n *stackNode) startWorkload(t *testing.T) {
+	t.Helper()
+	n.launchSession(t, n.workloadConfig(t), n.sessionEnvironment())
+}
+
+func (n *stackNode) workloadConfig(t *testing.T) map[string]any {
+	t.Helper()
 	s := n.s
 	engine, err := n.daemon.NewClient()
 	require(t, err)
 	socket := strings.TrimPrefix(engine.DaemonHost(), "unix://")
 	require(t, engine.Close())
-	n.startSession(t, map[string]any{"role": "workload", "runtime": "docker", "installationId": s.installation.String(),
-		"targetId": n.target.String(), "agentId": n.agent.String(), "dockerSocket": socket}, n.sessionEnvironment())
+	return map[string]any{"role": "workload", "runtime": "docker", "installationId": s.installation.String(),
+		"targetId": n.target.String(), "agentId": n.agent.String(), "dockerSocket": socket}
 }
 
 func (n *stackNode) startSession(t *testing.T, config map[string]any, env []string) {
+	t.Helper()
+	n.launchSession(t, config, env)
+	n.waitFirstCheckpoint(t)
+}
+
+func (n *stackNode) launchSession(t *testing.T, config map[string]any, env []string) {
 	t.Helper()
 	s := n.s
 	runtime, err := json.Marshal(config)
@@ -306,6 +341,10 @@ func (n *stackNode) startSession(t *testing.T, config map[string]any, env []stri
 	n.session = s.startAgent(t, n.name+" session", func(output io.Writer) (*os.Process, func() error, error) {
 		return execargv.StartProductFixtureAgent(s.ctx, s.binary("codename-agent"), "https://"+s.gateway(), env, output)
 	})
+}
+
+func (n *stackNode) waitFirstCheckpoint(t *testing.T) {
+	t.Helper()
 	n.session.until(t, "the first session checkpoint of "+n.name, func() bool { return n.checkpoints(t) > 0 })
 }
 

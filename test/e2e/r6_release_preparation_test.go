@@ -33,8 +33,13 @@ type r6Installation struct {
 
 func startR6Installation(t *testing.T, release bool) *r6Installation {
 	t.Helper()
+	return startR6Profile(t, release, "standard")
+}
+
+func startR6Profile(t *testing.T, release bool, isolation string) *r6Installation {
+	t.Helper()
 	r := &r6Installation{}
-	r.fullStack = startFullStack(t, func(s *fullStack) {
+	r.fullStack = startStackProfile(t, isolation, func(s *fullStack) {
 		r.peers = startR6PeersWithPull(s.ctx, s.lab, release)
 		if release {
 			r.peers.startBuilder(s.ctx, true)
@@ -252,11 +257,16 @@ func (r *r6Installation) declareGitApp(t *testing.T, name, claim string) work.ID
 
 func (s *fullStack) applyDeclaration(t *testing.T, environment, kind, name string, spec any) {
 	t.Helper()
+	s.applyDeclarationGeneration(t, environment, kind, name, spec, 0)
+}
+
+func (s *fullStack) applyDeclarationGeneration(t *testing.T, environment, kind, name string, spec any, generation server.Generation) {
+	t.Helper()
 	document := map[string]any{
 		"kind": kind, "apiVersion": "codename.example/v1alpha1", "metadata": map[string]string{"name": name}, "spec": spec,
 	}
 	s.planApply(t, environment+"/spec/plan", map[string]any{
-		"documents": []any{document}, "baseGenerations": map[string]int{kind + "/" + name: 0},
+		"documents": []any{document}, "baseGenerations": map[string]server.Generation{kind + "/" + name: generation},
 	})
 }
 

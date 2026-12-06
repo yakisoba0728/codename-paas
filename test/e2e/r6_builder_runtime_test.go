@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -29,12 +30,14 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+var errDropRegistryDelete = errors.New("fixture registry deletion response dropped")
+
 func (r *r6Lab) startRegistryPullProxy(ctx context.Context, dir string) {
 	r.t.Helper()
 	backend := r.startContainer(ctx, "registry", r.hostAddress("registry"), &container.Config{
 		Image: testkit.AuthenticatedRegistryImage,
 		Env: []string{"REGISTRY_HTTP_ADDR=127.0.0.1:5001", "REGISTRY_HTTP_DEBUG_ADDR=127.0.0.1:5002", "REGISTRY_HTTP_RELATIVEURLS=true",
-			"REGISTRY_LOG_ACCESSLOG_DISABLED=true"},
+			"REGISTRY_LOG_ACCESSLOG_DISABLED=true", "REGISTRY_STORAGE_DELETE_ENABLED=true"},
 	}, &container.HostConfig{})
 	name := r.name + "-registry-tls"
 	created, err := r.docker.ContainerCreate(ctx, client.ContainerCreateOptions{Name: name,
@@ -71,7 +74,19 @@ func TestR6RegistryProxy(t *testing.T) {
 			strings.HasPrefix(response.Request.URL.Path, "/v2/"+r6RegistryRepo+"/manifests/") {
 			fmt.Println("fixture registry manifest committed")
 		}
+		if response.StatusCode == http.StatusAccepted && response.Request.Method == http.MethodDelete {
+			if target, err := os.ReadFile("/peer/drop-delete"); err == nil && response.Request.URL.Path == "/v2/"+r6RegistryRepo+"/manifests/"+string(target) {
+				fmt.Println("fixture registry committed deletion and dropped the response")
+				return errDropRegistryDelete
+			}
+		}
 		return nil
+	}
+	proxy.ErrorHandler = func(w http.ResponseWriter, request *http.Request, err error) {
+		if err == errDropRegistryDelete {
+			panic(http.ErrAbortHandler)
+		}
+		http.Error(w, "fixture registry unavailable", http.StatusBadGateway)
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet && req.Method != http.MethodHead {
@@ -194,6 +209,30 @@ func TestBuilderAdvisories(t *testing.T) {
 	if os.Getenv("CODENAME_TEST_BUILDKIT") != "1" {
 		t.Skip("set CODENAME_TEST_BUILDKIT=1 to run the enrolled builder")
 	}
+	r, app, operation := deployApprovedGit(t)
+	r.checkBuilderAdvisories(t, app, operation)
+	r.checkWebhookAdvisories(t, r.localPublicWebhook(t))
+	if t.Run("ApprovedAIWork", func(t *testing.T) { r.checkApprovedAIBuild(t, app) }) {
+		t.Run("RevokedAIWork", func(t *testing.T) { r.checkRevokedAIBuild(t, app, false) })
+		t.Run("DisabledAIIssuer", func(t *testing.T) { r.checkRevokedAIBuild(t, app, true) })
+	}
+	t.Log("출시 빌더가 RunBuild를 완료했고 출시 워크로드 에이전트의 Git 리비전이 배포됐다")
+	builderLog := r.logs("r6-builder-agent")
+	leaks := append(r.leakedCanaries(t), r.leaksIn("builder log", builderLog)...)
+	for _, log := range [][]byte{builderLog, r.logs("worker"), r.logs("api"), r.logs("gateway"), r.logs("signer")} {
+		if githubToken.Match(log) {
+			t.Error("a GitHub installation token appears in role logs")
+			break
+		}
+	}
+	if len(leaks) != 0 {
+		t.Fatalf("credential appears on %v", leaks)
+	}
+}
+
+// deployApprovedGit runs the observed head through the dedicated builder to the workload node.
+func deployApprovedGit(t *testing.T) (*r6Installation, work.ID, work.ID) {
+	t.Helper()
 	r := startR6Installation(t, true)
 	r.registerGit(t)
 	r.configureDeployment(t, true)
@@ -251,24 +290,7 @@ FROM codename.work_receipts WHERE org_id=$1 AND operation_id=$2`, r.org, operati
 		case <-poll.C:
 		}
 	}
-	r.checkBuilderAdvisories(t, app, parseID(t, operation))
-	r.checkWebhookAdvisories(t, r.localPublicWebhook(t))
-	if t.Run("ApprovedAIWork", func(t *testing.T) { r.checkApprovedAIBuild(t, app) }) {
-		t.Run("RevokedAIWork", func(t *testing.T) { r.checkRevokedAIBuild(t, app, false) })
-		t.Run("DisabledAIIssuer", func(t *testing.T) { r.checkRevokedAIBuild(t, app, true) })
-	}
-	t.Log("출시 빌더가 RunBuild를 완료했고 출시 워크로드 에이전트의 Git 리비전이 배포됐다")
-	builderLog := r.logs("r6-builder-agent")
-	leaks := append(r.leakedCanaries(t), r.leaksIn("builder log", builderLog)...)
-	for _, log := range [][]byte{builderLog, r.logs("worker"), r.logs("api"), r.logs("gateway"), r.logs("signer")} {
-		if githubToken.Match(log) {
-			t.Error("a GitHub installation token appears in role logs")
-			break
-		}
-	}
-	if len(leaks) != 0 {
-		t.Fatalf("credential appears on %v", leaks)
-	}
+	return r, app, parseID(t, operation)
 }
 
 func (r *r6Installation) planAIBuild(t *testing.T, app work.ID) (apiReply, server.ChangePlan, string) {
