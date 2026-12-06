@@ -137,17 +137,19 @@ func TestSignerReadsWholeDiscardHistory(t *testing.T) {
 }
 
 // seedSlotHistory records a start under trust 3 and enrollment 5, forty later
-// starts, a completed retirement, this operation's prepare, an unsigned intent
+// starts (one rejected, one expired unaccepted), a completed retirement, this operation's prepare, an unsigned intent
 // and work past the fence on the slot.
 func seedSlotHistory(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	t.Helper()
 	insertSignedRecord(t, ctx, admin, signedRecord{operation: historyEarlier, resource: historyResource, action: "EnsureRevision",
 		role: "workload", input: "old enrollment start", step: 100, generation: 1, fence: 2, trust: 3, enrollment: 5,
 		signedAgo: time.Hour, receipt: "Completed"})
+	// The first of the forty starts was rejected and the second expired
+	// unaccepted; the others have no outcome.
 	for i := range 40 {
 		insertSignedRecord(t, ctx, admin, signedRecord{operation: historyEarlier, resource: historyResource, action: "EnsureRevision",
 			role: "workload", input: fmt.Sprintf("start %d", i), step: 101 + i, generation: 1, fence: 3 + i, trust: 1, enrollment: 1,
-			signedAgo: time.Hour})
+			signedAgo: time.Hour, receipt: map[int]string{0: "Rejected"}[i], expired: i == 1})
 	}
 	insertSignedRecord(t, ctx, admin, signedRecord{operation: historyEarlier, resource: historyResource, action: "RetireRevision",
 		role: "workload", input: "retirement", step: 150, generation: 1, fence: 50, trust: 1, enrollment: 1,
@@ -205,9 +207,17 @@ func checkSlotHistory(t *testing.T, ctx context.Context, tx *postgres.SigningSte
 	history, err := tx.InstanceHistory(ctx, slot)
 	if err != nil || len(history) != 43 || history[0].Trust != 3 || history[0].Enrollment != 5 || history[0].Retire ||
 		string(history[0].Receipt.Input) != "old enrollment start" || len(history[0].Receipt.Signature) != 64 ||
-		!history[41].Retire || len(history[41].Receipt.Signature) != 64 || history[42].Operation != mustID(t, historyOwn) ||
-		len(history[1].Receipt.Signature) != 0 {
+		!history[41].Retire || len(history[41].Receipt.Signature) != 64 || history[42].Operation != mustID(t, historyOwn) {
 		t.Fatalf("slot history is incomplete: %d records %+v %v", len(history), history, err)
+	}
+	// A start's rejection is read for the signer to verify, a start the node
+	// journal proves it never accepted is marked, and a start with no outcome
+	// is neither.
+	rejected, unaccepted, unknown := history[1], history[2], history[3]
+	if rejected.Step != 101 || len(rejected.Receipt.Signature) != 64 || rejected.Unaccepted || history[0].Unaccepted ||
+		!unaccepted.Unaccepted || len(unaccepted.Receipt.Signature) != 0 ||
+		unknown.Unaccepted || len(unknown.Receipt.Signature) != 0 {
+		t.Fatalf("start outcomes: rejected %+v unaccepted %+v unknown %+v", rejected, unaccepted, unknown)
 	}
 }
 
