@@ -100,7 +100,7 @@ def matrix(job):
     # Disposable k3s jobs wait for the run's one verified image archive set; binary consumers wait for build-boot.
     if job.get("binaries"):
         return "binaries"
-    return "isolated" if job.get("lab") == "isolated" else "lab"
+    return "isolated" if job.get("lab") == "isolated" or job.get("suite") == "test/e2e" else "lab"
 
 
 def identify(plan):

@@ -3,6 +3,7 @@ package buildkit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -99,8 +100,10 @@ func (session *buildSession) startNetwork(ctx context.Context) (networkFilters, 
 	}
 	anchor := restorePolicies(session.builder.filter)
 	session.hostFilterAttempted = true
+	started := time.Now()
 	if err := session.installHostFilter(ctx); err != nil {
-		return networkFilters{}, err
+		return networkFilters{}, sessionError(fmt.Sprintf("install host network policy after %s",
+			time.Since(started).Round(time.Millisecond)), err)
 	}
 	filters := networkFilters{anchor: anchor, host: session.hostFilterRules()}
 	return filters, session.checkFilter(ctx, filters)
@@ -119,9 +122,13 @@ func (session buildSession) checkFilter(ctx context.Context, expected networkFil
 	if err != nil || !sameFilterRules(expected.anchor, anchor) {
 		return sessionError("anchor network policy", errors.Join(ErrBuild, err))
 	}
+	started := time.Now()
 	host, err := session.readHostFilter(ctx)
-	if err != nil || !sameFilterRules(expected.host, host) {
-		return sessionError("host network policy", errors.Join(ErrBuild, err))
+	if err != nil {
+		return sessionError(fmt.Sprintf("read host network policy after %s", time.Since(started).Round(time.Millisecond)), err)
+	}
+	if !sameFilterRules(expected.host, host) {
+		return sessionError("host network policy readback differs from expected rules", ErrBuild)
 	}
 	return nil
 }

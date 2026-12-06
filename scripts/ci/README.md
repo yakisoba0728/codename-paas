@@ -94,6 +94,10 @@ IR-3 이상 보호 후보의 참조 호스트는 `CI_PROFILE=protected make test
 
 통합 배치는 IR-0 잡과 함께 `round-suites.json`에서 `batch`로 지정한 회차 잡을 실행한다. `ir6-agentupgrade`는 고정 cosign과 시험 임시 키로 출시 빌드의 서명된 소스 증거를 검증한다. 서명과 검증은 로컬 파일만 사용하며, 필수 시험 또는 하위 시험을 건너뛰면 잡이 실패한다.
 
+`ir6-e2e`는 공유 k3s OCI 아카이브를 검증하고 러너의 시험용 Docker 엔진에 고정 BuildKit·DinD 이미지를 적재한다. 호스트 k3s는 네임스페이스 스모크에 쓰며, Gateway 원장 셀은 일회용 프로필에서 실행한다. 원장은 현재 SHA의 출시 번들을 일회용 Cosign 키로 서명하고, 별도로 `41a8e62a` 에이전트를 출시 빌드 플래그로 만들어 업그레이드 대상으로 쓴다. CI 잡의 90분 한도는 기존 원격 RC 56분 28초에 세 Gateway 그룹의 로컬 실행 약 13분과 빌더 셀·후보 번들 준비 시간을 더한 여유다. 셀 기한과 판정은 원장이 정한다.
+
+RC v0.1 원장 완료는 `ci-job-ir6-e2e-<run id>` 아티팩트의 `ir6-e2e.log`에 있는 `RC 원장 ready=True, 셀 343/343, 권고 96/96`과 `ir6-e2e-evidence/run.*/rc-security.json`에서 확인한다. 이 JSON에서 `security_gate.exit_code`와 `k_gateway_lab.exit_code`는 0이며 `private_artifact.status`는 `passed`여야 한다. E2E 시나리오 판정은 같은 디렉터리의 `e2e-results.json`에 있다.
+
 큐의 `TestCrashedConsumerChild`는 `TestDispatcherConformance`가 직접 띄우고 종료를 관측하는 자식 프로세스 진입점이다. 독립 실행 목록에서 이 진입점 하나를 제외하며, 상위 시험과 하위 단언의 skip은 모두 실패로 처리한다.
 
 IR-3은 DinD의 실제 IR3-D-01·CT-VOL-01과 단절·패킷 손실·응답 지연·프로세스 종료, 에지의 CT-HC-01, 보호 후보의 호스트 Gateway와 일회용 Ingress·Gateway, Swarm 미지원 계약을 검사한다. `make test-docker`와 `make test-k3s`는 같은 배정 파일에서 해당 실험을 선택한다. `ci-round IR=3`부터는 race 증거에 Docker·Kubernetes·Traefik 어댑터와 inventory의 개별 80% 커버리지가 있는지 별도로 판정한다.

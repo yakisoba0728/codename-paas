@@ -23,5 +23,5 @@
   {"ir": 6, "ids": ["UP-F-02"], "path": "test/integration/agentupgrade", "labs": [], "runner": "cosign", "batch": true, "tests": ["TestReleaseBuildFromCandidate", "TestReleaseBuildSignedSource"]},
   {"ir": 6, "ids": ["E2E-01", "E2E-25", "QR-15"], "path": "test/contract/cli", "labs": []},
   {"ir": 6, "ids": ["E2E-25", "IR6-B-01"], "path": "test/contract/mcp", "labs": []},
-  {"ir":6,"ids":["QR-02","QR-04","QR-05","QR-06","QR-07","QR-08","QR-10","QR-12","QR-14","E2E-24","E2E-25"],"path":"test/e2e","labs":["postgres","dind","k3s","buildkit"],"runner":"e2e","job_timeout":70}
+  {"ir":6,"ids":["QR-02","QR-04","QR-05","QR-06","QR-07","QR-08","QR-10","QR-12","QR-14","E2E-24","E2E-25"],"path":"test/e2e","labs":["postgres","dind","k3s","buildkit"],"runner":"e2e","job_timeout":90}
 ]
