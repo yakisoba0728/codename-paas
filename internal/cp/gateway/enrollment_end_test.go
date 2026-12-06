@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/transport/agentwire"
@@ -29,7 +30,8 @@ func TestEnrollmentIntakeTellsUndecidedCallsFromRefusals(t *testing.T) {
 	}{
 		{cpipc.ErrUnavailable, "unavailable"},
 		{context.DeadlineExceeded, "unavailable"},
-		{errors.New("dial unix: connection refused"), "unavailable"},
+		{fmt.Errorf("%w: dial unix: connection refused", cpipc.ErrUnavailable), "unavailable"},
+		{errors.New("unplaced failure"), "permission_denied"},
 		{cpipc.ErrDenied, "permission_denied"},
 	} {
 		intake := decidedIntake{failingIntake{c.err}}

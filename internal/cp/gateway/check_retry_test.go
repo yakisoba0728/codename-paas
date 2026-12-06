@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -77,7 +78,8 @@ func TestSessionCheckRetriesOnlyFailuresWithoutADecision(t *testing.T) {
 		once   bool
 	}{
 		{"signer unavailable", cpipc.ErrUnavailable, "unavailable", reasonAuthorityUnavailable, false},
-		{"database failure", errors.New("pq: connection reset"), "unavailable", reasonAuthorityUnavailable, false},
+		{"database failure", fmt.Errorf("%w: pq: connection reset", cpipc.ErrUnavailable), "unavailable", reasonAuthorityUnavailable, false},
+		{"unplaced failure", errors.New("revoked"), "permission_denied", reasonAuthorityDenied, true},
 		{"signer refused", cpipc.ErrDenied, "permission_denied", reasonAuthorityDenied, true},
 		{"refused over the wire", agentwire.Denied(), "permission_denied", reasonAuthorityDenied, true},
 	} {
