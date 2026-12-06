@@ -299,7 +299,7 @@ func (db *tenantTx) deployVectors(ctx context.Context, org, app pgtype.UUID, rev
 	}
 	desired.Routes = base.Routes
 	if active.Valid {
-		if _, err := db.revisionVector(ctx, org, app, active, &base); err != nil {
+		if _, err := db.readRevisionVector(ctx, org, app, active, &base, true); err != nil {
 			return base, desired, nil, err
 		}
 	}
@@ -322,7 +322,13 @@ func (db *tenantTx) deployVectors(ctx context.Context, org, app pgtype.UUID, rev
 }
 
 func (db *tenantTx) revisionVector(ctx context.Context, org, app, revision pgtype.UUID, out *deploy.Vector) ([]sqlgen.ResolveDeployRevisionRow, error) {
-	artifacts, err := db.queries.ResolveDeployRevision(ctx, sqlgen.ResolveDeployRevisionParams{OrgID: org, ApplicationID: app, ID: revision})
+	return db.readRevisionVector(ctx, org, app, revision, out, false)
+}
+
+func (db *tenantTx) readRevisionVector(ctx context.Context, org, app, revision pgtype.UUID, out *deploy.Vector, observedOnly bool) ([]sqlgen.ResolveDeployRevisionRow, error) {
+	artifacts, err := db.queries.ResolveDeployRevision(ctx, sqlgen.ResolveDeployRevisionParams{
+		OrgID: org, ApplicationID: app, ID: revision, ObservedOnly: observedOnly,
+	})
 	if err != nil {
 		return nil, databaseError("could not load revision artifact", err)
 	}

@@ -35,15 +35,22 @@ type DockerRevisionInput struct {
 	ImageDigest                               work.Digest
 	Port                                      uint32
 	RestartOrdinal                            uint64
+	Secrets                                   []work.RuntimeSecret
 }
 
 func PrepareDockerRevision(input DockerRevisionInput) (SignerInput, []byte, error) {
+	if !work.ValidRuntimeSecrets(input.Secrets) {
+		return SignerInput{}, nil, ErrNonCanonical
+	}
 	message := &agentv1.WorkInput{Action: &agentv1.WorkInput_EnsureRevision{EnsureRevision: &agentv1.EnsureRevision{
 		ApplicationId: input.Application.String(), ServiceId: input.Service.String(), RevisionId: input.Revision.String(),
 		PlacementId: input.Placement.String(), Slot: input.Slot, RestartOrdinal: input.RestartOrdinal,
 		Image: &agentv1.ImageReference{Repository: input.Repository, Digest: input.ImageDigest[:]},
 		Ports: []*agentv1.ServicePort{{Name: "http", Port: input.Port, Protocol: "tcp"}},
 	}}}
+	for _, ref := range input.Secrets {
+		message.GetEnsureRevision().Secrets = append(message.GetEnsureRevision().Secrets, runtimeSecretReference(ref))
+	}
 	if input.PullVersion != (work.ID{}) {
 		message.GetEnsureRevision().GetImage().CredentialVersionId = input.PullVersion.String()
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/codename-dev/codename/internal/agent/secretfiles"
 	"github.com/codename-dev/codename/internal/agent/session"
 	"github.com/codename-dev/codename/internal/platform/log"
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -39,6 +40,13 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 				return 2
 			}
 			return 0
+		case "docker-entrypoint":
+			code, err := secretfiles.RunDockerEntrypoint(ctx, args[1:])
+			if err != nil {
+				_, _ = fmt.Fprintln(output, "workload secret initialization failed")
+				return 2
+			}
+			return code
 		case "runtime-uplink":
 			if err := uplink.Run(ctx, args[1:]); err != nil {
 				_, _ = fmt.Fprintln(output, "workload uplink failed")

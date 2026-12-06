@@ -26,6 +26,9 @@ func (b DockerRevisionBinder) Bind(ctx context.Context, wire *workcodec.SignedEn
 		return runtime.VerifiedEnvelope{}, err
 	}
 	if wire.GetInput().GetDeliverSecret() != nil {
+		if workcodec.IsDockerSecretDelivery(wire) {
+			return workcodec.BindDockerSecretDelivery(wire)
+		}
 		return workcodec.BindImagePullDelivery(wire)
 	}
 	var action runtime.DockerAction
@@ -49,7 +52,7 @@ func (b DockerRevisionBinder) revision(wire *workcodec.SignedEnvelope, key work.
 	if input == nil || (input.GetServiceId() != resource && !legacy) || len(ports) != 1 ||
 		len(image.GetDigest()) != len(work.Digest{}) ||
 		input.GetKubernetesStage() != workcodec.KubernetesStageUnspecified || input.GetExpectedActiveRevisionId() != "" ||
-		len(input.GetSecrets()) != 0 || len(input.GetVolumes()) != 0 || unsupportedDockerSettings(wire) {
+		len(input.GetVolumes()) != 0 || unsupportedDockerSettings(wire) {
 		return runtime.DockerAction{}, workcodec.ErrWorkDenied
 	}
 	port, valid := boundedUint16(ports[0].GetPort())
@@ -79,7 +82,28 @@ func (b DockerRevisionBinder) revision(wire *workcodec.SignedEnvelope, key work.
 		return runtime.DockerAction{}, err
 	}
 	placement.Docker.Pull = pull
+	if err := bindDockerSecrets(wire, placement.Docker, legacy); err != nil {
+		return runtime.DockerAction{}, err
+	}
 	return runtime.NewDockerAction(placement)
+}
+
+func bindDockerSecrets(wire *workcodec.SignedEnvelope, spec *runtime.DockerPlacement, legacy bool) error {
+	refs, err := workcodec.DockerRuntimeSecrets(wire.GetInput().GetEnsureRevision())
+	if err != nil || len(refs) != 0 && legacy {
+		return workcodec.ErrWorkDenied
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	project, err := work.ParseID(wire.GetProjectId())
+	if err != nil {
+		return err
+	}
+	spec.Secrets = refs
+	spec.SecretScope = runtime.DockerSecretScope{Project: project, Trust: work.Generation(wire.TrustGeneration),
+		Enrollment: work.Generation(wire.EnrollmentGeneration)}
+	return nil
 }
 
 func dockerImagePull(wire *workcodec.SignedEnvelope, placement runtime.ResolvedPlacement) (runtime.DockerImagePull, error) {

@@ -314,7 +314,8 @@ func (a WorkApproval) allowsOrigin(role work.AgentRole) bool {
 
 func (a WorkApproval) allowsTriggeredRelease(role work.AgentRole, action work.ActionKind) bool {
 	return a.Operation.Operation.Action == "planAppDeploy" && a.SystemEvidence.VerifiedBuild != (work.ID{}) &&
-		(role == work.RoleWorkload && (action == work.ActionEnsureRevision || action == work.ActionRetireRevision) ||
+		(role == work.RoleWorkload && (action == work.ActionEnsureRevision || action == work.ActionRetireRevision ||
+			action == work.ActionDeliverSecret && runtimeDeliveryStep(a.Step)) ||
 			role == work.RoleEdge && action == work.ActionApplyRoute)
 }
 
@@ -390,6 +391,10 @@ func approvedInput(a WorkApproval, effect DesiredEffect, p Proposal, node trust.
 				return workcodec.SignerInput{}, trust.ErrDenied
 			}
 			destination = d.DestinationRef
+		case effect.Role == work.RoleWorkload:
+			if d.Purpose != work.RuntimeSecretPurpose || !runtimeDeliveryStep(a.Step) {
+				return workcodec.SignerInput{}, trust.ErrDenied
+			}
 		}
 		if d.KeyID != node.SealingKeyID || !d.HasCiphertext || d.DestinationRef != destination ||
 			d.SecretID == "" || d.VersionID == "" || d.Purpose == "" {
@@ -417,10 +422,18 @@ func (a WorkApproval) allowsRestart(input workcodec.SignerInput) bool {
 		return input.RetiredOrdinal() < a.RestartOrdinal
 	case work.ActionApplyRoute:
 		return true
-	case work.ActionSetReplicas, work.ActionEnsureVolume, work.ActionRunBuild, work.ActionDeliverSecret,
+	case work.ActionDeliverSecret:
+		delivery, ok := input.DeliveryTarget()
+		return ok && delivery.Purpose == work.RuntimeSecretPurpose && runtimeDeliveryStep(a.Step)
+	case work.ActionSetReplicas, work.ActionEnsureVolume, work.ActionRunBuild,
 		work.ActionApplyAgentUpgrade, work.ActionEnsureTunnelConnector, work.ActionRetireTunnelConnector:
 	}
 	return false
+}
+
+func runtimeDeliveryStep(step work.StepNumber) bool {
+	_, _, ok := work.ParseDockerSecretStep(step)
+	return ok
 }
 
 func (a WorkApproval) allowsBuild(input workcodec.SignerInput, role work.AgentRole) bool {

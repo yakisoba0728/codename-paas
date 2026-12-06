@@ -68,6 +68,10 @@ func containerLabels(input runtime.ResolvedPlacement) map[string]string {
 		readiness, _ := json.Marshal(input.Docker.Readiness)
 		labels[readinessLabel] = string(readiness)
 	}
+	if len(input.Docker.Secrets) != 0 {
+		labels[secretWrapperLabel] = "true"
+		labels[secretBindingLabel] = secretBindingDigest(input.Docker.Secrets)
+	}
 	return labels
 }
 

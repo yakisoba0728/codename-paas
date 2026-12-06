@@ -29,6 +29,9 @@ func (d productReleaseDispatch) issuePrivateRevision(ctx context.Context, app ro
 		case pullRetry:
 			continue
 		case pullEnsure:
+			if source.RuntimeSecrets != "" {
+				return d.issueRuntimeSecretRevision(ctx, app, cmd, logical, ensure, source)
+			}
 			return d.issue(ctx, app, cmd, ensure, retiredInstance{})
 		case pullSettled:
 			return nil
@@ -125,6 +128,7 @@ func (d productReleaseDispatch) deliverPull(ctx context.Context, scope model.Sco
 		return err
 	}
 	source.PullDelivery = true
+	source.RuntimeSecrets = ""
 	fence, err := d.store.PrepareDockerStep(ctx, key, func(actual postgres.DockerStep) ([]byte, work.Digest, error) {
 		if actual != source {
 			return nil, work.Digest{}, errcode.WORK001

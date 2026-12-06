@@ -120,6 +120,9 @@ func (tx *tenantTx) planSecretRevoke(ctx context.Context, id pgtype.UUID, _ port
 	setSupplyTarget(review, work.ID(id.Bytes).String(), row.Generation)
 	review.SupplyDiff = &ports.PlanDifferenceRecord{Component: "secretVersions", Change: "remove", Before: row.SecretKey}
 	return func(model.PlanID) error {
+		if err := lockRuntimeSecret(ctx, tx.raw, work.ID(tx.org().Bytes), work.ID(id.Bytes), true); err != nil {
+			return err
+		}
 		if err := tx.writeSecretRef(ctx, id, row.SecretKey, row.Generation); err != nil {
 			return err
 		}

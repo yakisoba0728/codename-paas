@@ -7,10 +7,50 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"reflect"
 	"slices"
 	"syscall"
 )
+
+// RunContainerWorkload starts the selected image's original command inside the
+// already restricted container. Docker's init reaps descendants, while this
+// wrapper receives and relays the workload's signals.
+func RunContainerWorkload(ctx context.Context, argv, env []string) (int, error) {
+	if os.Getppid() != 1 || os.Geteuid() == 0 || len(argv) == 0 || argv[0] == "" || ctx.Err() != nil {
+		return 2, ErrPolicy
+	}
+	path, err := exec.LookPath(argv[0])
+	if err != nil {
+		return 2, ErrPolicy
+	}
+	command := (ApprovedExecutable{path: path}).command(context.WithoutCancel(ctx), argv[1:])
+	command.Args[0] = argv[0]
+	command.Env, command.Stdout, command.Stderr = env, os.Stdout, os.Stderr
+	signals := make(chan os.Signal, 8)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
+	defer signal.Stop(signals)
+	if err := command.Start(); err != nil {
+		return 2, ErrRun
+	}
+	command.Env = nil
+	wait := make(chan error, 1)
+	go func() { wait <- command.Wait() }()
+	for {
+		select {
+		case received := <-signals:
+			_ = command.Process.Signal(received)
+		case err := <-wait:
+			if err == nil {
+				return 0, nil
+			}
+			if code := command.ProcessState.ExitCode(); code >= 0 {
+				return code, nil
+			}
+			return 1, nil
+		}
+	}
+}
 
 func configureCancel(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

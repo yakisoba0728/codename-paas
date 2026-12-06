@@ -26,6 +26,8 @@ type DockerStep struct {
 	PullVersion, PullSecret                                                                    work.ID
 	PullDelivery                                                                               bool
 	PullKey                                                                                    work.Digest
+	RuntimeSecrets                                                                             DockerSecretBindings
+	RuntimeDelivery                                                                            DockerSecretBinding
 	Policy, Generation, Enrollment, RestartOrdinal                                             uint64
 	// Stage is the lifecycle stage of the step. Lifecycle is unset for a deployment without a release.
 	Stage       RolloutStage
@@ -49,7 +51,7 @@ const (
 )
 
 func (step DockerStep) action() (string, error) {
-	if step.PullDelivery {
+	if step.PullDelivery || step.RuntimeDelivery != (DockerSecretBinding{}) {
 		return "DeliverSecret", nil
 	}
 	switch step.Stage {
@@ -286,7 +288,7 @@ func (store *Store) prepareDockerStep(ctx context.Context, key ports.StepKey, ap
 		if _, err := store.lockOperation(ctx, q, key); err != nil {
 			return err
 		}
-		source, err := loadDockerStep(ctx, tx, key)
+		source, err := loadDockerStepWithSecretDelivery(ctx, tx, key)
 		if err != nil {
 			return err
 		}
@@ -379,7 +381,8 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	if input.Limits, err = rolloutLimits(minReady, drain, releases.MaxDrainTimeout); err != nil {
 		return input, err
 	}
-	return input, databaseError("could not finish planned worker step", rows.Err())
+	err = finishDockerStepSecrets(ctx, tx, key, rows, &input)
+	return input, err
 }
 
 func (store *Store) insertDockerIntent(ctx context.Context, tx pgx.Tx, fence ports.LeaseFence, source DockerStep, raw []byte) error {
@@ -448,6 +451,11 @@ RETURNING fence_token::bigint`, postgresID(key.OrganizationID), postgresID(sourc
 		deliveryKey = source.PullKey[:]
 		deliverySecret, deliveryVersion = postgresID(source.PullSecret), postgresID(source.PullVersion)
 		deliveryPurpose = pgtype.Text{String: "registry-pull", Valid: true}
+	}
+	if delivery := source.RuntimeDelivery; delivery != (DockerSecretBinding{}) {
+		deliveryKey = source.PullKey[:]
+		deliverySecret, deliveryVersion = postgresID(delivery.Secret), postgresID(delivery.Ref.Version)
+		deliveryPurpose = pgtype.Text{String: work.RuntimeSecretPurpose, Valid: true}
 	}
 	var nonce [32]byte
 	rand.Read(nonce[:])

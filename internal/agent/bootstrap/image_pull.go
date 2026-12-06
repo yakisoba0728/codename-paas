@@ -36,14 +36,16 @@ type pullCredential struct {
 
 type imagePullRuntime struct {
 	runtime.RuntimeExecutor
-	node    *secretfiles.Node
-	mu      sync.Mutex
-	secrets map[pullCredentialKey]*pullCredential
+	node           *secretfiles.Node
+	mu             sync.Mutex
+	secrets        map[pullCredentialKey]*pullCredential
+	runtimeSecrets map[runtimeSecretKey]*heldRuntimeSecret
 }
 
 func newImagePullRuntime(executor runtime.RuntimeExecutor, identity secretfiles.Identity,
 	returnDirectory string, returned []byte) (*imagePullRuntime, error) {
-	pulls := &imagePullRuntime{RuntimeExecutor: executor, secrets: make(map[pullCredentialKey]*pullCredential)}
+	pulls := &imagePullRuntime{RuntimeExecutor: executor, secrets: make(map[pullCredentialKey]*pullCredential),
+		runtimeSecrets: make(map[runtimeSecretKey]*heldRuntimeSecret)}
 	scalar := returned
 	if len(scalar) == 0 && identity.EnrollmentGeneration == 1 && returnDirectory != "" {
 		var state enrollmentState
@@ -83,8 +85,12 @@ func (p *imagePullRuntime) Apply(ctx context.Context, envelope runtime.VerifiedE
 	switch action := envelope.Action().(type) {
 	case workcodec.ImagePullDelivery:
 		return p.deliver(ctx, envelope, action)
+	case workcodec.DockerSecretDelivery:
+		return p.deliverRuntimeSecret(ctx, envelope, action)
 	case runtime.DockerAction:
-		if placement := action.Placement(); placement.Docker.Pull.Version != (work.ID{}) {
+		if placement := action.Placement(); len(placement.Docker.Secrets) != 0 {
+			return p.ensureRuntimeSecrets(ctx, envelope, placement)
+		} else if placement.Docker.Pull.Version != (work.ID{}) {
 			return p.ensure(ctx, envelope, placement)
 		}
 	}
@@ -128,11 +134,7 @@ func (p *imagePullRuntime) hold(slot pullCredentialKey, version work.ID, raw []b
 }
 
 func (p *imagePullRuntime) ensure(ctx context.Context, envelope runtime.VerifiedEnvelope, placement runtime.ResolvedPlacement) (runtime.Receipt, error) {
-	signed := placement.Docker.Pull
-	slot := pullCredentialKey{envelope.Key(), envelope.Target().AgentID, placement.Resource.ID, placement.Resource.Generation,
-		workcodec.BuildScope{Project: signed.Project, Environment: placement.Docker.EnvironmentID, Trust: signed.Trust, Enrollment: signed.Enrollment},
-		signed.ImageReference}
-	entry := p.take(slot, signed.Version)
+	entry := p.takeRegistryCredential(envelope, placement)
 	if entry == nil {
 		return rejectedPull(placement.Resource), nil
 	}
@@ -149,6 +151,14 @@ func (p *imagePullRuntime) ensure(ctx context.Context, envelope runtime.Verified
 		return rejectedPull(placement.Resource), nil
 	}
 	return executor.ApplyWithRegistryCredential(bounded, envelope, entry.value)
+}
+
+func (p *imagePullRuntime) takeRegistryCredential(envelope runtime.VerifiedEnvelope, placement runtime.ResolvedPlacement) *pullCredential {
+	signed := placement.Docker.Pull
+	slot := pullCredentialKey{envelope.Key(), envelope.Target().AgentID, placement.Resource.ID, placement.Resource.Generation,
+		workcodec.BuildScope{Project: signed.Project, Environment: placement.Docker.EnvironmentID, Trust: signed.Trust, Enrollment: signed.Enrollment},
+		signed.ImageReference}
+	return p.take(slot, signed.Version)
 }
 
 func (p *imagePullRuntime) take(slot pullCredentialKey, version work.ID) *pullCredential {
@@ -196,6 +206,11 @@ func (p *imagePullRuntime) clear() {
 		entry.timer.Stop()
 		entry.value.Destroy()
 		delete(p.secrets, slot)
+	}
+	for key, entry := range p.runtimeSecrets {
+		entry.timer.Stop()
+		entry.value.Destroy()
+		delete(p.runtimeSecrets, key)
 	}
 }
 
