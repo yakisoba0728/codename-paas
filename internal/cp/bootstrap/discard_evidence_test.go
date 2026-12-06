@@ -125,12 +125,17 @@ func (f discardFixture) decide(receipts []postgres.RestartReceipt, history []ins
 // failedPrepare signs this operation's Prepare completion with a failure code.
 func (f discardFixture) failedPrepare(t *testing.T) postgres.RestartReceipt {
 	t.Helper()
-	receipt := f.prepared(t)
+	return f.resign(t, f.prepared(t), func(r *agentwire.Receipt) { r.Code = "E-RUN-001" })
+}
+
+// resign changes a signed node report and signs it again with the node key.
+func (f discardFixture) resign(t *testing.T, receipt postgres.RestartReceipt, change func(*agentwire.Receipt)) postgres.RestartReceipt {
+	t.Helper()
 	report, err := agentwire.DecodeCommittedReceipt(receipt.SigningBytes, receipt.Signature)
 	if err != nil {
 		t.Fatal(err)
 	}
-	report.Code = "E-RUN-001"
+	change(report)
 	raw, err := agentwire.SigningInput(report)
 	if err != nil {
 		t.Fatal(err)
@@ -252,7 +257,7 @@ func TestRetirementCompletedVerifiesTheNodeReceipt(t *testing.T) {
 	f := newDiscardFixture(t)
 	earlier := restartEvidenceID(0x22)
 	receipt := f.receipt(t, earlier, 3, 12, f.step.Revision, 0, true)
-	record := postgres.InstanceRecord{Operation: earlier, Agent: f.step.Agent, Retire: true, Fence: 12,
+	record := postgres.InstanceRecord{Operation: earlier, Agent: f.step.Agent, Step: 3, Retire: true, Fence: 12,
 		Trust: uint64(f.step.Lease.Key.TrustGeneration), Enrollment: f.step.Enrollment, Receipt: receipt}
 	keys := [][ed25519.PublicKeySize]byte{f.public}
 	if !retirementCompleted(f.installation, f.step, keys, record) {
@@ -261,6 +266,8 @@ func TestRetirementCompletedVerifiesTheNodeReceipt(t *testing.T) {
 	for name, change := range map[string]func(*postgres.InstanceRecord){
 		"other fence":      func(r *postgres.InstanceRecord) { r.Fence = 13 },
 		"other operation":  func(r *postgres.InstanceRecord) { r.Operation = restartEvidenceID(0x23) },
+		"other step":       func(r *postgres.InstanceRecord) { r.Step = 4 },
+		"a start":          func(r *postgres.InstanceRecord) { r.Retire = false },
 		"other enrollment": func(r *postgres.InstanceRecord) { r.Enrollment++ },
 		"tampered": func(r *postgres.InstanceRecord) {
 			r.Receipt.Signature = slices.Clone(r.Receipt.Signature)
@@ -276,5 +283,60 @@ func TestRetirementCompletedVerifiesTheNodeReceipt(t *testing.T) {
 	}
 	if retirementCompleted(f.installation, f.step, nil, record) {
 		t.Fatal("인증서 없는 세대의 은퇴를 인정함")
+	}
+}
+
+// S-2 counts another operation's start of the candidate unless the node
+// proved it never ran: a verified rejection, a verified completion with a
+// failure code, or a journal that proved the intent was never accepted. A
+// retry of the same deployment reuses the revision, so such a start must not
+// block the retry's discard. A successful or unknown start still does.
+func TestDiscardIgnoresStartsThatNeverRan(t *testing.T) {
+	f := newDiscardFixture(t)
+	earlier := restartEvidenceID(0x21)
+	completed := f.receipt(t, earlier, 3, 12, f.step.Revision, 0, false)
+	rejected := f.resign(t, completed, func(r *agentwire.Receipt) {
+		r.ReceiptPhase, r.ObservedGeneration, r.ResourceIds, r.Code = agentwire.Rejected, 0, nil, "E-REQ-001"
+	})
+	failed := f.resign(t, completed, func(r *agentwire.Receipt) { r.Code = "E-RUN-001" })
+	tampered := rejected
+	tampered.Signature = slices.Clone(rejected.Signature)
+	tampered.Signature[0] ^= 1
+	unreported := postgres.RestartReceipt{Input: completed.Input}
+	keys := [][ed25519.PublicKeySize]byte{f.public}
+	own := instanceEvent{Operation: work.ID(f.step.Lease.Key.OperationID), Instance: retiredInstance{Revision: f.step.Revision}}
+	for _, tc := range []struct {
+		name       string
+		receipt    postgres.RestartReceipt
+		unaccepted bool
+		keys       [][ed25519.PublicKeySize]byte
+		fence      uint64
+		allowed    bool
+	}{
+		{name: "rejected", receipt: rejected, keys: keys, allowed: true},
+		{name: "never accepted", receipt: unreported, unaccepted: true, keys: keys, allowed: true},
+		{name: "completed with a failure code", receipt: failed, keys: keys, allowed: true},
+		{name: "completed", receipt: completed, keys: keys},
+		{name: "accepted with no outcome", receipt: unreported, keys: keys},
+		{name: "tampered rejection", receipt: tampered, keys: keys},
+		{name: "rejection without certified keys", receipt: rejected},
+		{name: "rejection of other work", receipt: rejected, keys: keys, fence: 13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fence := uint64(12)
+			if tc.fence != 0 {
+				fence = tc.fence
+			}
+			record := postgres.InstanceRecord{Operation: earlier, Agent: f.step.Agent, Step: 3, Unaccepted: tc.unaccepted,
+				Fence: fence, Trust: uint64(f.step.Lease.Key.TrustGeneration), Enrollment: f.step.Enrollment, Receipt: tc.receipt}
+			event := instanceEventOf(f.installation, f.step, tc.keys, record)
+			if event.Malformed || event.Instance != own.Instance {
+				t.Fatalf("시작 기록 해석 오류: %+v", event)
+			}
+			routes := postgres.DiscardRouteRecord{Server: f.server}
+			if got := f.decide([]postgres.RestartReceipt{f.prepared(t)}, []instanceEvent{event, own}, routes); got != tc.allowed {
+				t.Fatalf("정리 허용 %t, 기대 %t", got, tc.allowed)
+			}
+		})
 	}
 }

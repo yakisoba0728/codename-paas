@@ -112,65 +112,98 @@ func discardEvidence(installation work.ID, step postgres.ManagedStepEvidence, pu
 
 // instanceEvent is one signed start or retirement on the slot. Verified is
 // true only for a retirement whose successful completion the node signed.
+// Inert is true only for a start that provably never ran: the node signed its
+// rejection or a completion with a failure code, or its journal proved it was
+// never accepted.
 type instanceEvent struct {
 	Operation work.ID
 	Instance  retiredInstance
 	Retire    bool
 	Verified  bool
+	Inert     bool
 	Malformed bool
 }
 
-// instanceEvents reads the signer's records of the slot. A retirement counts
-// only with a node-signed successful completion, verified with the keys of
-// the generation that ran it. The worker can store receipts, so an unverified
-// one never ends an instance.
+// instanceEvents reads the signer's records of the slot. A node report counts
+// only when verified with the keys of the generation that ran the work. The
+// worker can store receipts, so an unverified one neither ends an instance
+// nor clears a start.
 func (s workEvidenceStore) instanceEvents(ctx context.Context, tx *postgres.SigningStepTx, step postgres.ManagedStepEvidence,
 	records []postgres.InstanceRecord) ([]instanceEvent, error) {
 	events := make([]instanceEvent, 0, len(records))
 	for _, record := range records {
-		event := instanceEvent{Operation: record.Operation, Retire: record.Retire}
-		input, err := agentwire.DecodeEnvelopeInput(record.Receipt.Input)
-		if err != nil {
-			events = append(events, instanceEvent{Operation: record.Operation, Malformed: true})
-			continue
-		}
-		var revision string
-		if record.Retire {
-			revision, event.Instance.Ordinal = input.GetRetireRevision().GetRevisionId(), input.GetRetireRevision().GetRestartOrdinal()
-		} else {
-			revision, event.Instance.Ordinal = input.GetEnsureRevision().GetRevisionId(), input.GetEnsureRevision().GetRestartOrdinal()
-		}
-		if event.Instance.Revision, err = work.ParseID(revision); err != nil {
-			events = append(events, instanceEvent{Operation: record.Operation, Malformed: true})
-			continue
-		}
-		if record.Retire && len(record.Receipt.Signature) != 0 {
-			keys, err := tx.CertifiedKeys(ctx, record.Agent, record.Trust, record.Enrollment)
+		var keys [][ed25519.PublicKeySize]byte
+		if len(record.Receipt.Signature) != 0 {
+			var err error
+			keys, err = tx.CertifiedKeys(ctx, record.Agent, record.Trust, record.Enrollment)
 			if err != nil && !errors.Is(err, postgres.ErrNotFound) {
 				return nil, err
 			}
-			event.Verified = retirementCompleted(s.installation, step, keys, record)
 		}
-		events = append(events, event)
+		events = append(events, instanceEventOf(s.installation, step, keys, record))
 	}
 	return events, nil
+}
+
+// instanceEventOf classifies one signed record with the node keys of its
+// generation. A start whose outcome is unknown stays a possible start.
+func instanceEventOf(installation work.ID, step postgres.ManagedStepEvidence, keys [][ed25519.PublicKeySize]byte,
+	record postgres.InstanceRecord) instanceEvent {
+	event := instanceEvent{Operation: record.Operation, Retire: record.Retire}
+	input, err := agentwire.DecodeEnvelopeInput(record.Receipt.Input)
+	if err != nil {
+		return instanceEvent{Operation: record.Operation, Malformed: true}
+	}
+	var revision string
+	if record.Retire {
+		revision, event.Instance.Ordinal = input.GetRetireRevision().GetRevisionId(), input.GetRetireRevision().GetRestartOrdinal()
+	} else {
+		revision, event.Instance.Ordinal = input.GetEnsureRevision().GetRevisionId(), input.GetEnsureRevision().GetRestartOrdinal()
+	}
+	if event.Instance.Revision, err = work.ParseID(revision); err != nil {
+		return instanceEvent{Operation: record.Operation, Malformed: true}
+	}
+	report, reported := recordTerminal(installation, step, keys, record)
+	if record.Retire {
+		event.Verified = reported && succeeded(report)
+	} else {
+		event.Inert = record.Unaccepted || reported && !succeeded(report)
+	}
+	return event
 }
 
 // retirementCompleted verifies a node-signed successful completion of exactly
 // the signed retirement record.
 func retirementCompleted(installation work.ID, step postgres.ManagedStepEvidence, keys [][ed25519.PublicKeySize]byte,
 	record postgres.InstanceRecord) bool {
+	report, ok := recordTerminal(installation, step, keys, record)
+	return ok && record.Retire && succeeded(report)
+}
+
+// recordTerminal verifies the node-signed terminal report of exactly the
+// signed record: a completion with or without a failure code, or a rejection.
+func recordTerminal(installation work.ID, step postgres.ManagedStepEvidence, keys [][ed25519.PublicKeySize]byte,
+	record postgres.InstanceRecord) (*agentwire.Receipt, bool) {
+	if len(record.Receipt.Signature) == 0 {
+		return nil, false
+	}
 	report, ok := settledReceipt(receiptScope{Installation: installation, Organization: step.Lease.Key.OrganizationID,
 		Project: step.Project, Environment: step.Environment, Resource: step.Resource, Target: step.Target, Agent: record.Agent,
 		Role: work.RoleWorkload}, keys, record.Receipt.Input, record.Receipt.SigningBytes, record.Receipt.Signature)
-	return ok && succeeded(report) && report.OperationId == record.Operation.String() && report.ResourceFence == record.Fence &&
-		report.TrustGeneration == record.Trust && report.EnrollmentGeneration == record.Enrollment
+	if !ok || report.OperationId != record.Operation.String() || report.Step != uint32(record.Step) ||
+		report.ResourceFence != record.Fence || report.TrustGeneration != record.Trust ||
+		report.EnrollmentGeneration != record.Enrollment {
+		return nil, false
+	}
+	return report, true
 }
 
 // servedBefore reports whether another operation's signed work may have
 // started the candidate with no later verified retirement. Events are oldest
 // first and cover every generation, so neither an old enrollment nor a long
 // history hides an instance. A record that does not decode counts as a start.
+// A start that was rejected, never accepted or completed with a failure code
+// is not counted. A start with no verified outcome is.
 func servedBefore(history []instanceEvent, operation work.ID, candidate retiredInstance) bool {
 	live := false
 	for _, event := range history {
@@ -180,6 +213,8 @@ func servedBefore(history []instanceEvent, operation work.ID, candidate retiredI
 		case event.Malformed:
 			live = true
 		case event.Instance != candidate:
+		case !event.Retire && event.Inert:
+			// The start provably never ran, so it served nothing.
 		case !event.Retire:
 			live = true
 		case event.Verified:
