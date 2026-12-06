@@ -19,7 +19,9 @@ from parity import journey as parity_journey
 from performance import docker, nearest_rank, run as edge_load
 from process import Wire, check, lifecycle, output, process
 from revision_image import locked_images
-from scenarios import AI_EFFECT_CONTROL, CHAOS, CURRENT, FIRST_OWNER_MFA, HELD_MCP, MCP_WRITE_JOURNEY, RELEASES, SCENARIOS
+from scenarios import (
+    AI_EFFECT_CONTROL, CHAOS, CURRENT, FIRST_OWNER_MFA, HELD_MCP, MCP_WRITE_JOURNEY, RELEASES, ROLE_CHECKS, ROLE_GATE, SCENARIOS,
+)
 from surfaces import compare
 from vm import install_samples
 
@@ -29,10 +31,6 @@ from lab_resources import KUBECONFIG
 
 
 AI_DEPLOY_RUNTIME = "TestE2E25DisablesStartedAIDeployment"
-ROLE_CHECKS = (
-    "e2e-02", "e2e-03", "e2e-04", "e2e-05", "e2e-06", "e2e-09", "e2e-10", "e2e-11",
-    "e2e-14", "e2e-15", "e2e-23", "e2e-29",
-)
 
 
 class CheckSkipped(RuntimeError):
@@ -514,6 +512,11 @@ def interrupt(signum, _frame):
 def main(evidence, only=frozenset(), require_role_pass=False):
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
+    if require_role_pass:
+        only = frozenset(ROLE_CHECKS)
+        print(f'필수 역할 여정 {", ".join(ROLE_GATE["required"])}', flush=True)
+        for key, reason in ROLE_GATE["evidence_only"].items():
+            print(f"{key} 잡 판정 제외 · 증거 수집 · {reason}", flush=True)
     if not only or only.intersection((*ROLE_CHECKS, "e2e-25")):
         goose = os.getenv("CN_TEST_GOOSE", "")
         check(goose and Path(goose).is_file() and os.access(goose, os.X_OK),
@@ -528,6 +531,7 @@ def main(evidence, only=frozenset(), require_role_pass=False):
             write(evidence / "e2e-results.json", {
                 "candidate_sha": sha, "dirty": dirty, "run_id": suite.run_id, "only": sorted(only),
                 "binary_digests": suite.artifacts, "checks": suite.results, "scenarios": records, "chaos": faults,
+                **({"role_gate": ROLE_GATE} if require_role_pass else {}),
                 "vm_install_p90": suite.results.get("vm-install", {"status": "unrun"}),
             })
             status_rows = ["scenario\tstatus\tchecks\tskip_reason"]
@@ -540,17 +544,18 @@ def main(evidence, only=frozenset(), require_role_pass=False):
     unknown = only - suite.results.keys()
     check(not unknown, f"알 수 없는 점검 {sorted(unknown)}")
     if require_role_pass:
-        incomplete = [f'{key}={record["status"]}' for key, record in records.items()
-                      if record["journey_check"] in only and record["status"] != "passed"]
+        incomplete = [f'{key}={records[key]["status"]}' for key in ROLE_GATE["required"]
+                      if records[key]["status"] != "passed"]
         check(not incomplete, f"필수 역할 여정 미통과 {', '.join(incomplete)}")
+        return int(suite.results.get("cleanup", {}).get("status") != "passed")
     return int(any(item["status"] == "failed" for item in suite.results.values()))
 
 
 if __name__ == "__main__":
     try:
-        # "roles" requires every role journey to pass. A list runs individual diagnostics.
+        # "roles" runs the role gate. A list runs individual diagnostics.
         mode = sys.argv[2] if len(sys.argv) > 2 else ""
-        selected = frozenset(ROLE_CHECKS if mode == "roles" else filter(None, mode.split(",")))
+        selected = frozenset() if mode == "roles" else frozenset(filter(None, mode.split(",")))
         sys.exit(main(Path(sys.argv[1]).resolve(), selected, require_role_pass=mode == "roles"))
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

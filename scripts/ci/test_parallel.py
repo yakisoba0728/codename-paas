@@ -1,16 +1,77 @@
 """Regression checks for the shared CI plan and evidence collector."""
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
 CI = runpy.run_path("scripts/ci/parallel.py")
+
+
+class RoleGateTest(unittest.TestCase):
+    def setUp(self):
+        e2e = Path("test/e2e").resolve()
+        with mock.patch.object(sys, "path", [str(e2e), *sys.path]):
+            runner = runpy.run_path(str(e2e / "run.py"))
+        self.main = runner["main"]
+        self.evidence = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.log = self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(mock.patch.dict(os.environ, {"CN_TEST_GOOSE": sys.executable}))
+        self.enterContext(mock.patch("signal.signal"))
+        self.gate = next(job["role_gate"] for job in CI["definitions"]("rc", 6) if job["id"] == "ir6-e2e-roles")
+        self.results = {"cleanup": {"status": "passed"}}
+
+        def run_fixture(suite):
+            suite.results.update({name: {"status": "passed"} for name in suite.only})
+            suite.results.update(self.results)
+
+        self.enterContext(mock.patch.object(runner["Suite"], "run", run_fixture))
+        self.enterContext(mock.patch.dict(self.main.__globals__, {"checkout": lambda: ("candidate", False)}))
+
+    def test_role_gate_uses_required_journeys_and_preserves_other_evidence(self):
+        self.assertEqual(self.gate["required"],
+                         ["E2E-02", "E2E-03", "E2E-05", "E2E-06", "E2E-09", "E2E-10", "E2E-11", "E2E-14", "E2E-23"])
+        self.assertEqual(set(self.gate["evidence_only"]), {"E2E-04", "E2E-15", "E2E-29"})
+        self.results.update({
+            "e2e-04": {"status": "skipped", "reason": "인증서 발급 미연결"},
+            "e2e-29": {"status": "failed", "reason": "제품 시험 실패"},
+        })
+        self.assertEqual(self.main(self.evidence, require_role_pass=True), 0)
+        report = json.loads((self.evidence / "e2e-results.json").read_text())
+        self.assertEqual(report["role_gate"], self.gate)
+        self.assertEqual(set(report["only"]), {key.lower() for key in self.gate["required"] + list(self.gate["evidence_only"])})
+        for key in self.gate["required"]:
+            self.assertEqual(report["scenarios"][key]["status"], "passed", key)
+        table = (self.evidence / "scenario-status.tsv").read_text()
+        for key, status in (("E2E-04", "skipped"), ("E2E-15", "partial"), ("E2E-29", "failed")):
+            self.assertEqual(report["scenarios"][key]["status"], status, key)
+            self.assertIn(f"{key}\t{status}\t", table)
+            self.assertIn(self.gate["evidence_only"][key], self.log.getvalue())
+
+    def test_role_gate_requires_a_pass_from_each_required_journey(self):
+        for status in ("failed", "skipped"):
+            with self.subTest(status=status):
+                self.results["e2e-10"] = {"status": status, "reason": "업그레이드 경로 증거 미확보"}
+                with self.assertRaisesRegex(RuntimeError, f"필수 역할 여정 미통과 E2E-10={status}"):
+                    self.main(self.evidence, require_role_pass=True)
+                report = json.loads((self.evidence / "e2e-results.json").read_text())
+                self.assertEqual(report["scenarios"]["E2E-10"]["status"], status)
+
+    def test_role_gate_rejects_failed_cleanup(self):
+        self.results["cleanup"] = {"status": "failed"}
+        self.assertEqual(self.main(self.evidence, require_role_pass=True), 1)
+
+    def test_single_prerequisite_is_not_split_into_characters(self):
+        scenario = runpy.run_path("test/e2e/scenarios.py")["scenario"]
+        self.assertEqual(scenario("예시", units="외부 관측기").units, ("외부 관측기",))
 
 
 class RunnerPrerequisitesTest(unittest.TestCase):
