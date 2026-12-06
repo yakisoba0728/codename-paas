@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -115,9 +116,10 @@ func TestPlanAcceptsWithActualRoleAndReplays(t *testing.T) {
 	verifyFixtureRollout(t, workerCtx, store, worker, scope, app, run.Operation.ID, 2, work.ID{22})
 	const nextGeneration = 3
 	replacement := work.ID{31}
-	next := acceptFixtureReplacement(t, ctx, store, scope, app, session, key, backend, replacement)
+	next := acceptFixtureReplacement(t, ctx, store, scope, app, session, key, backend, replacement, 2)
 	accepted = append(accepted, next.Operation.ID)
 	verifyFixtureRollout(t, workerCtx, store, worker, scope, app, next.Operation.ID, nextGeneration, replacement)
+	accepted = append(accepted, verifyCancelledBeforeStart(t, ctx, workerCtx, store, worker, scope, app, session, key, backend))
 	verifyPostgresWebhook(t, ctx, store, worker, scope, app)
 
 }
@@ -206,7 +208,7 @@ func acceptFixtureRelease(t *testing.T, ctx context.Context, store *Store, scope
 }
 
 func acceptFixtureReplacement(t *testing.T, ctx context.Context, store *Store, scope ports.TenantScope, app work.ID,
-	session ports.HumanSession, key secretvalue.Value, backend *IdentityStore, revision work.ID) plans.ApplyResult {
+	session ports.HumanSession, key secretvalue.Value, backend *IdentityStore, revision work.ID, base work.Generation) plans.ApplyResult {
 	t.Helper()
 	initial := postgresID(work.ID{22})
 	requirePlanSQL(t, store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, txn ports.TenantTx) error {
@@ -231,11 +233,12 @@ func acceptFixtureReplacement(t *testing.T, ctx context.Context, store *Store, s
 			return errcode.APPROVAL001
 		}, key)
 	requireOK(t, err)
-	plan, err := planner.Create(ctx, plans.CreateRequest{Scope: scope, RequestID: model.RequestID{7}, Action: deploy.Action, Target: app,
-		Input: deploy.Request{BaseGeneration: 2, RevisionRef: &revision, PlacementRefs: []work.ID{{26}}}, IdempotencyKey: "replacement-plan"})
+	plan, err := planner.Create(ctx, plans.CreateRequest{Scope: scope, RequestID: model.RequestID{byte(3*base + 1)}, Action: deploy.Action, Target: app,
+		Input:          deploy.Request{BaseGeneration: base, RevisionRef: &revision, PlacementRefs: []work.ID{{26}}},
+		IdempotencyKey: fmt.Sprintf("replacement-plan-%d", base)})
 	requirePlanSQL(t, err)
-	accepted, err := planner.Apply(ctx, plans.ApplyRequest{Scope: scope, RequestID: model.RequestID{8}, PlanID: plan.ID,
-		Session: session, IfMatch: plans.ETag(plan.Digest), IdempotencyKey: "replacement-apply"})
+	accepted, err := planner.Apply(ctx, plans.ApplyRequest{Scope: scope, RequestID: model.RequestID{byte(3*base + 2)}, PlanID: plan.ID,
+		Session: session, IfMatch: plans.ETag(plan.Digest), IdempotencyKey: fmt.Sprintf("replacement-apply-%d", base)})
 	requirePlanSQL(t, err)
 	return accepted
 }

@@ -137,6 +137,11 @@ WHERE (adopted.org_id,adopted.previous_operation_id,adopted.target_id,adopted.re
 
 func (store *Store) StartAdoptableRollout(ctx context.Context, scope model.TenantScope, application work.ID, plan releases.Plan) error {
 	return store.updateRollout(ctx, scope, application, func(db *tenantTx, state *releases.State) error {
+		if state.Run == nil || state.Run.Plan.OperationID != plan.OperationID {
+			if err := db.requireRunnableRollout(ctx, plan.OperationID); err != nil {
+				return err
+			}
+		}
 		err := state.Start(plan)
 		if !errors.Is(err, errcode.RES002) || state.Run == nil || state.Run.Current == nil ||
 			state.Run.Plan.OperationID == plan.OperationID || (state.Run.Status != releases.EffectUnknown && state.Run.Status != releases.Pending) {
@@ -161,6 +166,32 @@ func (store *Store) StartAdoptableRollout(ctx context.Context, scope model.Tenan
 		}
 		return db.finishAdoptedRollout(ctx, application, previous, plan.OperationID)
 	})
+}
+
+// requireRunnableRollout checks the operation again under the application
+// lock before its rollout starts. The worker reads the operation and its
+// approval in earlier transactions; a cancellation settled in between finds
+// no rollout of this operation to close, so starting it then would leave a
+// Pending run of a finished operation that refuses every later release of
+// the application with E-RES-002. Cancellation settlement takes the same
+// application lock first, so it either closes the started run or is seen here.
+func (db *tenantTx) requireRunnableRollout(ctx context.Context, operation work.ID) error {
+	var stopped, held bool
+	err := db.raw.QueryRow(ctx, `
+SELECT cancel_requested_at IS NOT NULL OR finished_at IS NOT NULL OR phase='Cancelling', phase='Held'
+FROM operations WHERE (org_id,id)=($1,$2)`, db.org(), postgresID(operation)).Scan(&stopped, &held)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// No accepted release to start: writing the rollout refuses it.
+		return nil
+	case err != nil:
+		return databaseError("could not check the rollout operation", err)
+	case stopped:
+		return errcode.WORK003
+	case held:
+		return errcode.WORK002
+	}
+	return nil
 }
 
 func (db *tenantTx) finishAdoptedRollout(ctx context.Context, application, previous, successor work.ID) error {
