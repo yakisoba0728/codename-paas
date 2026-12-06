@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"slices"
@@ -99,11 +100,13 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 	case signerRefusal(err):
 		return nil, cpipc.ErrDenied
 	case err != nil:
-		// The gateway reads anything but ErrDenied as a check that reached no
-		// decision; the label names the failure without the raw error.
+		// The gateway reads only ErrUnavailable as a check that reached no
+		// decision (the IPC server answers it as unavailable) and any other
+		// failure as a refusal; the label names the failure without the raw
+		// error.
 		slog.WarnContext(ctx, "agent authority call failed without a decision",
 			"verb", string(verb), "reason", authorityFailureReason(err))
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", cpipc.ErrUnavailable, err)
 	default:
 		a.confirmRetryHello(verb, req, outgoing)
 		return outgoing, nil

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -89,7 +90,8 @@ func TestAuthenticateTellsAnUndecidedCallFromARefusal(t *testing.T) {
 		once   bool
 	}{
 		{"signer down", cpipc.ErrUnavailable, "unavailable", reasonAuthorityUnavailable, false},
-		{"database failure", errors.New("pq: connection reset"), "unavailable", reasonAuthorityUnavailable, false},
+		{"database failure", fmt.Errorf("%w: pq: connection reset", cpipc.ErrUnavailable), "unavailable", reasonAuthorityUnavailable, false},
+		{"unplaced failure", errors.New("revoked"), "permission_denied", reasonAuthorityDenied, true},
 		{"refused", cpipc.ErrDenied, "permission_denied", reasonAuthorityDenied, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

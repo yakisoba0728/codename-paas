@@ -62,16 +62,29 @@ func (f *sessionFailure) cause() error {
 	return nil
 }
 
-// deniedByAuthority reports a refusal the signer decided, as opposed to a
-// check that failed without a decision (an IPC or database failure).
-func deniedByAuthority(err error) bool {
-	return errors.Is(err, cpipc.ErrDenied) || agentwire.IsDenied(err)
+// undecidedFailure reports a signer call that failed without a decision:
+// the IPC call to the signer was dropped or could not be answered (the
+// signer answers a database failure as unavailable), or the call's context
+// ended. Only these are asked again and end the session as unavailable.
+func undecidedFailure(err error) bool {
+	return errors.Is(err, cpipc.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled) || agentwire.IsUnavailable(err)
 }
 
-// authorityEnd is how a signer call's failure ends the session: a refusal
-// the authority decided as permission_denied, any other failure (a dropped
-// IPC call, a database error, the call's deadline) as unavailable, so the
-// node connects again. Neither lets the frame through.
+// deniedByAuthority reports a failure the gateway reads as the authority's
+// refusal: cpipc.ErrDenied, a permission_denied end, and any other failure
+// that is not known to be undecided. The gateway fails closed, so an error
+// it cannot place (an authority that answers a revoked identity with its own
+// error) ends the session and refuses its reconnect instead of keeping a
+// revoked node connecting again (TestIdleRevocationClosesStream).
+func deniedByAuthority(err error) bool {
+	return err != nil && !undecidedFailure(err)
+}
+
+// authorityEnd is how a signer call's failure ends the session: a failure
+// without a decision (a dropped IPC call, the call's deadline) as
+// unavailable, so the node connects again, and any other failure as the
+// authority's refusal. Neither lets the frame through.
 func authorityEnd(err error) error {
 	if deniedByAuthority(err) {
 		return ended(reasonAuthorityDenied, agentwire.Denied())
