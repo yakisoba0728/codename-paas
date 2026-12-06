@@ -51,6 +51,36 @@ func (s *PlanStore) ArtifactOrigin(ctx context.Context, transaction ports.Tenant
 		PullCredential: source.PullVersionID.Bytes, Scope: scope.Ref(), TrustGeneration: trust}, nil
 }
 
+// ArtifactCollectionReserved refuses a digest the registry collector has
+// claimed and not yet released. The registry may already have dropped the
+// manifest, so this runs before the registry is inspected.
+func (s *PlanStore) ArtifactCollectionReserved(ctx context.Context, transaction ports.TenantTx, app, registry work.ID, digest work.Digest) error {
+	tx, ok := transaction.(*tenantTx)
+	if !ok || tx.store != s.identity.store {
+		return ErrTenantScope
+	}
+	return tx.collectionReserved(ctx, postgresID(app), postgresID(registry), digest[:])
+}
+
+// collectionReserved reports a live collection claim on the digest in the
+// given registry, or in the application's registry when none is given. The
+// insert triggers stay authoritative; this only answers before them.
+func (tx *tenantTx) collectionReserved(ctx context.Context, app, registry pgtype.UUID, digest []byte) error {
+	var reserved bool
+	err := tx.raw.QueryRow(ctx, `SELECT EXISTS (
+    SELECT FROM registry_collection_claims c
+    JOIN applications app ON app.org_id = c.org_id
+    WHERE c.org_id = $1 AND app.id = $2 AND c.registry_id = coalesce($3::uuid, app.registry_id)
+      AND c.digest = $4::bytea AND c.deleted_at IS NULL)`, tx.org(), app, registry, digest).Scan(&reserved)
+	if err != nil {
+		return databaseError("could not read registry collection claims", err)
+	}
+	if reserved {
+		return errcode.RegistryCollectionInProgress
+	}
+	return nil
+}
+
 func (tx *tenantTx) lockSupplyApp(ctx context.Context, id pgtype.UUID) (sqlgen.LockSupplyAppRow, error) {
 	ref := tx.session.scope.Ref()
 	row, err := tx.queries.LockSupplyApp(ctx, sqlgen.LockSupplyAppParams{

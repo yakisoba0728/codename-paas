@@ -405,7 +405,14 @@ func (s DeploymentStore) AcceptDeployment(ctx context.Context, tx ports.TenantTx
 		!sameDeploymentIntent(stored.Intent, db.deploymentIntent) {
 		return errcode.PLAN003
 	}
-	if stored.Intent.Source != nil {
+	if source := stored.Intent.Source; source != nil {
+		// Source intake attaches the image later; refuse now while the
+		// registry collector holds the approved digest.
+		if source.Git == nil && source.Image != (work.Digest{}) {
+			if err := db.collectionReserved(ctx, postgresID(resource.Resource.ID), postgresID(source.Registry), source.Image[:]); err != nil {
+				return err
+			}
+		}
 		return db.checkApplicationPlanIdle(ctx, resource.Resource.ID, plan.ID, true)
 	}
 	return db.insertRelease(ctx, plan, resource.Resource.ID, stored.Intent)

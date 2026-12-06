@@ -63,3 +63,22 @@ func TestInitialDockerPlacementReservability(t *testing.T) {
 		}
 	}
 }
+
+// The signer issues a Drain step only while the operation is in Shift or
+// Drain, so a run discarding its failed candidate projects Drain, not the
+// Verify that failed.
+func TestDiscardingRunProjectsDrain(t *testing.T) {
+	verify := releases.Result{Token: releases.Token{Phase: releases.Verify}, Effect: releases.Failed}
+	run := &releases.Run{Status: releases.Pending, Results: []releases.Result{verify}}
+	if phase, _, terminal := rolloutOperationStatus(run); phase != model.OperationVerify || terminal {
+		t.Fatalf("pending run after Verify projects %s", phase)
+	}
+	run.Discarding = true
+	if phase, reason, terminal := rolloutOperationStatus(run); phase != model.OperationDrain || reason != "" || terminal {
+		t.Fatalf("discarding run projects %s %q %t", phase, reason, terminal)
+	}
+	run.Status = releases.Unsuccessful
+	if phase, _, terminal := rolloutOperationStatus(run); phase != model.OperationFailed || !terminal {
+		t.Fatalf("settled discard projects %s", phase)
+	}
+}

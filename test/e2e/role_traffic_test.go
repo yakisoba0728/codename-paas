@@ -191,7 +191,6 @@ func TestE2E05(t *testing.T) {
 	})
 	r.waitSlotServing(t, map[work.ID]bool{nodes[0].server: true, nodes[1].server: true}, 2)
 	assertRoleCanaries(t, s)
-	t.Skip("여정 전제: 두 Docker 노드의 복제 배포·장애 제외·결손 표시·복귀는 계측함. 운영자 수동 재배치는 정본 API 계약에 경로가 없어 미연결")
 }
 
 // waitSlotServing waits until the assignment API shows the edge's signed view
@@ -324,6 +323,7 @@ func TestE2E09(t *testing.T) {
 	failed := r.releaseImage(t, bad)
 	s.waitProductOperation(t, failed.Metadata.Uid, server.OperationPhaseFailed)
 	previous, stable := rollouts[len(rollouts)-2], rollouts[len(rollouts)-1]
+	r.assertCandidateDiscarded(t, failed, stable.Revision)
 	var returned roleRollout
 	for i := 0; i < 10; i++ {
 		if i > 0 {
@@ -355,6 +355,26 @@ func TestE2E09(t *testing.T) {
 	}
 	t.Logf("QR-04 20 RPS × 10회, 오류 0 · QR-05 롤백 p95 %.3f초 (표본 %d)", p95, len(rollbackSeconds))
 	assertRoleCanaries(t, s)
+}
+
+// assertCandidateDiscarded checks that a failed rollout retired its own
+// candidate before it ended, so only the serving instance still runs.
+func (r *deployTenant) assertCandidateDiscarded(t *testing.T, failed server.Operation, serving work.ID) {
+	t.Helper()
+	running := r.runningOn(t, r.node)
+	if len(running) != 1 || running[0].Labels["codename.example/revision"] != serving.String() {
+		t.Fatalf("the failed rollout left %d running workloads, want only revision %s", len(running), serving)
+	}
+	var input []byte
+	require(t, r.stack.admin.QueryRow(t.Context(), `SELECT i.canonical_input FROM codename.step_signing_intents i
+JOIN codename.work_receipts w USING (org_id,operation_id,step_no,sequence_no)
+WHERE i.org_id=$1 AND i.operation_id=$2 AND i.authorized_action='RetireRevision' AND w.phase='Completed' AND w.result_code IS NULL`,
+		r.stack.org, failed.Metadata.Uid).Scan(&input))
+	decoded, err := agentwire.DecodeEnvelopeInput(input)
+	require(t, err)
+	if retired := decoded.GetRetireRevision(); retired == nil || retired.RevisionId == serving.String() {
+		t.Fatal("the failed rollout did not retire its own candidate")
+	}
 }
 
 func stableRoleResponse(t *testing.T, edge *roleEdge, returned roleRollout, accepted time.Time) float64 {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,14 @@ func startR4DockerRollout(t *testing.T, configuredEdge bool) (*r2Fixture, r4Edge
 
 func startR4DockerFixture(t *testing.T, configuredEdge, directRoute bool) (*r2Fixture, r4Edge, *client.Client, work.Digest, work.Digest) {
 	t.Helper()
+	f, edge, engine, first, second, _ := startR4DockerImages(t, configuredEdge, directRoute)
+	return f, edge, engine, first, second
+}
+
+// startR4DockerImages also loads an image for each extra container config.
+func startR4DockerImages(t *testing.T, configuredEdge, directRoute bool, extra ...*container.Config) (*r2Fixture, r4Edge,
+	*client.Client, work.Digest, work.Digest, []work.Digest) {
+	t.Helper()
 	if os.Getenv("CODENAME_TEST_R4_WORKER") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
 		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
 	}
@@ -129,6 +138,12 @@ func startR4DockerFixture(t *testing.T, configuredEdge, directRoute bool) (*r2Fi
 	if first == second {
 		t.Fatal("the two revisions need distinct image digests")
 	}
+	// The fixture tag moves again, so the second keeps a name of its own.
+	must(nodes[0].engine.ImageTag(ctx, client.ImageTagOptions{Source: fixtureRepo + "@sha256:" + second.String(), Target: fixtureRepo + ":second"}))
+	images := make([]work.Digest, 0, len(extra))
+	for _, config := range extra {
+		images = append(images, loadFixtureArchive(t, ctx, nodes[:], saveFixture(t, ctx, nodes[0].engine, labs[0].ImageID, config)))
+	}
 	f := r2Setup(t, ctx, root, first)
 	f.directRoutes = directRoute
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
@@ -148,7 +163,7 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 		return leased
 	})
 
-	return f, edge, engine, first, second
+	return f, edge, engine, first, second, images
 }
 
 func TestR4ProductDockerDisconnectedTunnelShift(t *testing.T) {
@@ -253,6 +268,13 @@ WHERE (org_id,id)=(SELECT org_id,server_id FROM targets WHERE id=$1)`, r2Target,
 
 func (f *r2Fixture) waitR4Rollout(operation string) {
 	f.t.Helper()
+	f.waitR4Phase(operation, "Succeeded", 90*time.Second)
+}
+
+// waitR4Phase waits for the rollout to end in the wanted phase and logs its
+// records when it does not.
+func (f *r2Fixture) waitR4Phase(operation, want string, within time.Duration) {
+	f.t.Helper()
 	defer func() {
 		if !f.t.Failed() {
 			return
@@ -276,13 +298,13 @@ FROM step_signing_intents i LEFT JOIN signed_envelopes e USING (org_id, operatio
 		f.t.Logf("rollout state=%s jobs=%s receipts=%s", state, jobs, receipts)
 		f.t.Logf("steps=%s intents=%s fences=%s evidence=%s", steps, intents, fences, evidence)
 	}()
-	f.waitWithin(90*time.Second, "rollout "+operation+" succeeded", func() bool {
+	f.waitWithin(within, "rollout "+operation+" ended as "+want, func() bool {
 		var phase string
 		f.query("SELECT phase::text FROM operations WHERE id=$1", &phase, operation)
-		if phase == "Failed" || phase == "Held" || phase == "PartiallyApplied" {
+		if phase != want && slices.Contains([]string{"Succeeded", "Failed", "Held", "PartiallyApplied"}, phase) {
 			f.t.Fatalf("rollout %s ended as %s", operation, phase)
 		}
-		return phase == "Succeeded"
+		return phase == want
 	})
 }
 

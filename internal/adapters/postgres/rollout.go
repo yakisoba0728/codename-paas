@@ -213,7 +213,11 @@ func rolloutOperationStatus(run *releases.Run) (model.OperationPhase, string, bo
 	case releases.EffectUnknown:
 		phase, reason = model.OperationHeld, string(model.ReasonResultUnknown)
 	case releases.Pending:
-		if len(run.Results) > 0 {
+		switch {
+		case run.Discarding:
+			// The run retires its failed candidate in the target's Drain step.
+			phase = model.OperationDrain
+		case len(run.Results) > 0:
 			phase = operationPhase(run.Results[len(run.Results)-1].Token.Phase)
 		}
 	}

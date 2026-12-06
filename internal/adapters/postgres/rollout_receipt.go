@@ -228,7 +228,20 @@ func (release *rolloutReceipt) restartReceiptScope(tx *tenantTx) (tenantTx, erro
 }
 
 func enqueueNextRollout(ctx context.Context, tx *tenantTx, state *releases.State, completed ports.StepKey) error {
-	return enqueueRolloutStep(ctx, tx, state, completed, completed.Step+1)
+	next := completed.Step + 1
+	if run := state.Run; run != nil && run.Discarding && run.Status == releases.Pending {
+		// A failed candidate's retirement skips its unissued Shift step, so
+		// the notice names the step of the command it drives.
+		cmd, pending, err := state.Next(work.ID(completed.OperationID))
+		if err != nil || !pending {
+			return err
+		}
+		if !cmd.Discard || cmd.Token.Sequence <= next {
+			return errcode.WORK001
+		}
+		next = cmd.Token.Sequence - 1
+	}
+	return enqueueRolloutStep(ctx, tx, state, completed, next)
 }
 
 func enqueueRolloutStep(ctx context.Context, tx *tenantTx, state *releases.State, completed ports.StepKey, step work.StepNumber) error {
