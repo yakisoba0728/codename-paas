@@ -49,8 +49,13 @@ func (e *scriptedEngine) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func fakeExecutor(t *testing.T, steps ...exchange) *Executor {
 	t.Helper()
+	return fakeExecutorAt(t, "/unused.sock", steps...)
+}
+
+func fakeExecutorAt(t *testing.T, socket string, steps ...exchange) *Executor {
+	t.Helper()
 	transport := &scriptedEngine{t: t, steps: steps}
-	engine, err := client.New(client.WithHost("unix:///unused.sock"), client.WithAPIVersion("1.57"), client.WithHTTPClient(&http.Client{Transport: transport}))
+	engine, err := client.New(client.WithHost("unix://"+socket), client.WithAPIVersion("1.57"), client.WithHTTPClient(&http.Client{Transport: transport}))
 	if err != nil {
 		t.Fatal(err)
 	}
