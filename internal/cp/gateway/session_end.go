@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
+	"time"
 
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
@@ -62,4 +64,36 @@ func (f *sessionFailure) cause() error {
 // check that failed without a decision (an IPC or database failure).
 func deniedByAuthority(err error) bool {
 	return errors.Is(err, cpipc.ErrDenied) || agentwire.IsDenied(err)
+}
+
+// checkRetry is the first pause before the gateway repeats a session check
+// that failed without a decision; the pause doubles up to checkRetryMax.
+const (
+	checkRetry    = 50 * time.Millisecond
+	checkRetryMax = time.Second
+)
+
+// retryCheck runs one session check until it passes, the authority refuses
+// it (a sessionEnd), or ctx ends. A failure without a decision, such as a
+// signer IPC call that was dropped or a database error, is asked again
+// within ctx and then ends the session as unavailable with reason, never as
+// a refusal: the node reconnects and sends its unacknowledged receipts again.
+// The check never passes without the authority's answer.
+func retryCheck(ctx context.Context, reason string, check func(context.Context) error) error {
+	delay := checkRetry
+	for {
+		err := check(ctx)
+		var end sessionEnd
+		if err == nil || errors.As(err, &end) {
+			return err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ended(reason, agentwire.Unavailable())
+		case <-timer.C:
+		}
+		delay = min(2*delay, checkRetryMax)
+	}
 }

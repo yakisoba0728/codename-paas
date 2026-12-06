@@ -14,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 type fixtureWire struct {
@@ -228,7 +229,8 @@ func TestReceiptAgentMustMatchAuthenticatedIdentity(t *testing.T) {
 
 func TestDispatchRechecksAuthorityImmediatelyBeforeSending(t *testing.T) {
 	peer := testPeer()
-	a := &gatewayAuthority{err: errors.New("inactive certificate")}
+	// The signer refuses a certificate that is no longer active.
+	a := &gatewayAuthority{err: cpipc.ErrDenied}
 	g := &Gateway{Authority: a, Actions: map[work.ActionKind]agentwire.ActionRequirement{
 		work.ActionEnsureRevision: {Version: "0.1.0"},
 	}}

@@ -176,12 +176,15 @@ func (g *Gateway) check(ctx context.Context, peer Peer, session string) error {
 	}
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	if err := g.Authority.Check(bounded, peer, session); err != nil {
-		reason := reasonAuthorityUnavailable
-		if deniedByAuthority(err) {
-			reason = reasonAuthorityDenied
+	err := retryCheck(bounded, reasonAuthorityUnavailable, func(ctx context.Context) error {
+		err := g.Authority.Check(ctx, peer, session)
+		if err != nil && deniedByAuthority(err) {
+			return ended(reasonAuthorityDenied, agentwire.Denied())
 		}
-		return ended(reason, agentwire.Denied())
+		return err
+	})
+	if err != nil {
+		return err
 	}
 	if err := g.checkQuarantine(bounded, peer); err != nil {
 		return err
