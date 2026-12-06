@@ -298,7 +298,8 @@ func (release *rolloutReceipt) result(fence ports.LeaseFence, receipt ports.Step
 		// A rejected later route does not undo routes that already switched.
 		effect = releases.Unknown
 	}
-	return releases.Result{Token: cmd.Token, Effect: effect, ObservedAt: committedAt}, nil
+	completed := receipt.Result.Outcome == runtime.OutcomeObserved && effect == releases.Failed
+	return releases.Result{Token: cmd.Token, Effect: effect, ObservedAt: committedAt, Completed: completed}, nil
 }
 
 func (release *rolloutReceipt) matchesOperation(cmd releases.Command, operation model.OperationID) bool {

@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"crypto/ed25519"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -116,15 +117,33 @@ func (f discardFixture) backend(revision work.ID, target work.ID) runtime.RouteW
 	return backend
 }
 
-func (f discardFixture) decide(receipts []postgres.RestartReceipt, routes postgres.DiscardRouteRecord) bool {
-	retired, ok := discardEvidence(f.installation, f.step, f.public, receipts, routes)
+func (f discardFixture) decide(receipts []postgres.RestartReceipt, history []instanceEvent, routes postgres.DiscardRouteRecord) bool {
+	retired, ok := discardEvidence(f.installation, f.step, f.public, receipts, history, routes)
 	return ok && retired == (retiredInstance{Revision: f.step.Revision, Ordinal: f.step.RestartOrdinal})
+}
+
+// failedPrepare signs this operation's Prepare completion with a failure code.
+func (f discardFixture) failedPrepare(t *testing.T) postgres.RestartReceipt {
+	t.Helper()
+	receipt := f.prepared(t)
+	report, err := agentwire.DecodeCommittedReceipt(receipt.SigningBytes, receipt.Signature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report.Code = "E-RUN-001"
+	raw, err := agentwire.SigningInput(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt.SigningBytes, receipt.Signature = raw, ed25519.Sign(f.private, raw)
+	return receipt
 }
 
 type discardCase struct {
 	name     string
 	step     func(*discardFixture)
 	receipts func(discardFixture) []postgres.RestartReceipt
+	history  []instanceEvent
 	routes   func(*postgres.DiscardRouteRecord)
 	allowed  bool
 }
@@ -137,6 +156,10 @@ func TestDiscardEvidenceRetiresOnlyThisOperationsUnroutedCandidate(t *testing.T)
 	history := func(f discardFixture) []postgres.RestartReceipt {
 		return []postgres.RestartReceipt{f.prepared(t), f.receipt(t, earlier, 0, 10, served, 0, false)}
 	}
+	candidate := retiredInstance{Revision: base.step.Revision}
+	started := instanceEvent{Operation: earlier, Instance: candidate}
+	retired := instanceEvent{Operation: restartEvidenceID(0x22), Instance: candidate, Retire: true, Verified: true}
+	own := instanceEvent{Operation: work.ID(base.step.Lease.Key.OperationID), Instance: candidate}
 	signed := func(backends ...runtime.RouteWorkBackend) func(*postgres.DiscardRouteRecord) {
 		return func(r *postgres.DiscardRouteRecord) { r.Signed = [][]byte{base.route(t, backends...)} }
 	}
@@ -157,13 +180,21 @@ func TestDiscardEvidenceRetiresOnlyThisOperationsUnroutedCandidate(t *testing.T)
 			return []postgres.RestartReceipt{tampered}
 		}},
 		{name: "S-1 not this operation's candidate", step: func(f *discardFixture) { f.step.Input = f.input(t, served, 0, true) }},
-		{name: "S-2 serving instance", receipts: func(f discardFixture) []postgres.RestartReceipt {
-			return []postgres.RestartReceipt{f.prepared(t), f.receipt(t, earlier, 0, 10, f.step.Revision, 0, false)}
+		{name: "S-1 prepare completed with a failure code", allowed: true, receipts: func(f discardFixture) []postgres.RestartReceipt {
+			return []postgres.RestartReceipt{f.failedPrepare(t)}
 		}},
-		{name: "S-2 the same instance retired since", allowed: true, receipts: func(f discardFixture) []postgres.RestartReceipt {
-			return []postgres.RestartReceipt{f.prepared(t), f.receipt(t, restartEvidenceID(0x22), 3, 12, f.step.Revision, 0, true),
-				f.receipt(t, earlier, 0, 10, f.step.Revision, 0, false)}
-		}},
+		{name: "S-2 serving instance", history: []instanceEvent{started, own}},
+		{name: "S-2 instance started under an earlier enrollment or long ago",
+			history: append(append([]instanceEvent{started}, slices.Repeat([]instanceEvent{
+				{Operation: earlier, Instance: retiredInstance{Revision: served}}}, 40)...), own)},
+		{name: "S-2 the same instance retired since", allowed: true, history: []instanceEvent{started, retired, own}},
+		{name: "S-2 retirement without a verified completion", history: []instanceEvent{
+			started, {Operation: retired.Operation, Instance: candidate, Retire: true}, own}},
+		{name: "S-2 started again after its retirement", history: []instanceEvent{started, retired,
+			{Operation: restartEvidenceID(0x23), Instance: candidate}, own}},
+		{name: "S-2 malformed record", history: []instanceEvent{{Operation: earlier, Malformed: true}, own}},
+		{name: "S-2 another ordinal of the revision", allowed: true, history: []instanceEvent{
+			{Operation: earlier, Instance: retiredInstance{Revision: base.step.Revision, Ordinal: 1}}, own}},
 		{name: "S-3 bound route backend", routes: signed(base.backend(base.step.Revision, base.step.Target))},
 		{name: "S-3 unbound backend on the host", routes: signed(base.backend(work.ID{}, work.ID{}))},
 		{name: "S-3 malformed route record", routes: func(r *postgres.DiscardRouteRecord) { r.Signed = [][]byte{[]byte("not a route")} }},
@@ -193,7 +224,7 @@ func TestDiscardEvidenceRetiresOnlyThisOperationsUnroutedCandidate(t *testing.T)
 			if tc.routes != nil {
 				tc.routes(&routes)
 			}
-			if got := f.decide(receipts, routes); got != tc.allowed {
+			if got := f.decide(receipts, tc.history, routes); got != tc.allowed {
 				t.Fatalf("정리 허용 %t, 기대 %t", got, tc.allowed)
 			}
 		})
@@ -212,5 +243,38 @@ func TestShiftIsRefusedAfterTheCandidateWasDiscarded(t *testing.T) {
 	}
 	if !discardedCandidate([][]byte{[]byte("bad")}, candidate) {
 		t.Fatal("해석할 수 없는 은퇴 기록에서 전환이 허용됨")
+	}
+}
+
+// A retirement counts only with the node's successful completion of exactly
+// that signed record, verified with the keys of the generation that ran it.
+func TestRetirementCompletedVerifiesTheNodeReceipt(t *testing.T) {
+	f := newDiscardFixture(t)
+	earlier := restartEvidenceID(0x22)
+	receipt := f.receipt(t, earlier, 3, 12, f.step.Revision, 0, true)
+	record := postgres.InstanceRecord{Operation: earlier, Agent: f.step.Agent, Retire: true, Fence: 12,
+		Trust: uint64(f.step.Lease.Key.TrustGeneration), Enrollment: f.step.Enrollment, Receipt: receipt}
+	keys := [][ed25519.PublicKeySize]byte{f.public}
+	if !retirementCompleted(f.installation, f.step, keys, record) {
+		t.Fatal("검증된 은퇴 완료를 인정하지 않음")
+	}
+	for name, change := range map[string]func(*postgres.InstanceRecord){
+		"other fence":      func(r *postgres.InstanceRecord) { r.Fence = 13 },
+		"other operation":  func(r *postgres.InstanceRecord) { r.Operation = restartEvidenceID(0x23) },
+		"other enrollment": func(r *postgres.InstanceRecord) { r.Enrollment++ },
+		"tampered": func(r *postgres.InstanceRecord) {
+			r.Receipt.Signature = slices.Clone(r.Receipt.Signature)
+			r.Receipt.Signature[0] ^= 1
+		},
+		"no receipt": func(r *postgres.InstanceRecord) { r.Receipt.SigningBytes, r.Receipt.Signature = nil, nil },
+	} {
+		changed := record
+		change(&changed)
+		if retirementCompleted(f.installation, f.step, keys, changed) {
+			t.Fatalf("%s: 검증되지 않은 은퇴를 인정함", name)
+		}
+	}
+	if retirementCompleted(f.installation, f.step, nil, record) {
+		t.Fatal("인증서 없는 세대의 은퇴를 인정함")
 	}
 }

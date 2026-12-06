@@ -147,6 +147,9 @@ func reviewRouteSet(ctx context.Context, db *tenantTx, id work.ID, input routeCh
 	if err != nil {
 		return state, err
 	}
+	if err := db.requireReplicatedRouteSet(ctx, id, state.service, input); err != nil {
+		return state, err
+	}
 	state.tunnel, state.account, err = routeProviderRefs(ctx, db, input, row)
 	if err != nil {
 		return state, err
@@ -181,6 +184,35 @@ func routePlanService(ctx context.Context, db *tenantTx, input routeChangeInput)
 		}
 	}
 	return service, nil
+}
+
+// requireReplicatedRouteSet refuses, before approval, a tunnel route or a
+// second route for a Docker placement with more than one replica. The rollout
+// shifts such a placement slot by slot with one edge route only.
+func (db *tenantTx) requireReplicatedRouteSet(ctx context.Context, route work.ID, service pgtype.UUID, input routeChangeInput) error {
+	groups := make([]pgtype.UUID, 0, len(input.Spec.Routing.GroupRefs))
+	for _, id := range input.Spec.Routing.GroupRefs {
+		groups = append(groups, postgresID(id))
+	}
+	var refused bool
+	err := db.raw.QueryRow(ctx, `
+SELECT EXISTS (
+    SELECT FROM placements p
+    JOIN placement_groups g ON (g.org_id,g.id)=(p.org_id,p.group_id)
+    WHERE p.org_id=$1 AND p.service_id=$2 AND p.group_id=ANY($3::uuid[]) AND g.runtime='docker'
+      AND p.archived_at IS NULL AND p.desired_replicas > 1
+      AND ($4 OR EXISTS (
+          SELECT FROM routes r
+          WHERE (r.org_id,r.application_id,r.service_id,r.selected_group_id)=(p.org_id,p.application_id,p.service_id,p.group_id)
+            AND r.id<>$5))
+)`, db.org(), service, groups, input.Spec.Exposure.Mode == "tunnel", postgresID(route)).Scan(&refused)
+	if err != nil {
+		return databaseError("could not check the route set of replicated placements", err)
+	}
+	if refused {
+		return errReplicatedRouteSet
+	}
+	return nil
 }
 
 func (db *tenantTx) requireRouteEdges(ctx context.Context, groups []pgtype.UUID) error {

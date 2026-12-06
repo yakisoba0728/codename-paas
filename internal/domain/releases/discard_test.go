@@ -3,6 +3,7 @@ package releases
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -76,14 +77,15 @@ func TestConvergedInstanceIsNeverDiscarded(t *testing.T) {
 	}
 }
 
-// A failed Prepare and a Kubernetes target keep the earlier ending.
-func TestDiscardOnlyFollowsADockerVerifyFailure(t *testing.T) {
+// A rejected Prepare had no effect and a Kubernetes target keeps its own
+// handling, so both keep the earlier ending.
+func TestDiscardOnlyFollowsAnEffectiveDockerFailure(t *testing.T) {
 	base, candidate := revision(1), revision(2)
 	state := servedState(t, base, 20)
 	start(t, &state, dockerPlan(2, candidate, 20))
 	step(t, &state, Prepare, Failed)
 	if state.Run.Status != Unsuccessful || state.Run.Discarding {
-		t.Fatalf("준비 실패 뒤 정리 시도: %+v", state.Run)
+		t.Fatalf("거부된 준비 뒤 정리 시도: %+v", state.Run)
 	}
 
 	var cluster State
@@ -94,6 +96,44 @@ func TestDiscardOnlyFollowsADockerVerifyFailure(t *testing.T) {
 	step(t, &cluster, Verify, Failed)
 	if cluster.Run.Status != Unsuccessful || cluster.Run.Discarding {
 		t.Fatalf("K 후보에 Docker 정리 적용: %+v", cluster.Run)
+	}
+}
+
+// A Prepare the node completed with a failure code can leave its instance, so
+// the run retires it in the target's Drain step before it ends.
+func TestCompletedPrepareFailureIsDiscarded(t *testing.T) {
+	base, candidate := revision(1), revision(2)
+	state := servedState(t, base, 20)
+	start(t, &state, dockerPlan(2, candidate, 20))
+	prepare, _, err := state.Next(state.Run.Plan.OperationID)
+	if err != nil || prepare.Token.Phase != Prepare {
+		t.Fatalf("준비 명령: %+v %v", prepare, err)
+	}
+	if err := state.Record(Result{Token: prepare.Token, Effect: Failed, ObservedAt: time.Now(), Completed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if state.Run.Status != Pending || !state.Run.Discarding || !state.ProtectsDigest(candidate.Digest) {
+		t.Fatalf("실패 코드 완료 뒤 정리로 가지 않음: %+v", state.Run)
+	}
+	discard := step(t, &state, Drain, Succeeded)
+	if !discard.Discard || discard.Retiring != candidate || discard.Token.Sequence != prepare.Token.Sequence+3 {
+		t.Fatalf("정리 명령 불일치: %+v", discard)
+	}
+	placement := state.Placements[work.ID{10}]
+	target := placement.Targets[work.ID{20}]
+	if state.Run.Status != Unsuccessful || state.Run.Progress[0].Phase != Prepare || target.Serving != base ||
+		placement.LastHealthy != base || slices.Contains(target.Retained, candidate) {
+		t.Fatalf("정리 뒤 상태 불일치: %+v %+v", state.Run, placement)
+	}
+
+	converged := servedState(t, base, 20)
+	start(t, &converged, dockerPlan(2, base, 20))
+	same, _, _ := converged.Next(converged.Run.Plan.OperationID)
+	if err := converged.Record(Result{Token: same.Token, Effect: Failed, ObservedAt: time.Now(), Completed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if converged.Run.Status != Unsuccessful || converged.Run.Discarding {
+		t.Fatalf("수렴한 서빙 인스턴스 정리 시도: %+v", converged.Run)
 	}
 }
 

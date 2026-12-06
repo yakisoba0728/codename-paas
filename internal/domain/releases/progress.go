@@ -67,11 +67,12 @@ func (r *Run) nextPosition(kind work.RuntimeKind) (Phase, work.StepNumber, error
 	}
 	if r.Discarding {
 		// The candidate never reached its shift. Its retirement takes the
-		// target's planned Drain step, so the Shift step stays unissued.
-		if last.Phase != Verify || last.Target.Kind != work.RuntimeDocker || last.Sequence > math.MaxUint32-2 {
+		// target's planned Drain step, so the steps between stay unissued.
+		skipped := map[Phase]work.StepNumber{Prepare: 3, Verify: 2}[last.Phase]
+		if skipped == 0 || last.Target.Kind != work.RuntimeDocker || last.Sequence > math.MaxUint32-skipped {
 			return 0, 0, errcode.WORK001
 		}
-		return Drain, last.Sequence + 2, nil
+		return Drain, last.Sequence + skipped, nil
 	}
 	phase := Prepare
 	if r.Plan.Restart && last.Target.Kind == work.RuntimeKubernetes {
@@ -135,7 +136,8 @@ func (s *State) Record(result Result) error {
 	}
 	if r.Current == nil || result.Token != r.Current.Token {
 		if slices.ContainsFunc(r.Results, func(prior Result) bool {
-			return prior.Token == result.Token && prior.Effect == result.Effect && prior.PreviousStopped == result.PreviousStopped
+			return prior.Token == result.Token && prior.Effect == result.Effect && prior.PreviousStopped == result.PreviousStopped &&
+				prior.Completed == result.Completed
 		}) {
 			return nil
 		}
@@ -191,7 +193,7 @@ func (s *State) recordCurrent(result Result) {
 	}
 	if result.Effect == Failed {
 		switch {
-		case discardable(command, result.Token.Phase):
+		case discardable(command, result):
 			s.retainFailedCandidate(command, false)
 			r.Discarding, r.Status = true, Pending
 		case result.Token.Phase != VerifyServing:
@@ -263,11 +265,14 @@ func (r *Run) fail() {
 }
 
 // discardable reports whether a failed stage left a separate Docker candidate
-// instance behind. A candidate equal to the instance that served before this
-// run only converged that instance, so it is never discarded. A restart keeps
-// its own failure handling.
-func discardable(command Command, phase Phase) bool {
-	return phase == Verify && !command.Restart && command.Token.Target.Kind == work.RuntimeDocker && command.Desired.valid() &&
+// instance behind: a Verify that ran out of time, or a Prepare the node
+// completed with a failure code. A rejected Prepare had no effect. A candidate
+// equal to the instance that served before this run only converged that
+// instance, so it is never discarded. A restart keeps its own failure handling.
+func discardable(command Command, result Result) bool {
+	failedStage := result.Token.Phase == Verify ||
+		(result.Token.Phase == Prepare && result.Completed && !result.PreviousStopped)
+	return failedStage && !command.Restart && command.Token.Target.Kind == work.RuntimeDocker && command.Desired.valid() &&
 		(command.Previous != command.Desired || command.PreviousOrdinal != command.Ordinal)
 }
 
