@@ -340,6 +340,10 @@ func runPhase(t *testing.T, ctx context.Context, proxy *edge, n node, index int,
 	case releases.Shift:
 		proxy.shift(index, find(t, ctx, n, cmd))
 	case releases.Drain:
+		if cmd.Discard {
+			discardCandidate(t, ctx, n, cmd)
+			break
+		}
 		retireOtherRevisions(t, ctx, n, cmd)
 		t.Logf("PERF_DIND_DRAIN generation=%d target=%s observed_at=%s",
 			cmd.Token.Resource.Generation, cmd.Token.Target.TargetID, time.Now().UTC().Format(time.RFC3339Nano))
@@ -383,6 +387,23 @@ func retireOtherRevisions(t *testing.T, ctx context.Context, n node, cmd release
 	if len(observed.Docker) != 1 || observed.Docker[0].RevisionID != cmd.Desired.ID ||
 		observed.Docker[0].RestartOrdinal != cmd.Ordinal || !observed.Docker[0].Running {
 		t.Fatalf("drain 이후 실제 복제본: %+v", observed.Docker)
+	}
+}
+
+// discardCandidate retires only the failed candidate the command names. The
+// revision that served before the run keeps serving.
+func discardCandidate(t *testing.T, ctx context.Context, n node, cmd releases.Command) {
+	t.Helper()
+	observed := must(n.executor.Observe(ctx, n.target.Ref, cmd.Token.Resource))
+	for _, item := range observed.Docker {
+		if item.RevisionID == cmd.Retiring.ID && item.RestartOrdinal == cmd.Ordinal {
+			apply(t, ctx, n, cmd, releases.Revision{ID: item.RevisionID, Digest: item.ImageDigest}, runtime.DockerRetire)
+		}
+	}
+	observed = must(n.executor.Observe(ctx, n.target.Ref, cmd.Token.Resource))
+	if len(observed.Docker) != 1 || observed.Docker[0].RevisionID != cmd.Previous.ID ||
+		observed.Docker[0].RestartOrdinal != cmd.PreviousOrdinal || !observed.Docker[0].Running {
+		t.Fatalf("후보 폐기 이후 실제 복제본: %+v", observed.Docker)
 	}
 }
 

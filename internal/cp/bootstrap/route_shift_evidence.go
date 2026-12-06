@@ -28,57 +28,14 @@ func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningSte
 	if err != nil {
 		return nil, err
 	}
-	item, err := tx.ShiftWorkload(ctx, e)
+	item, uplink, err := s.readyShiftWorkload(ctx, tx, e)
 	if err != nil {
 		return nil, err
-	}
-	node, err := tx.Agent(item.Agent).Identity(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if item.Target != node.Target || item.Enrollment != node.Enrollment || node.Trust != uint64(e.Lease.Key.TrustGeneration) ||
-		item.Generation != e.ApplicationGeneration {
-		return nil, trust.ErrDenied
-	}
-	prepare := e
-	prepare.Resource, prepare.Target, prepare.Agent = e.Service, item.Target, item.Agent
-	prepare.Fence, prepare.Enrollment = item.Fence+1, item.Enrollment
-	prepared, ok := verifyPriorWork(s.installation, prepare, node.PublicKey, item.Receipt)
-	step := item.Step
-	if !ok || prepared.Operation != item.Operation || prepared.Step != step || prepared.Fence != item.Fence || prepared.Generation != item.Generation ||
-		!ensuresRevision(prepared, e, e.RestartOrdinal) ||
-		!bytes.Equal(prepared.Input.GetEnsureRevision().GetImage().GetDigest(), e.ImageDigest[:]) {
-		return nil, trust.ErrDenied
-	}
-	candidate := readyCandidate{
-		Operation: prepared.Operation, Agent: item.Agent, Resource: e.Service, Revision: e.Revision, Prepared: step,
-		WorkDigest: prepared.WorkDigest, ImageDigest: e.ImageDigest, Generation: work.Generation(item.Generation),
-		RestartOrdinal: e.RestartOrdinal,
-	}
-	reports, err := tx.ReadinessReportsFor(ctx, item.Operation, step, item.Target)
-	if err != nil {
-		return nil, err
-	}
-	uplink, ready := sustainedReadiness(reports, node.PublicKey, candidate, e.Limits.MinReady, time.Now())
-	approved, err := netip.ParseAddr(item.Address)
-	if err != nil || !ready || uplink.Addr() != approved {
-		return nil, trust.ErrDenied
 	}
 	backend := runtime.RouteWorkBackend{Server: item.Server, Address: uplink}
-	bound, err := tx.EdgeRouteBinding(ctx, e.Shift)
+	bound, err := shiftBinding(ctx, tx, e, item.Server)
 	if err != nil {
 		return nil, err
-	}
-	if len(e.Signature) != 0 {
-		previous := new(agentwire.WorkInput)
-		if agentwire.Decode(e.Input, previous) != nil {
-			return nil, trust.ErrDenied
-		}
-		ownBound, found := ownRouteBinding(previous, item.Server)
-		if !found || (e.Replicas <= 1 && len(previous.GetApplyRoute().GetBackends()) != 1) {
-			return nil, trust.ErrDenied
-		}
-		bound = bound && ownBound
 	}
 	if bound {
 		backend.Revision, backend.Placement, backend.Target = e.Revision, e.Placement, item.Target
@@ -89,6 +46,70 @@ func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningSte
 	}
 	raw, _, err := dockerRouteInput(e.Shift, backends, expected)
 	return raw, err
+}
+
+// readyShiftWorkload verifies the slot's prepared candidate from its node
+// receipt and returns the uplink its sustained readiness reports.
+func (s workEvidenceStore) readyShiftWorkload(ctx context.Context, tx *postgres.SigningStepTx,
+	e postgres.ManagedStepEvidence) (postgres.ShiftWorkload, netip.AddrPort, error) {
+	item, err := tx.ShiftWorkload(ctx, e)
+	if err != nil {
+		return postgres.ShiftWorkload{}, netip.AddrPort{}, err
+	}
+	node, err := tx.Agent(item.Agent).Identity(ctx)
+	if err != nil {
+		return postgres.ShiftWorkload{}, netip.AddrPort{}, err
+	}
+	if item.Target != node.Target || item.Enrollment != node.Enrollment || node.Trust != uint64(e.Lease.Key.TrustGeneration) ||
+		item.Generation != e.ApplicationGeneration {
+		return postgres.ShiftWorkload{}, netip.AddrPort{}, trust.ErrDenied
+	}
+	prepare := e
+	prepare.Resource, prepare.Target, prepare.Agent = e.Service, item.Target, item.Agent
+	prepare.Fence, prepare.Enrollment = item.Fence+1, item.Enrollment
+	prepared, ok := verifyPriorWork(s.installation, prepare, node.PublicKey, item.Receipt)
+	step := item.Step
+	if !ok || prepared.Operation != item.Operation || prepared.Step != step || prepared.Fence != item.Fence || prepared.Generation != item.Generation ||
+		!ensuresRevision(prepared, e, e.RestartOrdinal) ||
+		!bytes.Equal(prepared.Input.GetEnsureRevision().GetImage().GetDigest(), e.ImageDigest[:]) {
+		return postgres.ShiftWorkload{}, netip.AddrPort{}, trust.ErrDenied
+	}
+	candidate := readyCandidate{
+		Operation: prepared.Operation, Agent: item.Agent, Resource: e.Service, Revision: e.Revision, Prepared: step,
+		WorkDigest: prepared.WorkDigest, ImageDigest: e.ImageDigest, Generation: work.Generation(item.Generation),
+		RestartOrdinal: e.RestartOrdinal,
+	}
+	reports, err := tx.ReadinessReportsFor(ctx, item.Operation, step, item.Target)
+	if err != nil {
+		return postgres.ShiftWorkload{}, netip.AddrPort{}, err
+	}
+	uplink, ready := sustainedReadiness(reports, node.PublicKey, candidate, e.Limits.MinReady, time.Now())
+	approved, err := netip.ParseAddr(item.Address)
+	if err != nil || !ready || uplink.Addr() != approved {
+		return postgres.ShiftWorkload{}, netip.AddrPort{}, trust.ErrDenied
+	}
+	return item, uplink, nil
+}
+
+// shiftBinding reports whether the route binds the backend to its revision.
+// A re-signed shift keeps the binding of its own earlier input.
+func shiftBinding(ctx context.Context, tx *postgres.SigningStepTx, e postgres.ManagedStepEvidence, server work.ID) (bool, error) {
+	bound, err := tx.EdgeRouteBinding(ctx, e.Shift)
+	if err != nil {
+		return false, err
+	}
+	if len(e.Signature) != 0 {
+		previous := new(agentwire.WorkInput)
+		if agentwire.Decode(e.Input, previous) != nil {
+			return false, trust.ErrDenied
+		}
+		ownBound, found := ownRouteBinding(previous, server)
+		if !found || (e.Replicas <= 1 && len(previous.GetApplyRoute().GetBackends()) != 1) {
+			return false, trust.ErrDenied
+		}
+		bound = bound && ownBound
+	}
+	return bound, nil
 }
 
 // shiftBackends rebuilds the approved backend set. Another slot's backend is

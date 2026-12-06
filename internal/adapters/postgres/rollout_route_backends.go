@@ -3,8 +3,10 @@ package postgres
 import (
 	"context"
 	"errors"
+	"math"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
@@ -91,6 +93,9 @@ func carriedRoute(ctx context.Context, tx pgx.Tx, org, operation work.ID, step w
 	result.Prior.Sequence, result.Prior.Digest = unsignedCounter(sequence), digestValue(digest)
 	result.Prior.Agent, result.Prior.Target = agent.Bytes, target.Bytes
 	result.Prior.Trust, result.Prior.Enrollment = unsignedCounter(trust), unsignedCounter(enrollment)
+	if slot > math.MaxInt32 {
+		return CarriedRoute{}, errcode.WORK001
+	}
 	rows, err := tx.Query(ctx, carriedRouteSlots, postgresID(org), postgresID(placement), int32(slot))
 	if err != nil {
 		return CarriedRoute{}, databaseError("could not read the carried route slots", err)
