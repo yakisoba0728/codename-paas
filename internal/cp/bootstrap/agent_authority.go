@@ -96,7 +96,7 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 			return nil, nil
 		}
 		return nil, cpipc.ErrDenied
-	case errors.Is(err, errcode.AGENT003), errors.Is(err, postgres.ErrTenantScope), errors.Is(err, trust.ErrDenied):
+	case signerRefusal(err):
 		return nil, cpipc.ErrDenied
 	case err != nil:
 		// The gateway reads anything but ErrDenied as a check that reached no
@@ -108,6 +108,15 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 		a.confirmRetryHello(verb, req, outgoing)
 		return outgoing, nil
 	}
+}
+
+// signerRefusal reports a refusal the signer decided: the identity's scope
+// or state refuses the call, or a check refused it directly with
+// cpipc.ErrDenied (an expired certificate, a mismatched binding). Neither is
+// logged as a failure without a decision.
+func signerRefusal(err error) bool {
+	return errors.Is(err, errcode.AGENT003) || errors.Is(err, postgres.ErrTenantScope) ||
+		errors.Is(err, trust.ErrDenied) || errors.Is(err, cpipc.ErrDenied)
 }
 
 // authorityFailureReason labels a signer failure that is not a refusal with

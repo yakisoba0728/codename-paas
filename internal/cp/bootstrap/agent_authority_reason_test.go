@@ -26,3 +26,19 @@ func TestAuthorityFailureReasonIsAFixedLabel(t *testing.T) {
 		}
 	}
 }
+
+// A check the signer refuses itself with cpipc.ErrDenied, such as an expired
+// certificate, is a refusal: it is answered as denied and not logged as a
+// store failure without a decision (final reverify, low).
+func TestSignerRefusalIsNotAStoreFailure(t *testing.T) {
+	for _, err := range []error{cpipc.ErrDenied, fmt.Errorf("renewal: %w", cpipc.ErrDenied)} {
+		if !signerRefusal(err) {
+			t.Errorf("signerRefusal(%v) = false; a direct refusal would be logged as reason=%s", err, authorityFailureReason(err))
+		}
+	}
+	for _, err := range []error{cpipc.ErrUnavailable, context.Canceled, errors.New("pq: connection reset")} {
+		if signerRefusal(err) {
+			t.Errorf("signerRefusal(%v) = true for a failure without a decision", err)
+		}
+	}
+}
