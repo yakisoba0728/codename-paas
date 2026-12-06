@@ -20,15 +20,17 @@ type DockerRouteShift struct {
 	Host, Profile            string
 }
 
-// The successful deployment sequence uses four Docker steps or six Kubernetes
-// steps. A Kubernetes restoration terminates the rollout at that placement.
-const rolloutPlacementWidth = "CASE WHEN g.runtime='kubernetes' THEN 6 ELSE 4 END"
+// The successful deployment sequence uses four Docker steps per approved slot
+// or six Kubernetes steps. Docker slots run in slot order, so slot n of a
+// placement owns steps first_step+4(n-1) through first_step+4n-1. A Kubernetes
+// restoration terminates the rollout at that placement.
+const rolloutPlacementWidth = "CASE WHEN g.runtime='kubernetes' THEN 6 ELSE 4 * p.desired_replicas END"
 
 const rolloutPlacementRanges = `
     SELECT p.id, row_number() OVER (ORDER BY p.id) - 1 AS target_index,
            coalesce(sum(` + rolloutPlacementWidth + `) OVER (
                ORDER BY p.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS first_step,
-           ` + rolloutPlacementWidth + ` AS width
+           ` + rolloutPlacementWidth + ` AS width, g.runtime='docker' AS docker, true AS per_slot
     FROM placements p
     JOIN placement_groups g ON (g.org_id,g.id)=(p.org_id,p.group_id)
 `
@@ -42,7 +44,7 @@ func restartTargetRanges(targets string) string {
     SELECT placement.id, review.target_index,
            coalesce(sum(` + restartTargetWidth + `) OVER (
                ORDER BY review.target_index ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS first_step,
-           ` + restartTargetWidth + ` AS width
+           ` + restartTargetWidth + ` AS width, g.runtime='docker' AS docker, false AS per_slot
     FROM LATERAL (` + targets + `) AS review
     JOIN placements placement ON (placement.org_id,placement.application_id,placement.id::text)
         =(o.org_id,o.subject_id,review.placement_id)
@@ -88,14 +90,17 @@ CROSS JOIN LATERAL (
 LEFT JOIN LATERAL (
     SELECT selected.target_index,
            CASE WHEN extra_shift.placement_id IS NULL THEN kind.logical_step ELSE (selected.first_step + 2)::integer END AS logical_step,
-           CASE WHEN extra_shift.placement_id IS NULL THEN (kind.logical_step - selected.first_step)::integer ELSE 2 END AS phase
+           CASE WHEN extra_shift.placement_id IS NULL THEN ((kind.logical_step - selected.first_step) % 4)::integer ELSE 2 END AS phase,
+           CASE WHEN NOT selected.per_slot THEN NULL
+                WHEN extra_shift.placement_id IS NULL THEN ((kind.logical_step - selected.first_step) / 4 + 1)::integer
+                ELSE 1 END AS slot
     FROM (` + rolloutPlacementRanges + `
         JOIN release_placements rp ON (rp.org_id,rp.placement_id)=(p.org_id,p.id)
         WHERE (rp.org_id,rp.release_id)=(o.org_id,o.release_id)
         UNION ALL
         ` + restartTargetRanges(restartTargets) + `
     ) selected
-    WHERE selected.width=4 AND (extra_shift.placement_id=selected.id OR (
+    WHERE selected.docker AND (extra_shift.placement_id=selected.id OR (
         extra_shift.placement_id IS NULL
         AND kind.logical_step >= selected.first_step AND kind.logical_step < selected.first_step + selected.width
     ))
@@ -104,7 +109,7 @@ CROSS JOIN LATERAL (
     SELECT kind.lifecycle,kind.pull_step,kind.pull_delivery,
            coalesce(rollout_stage.logical_step,kind.logical_step) AS logical_step,
            coalesce(rollout_stage.target_index::integer,kind.logical_step) AS target_index,
-           coalesce(rollout_stage.phase,0) AS phase
+           coalesce(rollout_stage.phase,0) AS phase, rollout_stage.slot
     WHERE NOT kind.lifecycle OR rollout_stage.target_index IS NOT NULL
 ) AS stage`
 }
@@ -253,4 +258,18 @@ func DockerPreparedSteps(step work.StepNumber, pullVersion work.ID) []int32 {
 	_, first := work.DockerPullSteps(step, false)
 	_, retry := work.DockerPullSteps(step, true)
 	return []int32{signedStepNumber(uint32(first)), signedStepNumber(uint32(retry))}
+}
+
+// approvedDockerSlot binds a Docker step to the active assignment its approved
+// rollout position names. A release step owns exactly one slot of its
+// placement. Other steps keep the single-slot contract. A replicated
+// placement has no extra route work, because that work names no slot.
+func approvedDockerSlot(assignment string) string {
+	return `(CASE WHEN stage.slot IS NOT NULL THEN ` + assignment + `.slot = stage.slot
+        AND stage.slot BETWEEN 1 AND placement.desired_replicas
+        AND (placement.desired_replicas = 1 OR (placement.server_pin IS NULL AND NOT EXISTS (
+            SELECT FROM approved_docker_route_shifts extra
+            WHERE (extra.org_id,extra.operation_id,extra.placement_id)=(o.org_id,o.id,placement.id)
+              AND extra.extra_step_no IS NOT NULL)))
+    ELSE ` + assignment + `.slot = 1 AND placement.desired_replicas = 1 END)`
 }

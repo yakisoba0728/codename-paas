@@ -35,3 +35,31 @@ func TestKubernetesProgressKeepsRetirementSeparateFromDrain(t *testing.T) {
 		t.Fatalf("operation without progress: %s", got)
 	}
 }
+
+// A placement without slots reserves all replicas at once. A pinned placement
+// names one host and an unsupported or out-of-range count is refused.
+func TestInitialDockerPlacementReservability(t *testing.T) {
+	pin := work.ID{15: 1}
+	for _, item := range []struct {
+		replicas  int32
+		pin       work.ID
+		supported bool
+		want      bool
+	}{
+		{1, work.ID{}, true, true},
+		{1, pin, true, true},
+		{2, work.ID{}, true, true},
+		{maxInitialDockerReplicas, work.ID{}, true, true},
+		{2, pin, true, false},
+		{2, work.ID{}, false, false},
+		{0, work.ID{}, true, false},
+		{-1, work.ID{}, true, false},
+		{maxInitialDockerReplicas + 1, work.ID{}, true, false},
+	} {
+		placement := initialDockerPlacement{replicas: item.replicas, pin: item.pin, supported: item.supported}
+		if got := placement.reservable(); got != item.want {
+			t.Errorf("replicas %d, pinned %t, supported %t: reservable %t, want %t",
+				item.replicas, item.pin != (work.ID{}), item.supported, got, item.want)
+		}
+	}
+}

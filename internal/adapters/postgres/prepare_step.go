@@ -20,7 +20,7 @@ import (
 type DockerStep struct {
 	Project, Environment, Application, Service, Revision, Placement, Assignment, Target, Agent ports.ID
 	Resource, Server                                                                           ports.ID
-	Slot, Port                                                                                 uint32
+	Slot, Port, Replicas                                                                       uint32
 	Repository                                                                                 string
 	ImageDigest                                                                                work.Digest
 	PullVersion, PullSecret                                                                    work.ID
@@ -198,7 +198,7 @@ SELECT o.project_id, o.environment_id, application.id, service.id, revision.id, 
        routed.count, approved_shift.route_id IS NOT NULL, shift.id, shift.selected_group_id, shift.target, shift.agent,
        shift.route_generation, shift.enrollment_generation, shift.host, approved_shift.profile,
        ` + dockerShiftStep + `,stage.logical_step,
-       pull.version_id,pull_version.secret_id,stage.pull_delivery,seal.key_id::bytea
+       pull.version_id,pull_version.secret_id,stage.pull_delivery,seal.key_id::bytea,placement.desired_replicas
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
 ` + dockerStageSQL("$4", plannedRestartTargets) + `
@@ -260,7 +260,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3
     OR ` + heldRollbackRuntimeApproval + `
     OR ` + heldChangedShiftRuntimeApproval + `
   )
-  AND assignment.retired_at IS NULL AND assignment.slot = 1 AND placement.desired_replicas = 1
+  AND assignment.retired_at IS NULL AND ` + approvedDockerSlot("assignment") + `
   AND target.runtime = 'docker' AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL
   AND (stage.phase <> 2 OR routed.count = 0 OR EXISTS (
     SELECT FROM servers AS workload
@@ -344,7 +344,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	var pullVersion, pullSecret pgtype.UUID
 	var slot, port int32
 	var policy, generation, enrollment, ordinal int64
-	var stage, minReady, drain, routes int32
+	var stage, minReady, drain, routes, replicas int32
 	var shift dockerRouteShiftFields
 	var logicalStep int32
 	rows, err := tx.Query(ctx, dockerStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepGeneration(uint64(key.TrustGeneration)), signedStepNumber(uint32(key.Step)))
@@ -361,7 +361,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &assignment, &target, &agent, &server, &slot, &port, &input.Repository,
 		&digest, &policy, &generation, &enrollment, &resource, &ordinal, &input.Lifecycle, &stage, &minReady, &drain, &routes,
 		&input.HasShift, &shift.ID, &shift.Group, &shift.Target, &shift.Agent, &shift.Generation, &shift.Enrollment, &shift.Host, &shift.Profile,
-		&shift.Step, &logicalStep, &pullVersion, &pullSecret, &input.PullDelivery, &pullKey); err != nil {
+		&shift.Step, &logicalStep, &pullVersion, &pullSecret, &input.PullDelivery, &pullKey, &replicas); err != nil {
 		return input, databaseError("could not read planned worker step", err)
 	}
 	if rows.Next() || len(digest) != 32 || port <= 0 || port > 65535 {
@@ -376,6 +376,10 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	input.PullVersion, input.PullSecret, input.PullKey = pullVersion.Bytes, pullSecret.Bytes, digestValue(pullKey)
 	input.LogicalStep = work.StepNumber(unsignedStepNumber(logicalStep))
 	input.Stage, input.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
+	input.Replicas = unsignedStepNumber(replicas)
+	if input.Slot == 0 || input.Replicas == 0 || input.Slot > input.Replicas {
+		return input, errcode.WORK001
+	}
 	if input.Limits, err = rolloutLimits(minReady, drain, releases.MaxDrainTimeout); err != nil {
 		return input, err
 	}

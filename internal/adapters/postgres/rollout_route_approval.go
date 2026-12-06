@@ -144,7 +144,7 @@ CROSS JOIN LATERAL (`+rolloutPlacementRanges+`
     UNION ALL
     `+restartTargetRanges(plannedRestartTargets)+`
 ) selected
-WHERE (o.org_id,o.id)=($1,$5) AND selected.width=4
+WHERE (o.org_id,o.id)=($1,$5) AND selected.docker
   AND ((o.subject_kind='Application' AND o.subject_id=$2) OR parent.subject_id=$2)`, db.org(), app, placements, int32(StageShift), operation)
 	if err != nil {
 		return nil, databaseError("could not number approved Docker route shifts", err)

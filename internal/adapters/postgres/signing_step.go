@@ -25,7 +25,7 @@ type ManagedStepEvidence struct {
 	Repository                                                                                       string
 	Policy, Generation, ApplicationGeneration, RestartOrdinal, PreviousOrdinal                       uint64
 	ActorKind                                                                                        string
-	Slot                                                                                             uint32
+	Slot, Replicas                                                                                   uint32
 	Lease                                                                                            ports.LeaseFence
 	Target, Agent                                                                                    ports.ID
 	Input                                                                                            []byte
@@ -107,7 +107,7 @@ var managedStepEvidence = `
 SELECT o.project_id, o.environment_id, p.id, o.actor_id, coalesce(h.id, token.id), observed.id, build.id, placement.group_id, application.id, placement.id,
        service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
        image.repository, backend.number, o.policy_generation::bigint,
-       intent.resource_generation::bigint, application.generation::bigint, p.actor_kind::text, 1::integer,
+       intent.resource_generation::bigint, application.generation::bigint, p.actor_kind::text, coalesce(stage.slot, 1)::integer,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
        intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text, o.action,
@@ -121,7 +121,7 @@ SELECT o.project_id, o.environment_id, p.id, o.actor_id, coalesce(h.id, token.id
            JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
            WHERE (prior.org_id, prior.operation_id, prior.step_no) = (step.org_id, step.operation_id, step.step_no)
              AND prior.attempt < step.attempt
-       ) AS unsigned_predecessors,pull.version_id,pull_version.secret_id,stage.pull_delivery
+       ) AS unsigned_predecessors,pull.version_id,pull_version.secret_id,stage.pull_delivery,placement.desired_replicas
 FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id, a.authority) = (o.org_id, o.id, o.authority)
@@ -181,6 +181,9 @@ JOIN placements AS placement ON (placement.org_id, placement.application_id) = (
                                 WHEN o.release_id IS NOT NULL THEN released.placement_id::text
                                 ELSE p.typed_input->'placementRefs'->>stage.target_index END
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
+LEFT JOIN assignments AS slot_assignment
+  ON (slot_assignment.org_id, slot_assignment.placement_id, slot_assignment.slot, slot_assignment.active_group_id)
+   = (placement.org_id, placement.id, stage.slot, placement.group_id)
 ` + rolloutLimitsJoin + revisionImageJoin + dockerRouteShiftJoin + `
 JOIN placement_group_grants AS grant_row ON (grant_row.org_id, grant_row.project_id, grant_row.environment_id, grant_row.group_id)
   = (o.org_id, o.project_id, o.environment_id, placement.group_id)
@@ -205,7 +208,10 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
         AND (` + approvedGitArtifact + `))
   )
   AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
-  AND placement.desired_replicas = 1 AND member.runtime = 'docker'
+  AND (CASE WHEN stage.slot IS NULL THEN placement.desired_replicas = 1
+       ELSE coalesce(` + approvedDockerSlot("slot_assignment") + `
+         AND (stage.phase = 2 OR slot_assignment.target_id = step.target_id), false) END)
+  AND member.runtime = 'docker'
   AND application.archived_at IS NULL
   AND (stage.phase <> 0 OR stage.pull_step = (pull.version_id IS NOT NULL))
 ` + dockerRevisionImage + approvedRolloutGeneration + registryPullApprovalPredicate + `
@@ -264,7 +270,7 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 	var project, env, plan, principal, credential, observation, verifiedBuild, group, app, resource, placement, service, revision, holder, target, agent pgtype.UUID
 	var planDigest, imageDigest, nonce, digest []byte
 	var policy, generation, applicationGeneration, lease, fence, enrollment, restartOrdinal, previousOrdinal int64
-	var slot, attempt, stage, minReady, drain, routes int32
+	var slot, attempt, stage, minReady, drain, routes, replicas int32
 	var shift dockerRouteShiftFields
 	var logicalStep int32
 	var signedKey pgtype.Text
@@ -291,7 +297,7 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal,
 		&stage, &minReady, &drain, &routes,
 		&e.HasShift, &shift.ID, &shift.Group, &shift.Target, &shift.Agent, &shift.Generation, &shift.Enrollment, &shift.Host, &shift.Profile,
-		&shift.Step, &logicalStep, &e.UnsignedPredecessors, &pullVersion, &pullSecret, &e.PullDelivery)
+		&shift.Step, &logicalStep, &e.UnsignedPredecessors, &pullVersion, &pullSecret, &e.PullDelivery, &replicas)
 	if err != nil {
 		return e, err
 	}
@@ -316,6 +322,10 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 	e.Shift = shift.shift()
 	e.LogicalStep = work.StepNumber(unsignedStepNumber(logicalStep))
 	e.Stage, e.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
+	e.Replicas = unsignedStepNumber(replicas)
+	if e.Slot == 0 || e.Replicas == 0 || e.Slot > e.Replicas {
+		return e, pgx.ErrNoRows
+	}
 	if e.Limits, err = rolloutLimits(minReady, drain, releases.MaxDrainTimeout); err != nil {
 		return e, pgx.ErrNoRows
 	}

@@ -39,8 +39,14 @@ type initialDockerPlacement struct {
 	supported bool
 }
 
+// maxInitialDockerReplicas bounds one placement's first reservation. Every
+// slot takes a distinct workload host, so the bound follows the group size.
+const maxInitialDockerReplicas = 32
+
 // EnsureDockerRolloutReservations reserves missing slots before loading rollout
-// targets. Existing assignments stay put across deploy, rollback and restart.
+// targets. A placement without slots reserves all of its replicas at once, one
+// distinct approved workload host per slot. Existing assignments stay put across
+// deploy, rollback and restart.
 func (s *Store) EnsureDockerRolloutReservations(ctx context.Context, scope model.TenantScope, app work.ID, operation model.OperationID) error {
 	var missing []initialDockerPlacement
 	err := s.InTenantTx(ctx, scope, ports.ReadOnly, func(ctx context.Context, raw ports.TenantTx) error {
@@ -53,7 +59,7 @@ func (s *Store) EnsureDockerRolloutReservations(ctx context.Context, scope model
 		return err
 	}
 	for _, target := range missing {
-		if target.replicas != 1 || !target.supported {
+		if !target.reservable() {
 			return errcode.RUN002
 		}
 		if err := s.reserveInitialDockerSlot(ctx, scope, operation, target); err != nil {
@@ -61,6 +67,14 @@ func (s *Store) EnsureDockerRolloutReservations(ctx context.Context, scope model
 		}
 	}
 	return nil
+}
+
+func (p initialDockerPlacement) reservable() bool {
+	if !p.supported || p.replicas < 1 || p.replicas > maxInitialDockerReplicas {
+		return false
+	}
+	// A pinned placement names one host, so it cannot hold more than one slot.
+	return p.replicas == 1 || p.pin == (work.ID{})
 }
 
 func (db *tenantTx) missingDockerPlacements(ctx context.Context, app work.ID, op model.OperationID) ([]initialDockerPlacement, error) {
@@ -86,7 +100,13 @@ SELECT p.id,p.server_pin,p.desired_replicas,
        AND NOT EXISTS (
            SELECT FROM jsonb_array_elements(r.immutable_spec->'placements') declared
            WHERE declared->>'name'=p.name::text AND declared->'scheduling' ? 'require'
-       ) AS supported
+       )
+       -- Extra route work has no slot, so a replicated placement allows none.
+       AND (p.desired_replicas = 1 OR NOT EXISTS (
+           SELECT FROM approved_docker_route_shifts extra
+           WHERE (extra.org_id,extra.operation_id,extra.placement_id)=(rp.org_id,$3,p.id)
+             AND extra.extra_step_no IS NOT NULL
+       )) AS supported
 FROM release_placements rp
 JOIN releases rls ON (rls.org_id,rls.id)=(rp.org_id,rp.release_id)
 JOIN revisions r ON (r.org_id,r.id)=(rls.org_id,rls.revision_id)
@@ -95,7 +115,7 @@ JOIN placement_groups g ON (g.org_id,g.id)=(p.org_id,p.group_id)
 JOIN services s ON (s.org_id,s.id)=(p.org_id,p.service_id)
 WHERE rp.org_id=$1 AND rp.release_id=$2 AND g.runtime='docker'
   AND NOT EXISTS (SELECT FROM assignments a WHERE (a.org_id,a.placement_id)=(p.org_id,p.id) AND a.retired_at IS NULL)
-ORDER BY p.id`, db.org(), row.ReleaseID)
+ORDER BY p.id`, db.org(), row.ReleaseID, operation)
 	if err != nil {
 		return nil, databaseError("could not read unassigned Docker placements", err)
 	}
@@ -114,7 +134,7 @@ func (s *Store) reserveInitialDockerSlot(ctx context.Context, scope model.Tenant
 		return tx.(*tenantTx).dockerReservationCandidates(ctx, op, selected.id, group)
 	}}
 	_, err := store.Reserve(ctx, scope, op, selected.id, func(snapshot placement.Snapshot) (placement.Plan, error) {
-		request := placement.Request{PlacementID: selected.id, Runtime: work.RuntimeDocker, Replicas: 1, ServerPin: selected.pin}
+		request := placement.Request{PlacementID: selected.id, Runtime: work.RuntimeDocker, Replicas: uint32(selected.replicas), ServerPin: selected.pin}
 		return placement.Resolve(request, snapshot)
 	})
 	return err
