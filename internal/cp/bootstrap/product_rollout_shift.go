@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -62,35 +63,56 @@ func (d productReleaseDispatch) shiftWithWork(ctx context.Context, app rollout.A
 		}
 		return stagePending(2 * time.Second)
 	}
+	raw, input, refused, err := d.shiftRouteInput(ctx, key, step, shift, uplink)
+	if err != nil {
+		return err
+	}
+	if refused {
+		return d.settleShiftFailure(ctx, app, cmd, parent, key)
+	}
+	return d.issueShift(ctx, app, cmd, parent, key, shift, raw, input)
+}
+
+// shiftRouteInput builds the route work for the slot's ready uplink. refused
+// reports route work the approved route set cannot carry.
+func (d productReleaseDispatch) shiftRouteInput(ctx context.Context, key ports.StepKey, step postgres.DockerStep,
+	shift postgres.DockerRouteShift, uplink netip.AddrPort) ([]byte, agentwire.SignerInput, bool, error) {
 	backend := runtime.RouteWorkBackend{Server: step.Server, Address: uplink}
 	bound, err := d.store.EdgeRouteBinding(ctx, key, shift)
 	if err != nil {
-		return err
+		return nil, agentwire.SignerInput{}, false, err
 	}
 	if bound {
 		backend.Revision, backend.Placement, backend.Target = step.Revision, step.Placement, step.Target
 	}
 	expected, err := d.store.AdoptedRouteDigest(ctx, key, shift)
 	if err != nil {
-		return err
+		return nil, agentwire.SignerInput{}, false, err
 	}
 	if expected != (work.Digest{}) && !bound {
-		return errcode.RUN002
+		return nil, agentwire.SignerInput{}, false, errcode.RUN002
 	}
 	var carried postgres.CarriedRoute
 	if step.Replicas > 1 {
 		if carried, err = d.store.CarriedDockerRoute(ctx, key, step, shift); err != nil {
-			return err
+			return nil, agentwire.SignerInput{}, false, err
 		}
 	}
 	backends, err := routeShiftBackends(step.Replicas, step.Placement, backend, carried)
 	if err != nil {
-		return d.settleShiftFailure(ctx, app, cmd, parent, key)
+		return nil, agentwire.SignerInput{}, true, nil
 	}
 	raw, input, err := dockerRouteInput(shift, backends, expected)
 	if err != nil {
-		return d.settleShiftFailure(ctx, app, cmd, parent, key)
+		return nil, agentwire.SignerInput{}, true, nil
 	}
+	return raw, input, false, nil
+}
+
+// issueShift leases, binds and signs the slot's route work.
+func (d productReleaseDispatch) issueShift(ctx context.Context, app rollout.Application, cmd releases.Command,
+	parent, key ports.StepKey, shift postgres.DockerRouteShift, raw []byte, input agentwire.SignerInput) error {
+	scope := app.Scope.Ref()
 	key.Step = shift.Step
 	envelope, err := agentwire.PrepareSignerEnvelope(agentwire.SignerEnvelope{
 		WorkAuthorization: agentwire.WorkAuthorization{
