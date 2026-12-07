@@ -36,8 +36,11 @@ type SupplyIntakeConfig struct {
 }
 
 type ReleaseDependencies struct {
-	TransitionReview       ports.TransitionAdoptionReviewer
-	TransitionConfirm      ports.TransitionAdoptionConfirmer
+	TransitionReview  ports.TransitionAdoptionReviewer
+	TransitionConfirm ports.TransitionAdoptionConfirmer
+	// TransitionAwait waits outside the plan transaction until the signer
+	// has a stored observation at its review floor.
+	TransitionAwait        func(context.Context, ports.TransitionAdoptionRequest) error
 	RouteTransition        ports.RouteTransitionChecker
 	KubernetesRoute        ports.KubernetesRouteCapabilityChecker
 	TailnetRedeemer        ports.TailnetJoinRedeemer
@@ -82,7 +85,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	}
 	hierarchy := postgres.HierarchyActions{}
 	fleet := postgres.FleetPlans{}
-	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy,
+	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy, await: releases.TransitionAwait,
 		transition: postgres.TransitionAdoptions{Review: releases.TransitionReview, Confirm: releases.TransitionConfirm},
 		edge: postgres.EdgeConfiguration{RouteTXT: releases.RouteTXT, RouteWork: agentwire.EncodeRouteWork, RouteTransition: releases.RouteTransition,
 			KubernetesRouteWork: agentwire.EncodeKubernetesRouteWork, KubernetesRoute: releases.KubernetesRoute}}
@@ -168,6 +171,7 @@ func startReleaseWithGitHubIntake(ctx context.Context, config APIConfig, deps AP
 
 type releasePlanRegistry struct {
 	transition postgres.TransitionAdoptions
+	await      func(context.Context, ports.TransitionAdoptionRequest) error
 	deployment postgres.DeploymentStore
 	fleet      postgres.FleetPlans
 	backup     postgres.BackupConfiguration
@@ -199,6 +203,21 @@ func (r *releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, a
 func (r *releasePlanRegistry) PrepareRouteApply(ctx context.Context, tx ports.TenantTx, plan model.ChangePlan,
 	meta plans.Metadata) (func(context.Context) context.Context, error) {
 	return r.edge.PrepareRouteApply(ctx, tx, plan, meta)
+}
+
+// AwaitTransitionReview runs before the plan transaction of an adoption plan.
+func (r *releasePlanRegistry) AwaitTransitionReview(ctx context.Context, scope model.ScopeRef, operation work.ID, input json.RawMessage) error {
+	if r.await == nil {
+		return nil
+	}
+	var refs struct {
+		Resource work.ID `json:"resourceRef"`
+		Target   work.ID `json:"targetRef"`
+	}
+	if json.Unmarshal(input, &refs) != nil || refs.Resource == (work.ID{}) || refs.Target == (work.ID{}) {
+		return nil
+	}
+	return r.await(ctx, ports.TransitionAdoptionRequest{Scope: scope, Operation: operation, Resource: refs.Resource, Target: refs.Target})
 }
 
 func (r *releasePlanRegistry) ConfirmTransitionApply(ctx context.Context, confirmation ports.TransitionAdoptionConfirmation) error {

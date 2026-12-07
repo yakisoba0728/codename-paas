@@ -70,3 +70,9 @@ func NewKubernetesRouteCapabilityChecker(endpoint Endpoint) ports.KubernetesRout
 		return err
 	}
 }
+
+// transitionObservationCall names the calls whose review may wait for the
+// worker to store the report at its floor.
+func transitionObservationCall(method string) bool {
+	return method == transitionReviewPath || method == transitionConfirmPath
+}

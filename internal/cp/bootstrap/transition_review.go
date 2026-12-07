@@ -38,7 +38,11 @@ func startTransitionReview(ctx context.Context, endpoint cpipc.Endpoint, store *
 		}
 		return result, nil
 	}, func(ctx context.Context, request ports.TransitionAdoptionConfirmation) error {
-		if err := store.ConfirmTransition(ctx, installation, request, verifyTransitionReview); err != nil {
+		err := store.ConfirmTransition(ctx, installation, request, verifyTransitionReview)
+		if errors.Is(err, ports.ErrTransitionObservationPending) {
+			return ports.ErrTransitionObservationPending
+		}
+		if err != nil {
 			return cpipc.ErrDenied
 		}
 		return nil

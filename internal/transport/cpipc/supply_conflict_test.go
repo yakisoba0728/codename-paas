@@ -46,7 +46,7 @@ func TestRegistryCollectionConflictDoesNotEscapeSupplyFinalize(t *testing.T) {
 }
 
 func TestTransitionObservationPendingStaysOnTheReviewCall(t *testing.T) {
-	for method, pending := range map[string]bool{transitionReviewPath: true, routeTransitionCheckPath: false} {
+	for method, pending := range map[string]bool{transitionReviewPath: true, transitionConfirmPath: true, routeTransitionCheckPath: false} {
 		t.Run(method, func(t *testing.T) {
 			link, peer := net.Pipe()
 			defer func() { _ = link.Close(); _ = peer.Close() }()
@@ -75,6 +75,7 @@ func TestTransitionObservationPendingStaysOnTheReviewCall(t *testing.T) {
 func TestTransitionReviewServerReportsObservationPending(t *testing.T) {
 	for method, want := range map[string]string{
 		transitionReviewPath:     transitionObservationPending,
+		transitionConfirmPath:    transitionObservationPending,
 		routeTransitionCheckPath: "unavailable",
 	} {
 		t.Run(method, func(t *testing.T) {

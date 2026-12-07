@@ -165,7 +165,7 @@ func serveCallWithRequestLimit(parent context.Context, conn *net.UnixConn, handl
 		_ = writeFrame(conn, reply{Status: "denied"})
 	case in.Method == supplyFinalize && errors.Is(err, errcode.RegistryCollectionInProgress):
 		_ = writeFrame(conn, reply{Status: registryCollectionConflict})
-	case in.Method == transitionReviewPath && errors.Is(err, ports.ErrTransitionObservationPending):
+	case transitionObservationCall(in.Method) && errors.Is(err, ports.ErrTransitionObservationPending):
 		_ = writeFrame(conn, reply{Status: transitionObservationPending})
 	case err != nil:
 		_ = writeFrame(conn, reply{Status: "unavailable"})
@@ -336,7 +336,7 @@ func exchangeWithRequestLimit[O any](conn net.Conn, req request, limit uint32) (
 			return zero, errcode.RegistryCollectionInProgress
 		}
 	case transitionObservationPending:
-		if req.Method == transitionReviewPath {
+		if transitionObservationCall(req.Method) {
 			return zero, ports.ErrTransitionObservationPending
 		}
 	case "backup-unverified":
