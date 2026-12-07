@@ -4,6 +4,7 @@ package kubernetes_test
 
 import (
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -152,8 +153,15 @@ func checkTransitionTraffic(t *testing.T, samples []trafficSample, switched <-ch
 	t.Helper()
 	selected := waitSelectorSwitch(t, switched)
 	var lastPrior, firstNext time.Time
+	interruptions := 0
 	for _, sample := range samples {
-		check(t, sample.err)
+		if sample.err != nil {
+			check(t, errors.Join(sample.err, sample.forwardInterruption))
+		}
+		if sample.forwardInterruption != nil {
+			interruptions++
+			t.Logf("하네스 오류로 같은 요청을 재전송: %v", sample.forwardInterruption)
+		}
 		id := sample.reply
 		record, previous := prior[id.instance]
 		exists := previous
@@ -172,6 +180,6 @@ func checkTransitionTraffic(t *testing.T, samples []trafficSample, switched <-ch
 	if lastPrior.IsZero() || firstNext.IsZero() || lastPrior.Sub(selected) >= 8*time.Second {
 		t.Fatalf("incomplete or late data-plane switch: selected=%s old=%s new=%s", selected, lastPrior, firstNext)
 	}
-	t.Logf("20 RPS 전환 시험: 응답 %d건, 오류 0건, 선택자 갱신 뒤 이전 인스턴스의 마지막 응답 %s, 새 인스턴스의 첫 응답 %s",
-		len(samples), max(0, lastPrior.Sub(selected)).Round(time.Millisecond), max(0, firstNext.Sub(selected)).Round(time.Millisecond))
+	t.Logf("20 RPS 전환 시험: 응답 %d건, 제품 오류 0건, 하네스 통로 오류 %d건, 선택자 갱신 뒤 이전 인스턴스의 마지막 응답 %s, 새 인스턴스의 첫 응답 %s",
+		len(samples), interruptions, max(0, lastPrior.Sub(selected)).Round(time.Millisecond), max(0, firstNext.Sub(selected)).Round(time.Millisecond))
 }

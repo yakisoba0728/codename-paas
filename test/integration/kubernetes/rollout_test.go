@@ -294,9 +294,10 @@ func (p rejectRevisionProbe) ProbePublic(ctx context.Context, host runtime.Appro
 }
 
 type trafficSample struct {
-	started, completed time.Time
-	reply              fixtureIdentity
-	err                error
+	started, completed  time.Time
+	reply               fixtureIdentity
+	forwardInterruption error
+	err                 error
 }
 
 func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
@@ -313,30 +314,40 @@ func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
 				if ctx.Err() != nil {
 					return
 				}
-				started := time.Now()
-				identity, err := sampleRequest(context.WithoutCancel(ctx), probe)
-				results <- trafficSample{started: started, completed: time.Now(), reply: identity, err: err}
+				sample := sampleRequest(context.WithoutCancel(ctx), probe)
+				results <- sample
+				if sample.forwardInterruption != nil && sample.err != nil {
+					return
+				}
 			}
 		}
 	}()
 	return results
 }
 
-func sampleRequest(ctx context.Context, probe httpsProbe) (fixtureIdentity, error) {
+func sampleRequest(ctx context.Context, probe httpsProbe) (sample trafficSample) {
+	sample.started = time.Now()
+	defer func() { sample.completed = time.Now() }()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probe.endpoint, nil)
 	if err != nil {
-		return fixtureIdentity{}, err
+		sample.err = err
+		return sample
 	}
 	req.Host = hostname
-	response, err := probe.client.Do(req)
+	response, interruption, err := probe.do(req)
+	sample.forwardInterruption = interruption
 	if err != nil {
-		return fixtureIdentity{}, err
+		sample.err = err
+		return sample
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 8192))
 	if response.StatusCode != http.StatusOK {
 		err = errors.Join(err, errors.New(response.Status))
 	}
-	return responseIdentity(response, body), errors.Join(err, response.Body.Close())
+	sample.reply = responseIdentity(response, body)
+	sample.err = errors.Join(err, response.Body.Close())
+	return sample
 }
 
 func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since time.Time) []trafficSample {
@@ -350,7 +361,9 @@ func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since
 			if !ok {
 				t.Fatal("traffic sampler stopped before collecting enough responses")
 			}
-			check(t, sample.err)
+			if sample.err != nil {
+				check(t, errors.Join(sample.err, sample.forwardInterruption))
+			}
 			samples = append(samples, sample)
 			if !sample.started.Before(since) {
 				count--

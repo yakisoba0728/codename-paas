@@ -64,13 +64,18 @@ delete_namespace() {
     kubectl wait --for=delete "namespace/$1" --timeout=120s
 }
 cleanup() {
-  local rc=$? failed=0
+  local rc=$? failed=0 log
   trap - EXIT
   trap '' INT TERM
   set +e
-  if [[ -n "$forward" ]]; then kill "$forward" 2>/dev/null; wait "$forward" 2>/dev/null; fi
-  if (( rc != 0 )) && [[ -f "$tmp/forward" ]]; then
-    sed '/^Handling connection for /d' "$tmp/forward" >&2
+  if [[ -n "$forward" ]]; then
+    kill "$forward" 2>/dev/null
+    wait "$forward" || failed=1
+  fi
+  if (( rc != 0 || failed != 0 )); then
+    for log in "$tmp"/forward.*; do
+      if [[ -f "$log" ]]; then sed '/^Handling connection for /d' "$log" >&2; fi
+    done
   fi
   if [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 ]]; then
     # The job owns the entire cluster. Its launcher removes the container and volumes.
@@ -79,7 +84,8 @@ cleanup() {
       if [[ "$edge_ns" != "$ns" ]]; then operator --request-timeout=5s get pods,events; fi
     fi
     rm -rf -- "$tmp"
-    exit "$rc"
+    if (( rc != 0 )); then exit "$rc"; fi
+    exit "$failed"
   fi
   if owned_namespace "$ns" "$uid"; then
     if (( rc != 0 )); then k get pods,events; fi
@@ -238,6 +244,7 @@ published=
 port=
 http_port=
 alternate_port=
+forward_state=
 if [[ -n "$ci_host_https_port" ]]; then
   published='{"443":30443}'
   port=$ci_host_https_port
@@ -257,20 +264,62 @@ if [[ -n "$published" ]]; then
              ports:[.spec.ports[] | select($published[.port|tostring]) | .nodePort=$published[.port|tostring]]}}' |
     operator create -f -
 else
-  ports=(:443)
-  if [[ "$profile" == gateway ]]; then ports+=(:80 :444); fi
-  kubectl -n "$edge_ns" port-forward --address 127.0.0.1 "svc/$edge_service" "${ports[@]}" > "$tmp/forward" 2>&1 &
-  forward=$!
-  forwarded_port() {
-    awk -v target="$1" '$1 == "Forwarding" && $NF == target {split($3,a,":"); print a[2]; exit}' "$tmp/forward"
+  supervise_forward() {
+    local child='' generation ready attempt status https http alternate
+    local -a ports=(:443)
+    if [[ "$profile" == gateway ]]; then ports+=(:80 :444); fi
+    trap 'exit 0' TERM
+    trap 'if [[ -n "${child:-}" ]]; then kill "$child" 2>/dev/null || true; wait "$child" || true; fi' EXIT
+    for ((generation=0; generation<=2; generation++)); do
+      : > "$tmp/forward.$generation"
+      kubectl -n "$edge_ns" port-forward --address 127.0.0.1 "svc/$edge_service" "${ports[@]}" \
+        > "$tmp/forward.$generation" 2>&1 &
+      child=$!
+      for ((attempt=0; attempt<100; attempt++)); do
+        ready=$(awk -v profile="$profile" '
+          $1 == "Forwarding" {split($3, address, ":"); port[$NF] = address[2]}
+          END {
+            if (port[8443] && (profile != "gateway" || (port[8000] && port[8444])))
+              print port[8443], port[8000], port[8444]
+          }' "$tmp/forward.$generation")
+        if [[ -n "$ready" ]] || ! kill -0 "$child" 2>/dev/null; then break; fi
+        sleep .1
+      done
+      if [[ -z "$ready" ]]; then
+        kill "$child" 2>/dev/null || true
+        wait "$child" || true
+        child=
+        printf '시험 포트 포워드 준비 실패: 세대 %d\n' "$generation" >&2
+        return 1
+      fi
+
+      # Rebind the same loopback addresses so existing probe URLs keep working.
+      read -r https http alternate <<< "$ready"
+      ports=("$https:443")
+      if [[ "$profile" == gateway ]]; then ports+=("$http:80" "$alternate:444"); fi
+      # Probes see the last ready generation until every port has been rebound.
+      printf '%d %s\n' "$generation" "$ready" > "$forward_state.next"
+      mv -- "$forward_state.next" "$forward_state"
+      if (( generation > 0 )); then
+        printf '시험 포트 포워드 재기동: 세대 %d, 로컬 포트 %s\n' "$generation" "$ready" >&2
+      fi
+
+      status=0
+      wait "$child" || status=$?
+      child=
+      printf '시험 포트 포워드 종료: 세대 %d, 종료 코드 %d\n' "$generation" "$status" >&2
+    done
+    printf '시험 포트 포워드 재기동 한도 초과\n' >&2
+    return 1
   }
+  forward_state="$tmp/forward-ready"
+  supervise_forward &
+  forward=$!
   for ((attempt=0; attempt<100; attempt++)); do
-    port=$(forwarded_port 8443)
-    if [[ "$profile" == gateway ]]; then
-      http_port=$(forwarded_port 8000)
-      alternate_port=$(forwarded_port 8444)
+    if [[ -s "$forward_state" ]]; then
+      read -r _ port http_port alternate_port < "$forward_state"
+      break
     fi
-    if [[ -n "$port" ]] && { [[ "$profile" != gateway ]] || [[ -n "$http_port" && -n "$alternate_port" ]]; }; then break; fi
     kill -0 "$forward" 2>/dev/null
     sleep .1
   done
@@ -309,4 +358,5 @@ run_profile_tests() {
   )
 }
 R3B_CNI_VERIFIED=1 R3B_PROFILE="$profile" R3B_NAMESPACE="$ns" R3B_GATEWAY_NAMESPACE="$edge_ns" R3B_CONNECTOR="$connector" R3B_PORT="$port" \
-  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_CA="$(cat "$tmp/ca.pem")" run_profile_tests
+  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_PORT_FORWARD_STATE="$forward_state" \
+  R3B_CA="$(cat "$tmp/ca.pem")" run_profile_tests
