@@ -47,7 +47,7 @@ func (g *Gateway) inventory(ctx context.Context, s stream, l live, report *agent
 	if err != nil {
 		return g.rejectInventory(ctx, l.peer, scope, l.inventory, runtime.InventoryInboxLimit, now)
 	}
-	return g.queueReport(ctx, l, frame)
+	return g.queueReport(ctx, l, "inventory", frame)
 }
 
 func (g *Gateway) rejectInventory(ctx context.Context, peer Peer, scope Scope, session *inventorySession, reason runtime.InventoryRejectionReason, now time.Time) error {

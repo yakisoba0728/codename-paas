@@ -21,6 +21,8 @@ const (
 	reasonReceiptMismatch      = "receipt-mismatch"
 	reasonAckUnavailable       = "ack-unavailable"
 	reasonSuperseded           = "superseded"
+	reasonInboxDenied          = "inbox-denied"
+	reasonInboxUnavailable     = "inbox-unavailable"
 )
 
 // sessionEnd is the error the gateway ends a session with, labelled by the

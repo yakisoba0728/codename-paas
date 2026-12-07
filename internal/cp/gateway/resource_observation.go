@@ -81,5 +81,5 @@ func (g *Gateway) recordResourceObservation(ctx context.Context, s stream, l liv
 	if !admit(seen.Resource, digest, now) {
 		return nil
 	}
-	return g.queueReport(ctx, l, frame)
+	return g.queueReport(ctx, l, "resource-observation", frame)
 }
