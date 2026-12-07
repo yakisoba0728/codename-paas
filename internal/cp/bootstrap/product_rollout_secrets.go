@@ -88,6 +88,13 @@ func (d productReleaseDispatch) stageRuntimeSecret(ctx context.Context, app roll
 	case runtimeFailed:
 		return false, d.settle(ctx, app, cmd, logical, releases.Failed)
 	case runtimeSend:
+		if prior := stages[index]; prior.Step != 0 && prior.Step != step && supersededRuntimeDelivery(prior) {
+			superseded := ensure
+			superseded.Step = prior.Step
+			if err := d.store.SettleSupersededRuntimeDelivery(ctx, superseded, !prior.Unaccepted); err != nil {
+				return false, err
+			}
+		}
 		delivery := ensure
 		delivery.Step = step
 		if err := d.issueRuntimeSecretDelivery(ctx, app.Scope.Ref(), delivery, source, bindings[index]); err != nil {
@@ -112,6 +119,9 @@ func nextRuntimeDelivery(ensure work.StepNumber, seal work.Digest, stages []post
 	// A pending delivery owns the resource fence even when an earlier receipt
 	// belongs to a closed session. Wait for its terminal evidence first.
 	for _, stage := range stages {
+		if supersededRuntimeDelivery(stage) {
+			continue
+		}
 		switch stage.Phase {
 		case "pending":
 			if stage.Expired {
@@ -137,6 +147,9 @@ func nextRuntimeSecretStage(ensure work.StepNumber, index int, seal work.Digest,
 	switch stage.Phase {
 	case "":
 		step, ok = work.DockerSecretStep(ensure, index)
+	case "pending", "ResultUnknown":
+		// Only a delivery confirmed to have no effect reaches this point.
+		step, ok = work.NextDockerSecretStep(stage.Step)
 	case "Rejected":
 		// A rejection had no effect. Issue the same step key once more; the
 		// worker and the signer recheck the identity, key and version first.
@@ -229,4 +242,32 @@ func (d productReleaseDispatch) sealedRuntimeSecret(ctx context.Context, key por
 			return err
 		})
 	return raw, err
+}
+
+// supersededRuntimeDelivery reports an unfinished session-bound delivery whose
+// effect is confirmed absent. The node journal may have proved after expiry
+// that it never accepted the envelope. Or its receipt was published in a
+// session other than the current verified one: the node held the value only
+// within that ended session. A receipt from the current session proves
+// nothing, since a replay re-signs older acceptances with the current session.
+func supersededRuntimeDelivery(stage postgres.DockerSecretStage) bool {
+	switch stage.Phase {
+	case "pending":
+		return stage.Unaccepted || endedSessionReceipt(stage.Accepted.SigningBytes, stage.Accepted.Signature, stage.Session)
+	case "ResultUnknown":
+		return endedSessionReceipt(stage.Proof.SigningBytes, stage.Proof.Signature, stage.Session)
+	}
+	return false
+}
+
+func endedSessionReceipt(signing, signature []byte, current work.ID) bool {
+	if len(signing) == 0 || current == (work.ID{}) {
+		return false
+	}
+	receipt, err := agentwire.DecodeCommittedReceipt(signing, signature)
+	if err != nil {
+		return false
+	}
+	session := receipt.GetReportProof().GetSessionId()
+	return session != "" && session != current.String()
 }

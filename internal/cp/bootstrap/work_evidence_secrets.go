@@ -91,6 +91,9 @@ func (s workEvidenceStore) approveRuntimeSecretRefresh(ctx context.Context, tx *
 		return nil
 	}
 	next, ok := work.NextDockerSecretStep(prior.Step)
+	if ok && next == e.Lease.Key.Step && signerConfirmsSuperseded(prior, node.PublicKey) {
+		return nil
+	}
 	accepted, completed, verified := s.verifiedRuntimeDelivery(e, node, prior, binding)
 	if !ok || next != e.Lease.Key.Step || !verified || prior.Session == (work.ID{}) ||
 		currentRuntimeDelivery(prior, node.SealID, accepted, completed) {
@@ -167,4 +170,23 @@ func runtimeDeliveryInput(target work.ID, seal work.Digest, binding postgres.Doc
 	return agentwire.EncodeDockerSecretDelivery(target, binding.Ref, agentwire.BuildDeliveryInput{
 		Secret: binding.Secret, Version: binding.Ref.Version, KeyID: seal, Sealed: input.GetDeliverSecret().GetSealedValue(),
 	})
+}
+
+// signerConfirmsSuperseded recomputes from the signer's own records that an
+// unfinished delivery had no effect: the journal proof read in this
+// transaction, or a node-signed receipt from a session other than the current.
+func signerConfirmsSuperseded(prior postgres.DockerSecretStage, public [32]byte) bool {
+	var signing, signature []byte
+	switch prior.Phase {
+	case "pending":
+		if prior.Unaccepted {
+			return true
+		}
+		signing, signature = prior.Accepted.SigningBytes, prior.Accepted.Signature
+	case "ResultUnknown":
+		signing, signature = prior.Proof.SigningBytes, prior.Proof.Signature
+	default:
+		return false
+	}
+	return len(signing) != 0 && ed25519.Verify(public[:], signing, signature) && endedSessionReceipt(signing, signature, prior.Session)
 }

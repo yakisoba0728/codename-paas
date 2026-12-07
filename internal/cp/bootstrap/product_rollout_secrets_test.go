@@ -2,12 +2,14 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
 // simulatedDeliveries replays serial runtime deliveries on a fake clock. Each
@@ -127,5 +129,81 @@ func TestRuntimeDeliveryDecisions(t *testing.T) {
 		if decision != tc.decision || index != 0 || step != tc.step {
 			t.Errorf("%s: 결정 %d 단계 %d, 기대 %d 단계 %d", tc.name, decision, step, tc.decision, tc.step)
 		}
+	}
+}
+
+func sessionReceipt(t *testing.T, private ed25519.PrivateKey, unknown bool, session work.ID) postgres.RestartReceipt {
+	t.Helper()
+	phase := agentwire.Accepted
+	if unknown {
+		phase = agentwire.ResultUnknown
+	}
+	receipt := &agentwire.Receipt{OperationId: work.ID{9}.String(), Step: 1, Sequence: 1, Attempt: 1, LeaseFence: 1,
+		ReceiptPhase: phase, WorkDigest: make([]byte, 32), AgentId: work.ID{5}.String(), TargetId: work.ID{4}.String(),
+		TrustGeneration: 1, EnrollmentGeneration: 1,
+		ReportProof: &agentwire.ReportProof{AgentId: work.ID{5}.String(), SessionId: session.String(), KeyId: "node-key",
+			JournalCounter: 1, ReportSequence: 1}}
+	signing, err := agentwire.SigningInput(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return postgres.RestartReceipt{SigningBytes: signing, Signature: ed25519.Sign(private, signing)}
+}
+
+// N3: a session-bound delivery confirmed to have no effect continues with the
+// next delivery round instead of a result of unknown effect.
+func TestSupersededRuntimeDeliveryContinuesWithNextRound(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ensure := work.StepNumber(4)
+	first, _ := work.DockerSecretStep(ensure, 0)
+	next, _ := work.NextDockerSecretStep(first)
+	ended, current := work.ID{1}, work.ID{2}
+	pending := func(unaccepted, expired bool, accepted postgres.RestartReceipt) postgres.DockerSecretStage {
+		s := postgres.DockerSecretStage{Step: first, Attempt: 1, Accepted: accepted, Unaccepted: unaccepted}
+		s.Phase, s.Expired, s.Session = "pending", expired, current
+		return s
+	}
+	unknown := func(proof postgres.RestartReceipt) postgres.DockerSecretStage {
+		s := postgres.DockerSecretStage{Step: first, Attempt: 1}
+		s.Phase, s.Session = "ResultUnknown", current
+		s.Proof.SigningBytes, s.Proof.Signature = proof.SigningBytes, proof.Signature
+		return s
+	}
+	oldAccepted := sessionReceipt(t, private, false, ended)
+	replayed := sessionReceipt(t, private, false, current)
+	for _, tc := range []struct {
+		name       string
+		stage      postgres.DockerSecretStage
+		decision   runtimeDeliveryDecision
+		step       work.StepNumber
+		superseded bool
+	}{
+		{"영수증 없는 미수락 입증", pending(true, true, postgres.RestartReceipt{}), runtimeSend, next, true},
+		{"끝난 세션의 수락", pending(false, true, oldAccepted), runtimeSend, next, true},
+		{"끝난 세션의 결과 불명", unknown(sessionReceipt(t, private, true, ended)), runtimeSend, next, true},
+		{"현재 세션으로 재생된 수락은 확정 아님", pending(false, true, replayed), runtimeUnknown, 0, false},
+		{"현재 세션의 결과 불명은 확정 아님", unknown(sessionReceipt(t, private, true, current)), runtimeUnknown, 0, false},
+		{"저널 일치 전 만료는 확정 아님", pending(false, true, postgres.RestartReceipt{}), runtimeUnknown, 0, false},
+		{"단절 중에는 대기", pending(false, false, postgres.RestartReceipt{}), runtimeWait, 0, false},
+	} {
+		decision, _, step := nextRuntimeDelivery(ensure, work.Digest{1}, []postgres.DockerSecretStage{tc.stage})
+		if decision != tc.decision || step != tc.step {
+			t.Errorf("%s: 결정 %d 단계 %d, 기대 %d 단계 %d", tc.name, decision, step, tc.decision, tc.step)
+		}
+		var key [32]byte
+		copy(key[:], public)
+		if got := signerConfirmsSuperseded(tc.stage, key); got != tc.superseded {
+			t.Errorf("%s: 서명자 확인 %v, 기대 %v", tc.name, got, tc.superseded)
+		}
+	}
+	forged := oldAccepted
+	forged.Signature = make([]byte, ed25519.SignatureSize)
+	var key [32]byte
+	copy(key[:], public)
+	if signerConfirmsSuperseded(pending(false, true, forged), key) {
+		t.Error("서명자가 검증되지 않은 영수증의 세션으로 전달을 확정했습니다")
 	}
 }

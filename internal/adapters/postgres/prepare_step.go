@@ -436,7 +436,15 @@ WHERE resource_fences.resource_generation < excluded.resource_generation
                   OR (prior.expires_at < statement_timestamp() AND NOT EXISTS (
                      SELECT FROM signed_envelopes AS sent
                      WHERE (sent.org_id, sent.operation_id, sent.step_no, sent.sequence_no)
-                         = (prior.org_id, prior.operation_id, prior.step_no, prior.sequence_no))))
+                         = (prior.org_id, prior.operation_id, prior.step_no, prior.sequence_no)))
+                  OR (prior.authorized_action = 'DeliverSecret' AND prior.delivery_purpose IN ('runtime', 'registry-pull')
+                      AND NOT EXISTS (SELECT FROM work_receipts AS report
+                          WHERE (report.org_id, report.operation_id, report.step_no, report.sequence_no)
+                              = (prior.org_id, prior.operation_id, prior.step_no, prior.sequence_no))
+                      AND EXISTS (SELECT FROM agent_progress_checkpoints AS checkpoint
+                          WHERE (checkpoint.org_id, checkpoint.agent_id, checkpoint.trust_generation, checkpoint.enrollment_generation)
+                              = (prior.org_id, prior.agent_id, prior.trust_generation, prior.enrollment_generation)
+                            AND checkpoint.journal_proven_at > prior.expires_at + interval '5 seconds')))
        ))
 RETURNING fence_token::bigint`, postgresID(key.OrganizationID), postgresID(source.Target), postgresID(source.Resource),
 		signedStepGeneration(source.Generation), fence.WorkDigest[:], postgresID(ports.ID(key.OperationID)),
