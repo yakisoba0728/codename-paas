@@ -138,7 +138,7 @@ func probeListener(ctx context.Context, p httpsProbe) (int, error) {
 		return 0, err
 	}
 	request.Host = hostname
-	response, err := p.client.Do(request)
+	response, _, err := p.do(request)
 	if err != nil {
 		return 0, err
 	}

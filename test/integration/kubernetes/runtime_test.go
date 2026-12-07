@@ -442,10 +442,11 @@ func check(t *testing.T, err error) {
 }
 
 type httpsProbe struct {
-	client    *http.Client
-	endpoint  string
-	pods      client.Interface
-	namespace string
+	client       *http.Client
+	endpoint     string
+	forwardState string
+	pods         client.Interface
+	namespace    string
 }
 
 func newHTTPSProbe(t *testing.T, admin client.Interface, namespace string) httpsProbe {
@@ -461,9 +462,10 @@ func newHTTPSProbe(t *testing.T, admin client.Interface, namespace string) https
 	}
 	t.Cleanup(transport.CloseIdleConnections)
 	return httpsProbe{
-		client:   &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: noRedirect},
-		endpoint: "https://127.0.0.1:" + os.Getenv("R3B_PORT") + "/",
-		pods:     admin, namespace: namespace,
+		client:       &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: noRedirect},
+		endpoint:     "https://127.0.0.1:" + os.Getenv("R3B_PORT") + "/",
+		forwardState: os.Getenv("R3B_PORT_FORWARD_STATE"),
+		pods:         admin, namespace: namespace,
 	}
 }
 
@@ -482,7 +484,7 @@ func (p httpsProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostna
 		return runtime.PublicProbe{}, err
 	}
 	req.Host = hostname
-	response, err := p.client.Do(req)
+	response, _, err := p.do(req)
 	if err != nil {
 		var mismatch x509.HostnameError
 		// The Ingress can exist before Traefik has loaded its TLS configuration.
