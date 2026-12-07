@@ -16,8 +16,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// MaxReceiptFrame is the largest frame the receipt inbox holds (receipt_inbox.frame).
+const MaxReceiptFrame = 262144
+
 func (store *Store) InsertReceipt(ctx context.Context, org ports.ID, frame []byte) error {
-	if store.role != Gateway || org == (ports.ID{}) || len(frame) == 0 || len(frame) > 262144 {
+	if store.role != Gateway || org == (ports.ID{}) || len(frame) == 0 || len(frame) > MaxReceiptFrame {
 		return ErrTenantScope
 	}
 	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {

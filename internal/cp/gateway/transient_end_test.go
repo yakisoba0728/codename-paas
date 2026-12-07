@@ -406,3 +406,35 @@ func TestAgentStopLogsNoRefusal(t *testing.T) {
 		t.Fatalf("a normal stop logged a session end: %q", logs.String())
 	}
 }
+
+// Low (stop order): when the agent leaves, the stream's read error can reach
+// the relay before the agent's request ends. That is still a normal stop:
+// the relay waits briefly for the request to end and logs no "stage=read"
+// session end.
+func TestAgentStopLogsNoReadEndWhenTheReadFailsFirst(t *testing.T) {
+	logs := captureWarnings(t)
+	peer := testPeer()
+	cert := &x509.Certificate{Raw: []byte("leaf"), NotAfter: peer.ExpiresAt}
+	peer.Fingerprint = sha256.Sum256(cert.Raw)
+	request, leave := context.WithCancel(t.Context())
+	defer leave()
+	wire := &leavingWire{fixtureWire: fixtureWire{in: []agentwire.Message{peer.Identity, &agentwire.JournalProof{}}}, left: make(chan struct{})}
+	var once sync.Once
+	stop := func() { once.Do(func() { close(wire.left) }) }
+	wire.onSend = func(message agentwire.Message) {
+		if _, ok := message.(*agentwire.ProtocolProblem); ok {
+			// The read fails now; the request ends only afterwards.
+			stop()
+			time.AfterFunc(100*time.Millisecond, leave)
+		}
+	}
+	transport := peerTransport{cert: cert, stopRead: func() error { stop(); return nil },
+		response: http.NewResponseController(deadlineRecorder{httptest.NewRecorder()})}
+	g := &Gateway{Authority: &scriptedAuthority{gatewayAuthority: gatewayAuthority{peer: peer}}}
+	if err := g.connect(context.WithValue(request, peerKey{}, transport), wire); err != nil {
+		t.Fatalf("an agent that stopped ended code=%s reason=%s", agentwire.StreamEndCode(err), endReason(err))
+	}
+	if strings.Contains(logs.String(), "agent session ended by the gateway") {
+		t.Fatalf("a normal stop logged a session end: %q", logs.String())
+	}
+}

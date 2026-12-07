@@ -185,6 +185,11 @@ func (inbox gatewayInbox) Insert(ctx context.Context, scope gateway.Scope, frame
 	if err != nil {
 		return cpipc.ErrDenied
 	}
+	// The node's wire takes larger frames than the inbox holds. Sending the
+	// same frame again cannot succeed, so the inbox refuses it.
+	if len(frame) == 0 || len(frame) > postgres.MaxReceiptFrame {
+		return cpipc.ErrDenied
+	}
 	return inbox.store.InsertReceipt(ctx, org, frame)
 }
 
