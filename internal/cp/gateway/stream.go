@@ -353,8 +353,8 @@ func (g *Gateway) relay(parent context.Context, s stream, l live) (err error) {
 		case <-ctx.Done():
 			return relayEnd(eof, l.connection)
 		case input, open := <-frames:
-			if !open || errors.Is(input.err, io.EOF) {
-				return nil
+			if done, end := readEnd(ctx, eof, l.connection, input, open); done {
+				return end
 			}
 			stage = inputStage(input)
 			if err := g.relayInput(ctx, s, l, &state, input); err != nil {
@@ -413,6 +413,40 @@ func settle(ctx context.Context, conn *connection, err error) error {
 		return cause
 	}
 	return err
+}
+
+// readEnd reports whether a read ends the session and how: a closed or
+// finished stream is a normal stop, and so is a failed read once the agent's
+// request has ended. Any other failed read is relayed as an input.
+func readEnd(ctx context.Context, eof <-chan struct{}, conn *connection, input incoming, open bool) (bool, error) {
+	if !open || errors.Is(input.err, io.EOF) {
+		return true, nil
+	}
+	if input.err != nil && agentLeft(ctx, conn) {
+		return true, relayEnd(eof, conn)
+	}
+	return false, nil
+}
+
+// leaveGrace bounds how long a failed read waits for the agent's request to
+// end. When the agent leaves, the read can fail before the request does.
+const leaveGrace = time.Second
+
+// agentLeft reports, after a failed read, whether the agent's request ended:
+// it waits up to leaveGrace for that, and stops waiting once the relay itself
+// was canceled while the request is still open (a session check ended it).
+func agentLeft(ctx context.Context, conn *connection) bool {
+	if conn == nil || conn.request == nil {
+		return false
+	}
+	timer := time.NewTimer(leaveGrace)
+	defer timer.Stop()
+	select {
+	case <-conn.request.Done():
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return conn.request.Err() != nil
 }
 
 // relayEnd is how the session ends once its context is done: nil when the
