@@ -223,6 +223,13 @@ func (store *Store) EnsureStep(ctx context.Context, key ports.StepKey, digest po
 }
 
 func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (ports.LeaseFence, error) {
+	return store.acquireStepAfter(ctx, q, key, false)
+}
+
+// acquireStepAfter leases a step. rejectedOnce admits the single automatic
+// attempt after a confirmed Rejected runtime delivery; the signer requires the
+// Rejected receipt of the previous attempt before it signs that attempt.
+func (store *Store) acquireStepAfter(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, rejectedOnce bool) (ports.LeaseFence, error) {
 	if key.HolderID == (ports.ID{}) {
 		return ports.LeaseFence{}, errcode.REQ006
 	}
@@ -238,7 +245,7 @@ func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key port
 	if err != nil {
 		return ports.LeaseFence{}, err
 	}
-	fence, err := store.acquireLockedStep(ctx, q, key, step)
+	fence, err := store.acquireLockedStepAfter(ctx, q, key, step, rejectedOnce)
 	if err != nil || state.Phase != sqlgen.OperationPhaseRetryWait || state.FailureClass.String != model.FailureExecutorUnavailable {
 		return fence, err
 	}
@@ -246,6 +253,11 @@ func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key port
 }
 
 func (store *Store) acquireLockedStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, step sqlgen.LockStepRow) (ports.LeaseFence, error) {
+	return store.acquireLockedStepAfter(ctx, q, key, step, false)
+}
+
+func (store *Store) acquireLockedStepAfter(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, step sqlgen.LockStepRow,
+	rejectedOnce bool) (ports.LeaseFence, error) {
 	if key.HolderID == (ports.ID{}) {
 		return ports.LeaseFence{}, errcode.REQ006
 	}
@@ -253,7 +265,7 @@ func (store *Store) acquireLockedStep(ctx context.Context, q *sqlgen.Queries, ke
 		return ports.LeaseFence{}, ErrLeaseBusy
 	}
 	// An envelope may already have caused an effect even if its receipt was lost.
-	if step.SignedExists {
+	if step.SignedExists && (!rejectedOnce || step.Attempt != 1) {
 		completed, err := q.HasCompletedWorkStep(ctx, sqlgen.HasCompletedWorkStepParams(stepParams(key)))
 		if err != nil {
 			return ports.LeaseFence{}, databaseError("could not check completed work before leasing", err)

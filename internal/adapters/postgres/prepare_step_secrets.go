@@ -46,6 +46,7 @@ func loadDockerStepWithSecretDelivery(ctx context.Context, tx pgx.Tx, key ports.
 type DockerSecretStage struct {
 	ImagePullStage
 	Step     work.StepNumber
+	Attempt  uint32
 	Seal     work.Digest
 	Accepted RestartReceipt
 }
@@ -90,7 +91,7 @@ WITH latest AS (
       AND intent.role='workload' AND intent.authorized_action='DeliverSecret' AND intent.delivery_purpose='runtime'
     ORDER BY item_index,intent.step_no DESC,intent.sequence_no DESC
 )
-SELECT i.item_index,i.step_no,i.delivery_key_id,c.active_session_id,
+SELECT i.item_index,i.step_no,i.attempt,i.delivery_key_id,c.active_session_id,
        CASE WHEN $8::boolean THEN i.canonical_input END,
        accepted.report_signing_bytes,accepted.report_signature,terminal.report_signing_bytes,terminal.report_signature,
        coalesce(terminal.phase,'pending'),coalesce(terminal.result_code,''),
@@ -112,11 +113,11 @@ LEFT JOIN agent_progress_checkpoints c ON (c.org_id,c.agent_id,c.enrollment_gene
 	defer rows.Close()
 	stages := make([]DockerSecretStage, count)
 	for rows.Next() {
-		var index, physical int32
+		var index, physical, attempt int32
 		var session pgtype.UUID
 		var seal []byte
 		var stage DockerSecretStage
-		if err := rows.Scan(&index, &physical, &seal, &session, &stage.Proof.Input,
+		if err := rows.Scan(&index, &physical, &attempt, &seal, &session, &stage.Proof.Input,
 			&stage.Accepted.SigningBytes, &stage.Accepted.Signature, &stage.Proof.SigningBytes, &stage.Proof.Signature,
 			&stage.Phase, &stage.Code, &stage.Fresh, &stage.Expired); err != nil {
 			return nil, databaseError("could not read Docker runtime secret stage", err)
@@ -124,7 +125,7 @@ LEFT JOIN agent_progress_checkpoints c ON (c.org_id,c.agent_id,c.enrollment_gene
 		if index < 0 || int(index) >= count || len(seal) != len(stage.Seal) {
 			return nil, errcode.SECRET001
 		}
-		stage.Step, stage.Session, stage.Seal = work.StepNumber(unsignedStepNumber(physical)), session.Bytes, work.Digest(seal)
+		stage.Step, stage.Attempt, stage.Session, stage.Seal = work.StepNumber(unsignedStepNumber(physical)), unsignedStepNumber(attempt), session.Bytes, work.Digest(seal)
 		stages[index] = stage
 	}
 	return stages, databaseError("could not finish Docker runtime secret stages", rows.Err())
@@ -183,4 +184,32 @@ func (tx *SigningStepTx) RuntimeSecretBindings(ctx context.Context, e ManagedSte
 		return "", errors.Join(errcode.SECRET001, err)
 	}
 	return bindings, nil
+}
+
+// acquireDockerStep leases a Docker step, admitting the single reissue of a
+// rejected runtime delivery.
+func (store *Store) acquireDockerStep(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, key ports.StepKey) (ports.LeaseFence, error) {
+	rejected, err := rejectedRuntimeDelivery(ctx, tx, key)
+	if err != nil {
+		return ports.LeaseFence{}, err
+	}
+	return store.acquireStepAfter(ctx, q, key, rejected)
+}
+
+// rejectedRuntimeDelivery reports whether the first attempt of a runtime
+// delivery ended in a Rejected receipt. Such a delivery had no effect, so the
+// same step key may be issued once more.
+func rejectedRuntimeDelivery(ctx context.Context, tx pgx.Tx, key ports.StepKey) (bool, error) {
+	if !isDockerSecretDelivery(key.Step) {
+		return false, nil
+	}
+	var rejected bool
+	err := tx.QueryRow(ctx, `
+SELECT EXISTS (SELECT FROM operation_steps s
+    JOIN work_receipts r ON (r.org_id,r.operation_id,r.step_no,r.attempt,r.work_digest)=(s.org_id,s.operation_id,s.step_no,s.attempt,s.work_digest)
+    WHERE (s.org_id,s.operation_id,s.step_no)=($1,$2,$3) AND s.attempt=1 AND s.completed_at IS NULL AND r.phase='Rejected'
+      AND NOT EXISTS (SELECT FROM work_receipts done
+          WHERE (done.org_id,done.operation_id,done.step_no)=(s.org_id,s.operation_id,s.step_no) AND done.phase='Completed'))`,
+		postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step))).Scan(&rejected)
+	return rejected, databaseError("could not check a rejected runtime delivery", err)
 }

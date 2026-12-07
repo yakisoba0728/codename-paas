@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
@@ -94,5 +95,37 @@ func TestRuntimeDeliveryBurstStopsOnSettlement(t *testing.T) {
 	var pending stagePending
 	if !errors.As(err, &pending) {
 		t.Fatalf("취소된 실행은 큐로 돌아가야 합니다: %v", err)
+	}
+}
+
+func TestRuntimeDeliveryDecisions(t *testing.T) {
+	ensure := work.StepNumber(4)
+	first, ok := work.DockerSecretStep(ensure, 0)
+	if !ok {
+		t.Fatal("전달 단계를 배정할 수 없습니다")
+	}
+	stage := func(phase string, attempt uint32, expired bool) postgres.DockerSecretStage {
+		s := postgres.DockerSecretStage{Step: first, Attempt: attempt}
+		s.Phase, s.Expired = phase, expired
+		return s
+	}
+	for _, tc := range []struct {
+		name     string
+		stage    postgres.DockerSecretStage
+		decision runtimeDeliveryDecision
+		step     work.StepNumber
+	}{
+		{"처음 전달", postgres.DockerSecretStage{}, runtimeSend, first},
+		{"같은 세션 대기", stage("pending", 1, false), runtimeWait, 0},
+		{"같은 세션 만료", stage("pending", 1, true), runtimeUnknown, 0},
+		{"결과 불명", stage("ResultUnknown", 1, false), runtimeUnknown, 0},
+		{"첫 거부는 같은 단계 키로 재발급", stage("Rejected", 1, false), runtimeSend, first},
+		{"두 번째 거부는 실패", stage("Rejected", 2, false), runtimeFailed, 0},
+		{"확인할 수 없는 완료는 실패", stage("Completed", 1, false), runtimeFailed, 0},
+	} {
+		decision, index, step := nextRuntimeDelivery(ensure, work.Digest{1}, []postgres.DockerSecretStage{tc.stage})
+		if decision != tc.decision || index != 0 || step != tc.step {
+			t.Errorf("%s: 결정 %d 단계 %d, 기대 %d 단계 %d", tc.name, decision, step, tc.decision, tc.step)
+		}
 	}
 }

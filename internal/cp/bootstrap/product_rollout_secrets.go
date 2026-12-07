@@ -137,6 +137,13 @@ func nextRuntimeSecretStage(ensure work.StepNumber, index int, seal work.Digest,
 	switch stage.Phase {
 	case "":
 		step, ok = work.DockerSecretStep(ensure, index)
+	case "Rejected":
+		// A rejection had no effect. Issue the same step key once more; the
+		// worker and the signer recheck the identity, key and version first.
+		if stage.Attempt != 1 {
+			return runtimeFailed, 0
+		}
+		step, ok = stage.Step, true
 	case "Completed":
 		accepted, completed, valid := runtimeDeliveryReceipts(stage)
 		if !valid {
