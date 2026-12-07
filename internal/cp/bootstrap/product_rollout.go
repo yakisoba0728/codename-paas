@@ -215,27 +215,38 @@ func (d productReleaseDispatch) verify(ctx context.Context, app rollout.Applicat
 	if ready {
 		return d.settle(ctx, app, cmd, key, releases.Succeeded)
 	}
-	if time.Since(preparedAt) > step.Limits.MinReady+readinessDeadline {
+	if deadline := preparedAt.Add(step.Limits.MinReady + readinessDeadline); time.Now().After(deadline) {
+		unhealthy, err := d.candidateUnhealthy(ctx, app.Scope.Ref().InstallationID, key, step, deadline)
+		if err != nil {
+			return err
+		}
+		if unhealthy {
+			return d.store.SettleRolloutFailure(ctx, app.Scope, app.ID, key, cmd.RouteShiftIndex,
+				releases.Result{Token: cmd.Token, Effect: releases.Failed, ObservedAt: time.Now().UTC()}, model.FailureUserHealth)
+		}
 		return d.settle(ctx, app, cmd, key, releases.Failed)
 	}
 	return stagePending(2 * time.Second)
 }
 
+// candidateUnhealthy reads every report of the candidate within its readiness
+// window and reports whether its node signed one showing it unready.
+func (d productReleaseDispatch) candidateUnhealthy(ctx context.Context, installation work.ID, key ports.StepKey,
+	source postgres.DockerStep, deadline time.Time) (bool, error) {
+	prepared, candidate, err := d.preparedCandidate(ctx, installation, key, source)
+	if err != nil {
+		return false, err
+	}
+	evidence, err := d.store.CandidateWindowReports(ctx, prepared, source.Target, source.Agent, deadline)
+	if err != nil {
+		return false, err
+	}
+	return candidateUnhealthy(evidence.Reports, evidence.NodeKey, candidate), nil
+}
+
 func (d productReleaseDispatch) ready(ctx context.Context, installation work.ID, key ports.StepKey,
 	source postgres.DockerStep) (netip.AddrPort, bool, time.Time, error) {
-	prepared := key
-	prepareStep := source.LogicalStep - work.StepNumber(source.Stage)
-	if source.PullVersion == (work.ID{}) {
-		prepared.Step = prepareStep
-	} else {
-		step, err := d.store.CompletedImagePullStep(ctx, key, source.Target, source.Agent, postgres.DockerPreparedSteps(prepareStep, source.PullVersion))
-		if err != nil {
-			return netip.AddrPort{}, false, time.Time{}, err
-		}
-		prepared.Step = step
-	}
-	source.Stage = postgres.StagePrepare
-	_, digest, err := prepareDockerInput(installation, prepared, source, retiredInstance{})
+	prepared, candidate, err := d.preparedCandidate(ctx, installation, key, source)
 	if err != nil {
 		return netip.AddrPort{}, false, time.Time{}, err
 	}
@@ -243,13 +254,35 @@ func (d productReleaseDispatch) ready(ctx context.Context, installation work.ID,
 	if err != nil {
 		return netip.AddrPort{}, false, time.Time{}, err
 	}
-	candidate := readyCandidate{
+	uplink, ready := sustainedReadiness(evidence.Reports, evidence.NodeKey, candidate, source.Limits.MinReady, time.Now())
+	return uplink, ready, evidence.PreparedAt, nil
+}
+
+// preparedCandidate names the Prepare step that started the candidate and the
+// instance its reports must be bound to.
+func (d productReleaseDispatch) preparedCandidate(ctx context.Context, installation work.ID, key ports.StepKey,
+	source postgres.DockerStep) (ports.StepKey, readyCandidate, error) {
+	prepared := key
+	prepareStep := source.LogicalStep - work.StepNumber(source.Stage)
+	if source.PullVersion == (work.ID{}) {
+		prepared.Step = prepareStep
+	} else {
+		step, err := d.store.CompletedImagePullStep(ctx, key, source.Target, source.Agent, postgres.DockerPreparedSteps(prepareStep, source.PullVersion))
+		if err != nil {
+			return prepared, readyCandidate{}, err
+		}
+		prepared.Step = step
+	}
+	source.Stage = postgres.StagePrepare
+	_, digest, err := prepareDockerInput(installation, prepared, source, retiredInstance{})
+	if err != nil {
+		return prepared, readyCandidate{}, err
+	}
+	return prepared, readyCandidate{
 		Operation: work.ID(key.OperationID), Agent: source.Agent, Resource: source.Resource, Revision: source.Revision,
 		Prepared: prepared.Step, WorkDigest: digest, ImageDigest: source.ImageDigest,
 		Generation: work.Generation(source.Generation), RestartOrdinal: source.RestartOrdinal,
-	}
-	uplink, ready := sustainedReadiness(evidence.Reports, evidence.NodeKey, candidate, source.Limits.MinReady, time.Now())
-	return uplink, ready, evidence.PreparedAt, nil
+	}, nil
 }
 
 func (d productReleaseDispatch) settle(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,

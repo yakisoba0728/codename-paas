@@ -321,9 +321,10 @@ func TestE2E09(t *testing.T) {
 		rollouts = append(rollouts, current)
 	}
 	failed := r.releaseImage(t, bad)
-	s.waitProductOperation(t, failed.Metadata.Uid, server.OperationPhaseFailed)
+	ended := s.waitProductOperation(t, failed.Metadata.Uid, server.OperationPhaseFailed)
 	previous, stable := rollouts[len(rollouts)-2], rollouts[len(rollouts)-1]
 	r.assertCandidateDiscarded(t, failed, stable.Revision)
+	assertUserHealthFailure(t, ended)
 	var returned roleRollout
 	for i := 0; i < 10; i++ {
 		if i > 0 {
@@ -374,6 +375,17 @@ WHERE i.org_id=$1 AND i.operation_id=$2 AND i.authorized_action='RetireRevision'
 	require(t, err)
 	if retired := decoded.GetRetireRevision(); retired == nil || retired.RevisionId == serving.String() {
 		t.Fatal("the failed rollout did not retire its own candidate")
+	}
+}
+
+// assertUserHealthFailure checks that a candidate whose node reported it
+// unready within the readiness window ended as user_health with no problem
+// body, and kept that class through its own retirement (E2E-06 ruling R-1·R-3).
+func assertUserHealthFailure(t *testing.T, ended server.Operation) {
+	t.Helper()
+	status := ended.Status
+	if status == nil || status.FailureClass == nil || *status.FailureClass != "user_health" || status.Problem != nil {
+		t.Fatalf("the failed candidate's operation = %s, want failureClass user_health and no problem", redacted(marshalDeploy(t, status)))
 	}
 }
 

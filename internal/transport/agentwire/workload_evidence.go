@@ -58,7 +58,7 @@ func readWorkloadEvidence(report *Observation) (runtime.WorkloadEvidence, error)
 		return runtime.WorkloadEvidence{}, ErrFrame
 	}
 	item, proof := report.Resources[0], report.GetReportProof()
-	if HasDockerServing(report) && (!validDockerServing(item) || !dockerReadyProjection(item)) {
+	if HasDockerServing(report) && (!validDockerServing(item) || !dockerCandidateProjection(item)) {
 		return runtime.WorkloadEvidence{}, ErrFrame
 	}
 	connector := IsConnectorCandidate(report)
@@ -98,8 +98,29 @@ func readWorkloadEvidence(report *Observation) (runtime.WorkloadEvidence, error)
 	return result, nil
 }
 
+// dockerCandidateProjection checks a Docker workload report against the
+// instances it lists. A ready report projects exactly one listed instance. An
+// unready candidate may still run behind its failing probe: when it is listed
+// it must project that instance, and a candidate that stopped is not listed.
+func dockerCandidateProjection(item *agentv1.ResourceObservation) bool {
+	if item.Ready || item.RestartOrdinal == nil {
+		return dockerReadyProjection(item)
+	}
+	for _, seen := range item.DockerServingRevisions {
+		if seen.RevisionId == item.RevisionId && seen.GetRestartOrdinal() == *item.RestartOrdinal {
+			return dockerReadyProjection(item)
+		}
+	}
+	return true
+}
+
+// workloadEvidenceValid accepts a report bound to applied work. A Docker report
+// is ready or not as its READY condition says. A ready report also needs a
+// reachable data path and no memory kill. An unready report is kept as the
+// signed sign of a failing app, a memory kill included, since the app exceeded
+// the limits it declared (E2E-06 R-1, failed-candidate follow-up R-6).
 func workloadEvidenceValid(item *agentv1.ResourceObservation, generation uint64, connector bool) bool {
-	if item == nil || item.GetOomKilled() || item.AppliedStep == nil || *item.AppliedStep > math.MaxInt32 ||
+	if item == nil || (item.GetOomKilled() && (connector || item.Ready)) || item.AppliedStep == nil || *item.AppliedStep > math.MaxInt32 ||
 		generation == 0 || generation > math.MaxInt64 || item.ResourceGeneration != generation ||
 		len(item.AppliedWorkDigest) != len(work.Digest{}) || len(item.ImageDigest) != len(work.Digest{}) ||
 		slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_MISSING) ||
@@ -110,5 +131,8 @@ func workloadEvidenceValid(item *agentv1.ResourceObservation, generation uint64,
 	if connector {
 		return item.Ready == condition && item.DataReachable == item.Ready
 	}
-	return item.Ready && item.DataReachable && condition && item.RestartOrdinal != nil && *item.RestartOrdinal <= math.MaxInt64
+	if item.RestartOrdinal == nil || *item.RestartOrdinal > math.MaxInt64 || item.Ready != condition {
+		return false
+	}
+	return !item.Ready || item.DataReachable
 }

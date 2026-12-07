@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/workcodec"
 	"github.com/moby/moby/api/types/container"
 )
 
@@ -72,6 +73,16 @@ func testR4ProductDiscard(t *testing.T, revoke bool) {
 		if !revoked {
 			t.Fatal("the fixture must revoke the approving principal during the discard")
 		}
+	}
+	// The node signed the candidate's failing probe, so the failure is the
+	// app's health and stays so after the discard (E2E-06 ruling R-1·R-3).
+	if unready := f.r4UnreadyReports(failedDeploy); unready == 0 {
+		t.Fatal("the node must have reported the candidate unready")
+	}
+	var class string
+	f.query("SELECT coalesce(failure_class, '') FROM codename.operations WHERE id=$1", &class, failedDeploy)
+	if class != "user_health" {
+		t.Fatalf("the failed rollout must keep failureClass user_health through its discard, got %q", class)
 	}
 	retired := f.r4Retirements(failedDeploy)
 	if len(retired) != 1 {
@@ -156,4 +167,25 @@ END $$`)
 	f.sql(`GRANT EXECUTE ON FUNCTION r4_fixture.r4_revoke_on_discard() TO PUBLIC`)
 	f.sql(`CREATE OR REPLACE TRIGGER r4_revoke_on_discard AFTER INSERT ON codename.domain_events
 FOR EACH ROW EXECUTE FUNCTION r4_fixture.r4_revoke_on_discard('` + operation + `')`)
+}
+
+// r4UnreadyReports counts the stored candidate reports of the operation whose
+// node-signed bytes say the candidate was not ready.
+func (f *r2Fixture) r4UnreadyReports(operation string) int {
+	f.t.Helper()
+	rows, err := f.admin.Query(f.ctx, `SELECT report_signing_bytes, report_signature FROM codename.rollout_workload_evidence
+WHERE operation_id=$1`, operation)
+	check(f.t, err)
+	defer rows.Close()
+	unready := 0
+	for rows.Next() {
+		var signed, signature []byte
+		check(f.t, rows.Scan(&signed, &signature))
+		report := must(workcodec.DecodeCommittedObservation(signed, signature))
+		if len(report.GetResources()) == 1 && !report.GetResources()[0].GetReady() {
+			unready++
+		}
+	}
+	check(f.t, rows.Err())
+	return unready
 }
