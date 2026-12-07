@@ -31,4 +31,16 @@ type HierarchyRecord struct {
 	Spec                           json.RawMessage
 	Phase                          string
 	ObservedGeneration             int64
+	// Retained lists an application's failed candidates still kept on their
+	// targets, and RetainedAt when its rollout last observed a stage.
+	Retained   []RetainedInstance
+	RetainedAt time.Time
+}
+
+// RetainedInstance is a failed candidate a target keeps until it is retired.
+// HasOrdinal is false for an element recorded before ordinals were kept.
+type RetainedInstance struct {
+	Revision, Operation work.ID
+	Ordinal             uint64
+	HasOrdinal          bool
 }
