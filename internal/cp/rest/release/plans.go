@@ -220,13 +220,15 @@ func (s PlanOperations) PlanHeldResolution(ctx context.Context, actor ports.Prin
 	if err != nil {
 		return nil, err
 	}
-	body, err := s.PlanRelease(ctx, plans.CreateRequest{
+	// The created plan carries the ETag its apply and approval bind with If-Match, as every plan creation does.
+	response, err := s.PlanResponse(ctx, plans.CreateRequest{
 		Scope: operation.Scope, RequestID: ports.RequestIDFromContext(ctx), Action: "planResolveHeldOperation",
 		Target: work.ID(id), Input: req.Body, IdempotencyKey: req.Params.IdempotencyKey,
 	})
-	return server.PlanResolveHeldOperation201JSONResponse{PlanCreatedJSONResponse: server.PlanCreatedJSONResponse{
-		Body: body, Headers: server.PlanCreatedResponseHeaders{Location: new("/api/v1/change-plans/" + work.ID(body.Metadata.Uid).String())},
-	}}, err
+	if err != nil {
+		return nil, err
+	}
+	return server.PlanResolveHeldOperation201JSONResponse{PlanCreatedJSONResponse: response}, nil
 }
 
 func (s PlanOperations) PlanTransitionAdoption(ctx context.Context, actor ports.Principal,
