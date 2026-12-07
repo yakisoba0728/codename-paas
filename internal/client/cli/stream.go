@@ -210,13 +210,16 @@ func (s *session) operationState(ctx context.Context, api client.ClientInterface
 	case client.OperationPhaseSucceeded:
 		return data, true, nil
 	case client.OperationPhaseFailed:
+		remote := &remoteFailure{operation: id.String(), document: data,
+			step: operation.Status.Step, failureClass: operation.Status.FailureClass}
 		if operation.Status.Problem != nil {
 			code := errcode.Code(operation.Status.Problem.Code)
 			if _, known := errcode.Lookup(code); known {
 				return nil, true, operationError(code, id)
 			}
+			remote.code = operation.Status.Problem.Code
 		}
-		return nil, true, operationError(errcode.WORK002, id)
+		return nil, true, remote
 	case client.OperationPhasePartiallyApplied, client.OperationPhaseHeld:
 		return nil, true, operationError(errcode.WORK002, id)
 	case client.OperationPhaseCancelled:

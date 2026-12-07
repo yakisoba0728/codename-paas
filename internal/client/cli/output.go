@@ -113,7 +113,49 @@ func (s *session) helpFlag(out io.Writer, flag *pflag.Flag) {
 	_, _ = fmt.Fprintf(out, "  %-30s %s\n", name, details)
 }
 
+// remoteFailure is an operation that ended Failed without a registered
+// problem code: either no problem body (a failure confirmed without a stable
+// code, 12 §5.2) or a code this CLI does not know. It has no code of its own.
+type remoteFailure struct {
+	operation, code string
+	document        []byte
+	step            *int
+	failureClass    *string
+}
+
+func (f *remoteFailure) Error() string { return "remote operation failed" }
+
+// reportRemote prints the received Operation for -o json/yaml and a card with
+// "no code" (or the server's unknown code) otherwise. The exit is 8.
+func (s *session) reportRemote(remote *remoteFailure) int {
+	const exit = 8
+	format := first(s.output, s.Getenv("CODENAME_OUTPUT"))
+	s.output = format
+	if !s.streamStarted && (format == "json" || format == "yaml") {
+		_ = s.writeValue(json.RawMessage(remote.document), nil)
+		return exit
+	}
+	code := remote.code
+	if code == "" {
+		code = s.t("problem.no-code")
+	}
+	_, _ = fmt.Fprintln(s.Stderr, code, s.t("problem.remote-failed"))
+	_, _ = fmt.Fprintln(s.Stderr, s.t("ui.operation"), remote.operation)
+	if remote.step != nil {
+		_, _ = fmt.Fprintln(s.Stderr, s.t("problem.last-step"), *remote.step)
+	}
+	if remote.failureClass != nil {
+		_, _ = fmt.Fprintln(s.Stderr, s.t("problem.failure-class"), *remote.failureClass)
+	}
+	_, _ = fmt.Fprintln(s.Stderr, s.t("problem.remedy"), s.t("problem.remote-remedy"), "codename operation get "+remote.operation)
+	return exit
+}
+
 func (s *session) report(err error) int {
+	var remote *remoteFailure
+	if errors.As(err, &remote) {
+		return s.reportRemote(remote)
+	}
 	var problem *failure
 	if !errors.As(err, &problem) {
 		code := errcode.Of(err)

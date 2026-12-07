@@ -47,6 +47,8 @@ func TestInboxInsertFailureEndsTheSessionByCause(t *testing.T) {
 		{"wrapped refusal", fmt.Errorf("insert: %w", cpipc.ErrDenied), "permission_denied", reasonInboxDenied, "inbox_failure=denied"},
 		{"store failure", errors.New("pq: connection reset password=token"), "unavailable", reasonInboxUnavailable, "inbox_failure=store"},
 		{"deadline", fmt.Errorf("insert: %w", context.DeadlineExceeded), "unavailable", reasonInboxUnavailable, "inbox_failure=deadline"},
+		{"frame too large", fmt.Errorf("insert: %w", ErrInboxFrameTooLarge), "permission_denied", reasonInboxFrameTooLarge, "inbox_failure=frame-too-large"},
+		{"store misconfigured", fmt.Errorf("insert: %w", ErrInboxConfig), "unavailable", reasonInboxUnavailable, "inbox_failure=config"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			for frame, send := range map[string]func(*Gateway) error{
