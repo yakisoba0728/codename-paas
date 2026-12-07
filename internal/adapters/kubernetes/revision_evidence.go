@@ -37,29 +37,40 @@ func (target servingTarget) valid() bool {
 }
 
 func (e *Executor) serving(ctx context.Context, service *core.Service, target servingTarget, host runtime.ApprovedHostname, expect runtime.ExpectedService) (bool, error) {
+	ready, _, err := e.servingCertificate(ctx, service, target, host, expect)
+	return ready, err
+}
+
+// servingCertificate is serving that also returns the leaf the host probe verified for host.
+func (e *Executor) servingCertificate(ctx context.Context, service *core.Service, target servingTarget, host runtime.ApprovedHostname,
+	expect runtime.ExpectedService) (bool, *runtime.ServingCertificate, error) {
 	before, err := e.servingPods(ctx, service, target, expect.Revision)
 	if err != nil || len(before) == 0 {
-		return false, err
+		return false, nil, err
 	}
+	var served *runtime.ServingCertificate
 	if host != "" {
 		if e.config.Probe == nil {
-			return false, nil
+			return false, nil, nil
 		}
 		result, err := e.config.Probe.ProbePublic(ctx, host, expect)
 		if err != nil || !result.Reachable || !result.TLSValid || result.StatusCode < 200 || result.StatusCode >= 500 {
-			return false, nil
+			return false, nil, nil
+		}
+		if result.Certificate != nil && result.Certificate.ServerName == host {
+			served = result.Certificate
 		}
 	}
 	after, err := e.servingPods(ctx, service, target, expect.Revision)
 	if err != nil || len(before) != len(after) {
-		return false, err
+		return false, nil, err
 	}
 	for uid := range before {
 		if after[uid] == nil {
-			return false, nil
+			return false, nil, nil
 		}
 	}
-	return true, nil
+	return true, served, nil
 }
 
 func (e *Executor) servingPods(ctx context.Context, service *core.Service, target servingTarget, revision runtime.ID) (map[types.UID]*core.Pod, error) {

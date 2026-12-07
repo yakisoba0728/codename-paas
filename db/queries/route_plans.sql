@@ -49,7 +49,7 @@ INSERT INTO route_groups (org_id,project_id,environment_id,route_id,group_id)
 VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING;
 
 -- name: StageApprovedRouteChange :execrows
-UPDATE routes r SET route_generation=route_generation+1,updated_at=statement_timestamp(),
+UPDATE routes r SET route_generation=route_generation+1,updated_at=statement_timestamp(),certificate_expires_at=NULL,
     pending_operation_id=o.id,pending_change=sqlc.arg(change_kind),
     pending_exposure_mode=sqlc.narg(exposure_mode),pending_tunnel_id=sqlc.narg(tunnel_id),
     pending_account_id=sqlc.narg(account_id)
@@ -88,7 +88,7 @@ LIMIT 33;
 
 -- name: ApplyManualEdgeRoute :execrows
 UPDATE routes r SET application_id=sqlc.arg(application_id),service_id=sqlc.arg(service_id),port_name=sqlc.arg(port_name)::text::dns_label,
-    route_generation=r.route_generation+1,updated_at=statement_timestamp()
+    route_generation=r.route_generation+1,updated_at=statement_timestamp(),certificate_expires_at=NULL
 FROM operations o
 WHERE (r.org_id,r.project_id,r.environment_id,r.id)=(o.org_id,o.project_id,o.environment_id,o.subject_id)
   AND o.org_id=sqlc.arg(org_id) AND o.plan_id=sqlc.arg(plan_id) AND o.action='planRouteSet'

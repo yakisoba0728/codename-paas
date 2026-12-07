@@ -4,6 +4,7 @@ package docker_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"net"
@@ -63,7 +64,13 @@ func newK3sGatewayProbe(t *testing.T) runtime.DataPlaneProbe {
 			return runtime.PublicProbe{}, err
 		}
 		_ = response.Body.Close()
-		return runtime.PublicProbe{Connectivity: runtime.Connectivity{Reachable: true}, TLSValid: true, StatusCode: response.StatusCode}, nil
+		result := runtime.PublicProbe{Connectivity: runtime.Connectivity{Reachable: true}, TLSValid: true, StatusCode: response.StatusCode}
+		// As the product probe does, report the leaf whose chain and name the handshake verified for the host.
+		if state := response.TLS; state != nil && len(state.VerifiedChains) != 0 && state.ServerName == string(host) {
+			leaf := state.PeerCertificates[0]
+			result.Certificate = &runtime.ServingCertificate{LeafSHA256: sha256.Sum256(leaf.Raw), NotAfter: leaf.NotAfter.UTC(), ServerName: host}
+		}
+		return result, nil
 	})
 	check(t, err)
 	return k3sGatewayProbe{prober}

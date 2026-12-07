@@ -141,19 +141,30 @@ func (tx *tenantTx) RecordResourceObservation(ctx context.Context, report runtim
 	if err != nil {
 		return databaseError("could not record resource observation", err)
 	}
-	if targetRuntime == "kubernetes" && report.Route != nil && report.RouteReady {
-		return tx.probeKubernetesRoute(ctx, report)
+	if targetRuntime == "kubernetes" && report.Route != nil && report.RouteReady || report.Certificate != nil {
+		return tx.probeRoute(ctx, report)
 	}
 	return nil
 }
 
-// probeKubernetesRoute records a connector's passing route probe as the route's
-// last probe. Only the confirmed current generation advances it, so a probe of
-// a superseded or pending generation never reads as current.
-func (tx *tenantTx) probeKubernetesRoute(ctx context.Context, report runtime.ResourceReport) error {
-	_, err := tx.raw.Exec(ctx, `UPDATE routes SET last_probe_at=$4
+// probeRoute records a node's passing route probe as the route's last probe,
+// with the expiry of the leaf the probe verified for the route host (D-014,
+// 2026-12-08). Only a newer probe of the confirmed current generation advances
+// it, so a probe of a superseded or pending generation never reads as current.
+// A leaf for another name or a route the product does not terminate (tunnel)
+// leaves the expiry unchanged.
+func (tx *tenantTx) probeRoute(ctx context.Context, report runtime.ResourceReport) error {
+	var expires pgtype.Timestamptz
+	var name string
+	if served := report.Certificate; served != nil {
+		expires, name = timestamp(served.NotAfter), string(served.ServerName)
+	}
+	_, err := tx.raw.Exec(ctx, `UPDATE routes SET last_probe_at=$4,
+		    certificate_expires_at=CASE WHEN $5::timestamptz IS NOT NULL AND host::text=$6::text AND exposure_mode='edge'
+		        THEN $5::timestamptz ELSE certificate_expires_at END
 		WHERE org_id=$1 AND id=$2 AND route_generation=$3 AND observed_generation=route_generation
 		  AND pending_operation_id IS NULL AND (last_probe_at IS NULL OR last_probe_at < $4)`,
-		tx.org(), postgresID(report.Resource), signedStepGeneration(uint64(report.Generation)), timestamp(report.ObservedAt))
-	return databaseError("could not record Kubernetes route probe", err)
+		tx.org(), postgresID(report.Resource), signedStepGeneration(uint64(report.Generation)), timestamp(report.ObservedAt),
+		expires, name)
+	return databaseError("could not record route probe", err)
 }

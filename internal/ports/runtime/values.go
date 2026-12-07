@@ -167,6 +167,15 @@ type RouteObservation struct {
 	ReadyAt    time.Time
 	Backends   []BackendObservation
 	Transition *RouteIntent
+	// Certificate is the leaf a route probe verified for the route host. It is nil without a verified TLS probe.
+	Certificate *ServingCertificate
+}
+
+// ServingCertificate is the leaf a route probe verified for its host name (D-014, 2026-12-08).
+type ServingCertificate struct {
+	LeafSHA256 Digest
+	NotAfter   time.Time
+	ServerName ApprovedHostname
 }
 
 type BackendObservation struct {
@@ -203,6 +212,8 @@ type PublicProbe struct {
 	Revision   ID
 	TLSValid   bool
 	StatusCode int
+	// Certificate is the leaf whose chain and name the probe verified for the host.
+	Certificate *ServingCertificate
 }
 
 type BuildRef ID

@@ -73,6 +73,7 @@ func addRouteObservation(result *agentv1.ResourceObservation, route *runtime.Rou
 	if !route.ReadyAt.IsZero() {
 		result.PublicReadyAt = timestamppb.New(route.ReadyAt)
 	}
+	result.ServingCertificate = servingCertificate(route.Certificate)
 	for _, backend := range route.Backends {
 		address, err := netip.ParseAddr(backend.Endpoint.Host)
 		if err == nil && backend.Ready && backend.Endpoint.Port != 0 && validate.PrivateBackendIP(address) {
@@ -81,6 +82,16 @@ func addRouteObservation(result *agentv1.ResourceObservation, route *runtime.Rou
 	}
 	slices.Sort(result.ReadyEdgeBackends)
 	result.ReadyEdgeBackends = slices.Compact(result.ReadyEdgeBackends)
+}
+
+// servingCertificate carries a verified leaf whose SNI is a valid route host name.
+func servingCertificate(certificate *runtime.ServingCertificate) *agentv1.RouteServingCertificate {
+	if certificate == nil || certificate.NotAfter.IsZero() || certificate.LeafSHA256 == (work.Digest{}) ||
+		!validate.ApplicationHostname(string(certificate.ServerName)) {
+		return nil
+	}
+	return &agentv1.RouteServingCertificate{LeafSha256: certificate.LeafSHA256[:], NotAfter: timestamppb.New(certificate.NotAfter),
+		ServerName: string(certificate.ServerName)}
 }
 
 func addClusterRouteAddress(result *agentv1.ResourceObservation, route *runtime.RouteAddressEvidence) {

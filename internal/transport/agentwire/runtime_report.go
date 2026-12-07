@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -171,6 +172,22 @@ func parseRouteReport(item *agentv1.ResourceObservation, result *runtime.Resourc
 			result.RouteReady = true
 		}
 	}
+	return parseServingCertificate(item, result)
+}
+
+// parseServingCertificate accepts the verified leaf only on a route report.
+func parseServingCertificate(item *agentv1.ResourceObservation, result *runtime.ResourceReport) error {
+	served := item.GetServingCertificate()
+	if served == nil {
+		return nil
+	}
+	if item.RouteGeneration == nil || len(served.GetLeafSha256()) != len(work.Digest{}) ||
+		work.Digest(served.GetLeafSha256()) == (work.Digest{}) || served.GetNotAfter().CheckValid() != nil ||
+		!validate.ApplicationHostname(served.GetServerName()) {
+		return ErrFrame
+	}
+	result.Certificate = &runtime.ServingCertificate{LeafSHA256: work.Digest(served.GetLeafSha256()),
+		NotAfter: served.GetNotAfter().AsTime(), ServerName: runtime.ApprovedHostname(served.GetServerName())}
 	return nil
 }
 

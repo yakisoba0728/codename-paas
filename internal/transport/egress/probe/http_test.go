@@ -2,7 +2,9 @@ package probe
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestLocalRouteProbeKeepsVirtualHostAndDoesNotFollowRedirect(t *testing.T) {
@@ -233,5 +236,26 @@ func TestLocalTraefikBackendsRequiresTheSameRevisionAcrossTheRead(t *testing.T) 
 				t.Fatalf("backends = %v, %v; want %v, %v", backends, err, tc.backends, tc.want)
 			}
 		})
+	}
+}
+
+func TestServedCertificateNeedsAVerifiedChainForTheHost(t *testing.T) {
+	leaf := &x509.Certificate{Raw: []byte("leaf"), NotAfter: time.Unix(2000, 0)}
+	verified := &tls.ConnectionState{ServerName: "app.example.test", PeerCertificates: []*x509.Certificate{leaf},
+		VerifiedChains: [][]*x509.Certificate{{leaf}}}
+	got := servedCertificate(verified, "app.example.test")
+	if got == nil || got.LeafSHA256 != sha256.Sum256(leaf.Raw) || !got.NotAfter.Equal(leaf.NotAfter) || got.ServerName != "app.example.test" {
+		t.Fatalf("served certificate = %+v", got)
+	}
+	unverified := *verified
+	unverified.VerifiedChains = nil
+	for name, state := range map[string]*tls.ConnectionState{"plain": nil, "unverified": &unverified, "other name": verified} {
+		host := "app.example.test"
+		if name == "other name" {
+			host = "other.example.test"
+		}
+		if servedCertificate(state, host) != nil {
+			t.Errorf("%s: reported a leaf no handshake verified for the host", name)
+		}
 	}
 }

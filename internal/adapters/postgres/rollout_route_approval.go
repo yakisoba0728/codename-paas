@@ -144,7 +144,7 @@ func (db *tenantTx) reserveDockerRouteShifts(ctx context.Context, operation pgty
 		ordinals[shift.placement]++
 		count, err := db.raw.Exec(ctx, `
 WITH advanced AS (
-    UPDATE routes SET route_generation=route_generation+1,updated_at=statement_timestamp()
+    UPDATE routes SET route_generation=route_generation+1,updated_at=statement_timestamp(),certificate_expires_at=NULL
     WHERE org_id=$1 AND id=$3
     RETURNING org_id,id,route_generation
 )

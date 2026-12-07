@@ -17,10 +17,17 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 // roleACMEResolver is the Traefik certificate resolver the edge session names on every route it renders.
 const roleACMEResolver = "fixture"
+
+// roleCertificateObservation bounds the wait for a route report to carry the served leaf. Unchanged reports refresh
+// every minute.
+const roleCertificateObservation = 150 * time.Second
 
 // roleACMEProbeSeconds bounds the edge agent's route probe while Traefik orders the route's first certificate.
 const roleACMEProbeSeconds = 60
@@ -178,4 +185,30 @@ func (a *roleACME) stored(t *testing.T, leaf *x509.Certificate) bool {
 		found = found || cert.Domain.Main == roleRouteHost && block != nil && bytes.Equal(block.Bytes, leaf.Raw)
 	}
 	return found
+}
+
+// waitCertificateExpiry waits until the product's route status reports the expiry of the leaf the edge served. The
+// edge agent's verified route probe is the only source of that value (D-014, 2026-12-08).
+func (r *deployTenant) waitCertificateExpiry(t *testing.T, route work.ID, leaf *x509.Certificate) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), roleCertificateObservation)
+	defer cancel()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var seen *time.Time
+	for {
+		var view server.Route
+		decode(t, r.owner.get(t, "read route certificate expiry", r.environment+"/routes/"+route.String()), http.StatusOK, "route", &view)
+		if view.Status != nil {
+			seen = view.Status.CertificateExpiresAt
+		}
+		if seen != nil && seen.Equal(leaf.NotAfter) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("route status certificateExpiresAt is %v, the served leaf expires %s", seen, leaf.NotAfter.Format(time.RFC3339))
+		case <-tick.C:
+		}
+	}
 }

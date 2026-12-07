@@ -38,7 +38,13 @@ type TunnelEdgeConfig struct {
 	TraefikAPI string `json:"traefikApi"`
 }
 
-type localRequest func(ctx context.Context, listener netip.AddrPort, host, header string) (int, string, error)
+type localRequest func(ctx context.Context, listener netip.AddrPort, host, header string) (int, string, *probe.ServedCertificate, error)
+
+// plainRoute is a local route request without TLS, so it verifies no certificate.
+func plainRoute(ctx context.Context, listener netip.AddrPort, host, header string) (int, string, *probe.ServedCertificate, error) {
+	status, value, err := probe.LocalRoute(ctx, listener, host, header)
+	return status, value, nil, err
+}
 
 func loopbackEndpoint(raw string) (netip.AddrPort, error) {
 	endpoint, err := netip.ParseAddrPort(raw)
@@ -55,13 +61,19 @@ func (edge EdgeRuntimeConfig) managementAPI() (netip.AddrPort, error) {
 // routeProbe confirms a route against the Traefik instance that serves listener.
 func routeProbe(management, listener netip.AddrPort, request localRequest) traefik.Probe {
 	return func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
+		var served *probe.ServedCertificate
 		status, revision, err := probe.TraefikRoute(func() (string, error) {
 			return probe.LocalTraefikRevision(ctx, management, string(host))
 		}, func() (int, error) {
-			status, _, err := request(ctx, listener, string(host), "")
+			status, _, certificate, err := request(ctx, listener, string(host), "")
+			served = certificate
 			return status, err
 		})
-		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
+		response := traefik.ProbeResponse{StatusCode: status, Revision: revision}
+		if served != nil && served.ServerName == string(host) {
+			response.Certificate = &runtime.ServingCertificate{LeafSHA256: served.LeafSHA256, NotAfter: served.NotAfter, ServerName: host}
+		}
+		return response, err
 	}
 }
 
@@ -86,13 +98,13 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
 	}
-	request := probe.LocalRoute
+	request := localRequest(plainRoute)
 	var probeTimeout time.Duration
 	if edge.ProbeTimeoutSeconds > 120 {
 		return RuntimeComponents{}, errcode.RUN002
 	}
 	if edge.ACMEResolver != "" {
-		request = probe.LocalTLSRoute
+		request = probe.LocalTLSRouteCertificate
 		probeTimeout = 2 * time.Minute
 	}
 	if edge.ProbeTimeoutSeconds > 0 {
@@ -165,7 +177,7 @@ func (config RuntimeConfig) openTunnelRenderer(ctx context.Context, probes runti
 	if err != nil || management == shared || tunnel.Directory == edge.Directory || tunnel.Listener == edge.Listener {
 		return nil, errcode.RUN002
 	}
-	return traefik.New(ctx, tunnel.Directory, routeProbe(management, listener, probe.LocalRoute), traefik.Options{
+	return traefik.New(ctx, tunnel.Directory, routeProbe(management, listener, plainRoute), traefik.Options{
 		Target: config.Target, Installation: config.Installation, EntryPoint: tunnel.EntryPoint,
 		ReservedHosts: edge.ReservedHosts, ProbeTimeout: timeout,
 		BackendProbe:   edgeBackendProbe(probes, slices.Clone(edge.Peers), slices.Clone(edge.PeerRanges)),
@@ -179,10 +191,14 @@ func edgePublicProbe(ctx context.Context, host runtime.ApprovedHostname) (traefi
 }
 
 func publicHTTPS(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {
-	status, err := probe.PublicHTTPS(ctx, string(host), expect.Path)
-	return runtime.PublicProbe{
+	status, served, err := probe.PublicHTTPSCertificate(ctx, string(host), expect.Path)
+	result := runtime.PublicProbe{
 		Connectivity: runtime.Connectivity{Reachable: err == nil}, TLSValid: err == nil, StatusCode: status,
-	}, err
+	}
+	if err == nil && served != nil && served.ServerName == string(host) {
+		result.Certificate = &runtime.ServingCertificate{LeafSHA256: served.LeafSHA256, NotAfter: served.NotAfter, ServerName: host}
+	}
+	return result, err
 }
 
 func edgeBackendProbe(probes runtime.DataPlaneProbe, peers []netip.AddrPort, ranges []runtime.EdgePeerRange) traefik.BackendProbe {

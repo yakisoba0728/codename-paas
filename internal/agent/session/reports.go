@@ -225,6 +225,10 @@ func (l *live) admitServingReport(frame *workcodec.Observation, now time.Time, c
 		return "", servingReport{}, true
 	}
 	item := frame.Resources[0]
+	// A peer that did not agree on the field reads the report as one without a verified certificate.
+	if !slices.Contains(l.cp.Capabilities, workcodec.RouteServingCertificateCapability) {
+		item.ServingCertificate = nil
+	}
 	if item.RouteTransitionEvidence != nil && !slices.Contains(l.cp.Capabilities, workcodec.EdgeRouteBindingCapability) {
 		item.RouteTransitionEvidence = nil
 		if item.AppliedOperationId == "" {

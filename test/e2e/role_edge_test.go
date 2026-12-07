@@ -283,6 +283,7 @@ func TestE2E04(t *testing.T) {
 		t.Fatalf("external HTTPS returned status %d for variant %q", status, variant)
 	}
 	leaf := edge.checkIssued(t)
+	r.waitCertificateExpiry(t, route, leaf)
 	edge.checkWebSocket(t)
 	assertRoleCanaries(t, r.stack)
 	t.Logf("제품 라우트 %s의 서명 ApplyRoute 완료 영수증과 세대 뒤, 에지 Traefik이 Pebble ACME HTTP-01로 발급받은 인증서(일련번호 %x, 만료 %s)로 HTTPS·WSS 응답",
