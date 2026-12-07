@@ -135,8 +135,9 @@ WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3),0)`, edgeOrg, edgeAgent, edg
 	check(t, conn.SetDeadline(time.Now().Add(2*time.Second)))
 	check(t, json.NewEncoder(conn).Encode([]map[string]any{{"At": time.Now(), "Text": text}}))
 	localSpoolAck(t, conn)
-	spooled := spoolSnapshot(t, directory)
-	entry := spoolEntry(t, spooled, next)
+	files := spoolFiles(t, directory)
+	spooled := spoolSnapshot(files)
+	entry := spoolEntry(t, directory, files, next)
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -175,11 +176,10 @@ func (db *routeDatabase) absent(t *testing.T, canary string) {
 	}
 }
 
-// spoolSnapshot concatenates the regular files under the spool directory.
-func spoolSnapshot(t *testing.T, directory string) []byte {
-	t.Helper()
+// spoolSnapshot concatenates the files of one listing of the spool directory, the stage file of a commit in
+// flight included.
+func spoolSnapshot(files map[string][]byte) []byte {
 	var all []byte
-	files := spoolFiles(t, directory)
 	for _, path := range slices.Sorted(maps.Keys(files)) {
 		all = append(append(all, files[path]...), '\n')
 	}
@@ -214,12 +214,34 @@ func spoolFiles(t *testing.T, directory string) map[string][]byte {
 	return nil
 }
 
-// spoolEntry returns the text of the one spool entry at offset in a snapshot. A spool file is a binary header followed
-// by one JSON entry per line, so the first entry shares its line with the header.
-func spoolEntry(t *testing.T, snapshot []byte, offset int64) string {
+// spoolEntry returns the text of the one entry at offset in the committed spool file of a listing. A spool file is a
+// binary header followed by one JSON entry per line, so the first entry shares its line with the header. The agent
+// commits by writing the whole snapshot to spool.tmp and renaming it over spool (internal/agent/spool commit), so a
+// listing taken while a commit is in flight also holds the next snapshot, with the same entry: that copy must carry
+// the same text. No file may hold the offset twice.
+func spoolEntry(t *testing.T, directory string, files map[string][]byte, offset int64) string {
+	t.Helper()
+	committed := filepath.Join(directory, "spool")
+	found := spoolEntries(t, files[committed], offset)
+	if len(found) != 1 {
+		t.Fatalf("the committed spool file holds %d entries at offset %d, want one", len(found), offset)
+	}
+	for path, data := range files {
+		for _, staged := range spoolEntries(t, data, offset) {
+			if path != committed && staged != found[0] {
+				t.Fatalf("spool file %s holds %q at offset %d, the committed spool %q", path, staged, offset, found[0])
+			}
+		}
+	}
+	return found[0]
+}
+
+// spoolEntries returns the texts of the entries at offset in one spool file, failing when the file holds the offset
+// more than once.
+func spoolEntries(t *testing.T, data []byte, offset int64) []string {
 	t.Helper()
 	var found []string
-	for line := range bytes.SplitSeq(snapshot, []byte("\n")) {
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		if start := bytes.Index(line, []byte(`{"offset":`)); start > 0 {
 			line = line[start:]
 		}
@@ -231,10 +253,10 @@ func spoolEntry(t *testing.T, snapshot []byte, offset int64) string {
 			found = append(found, *entry.Text)
 		}
 	}
-	if len(found) != 1 {
-		t.Fatalf("the spool snapshot holds %d entries at offset %d, want one", len(found), offset)
+	if len(found) > 1 {
+		t.Fatalf("one spool file holds %d entries at offset %d, want at most one", len(found), offset)
 	}
-	return found[0]
+	return found
 }
 
 func absentFromDirectory(t *testing.T, directory, canary string) {
