@@ -14,9 +14,9 @@ import (
 // placements with two signed reports: the slot node's serving uplink for the
 // placement's current revision and the group edge's latest view of every route
 // of the service. A slot is ready only while every such edge view lists its
-// uplink among the ready backends. Without an edge report, or while a rollout
-// leaves the placement without one active revision, there is no row, so the
-// API never claims serving or exclusion it has not observed.
+// uplink among the ready backends. Without an edge report of every route, or
+// while a rollout leaves the placement without one active revision, there is
+// no row, so the API never claims serving or exclusion it has not observed.
 const assignmentServingSQL = `
 WITH listed AS (
     SELECT DISTINCT p.org_id,p.id,p.service_id,p.group_id,p.desired_replicas,g.edge_server_id
@@ -48,12 +48,13 @@ WITH listed AS (
     JOIN routes r ON (r.org_id,r.service_id,r.selected_group_id)=(s.org_id,s.service_id,s.group_id)
     JOIN targets edge_target ON (edge_target.org_id,edge_target.server_id)=(s.org_id,s.edge_server_id)
         AND edge_target.runtime='docker'
-    CROSS JOIN LATERAL (
+    LEFT JOIN LATERAL (
         SELECT o.observed_at,o.observation FROM resource_observations o
         WHERE (o.org_id,o.target_id)=(edge_target.org_id,edge_target.id) AND o.observation->>'resource_id'=r.id::text
         ORDER BY o.observed_at DESC LIMIT 1
-    ) edge
+    ) edge ON true
     GROUP BY s.assignment,s.id,s.desired_replicas
+    HAVING bool_and(edge.observed_at IS NOT NULL)
 )
 SELECT assignment,ready,count(*) FILTER (WHERE ready) OVER (PARTITION BY placement)::integer,
        desired_replicas::integer,observed_at
