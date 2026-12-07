@@ -63,33 +63,45 @@ func decodeTunnelConnector(input *agentv1.WorkInput, resource work.ResourceRef) 
 		return decodeRetireConnector(retire, resource)
 	}
 	ensure := input.GetEnsureTunnelConnector()
-	image, token := ensure.GetImage(), ensure.GetConnectorToken()
-	repository, digest, _ := strings.Cut(work.TunnelConnectorImage, "@sha256:")
-	if !work.ValidResource(resource) || ensure.GetTunnelId() != resource.ID.String() ||
-		image.GetRepository() != repository || hex.EncodeToString(image.GetDigest()) != digest ||
-		image.GetCredentialVersionId() != "" || token.GetPurpose() != "connector" || token.GetKey() != "token" ||
-		token.GetDelivery() != agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE ||
-		len(ensure.GetSealedValue()) == 0 || len(ensure.GetSealedValue()) > 8192 || len(ensure.GetDeliveryKeyId()) != 32 {
+	if !work.ValidResource(resource) || ensure.GetTunnelId() != resource.ID.String() || !ensureConnectorShape(ensure) {
 		return TunnelConnectorAction{}, ErrWorkDenied
 	}
-	group, groupErr := work.ParseID(ensure.GetGroupId())
-	version, versionErr := work.ParseID(token.GetVersionId())
-	secret, secretErr := work.ParseID(ensure.GetSecretId())
-	remote, remoteErr := work.ParseID(ensure.GetRemoteTunnelId())
-	if groupErr != nil || versionErr != nil || secretErr != nil || remoteErr != nil ||
-		group == (work.ID{}) || version == (work.ID{}) || secret == (work.ID{}) || remote == (work.ID{}) {
+	group, groupOK := nonZeroID(ensure.GetGroupId())
+	version, versionOK := nonZeroID(ensure.GetConnectorToken().GetVersionId())
+	secret, secretOK := nonZeroID(ensure.GetSecretId())
+	remote, remoteOK := nonZeroID(ensure.GetRemoteTunnelId())
+	if !groupOK || !versionOK || !secretOK || !remoteOK {
 		return TunnelConnectorAction{}, ErrWorkDenied
 	}
 	var session work.ID
 	if ensure.GetReconnectSessionId() != "" {
-		var err error
-		session, err = work.ParseID(ensure.GetReconnectSessionId())
-		if err != nil || session == (work.ID{}) {
+		var ok bool
+		if session, ok = nonZeroID(ensure.GetReconnectSessionId()); !ok {
 			return TunnelConnectorAction{}, ErrWorkDenied
 		}
 	}
 	return TunnelConnectorAction{resource: resource, Group: group, Version: version, Secret: secret, Remote: remote, Session: session,
 		key: work.Digest(ensure.DeliveryKeyId), sealed: ensure.SealedValue}, nil
+}
+
+// ensureConnectorShape checks that the connector runs the pinned image without
+// registry credentials and receives one file-delivered token sealed to a
+// 32-byte delivery key.
+func ensureConnectorShape(ensure *agentv1.EnsureTunnelConnector) bool {
+	image, token := ensure.GetImage(), ensure.GetConnectorToken()
+	repository, digest, _ := strings.Cut(work.TunnelConnectorImage, "@sha256:")
+	sealed := len(ensure.GetSealedValue())
+	return image.GetRepository() == repository && hex.EncodeToString(image.GetDigest()) == digest &&
+		image.GetCredentialVersionId() == "" && token.GetPurpose() == "connector" && token.GetKey() == "token" &&
+		token.GetDelivery() == agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE &&
+		sealed != 0 && sealed <= 8192 && len(ensure.GetDeliveryKeyId()) == 32
+}
+
+// nonZeroID parses value and rejects the zero ID. Unlike validTransitionID it
+// does not require the canonical spelling.
+func nonZeroID(value string) (work.ID, bool) {
+	id, err := work.ParseID(value)
+	return id, err == nil && id != (work.ID{})
 }
 
 func decodeRetireConnector(input *agentv1.RetireTunnelConnector, resource work.ResourceRef) (TunnelConnectorAction, error) {

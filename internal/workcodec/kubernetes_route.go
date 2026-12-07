@@ -29,11 +29,7 @@ type KubernetesRoute struct {
 // non-removal route has exactly one backend carrying only uid and port_name.
 func DecodeKubernetesRoute(input *agentv1.WorkInput, resource work.ResourceRef) (KubernetesRoute, error) {
 	route := input.GetApplyRoute()
-	if route == nil || !work.ValidResource(resource) || route.RouteId != resource.ID.String() ||
-		route.Profile != agentv1.RouteProfile_ROUTE_PROFILE_GATEWAY ||
-		route.TlsSecretName != "" || len(route.ExpectedRouteTransitionDigest) != 0 ||
-		!dnsLabel(route.Namespace) || !dnsSubdomain(route.GatewayName) || !dnsLabel(route.GatewayNamespace) ||
-		!dnsSubdomain(route.GatewayListener) || route.Remove != (len(route.Backends) == 0) || len(route.Backends) > 1 {
+	if !kubernetesRouteShape(route, resource) {
 		return KubernetesRoute{}, ErrWorkDenied
 	}
 	group, err := work.ParseID(route.GroupId)
@@ -49,16 +45,40 @@ func DecodeKubernetesRoute(input *agentv1.WorkInput, resource work.ResourceRef) 
 	if route.Remove {
 		return decoded, nil
 	}
-	backend := route.Backends[0]
-	placement, err := work.ParseID(backend.GetUid())
-	if err != nil || placement == (work.ID{}) || placement.String() != backend.GetUid() || !portName.MatchString(backend.GetPortName()) ||
-		strings.Contains(backend.GetPortName(), "--") || backend.GetPort() != 0 || backend.GetPrivateAddress() != "" ||
-		backend.GetServiceName() != "" || backend.GetHealth() != nil || backend.GetRevisionId() != "" ||
-		backend.GetPlacementId() != "" || backend.GetWorkloadTargetId() != "" {
+	placement, ok := kubernetesRouteBackend(route.Backends[0])
+	if !ok {
 		return KubernetesRoute{}, ErrWorkDenied
 	}
-	decoded.Placement, decoded.PortName = placement, backend.GetPortName()
+	decoded.Placement, decoded.PortName = placement, route.Backends[0].GetPortName()
 	return decoded, nil
+}
+
+// kubernetesRouteShape checks the Gateway profile fields of a cluster
+// connector route: no TLS secret or transition digest, valid Gateway names and
+// at most one backend that is present exactly when the route is kept.
+func kubernetesRouteShape(route *agentv1.ApplyRoute, resource work.ResourceRef) bool {
+	return route != nil && work.ValidResource(resource) && route.RouteId == resource.ID.String() &&
+		route.Profile == agentv1.RouteProfile_ROUTE_PROFILE_GATEWAY &&
+		route.TlsSecretName == "" && len(route.ExpectedRouteTransitionDigest) == 0 &&
+		dnsLabel(route.Namespace) && dnsSubdomain(route.GatewayName) && dnsLabel(route.GatewayNamespace) &&
+		dnsSubdomain(route.GatewayListener) && route.Remove == (len(route.Backends) == 0) && len(route.Backends) <= 1
+}
+
+// kubernetesRouteBackend accepts a backend carrying only a canonical placement
+// uid and a Kubernetes port name; every node-local field must be empty.
+func kubernetesRouteBackend(backend *agentv1.BackendEndpoint) (work.ID, bool) {
+	placement, err := work.ParseID(backend.GetUid())
+	if err != nil || placement == (work.ID{}) || placement.String() != backend.GetUid() {
+		return work.ID{}, false
+	}
+	name := backend.GetPortName()
+	if !portName.MatchString(name) || strings.Contains(name, "--") {
+		return work.ID{}, false
+	}
+	nodeLocal := backend.GetPort() != 0 || backend.GetPrivateAddress() != "" || backend.GetServiceName() != "" ||
+		backend.GetHealth() != nil || backend.GetRevisionId() != "" || backend.GetPlacementId() != "" ||
+		backend.GetWorkloadTargetId() != ""
+	return placement, !nodeLocal
 }
 
 var (
