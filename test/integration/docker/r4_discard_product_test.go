@@ -22,10 +22,12 @@ func TestR4ProductDiscardsFailedCandidate(t *testing.T) {
 }
 
 // The retirement of a failed candidate is a system compensation. A principal
-// revoked and a policy changed while the run discards do not hold it, and the
-// operation keeps the failed Verify as its phase until it ends Failed
-// (D-012, E2E-09 ruling R-6 and 「단계 시작 재평가」).
-func TestR4ProductDiscardIgnoresRevokedAuthority(t *testing.T) {
+// revoked while the run discards does not hold it, and the operation keeps the
+// failed Verify as its phase until it ends Failed (D-012, E2E-09 ruling R-6 and
+// 「단계 시작 재평가」). A changed policy is not covered: the node refuses an
+// envelope of an earlier policy generation and the generation of a
+// compensation has no ruling yet.
+func TestR4ProductDiscardIgnoresRevokedPrincipal(t *testing.T) {
 	testR4ProductDiscard(t, true)
 }
 
@@ -64,21 +66,26 @@ func testR4ProductDiscard(t *testing.T, revoke bool) {
 		t.Fatalf("the discarding rollout must keep its failed Verify until it ends Failed: %v", phases)
 	}
 	if revoke {
-		var current, accepted int64
 		var revoked bool
-		f.query(`SELECT greatest(org.policy_generation, env.policy_generation)::bigint FROM operations o
-JOIN organizations org ON org.id=o.org_id JOIN environments env ON (env.org_id,env.id)=(o.org_id,o.environment_id) WHERE o.id=$1`,
-			&current, failedDeploy)
-		f.query("SELECT policy_generation::bigint FROM operations WHERE id=$1", &accepted, failedDeploy)
-		f.query(`SELECT s.revoked_at IS NOT NULL FROM operations o JOIN human_sessions s ON s.id=o.authority_ref WHERE o.id=$1`,
+		f.query(`SELECT s.revoked_at IS NOT NULL FROM codename.operations o JOIN codename.human_sessions s ON s.id=o.authority_ref WHERE o.id=$1`,
 			&revoked, failedDeploy)
-		if current == accepted || !revoked {
-			t.Fatalf("the fixture must revoke the principal and change the policy during the discard: policy %d->%d revoked=%t",
-				accepted, current, revoked)
+		if !revoked {
+			t.Fatal("the fixture must revoke the approving principal during the discard")
 		}
 	}
-
 	retired := f.r4Retirements(failedDeploy)
+	if len(retired) != 1 {
+		var intents, receipts, state string
+		f.query(`SELECT coalesce(jsonb_agg(jsonb_build_object('step', i.step_no, 'attempt', i.attempt, 'action', i.authorized_action,
+    'signed', e.key_id IS NOT NULL) ORDER BY i.step_no)::text, '')
+FROM codename.step_signing_intents i LEFT JOIN codename.signed_envelopes e USING (org_id, operation_id, step_no, sequence_no)
+WHERE i.operation_id=$1`, &intents, failedDeploy)
+		f.query(`SELECT coalesce(jsonb_agg(jsonb_build_object('step', step_no, 'phase', phase, 'code', result_code) ORDER BY committed_at)::text, '')
+FROM codename.work_receipts WHERE operation_id=$1`, &receipts, failedDeploy)
+		f.query(`SELECT coalesce((SELECT (payload->'Run')::text FROM codename.domain_events
+WHERE event_type='example.codename.release.checkpoint' ORDER BY occurred_at DESC, id DESC LIMIT 1), '')`, &state)
+		t.Logf("discard intents=%s receipts=%s run=%s", intents, receipts, state)
+	}
 	if len(retired) != 1 || retired[0] != (r4Retirement{Revision: candidate.String(), Drain: r4DrainSeconds}) {
 		t.Fatalf("the failed rollout must retire only its own candidate %s: %v", candidate, retired)
 	}
@@ -109,44 +116,44 @@ JOIN organizations org ON org.id=o.org_id JOIN environments env ON (env.org_id,e
 // test can assert phases that last only for a moment.
 func (f *r2Fixture) recordR4OperationPhases() {
 	f.t.Helper()
-	f.sql(`CREATE TABLE IF NOT EXISTS public.r4_operation_phases (operation_id uuid NOT NULL, phase text NOT NULL,
+	f.sql(`CREATE SCHEMA IF NOT EXISTS r4_fixture`)
+	f.sql(`GRANT USAGE ON SCHEMA r4_fixture TO PUBLIC`)
+	f.sql(`CREATE TABLE IF NOT EXISTS r4_fixture.r4_operation_phases (operation_id uuid NOT NULL, phase text NOT NULL,
     seen_at timestamptz NOT NULL DEFAULT clock_timestamp())`)
-	f.sql(`CREATE OR REPLACE FUNCTION public.r4_record_operation_phase() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = pg_catalog, public AS $$
+	f.sql(`CREATE OR REPLACE FUNCTION r4_fixture.r4_record_operation_phase() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog AS $$
 BEGIN
-    INSERT INTO public.r4_operation_phases (operation_id, phase) VALUES (NEW.id, NEW.phase::text);
+    INSERT INTO r4_fixture.r4_operation_phases (operation_id, phase) VALUES (NEW.id, NEW.phase::text);
     RETURN NEW;
 END $$`)
-	f.sql(`CREATE OR REPLACE TRIGGER r4_record_operation_phase AFTER INSERT OR UPDATE OF phase ON public.operations
-FOR EACH ROW EXECUTE FUNCTION public.r4_record_operation_phase()`)
+	f.sql(`GRANT EXECUTE ON FUNCTION r4_fixture.r4_record_operation_phase() TO PUBLIC`)
+	f.sql(`CREATE OR REPLACE TRIGGER r4_record_operation_phase AFTER INSERT OR UPDATE OF phase ON codename.operations
+FOR EACH ROW EXECUTE FUNCTION r4_fixture.r4_record_operation_phase()`)
 }
 
 func (f *r2Fixture) r4OperationPhases(operation string) []string {
 	f.t.Helper()
 	var phases []string
-	f.query(`SELECT coalesce(array_agg(phase ORDER BY seen_at), '{}') FROM public.r4_operation_phases WHERE operation_id=$1`,
+	f.query(`SELECT coalesce(array_agg(phase ORDER BY seen_at), '{}') FROM r4_fixture.r4_operation_phases WHERE operation_id=$1`,
 		&phases, operation)
 	return phases
 }
 
-// revokeR4OnDiscard revokes the session that approved the operation and raises
-// the organization's policy generation in the transaction that records the
-// run's discard, before its retirement step starts.
+// revokeR4OnDiscard revokes the session that approved the operation in the
+// transaction that records the run's discard, before its retirement step starts.
 func (f *r2Fixture) revokeR4OnDiscard(operation string) {
 	f.t.Helper()
-	f.sql(`CREATE OR REPLACE FUNCTION public.r4_revoke_on_discard() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = pg_catalog, public AS $$
+	f.sql(`CREATE OR REPLACE FUNCTION r4_fixture.r4_revoke_on_discard() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog AS $$
 BEGIN
     IF NEW.event_type = 'example.codename.release.checkpoint' AND NEW.payload #>> '{Run,Discarding}' = 'true'
        AND NEW.payload #>> '{Run,Status}' = '1' THEN
-        UPDATE public.organizations org SET policy_generation = org.policy_generation + 1
-        FROM public.operations o WHERE o.id = TG_ARGV[0]::uuid AND org.id = o.org_id
-          AND org.policy_generation <= o.policy_generation;
-        UPDATE public.human_sessions s SET revoked_at = clock_timestamp()
-        FROM public.operations o WHERE o.id = TG_ARGV[0]::uuid AND s.id = o.authority_ref AND s.revoked_at IS NULL;
+        UPDATE codename.human_sessions s SET revoked_at = clock_timestamp()
+        FROM codename.operations o WHERE o.id = TG_ARGV[0]::uuid AND s.id = o.authority_ref AND s.revoked_at IS NULL;
     END IF;
     RETURN NEW;
 END $$`)
-	f.sql(`CREATE OR REPLACE TRIGGER r4_revoke_on_discard AFTER INSERT ON public.domain_events
-FOR EACH ROW EXECUTE FUNCTION public.r4_revoke_on_discard('` + operation + `')`)
+	f.sql(`GRANT EXECUTE ON FUNCTION r4_fixture.r4_revoke_on_discard() TO PUBLIC`)
+	f.sql(`CREATE OR REPLACE TRIGGER r4_revoke_on_discard AFTER INSERT ON codename.domain_events
+FOR EACH ROW EXECUTE FUNCTION r4_fixture.r4_revoke_on_discard('` + operation + `')`)
 }

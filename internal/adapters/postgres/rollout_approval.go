@@ -150,23 +150,35 @@ func (s *Store) CheckProductRolloutStart(ctx context.Context, scope model.Tenant
 }
 
 // checkStageAuthority re-evaluates the authority a rollout stage starts with.
-// A run retiring its failed candidate is a system compensation back to the
-// last healthy state, so a revoked principal, a disabled AI or a changed policy
-// does not hold it (D-012, E2E-09 ruling). Its signature rests on the original
-// approval and the signer's discard evidence.
 func (db *tenantTx) checkStageAuthority(ctx context.Context, ref model.ScopeRef, app work.ID,
 	params sqlgen.LoadScopedHeldDeploymentParams, row sqlgen.LoadScopedHeldDeploymentRow) error {
-	if rolloutHoldReason(row) == "" {
-		return nil
-	}
-	state, err := db.readRolloutSnapshot(ctx, rolloutPosition(ref, app))
-	if err != nil {
+	exempt, err := db.discardExempt(ctx, ref, app, params.ID.Bytes, row)
+	if err != nil || exempt {
 		return err
 	}
-	if discardingRun(state, params.ID.Bytes) {
-		return nil
-	}
 	return db.checkRolloutAuthority(ctx, params, row)
+}
+
+// discardExempt reports that a stage-start hold does not apply because the run
+// retires its own failed candidate. That retirement is a system compensation
+// back to the last healthy state, so a revoked principal or disabled AI writes
+// do not hold it (D-012, E2E-09 ruling); its signature rests on the original
+// approval and the signer's discard evidence. A changed policy still holds it:
+// the node refuses an envelope of an earlier policy generation, and which
+// generation a compensation is signed under has no ruling yet.
+func (db *tenantTx) discardExempt(ctx context.Context, ref model.ScopeRef, app, operation work.ID,
+	row sqlgen.LoadScopedHeldDeploymentRow) (bool, error) {
+	if !discardMaySkipHold(row) {
+		return false, nil
+	}
+	state, err := db.readRolloutSnapshot(ctx, rolloutPosition(ref, app))
+	return err == nil && discardingRun(state, operation), err
+}
+
+// discardMaySkipHold reports a stage-start hold a discarding run goes past:
+// any hold but a changed policy.
+func discardMaySkipHold(row sqlgen.LoadScopedHeldDeploymentRow) bool {
+	return rolloutHoldReason(row) != "" && row.AcceptedPolicy == row.CurrentPolicy
 }
 
 // discardingRun reports that the operation's run is retiring its own failed

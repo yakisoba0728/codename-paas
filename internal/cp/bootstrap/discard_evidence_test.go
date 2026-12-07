@@ -341,8 +341,8 @@ func TestDiscardIgnoresStartsThatNeverRan(t *testing.T) {
 	}
 }
 
-// A revoked principal, a changed policy or an operation that never shifted
-// stops every step except the retirement of the run's own failed candidate,
+// A revoked principal or an operation that never shifted stops every step
+// except the retirement of the run's own failed candidate,
 // which goes ahead on its original approval and the discard evidence.
 func TestOnlyADiscardIsSignedWithoutCurrentAuthority(t *testing.T) {
 	f := newDiscardFixture(t)

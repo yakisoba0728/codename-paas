@@ -16,9 +16,8 @@ import (
 // own candidate. Such a retirement is a discard and never a normal drain,
 // which refuses the candidate outright.
 // stepSignable reports whether a step may be signed under the authority it
-// carries now. A revoked principal, a changed policy or an operation that never
-// shifted stops every step but the retirement of the run's own failed
-// candidate. That retirement is a system compensation: it goes ahead on the
+// carries now. A revoked principal or an operation that never shifted stops
+// every step but the retirement of the run's own failed candidate. That retirement is a system compensation: it goes ahead on the
 // original approval and the discard evidence (D-012, E2E-09 ruling).
 func stepSignable(evidence postgres.ManagedStepEvidence) bool {
 	return evidence.CurrentAuthority || (evidence.Stage == postgres.StageDrain && discardTarget(evidence))

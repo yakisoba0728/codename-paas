@@ -46,3 +46,24 @@ func TestDiscardingRunSkipsTheAuthorityHold(t *testing.T) {
 		}
 	}
 }
+
+// A discarding run goes past a revoked principal and disabled AI writes, but
+// not past a changed policy: the node refuses an envelope of an earlier policy
+// generation.
+func TestDiscardSkipsHoldsButAChangedPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		row  sqlgen.LoadScopedHeldDeploymentRow
+		want bool
+	}{
+		{"no hold", sqlgen.LoadScopedHeldDeploymentRow{AcceptedPolicy: 1, CurrentPolicy: 1}, false},
+		{"principal revoked", sqlgen.LoadScopedHeldDeploymentRow{PrincipalRevoked: true, AcceptedPolicy: 1, CurrentPolicy: 1}, true},
+		{"ai disabled", sqlgen.LoadScopedHeldDeploymentRow{ActorKind: "ai", AiWriteDisabled: true, AcceptedPolicy: 1, CurrentPolicy: 1}, true},
+		{"policy changed", sqlgen.LoadScopedHeldDeploymentRow{AcceptedPolicy: 1, CurrentPolicy: 2}, false},
+		{"revoked and policy changed", sqlgen.LoadScopedHeldDeploymentRow{PrincipalRevoked: true, AcceptedPolicy: 1, CurrentPolicy: 2}, false},
+	} {
+		if got := discardMaySkipHold(tc.row); got != tc.want {
+			t.Errorf("%s: discard skips the hold %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}

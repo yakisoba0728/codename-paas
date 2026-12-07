@@ -42,8 +42,8 @@ type ManagedStepEvidence struct {
 	Routes                                                                                           uint32
 	Shift                                                                                            DockerRouteShift
 	HasShift                                                                                         bool
-	// CurrentAuthority reports that the principal, policy and operation phase
-	// still allow a new effect. Without it only a discard may be signed.
+	// CurrentAuthority reports that the principal and operation phase still
+	// allow a new effect. Without it only a discard may be signed.
 	CurrentAuthority bool
 }
 
@@ -119,13 +119,14 @@ const approvedSigningPrincipal = `
 const triggerSigningPrincipal = `(o.authority = 'github-trigger' AND p.actor_kind = 'trigger' AND a.authorized_by = o.actor_id
         AND observed.id IS NOT NULL AND (` + approvedGitArtifact + `))`
 
-// currentStepAuthority is the authority a step needs at the time it is signed:
-// the current principal and policy, and for a Drain step an operation that
-// has shifted. Only the retirement of the run's own failed candidate goes
-// ahead without it, on the original approval and the signer's discard
-// evidence (D-012, E2E-09 ruling: a system compensation is not held).
-const currentStepAuthority = `(o.policy_generation = greatest(org.policy_generation, env.policy_generation)
-  AND (stage.phase <> 3 OR o.phase IN ('Shift', 'Drain'))
+// currentStepAuthority is the authority a step needs at the time it is signed
+// beyond the current policy: the current principal, and for a Drain step an
+// operation that has shifted. Only the retirement of the run's own failed
+// candidate goes ahead without it, on the original approval and the signer's
+// discard evidence (D-012, E2E-09 ruling: a system compensation is not held).
+// The policy generation stays current for every step, because the node
+// refuses an envelope of an earlier generation.
+const currentStepAuthority = `((stage.phase <> 3 OR o.phase IN ('Shift', 'Drain'))
   AND (` + managedSigningPrincipal + ` OR ` + triggerSigningPrincipal + `))`
 
 var managedStepEvidence = `
@@ -228,7 +229,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_id = o.actor_id
   AND (p.project_id,p.environment_id) = (o.project_id,o.environment_id)
   AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
-  AND a.policy_generation = o.policy_generation
+  AND a.policy_generation = o.policy_generation AND o.policy_generation = greatest(org.policy_generation, env.policy_generation)
   AND (` + approvedSigningPrincipal + ` OR ` + triggerSigningPrincipal + `)
   AND (stage.phase = 3 OR ` + currentStepAuthority + `)
   AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
