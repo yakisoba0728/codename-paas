@@ -76,6 +76,9 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (model.Chan
 	if !known || rule.Risk == model.RiskRead || !strings.HasPrefix(string(request.Action), "plan") {
 		return model.ChangePlan{}, errcode.AUTH002
 	}
+	if err := s.awaitTransitionReview(ctx, request); err != nil {
+		return model.ChangePlan{}, err
+	}
 	var plan model.ChangePlan
 	err := s.transact(ctx, request.Scope, request.RequestID, request.Action, func(ctx context.Context, tx ports.TenantTx, rows Rows) error {
 		input, err := CanonicalInput(request.Input)
@@ -101,6 +104,24 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (model.Chan
 		return model.ChangePlan{}, err
 	}
 	return plan, nil
+}
+
+// TransitionPlanPreparation waits outside the tenant transaction until the
+// signer can review an adoption plan's stored observation.
+type TransitionPlanPreparation interface {
+	AwaitTransitionReview(context.Context, model.ScopeRef, work.ID, json.RawMessage) error
+}
+
+func (s *Service) awaitTransitionReview(ctx context.Context, request CreateRequest) error {
+	prepare, ok := s.registry.(TransitionPlanPreparation)
+	if !ok || request.Action != model.PlanTransitionAdoption || request.PrepareInput != nil {
+		return nil
+	}
+	input, err := CanonicalInput(request.Input)
+	if err != nil {
+		return nil
+	}
+	return prepare.AwaitTransitionReview(ctx, request.Scope.Ref(), request.Target, input)
 }
 
 func (s *Service) create(ctx context.Context, tx ports.TenantTx, rows Rows, request CreateRequest, input json.RawMessage, key work.Digest) (model.ChangePlan, error) {

@@ -53,8 +53,9 @@ func TestTransitionReviewRequiresCurrentServingProof(t *testing.T) {
 		return out
 	}
 	for _, scenario := range []struct {
-		name   string
-		change func(*postgres.TransitionReview, *agentwire.Observation)
+		name    string
+		change  func(*postgres.TransitionReview, *agentwire.Observation)
+		pending bool
 	}{
 		{name: "empty journal with serving proof"},
 		{name: "ready deployment only", change: func(_ *postgres.TransitionReview, m *agentwire.Observation) {
@@ -65,7 +66,8 @@ func TestTransitionReviewRequiresCurrentServingProof(t *testing.T) {
 		{name: "unapproved revision", change: func(_ *postgres.TransitionReview, m *agentwire.Observation) {
 			m.Resources[0].RevisionId = (work.ID{8}).String()
 		}},
-		{name: "advanced watermarks", change: func(p *postgres.TransitionReview, _ *agentwire.Observation) { p.Floor++ }},
+		{name: "advanced watermarks", change: func(p *postgres.TransitionReview, _ *agentwire.Observation) { p.Floor++ }, pending: true},
+		{name: "advanced journal", change: func(p *postgres.TransitionReview, _ *agentwire.Observation) { p.Evidence.Journal++ }, pending: true},
 		{name: "different session", change: func(p *postgres.TransitionReview, _ *agentwire.Observation) { p.Evidence.Session = work.ID{9} }},
 		{name: "expired lease", change: func(p *postgres.TransitionReview, _ *agentwire.Observation) { p.LeaseUntil = now.Add(-time.Second) }},
 		{name: "unknown node key", change: func(p *postgres.TransitionReview, _ *agentwire.Observation) { p.Node.PublicKey = [32]byte{1} }},
@@ -87,8 +89,26 @@ func TestTransitionReviewRequiresCurrentServingProof(t *testing.T) {
 				}
 			} else if err == nil {
 				t.Fatalf("invalid proof selected revision %v", got.Revision)
+			} else if !errors.Is(err, errcode.RUN002) {
+				t.Fatalf("invalid proof was not E-RUN-002: %v", err)
+			} else if errors.Is(err, ports.ErrTransitionObservationPending) != scenario.pending {
+				t.Fatalf("observation pending = %t, want %t: %v", !scenario.pending, scenario.pending, err)
 			}
 		})
+	}
+}
+
+// A floor with no stored report waits for the worker; two stored reports
+// with one sequence are a conflict and do not.
+func TestTransitionReviewPendingOnlyWithoutStoredReport(t *testing.T) {
+	now := time.Now().UTC()
+	input := postgres.TransitionReview{Role: connectorRole, Floor: 7, LeaseUntil: now.Add(time.Minute)}
+	if _, _, _, pending := latestTransitionReport(input, now); !pending {
+		t.Fatal("a floor without a stored report did not wait for the worker")
+	}
+	input.Reports = []postgres.SignedObservation{{SigningBytes: []byte{1}, Signature: make([]byte, ed25519.SignatureSize)}}
+	if _, _, _, pending := latestTransitionReport(input, now); pending {
+		t.Fatal("an unverifiable stored report waited for the worker")
 	}
 }
 

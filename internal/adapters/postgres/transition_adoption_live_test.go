@@ -20,7 +20,22 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-type adoptionRegistry struct{ TransitionAdoptions }
+type adoptionRegistry struct {
+	TransitionAdoptions
+	// awaited records the reviews Create waited on before its transaction.
+	awaited *[]ports.TransitionAdoptionRequest
+}
+
+func (r adoptionRegistry) AwaitTransitionReview(_ context.Context, scope model.ScopeRef, operation work.ID, input json.RawMessage) error {
+	if r.awaited != nil {
+		var refs transitionAdoptionInput
+		if err := json.Unmarshal(input, &refs); err != nil {
+			return err
+		}
+		*r.awaited = append(*r.awaited, ports.TransitionAdoptionRequest{Scope: scope, Operation: operation, Resource: refs.Resource, Target: refs.Target})
+	}
+	return nil
+}
 
 func (r adoptionRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
 	return r.Apply, action == model.PlanTransitionAdoption
@@ -62,7 +77,9 @@ SELECT org_id,project_id,environment_id,$3,'transition-adoption',spec_digest,spe
 	body, err := json.Marshal(evidence)
 	requireOK(t, err)
 	diff := sha256.Sum256(body)
-	registry := adoptionRegistry{TransitionAdoptions{
+	var awaited []ports.TransitionAdoptionRequest
+	pendingConfirm := false
+	registry := adoptionRegistry{awaited: &awaited, TransitionAdoptions: TransitionAdoptions{
 		Review: func(_ context.Context, req ports.TransitionAdoptionRequest) (ports.TransitionAdoptionEvidence, error) {
 			if req != evidence.TransitionAdoptionRequest {
 				return ports.TransitionAdoptionEvidence{}, errcode.RUN002
@@ -70,6 +87,10 @@ SELECT org_id,project_id,environment_id,$3,'transition-adoption',spec_digest,spe
 			return evidence, nil
 		},
 		Confirm: func(ctx context.Context, req ports.TransitionAdoptionConfirmation) error {
+			if pendingConfirm {
+				// The API's answer once the signer still waits for the stored observation.
+				return errcode.RUN002
+			}
 			return signer.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `
 SELECT set_config('app.org_id',$1,true);
@@ -99,6 +120,9 @@ VALUES ($1,$2,$3,$4,now()+interval '1 minute') ON CONFLICT DO NOTHING`,
 		}}
 	plan, err := service.Create(ctx, create)
 	requirePlanSQL(t, err)
+	if len(awaited) != 1 || awaited[0] != evidence.TransitionAdoptionRequest {
+		t.Fatalf("Create did not wait for the adoption review before its transaction: %+v", awaited)
+	}
 	create.IdempotencyKey = "separate-review-held-transition"
 	other, err := service.Create(ctx, create)
 	requirePlanSQL(t, err)
@@ -130,6 +154,14 @@ VALUES ($1,$2,$3,$4,now()+interval '1 minute') ON CONFLICT DO NOTHING`,
 			t.Fatalf("adoption lock after resolution Apply: %v, want E-RES-002", err)
 		}
 	})
+	// N9 R-1: an apply whose confirmation still waits for the stored
+	// observation fails before its transaction. The same plan, MFA proof and
+	// idempotency key then apply once below.
+	pendingConfirm = true
+	if _, err := service.Apply(ctx, apply); !errors.Is(err, errcode.RUN002) {
+		t.Fatalf("apply while the observation is not stored: %v, want E-RUN-002", err)
+	}
+	pendingConfirm = false
 	result, err := service.Apply(ctx, apply)
 	requirePlanSQL(t, err)
 	same, err := service.Apply(ctx, apply)

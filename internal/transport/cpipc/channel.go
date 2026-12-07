@@ -18,6 +18,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/lifecycle"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
@@ -164,6 +165,8 @@ func serveCallWithRequestLimit(parent context.Context, conn *net.UnixConn, handl
 		_ = writeFrame(conn, reply{Status: "denied"})
 	case in.Method == supplyFinalize && errors.Is(err, errcode.RegistryCollectionInProgress):
 		_ = writeFrame(conn, reply{Status: registryCollectionConflict})
+	case transitionObservationCall(in.Method) && errors.Is(err, ports.ErrTransitionObservationPending):
+		_ = writeFrame(conn, reply{Status: transitionObservationPending})
 	case err != nil:
 		_ = writeFrame(conn, reply{Status: "unavailable"})
 	default:
@@ -331,6 +334,10 @@ func exchangeWithRequestLimit[O any](conn net.Conn, req request, limit uint32) (
 	case registryCollectionConflict:
 		if req.Method == supplyFinalize {
 			return zero, errcode.RegistryCollectionInProgress
+		}
+	case transitionObservationPending:
+		if transitionObservationCall(req.Method) {
+			return zero, ports.ErrTransitionObservationPending
 		}
 	case "backup-unverified":
 		if req.Method == backupArchiveCall {

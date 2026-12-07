@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/codename-dev/codename/internal/model"
@@ -30,6 +31,12 @@ type TransitionAdoptionEvidence struct {
 	PreviousRouteDigest                      work.Digest `json:",omitzero"`
 	PreviousRouteGeneration                  uint64      `json:",omitempty"`
 }
+
+// ErrTransitionObservationPending marks a review that failed only because the
+// current session has no stored report at the review floor yet. The signer
+// commits the floor with the heartbeat, while the worker stores the report it
+// covers from the inbox later.
+var ErrTransitionObservationPending = errors.New("transition review is waiting for a stored observation at its floor")
 
 type TransitionAdoptionReviewer func(context.Context, TransitionAdoptionRequest) (TransitionAdoptionEvidence, error)
 

@@ -407,12 +407,7 @@ func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) e
 			}
 			return nil
 		}
-		releases.TransitionConfirm = func(ctx context.Context, request ports.TransitionAdoptionConfirmation) error {
-			if err := confirm(ctx, request); err != nil {
-				return errcode.PLAN003
-			}
-			return nil
-		}
+		releases.TransitionConfirm, releases.TransitionAwait = awaitedTransitionConfirm(confirm), awaitedTransitionReview(review)
 		releases.TransitionReview = func(ctx context.Context, request ports.TransitionAdoptionRequest) (ports.TransitionAdoptionEvidence, error) {
 			evidence, err := review(ctx, request)
 			if err != nil {
@@ -628,4 +623,34 @@ func deriveAPIKey(key secretvalue.Value, purpose string) (work.Digest, error) {
 		return nil
 	})
 	return derived, err
+}
+
+// awaitedTransitionConfirm confirms an adoption apply outside its tenant
+// transaction and waits while the signer only lacks the stored observation.
+func awaitedTransitionConfirm(confirm ports.TransitionAdoptionConfirmer) ports.TransitionAdoptionConfirmer {
+	return func(ctx context.Context, request ports.TransitionAdoptionConfirmation) error {
+		err := awaitTransitionObservation(ctx, transitionObservationWait, func(ctx context.Context) error {
+			return confirm(ctx, request)
+		})
+		if errors.Is(err, ports.ErrTransitionObservationPending) {
+			return errcode.RUN002
+		}
+		if err != nil {
+			return errcode.PLAN003
+		}
+		return nil
+	}
+}
+
+// awaitedTransitionReview waits before an adoption plan's transaction. The
+// plan's own review decides after authorization, so a review that still
+// waits answers E-RUN-002 from there.
+func awaitedTransitionReview(review ports.TransitionAdoptionReviewer) func(context.Context, ports.TransitionAdoptionRequest) error {
+	return func(ctx context.Context, request ports.TransitionAdoptionRequest) error {
+		_ = awaitTransitionObservation(ctx, transitionObservationWait, func(ctx context.Context) error {
+			_, err := review(ctx, request)
+			return err
+		})
+		return nil
+	}
 }
