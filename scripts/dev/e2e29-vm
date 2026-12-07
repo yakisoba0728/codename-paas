@@ -21,7 +21,7 @@ port=${E2E29_VM_SSH_PORT:-32910}
 name=cn-e2e29-vm
 memory_mib=1024
 ssh_options=(-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o GlobalKnownHostsFile=/dev/null
-    -o "UserKnownHostsFile=$state/known_hosts" -o IdentitiesOnly=yes -o ServerAliveInterval=15 -i "$state/ssh")
+    -o "UserKnownHostsFile=$state/known_hosts" -o IdentitiesOnly=yes -o User=ubuntu -o ServerAliveInterval=15 -i "$state/ssh")
 
 start() {
     local base=${E2E29_VM_BASE:?E2E29_VM_BASE must name the Ubuntu 24.04 cloud image}
@@ -63,11 +63,11 @@ CLOUD
 
 wait_ready() {
     local deadline=$((SECONDS + 300))
-    until ssh -n "${ssh_options[@]}" -p "$port" ubuntu@127.0.0.1 true >/dev/null 2>&1; do
+    until ssh -n "${ssh_options[@]}" -p "$port" 127.0.0.1 true >/dev/null 2>&1; do
         (( SECONDS < deadline )) || fail "SSH did not come up"
         sleep 2
     done
-    ssh -n "${ssh_options[@]}" -p "$port" ubuntu@127.0.0.1 'cloud-init status --wait >/dev/null; hostname; uname -r;
+    ssh -n "${ssh_options[@]}" -p "$port" 127.0.0.1 'cloud-init status --wait >/dev/null; hostname; uname -r;
         grep -E "^(MemTotal|SwapTotal):" /proc/meminfo; nproc'
 }
 
@@ -91,9 +91,9 @@ shift || true
 case "$action" in
     start) start ;;
     wait) wait_ready ;;
-    ssh) exec ssh "${ssh_options[@]}" -p "$port" ubuntu@127.0.0.1 "$@" ;;
-    copy) exec scp -q "${ssh_options[@]}" -P "$port" "$@" ubuntu@127.0.0.1:/tmp/ ;;
-    tunnel) exec ssh -n -N -o ExitOnForwardFailure=yes "${ssh_options[@]}" -p "$port" -L "$1" ubuntu@127.0.0.1 ;;
+    ssh) exec ssh "${ssh_options[@]}" -p "$port" 127.0.0.1 "$@" ;;
+    copy) exec scp -q "${ssh_options[@]}" -P "$port" "$@" 127.0.0.1:/tmp/ ;;
+    tunnel) exec ssh -n -N -o ExitOnForwardFailure=yes "${ssh_options[@]}" -p "$port" -L "$1" 127.0.0.1 ;;
     clean) clean ;;
     *) fail "usage: e2e29-vm start|wait|ssh|copy|tunnel|clean" ;;
 esac
