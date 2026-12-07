@@ -1,8 +1,6 @@
 package releases
 
 import (
-	"slices"
-
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -63,8 +61,8 @@ func (s *State) setAdoptedServing(placement, target, agent work.ID, serving Revi
 		basis.Targets = make(map[work.ID]TargetState)
 	}
 	selected := basis.Targets[target]
-	if selected.Serving.valid() && selected.Serving != serving && !slices.Contains(selected.Retained, selected.Serving) {
-		selected.Retained = append(selected.Retained, selected.Serving)
+	if selected.Serving != serving {
+		retain(&selected, RetainedInstance{Revision: selected.Serving}, selected.AppliedOrdinal)
 	}
 	if spec.Ref.Kind == work.RuntimeDocker || selected.Serving != serving {
 		selected.AppliedOrdinal = ordinal

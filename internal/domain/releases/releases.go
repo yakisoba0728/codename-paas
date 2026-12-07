@@ -45,7 +45,35 @@ type TargetState struct {
 	Target         Target
 	Serving        Revision
 	AppliedOrdinal uint64
-	Retained       []Revision
+	Retained       []RetainedInstance
+}
+
+// RetainedInstance is an instance a target keeps protected until it is
+// retired: its revision, its restart ordinal, the operation that started it and
+// whether it is a failed candidate. It embeds the revision, so an element
+// written before the other fields read as before. Such an element has no
+// ordinal and only protects its revision (failed-candidate follow-up ruling
+// R-3).
+type RetainedInstance struct {
+	Revision
+	RestartOrdinal *uint64 `json:",omitempty"`
+	Operation      work.ID `json:",omitzero"`
+	Candidate      bool    `json:",omitzero"`
+}
+
+// Instance returns the retained instance of a revision at a restart ordinal.
+func Instance(revision Revision, ordinal uint64) RetainedInstance {
+	return RetainedInstance{Revision: revision, RestartOrdinal: &ordinal}
+}
+
+// Is reports whether the element is the instance of the revision at the
+// ordinal. A Kubernetes target keeps one instance per revision. A Docker
+// element needs its ordinal, so one written without it never matches.
+func (r RetainedInstance) Is(kind work.RuntimeKind, revision Revision, ordinal uint64) bool {
+	if r.Revision != revision {
+		return false
+	}
+	return kind == work.RuntimeKubernetes || (r.RestartOrdinal != nil && *r.RestartOrdinal == ordinal)
 }
 
 type PlacementState struct {

@@ -11,7 +11,7 @@ func (p PlacementState) protects(revision Revision) bool {
 		return true
 	}
 	for _, target := range p.Targets {
-		if revision == target.Serving || slices.Contains(target.Retained, revision) {
+		if revision == target.Serving || slices.ContainsFunc(target.Retained, func(r RetainedInstance) bool { return r.Revision == revision }) {
 			return true
 		}
 	}
@@ -55,7 +55,7 @@ func (s State) ProtectsDigest(digest work.Digest) bool {
 			return true
 		}
 		for _, target := range placement.Targets {
-			if target.Serving.Digest == digest || slices.ContainsFunc(target.Retained, func(r Revision) bool {
+			if target.Serving.Digest == digest || slices.ContainsFunc(target.Retained, func(r RetainedInstance) bool {
 				return r.Digest == digest
 			}) {
 				return true
