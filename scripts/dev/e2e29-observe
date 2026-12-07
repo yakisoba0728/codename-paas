@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Independent host-side observer for E2E-29 in the evaluation 1 GiB VM.
+
+It runs outside the guest. TestE2E29 inside the guest writes each assertion's target to the handoff directory; this
+observer reads it over SSH, reaches the guest's loopback listeners through its own SSH forward, checks the answer
+with the fixture's CA, and writes the verdict back. Alongside it samples the guest's memory and kernel OOM log.
+
+    e2e29-observe VM_SCRIPT HANDOFF_DIR REPORT_JSON
+"""
+
+import http.client
+import json
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from urllib.parse import urlsplit
+
+MAX_MEM_KIB = 1024 * 1024
+OOM_PATTERN = "Out of memory|oom-kill|invoked oom-killer"
+HTTPS_SAMPLES = 20
+
+
+def guest(vm, command, data=None, timeout=60):
+    return subprocess.run([vm, "ssh", command], input=data, capture_output=True, check=True, timeout=timeout).stdout
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class Forward:
+    """Own SSH forward from a host loopback port to one guest listener."""
+
+    def __init__(self, vm, address):
+        self.port = free_port()
+        self.process = subprocess.Popen([vm, "tunnel", f"127.0.0.1:{self.port}:{address}"],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                return
+            except OSError:
+                time.sleep(0.2)
+        self.close()
+        raise RuntimeError(f"no forward to {address}")
+
+    def close(self):
+        self.process.terminate()
+        self.process.wait(10)
+
+
+def https(port, server_name, host_header, ca, method="GET", path="/", token=None, body=None):
+    with tempfile.NamedTemporaryFile("w", suffix=".pem") as bundle:
+        bundle.write(ca)
+        bundle.flush()
+        context = ssl.create_default_context(cafile=bundle.name)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    raw = socket.create_connection(("127.0.0.1", port), timeout=10)
+    connection = http.client.HTTPSConnection("127.0.0.1", port, timeout=20, context=context)
+    connection.sock = context.wrap_socket(raw, server_hostname=server_name)
+    headers = {"Host": host_header}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    payload = None
+    if body is not None:
+        payload = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+        headers["Idempotency-Key"] = "e2e29-observer-" + uuid.uuid4().hex
+    try:
+        connection.request(method, path, payload, headers)
+        response = connection.getresponse()
+        return response.status, dict(response.getheaders()), response.read(65536)
+    finally:
+        connection.close()
+
+
+def observe_build(vm, request):
+    origin = urlsplit(request["origin"])
+    forward = Forward(vm, origin.netloc)
+    try:
+        status, _, raw = https(forward.port, origin.hostname, origin.netloc, request["ca"], "POST", request["path"],
+                               request["token"], request["body"])
+    finally:
+        forward.close()
+    problem = json.loads(raw or b"{}")
+    detail = problem.get("detail", "")
+    evidence = {"status": status, "code": problem.get("code"), "detail": detail}
+    passed = status == 422 and problem.get("code") == "E-RUN-002" and "2 GiB" in detail
+    return passed, evidence
+
+
+def observe_oci(vm, request):
+    forward = Forward(vm, request["public"])
+    samples = []
+    try:
+        for _ in range(HTTPS_SAMPLES):
+            status, headers, _ = https(forward.port, request["host"], request["host"], request["ca"])
+            samples.append({"status": status, "variant": headers.get("X-Codename-Fixture-Variant")})
+            time.sleep(0.25)
+    finally:
+        forward.close()
+    passed = all(item == {"status": 200, "variant": request["variant"]} for item in samples)
+    return passed, {"samples": len(samples), "ok": sum(item["status"] == 200 for item in samples),
+                    "variants": sorted({str(item["variant"]) for item in samples})}
+
+
+def memory(vm):
+    fields = {}
+    for line in guest(vm, "cat /proc/meminfo").decode().splitlines():
+        key, value = line.split(":", 1)
+        fields[key] = int(value.split()[0])
+    return fields
+
+
+def main():
+    vm, handoff, report_path = sys.argv[1:4]
+    boot = guest(vm, "cat /proc/sys/kernel/random/boot_id").decode().strip()
+    total = memory(vm)["MemTotal"]
+    report = {"boot_id": boot, "mem_total_kib": total, "observations": {}, "min_available_kib": None}
+    pending = {"build": observe_build, "oci": observe_oci}
+    deadline = time.monotonic() + float(os.environ.get("E2E29_OBSERVE_SECONDS", "3600"))
+    report["ssh_failures"] = 0
+    while pending and time.monotonic() < deadline:
+        try:
+            available = memory(vm)["MemAvailable"]
+            listed = guest(vm, f"ls -1 {handoff} 2>/dev/null || true").decode().split()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            # Under memory pressure the guest's sshd can miss a round; the next round reads the handoff again.
+            report["ssh_failures"] += 1
+            time.sleep(2)
+            continue
+        if report["min_available_kib"] is None or available < report["min_available_kib"]:
+            report["min_available_kib"] = available
+        for name in [name for name in pending if f"{name}.json" in listed]:
+            request = json.loads(guest(vm, f"cat {handoff}/{name}.json"))
+            try:
+                passed, evidence = pending.pop(name)(vm, request)
+                reason = "" if passed else json.dumps(evidence, ensure_ascii=False)
+            except (OSError, RuntimeError, ValueError, http.client.HTTPException, ssl.SSLError) as error:
+                passed, evidence, reason = False, {"error": type(error).__name__}, f"{type(error).__name__}: {error}"
+            report["observations"][name] = {"passed": passed, **evidence}
+            verdict = json.dumps({"passed": passed, "reason": reason}).encode()
+            guest(vm, f"cat > {handoff}/.{name}.verdict && mv {handoff}/.{name}.verdict {handoff}/{name}.verdict", verdict)
+        time.sleep(2)
+    oom = guest(vm, f"sudo journalctl -k -b --no-pager | grep -c -E '{OOM_PATTERN}' || true").decode().strip()
+    report.update(oom_events=int(oom or 0),
+                  boot_unchanged=guest(vm, "cat /proc/sys/kernel/random/boot_id").decode().strip() == boot,
+                  missing=sorted(pending))
+    report["passed"] = (not pending and all(item["passed"] for item in report["observations"].values())
+                        and total <= MAX_MEM_KIB and report["oom_events"] == 0 and report["boot_unchanged"])
+    with open(report_path, "w", encoding="utf-8") as output:
+        json.dump(report, output, indent=2, ensure_ascii=False)
+    print(json.dumps(report, ensure_ascii=False))
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
