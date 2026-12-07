@@ -240,14 +240,30 @@ func testEndpointReconciliation(t *testing.T, executor *adapter.Executor, admin 
 			t.Fatalf("expected one ready workload Pod: %d", len(before.Items))
 		}
 		old := before.Items[0]
-		check(t, pods.Delete(t.Context(), old.Name, meta.DeleteOptions{GracePeriodSeconds: new(int64(0)), Preconditions: &meta.Preconditions{UID: &old.UID}}))
+		check(t, deleteFixtureByUID(t.Context(), old.UID, func(ctx context.Context) error {
+			return pods.Delete(ctx, old.Name, meta.DeleteOptions{GracePeriodSeconds: new(int64(0)), Preconditions: &meta.Preconditions{UID: &old.UID}})
+		}, func(ctx context.Context) (types.UID, error) {
+			pod, err := pods.Get(ctx, old.Name, meta.GetOptions{})
+			if err != nil {
+				return "", err
+			}
+			return pod.UID, nil
+		}))
 		waitForEndpointIdentity(t, executor, admin, placement, ns, 1, old.UID)
 		controller := meta.GetControllerOfNoCopy(&old)
 		if controller == nil || controller.Kind != "ReplicaSet" {
 			t.Fatal("expected a ReplicaSet-owned Pod")
 		}
-		check(t, sets.Delete(t.Context(), controller.Name, meta.DeleteOptions{
-			PropagationPolicy: new(meta.DeletePropagationForeground), Preconditions: &meta.Preconditions{UID: &controller.UID},
+		check(t, deleteFixtureByUID(t.Context(), controller.UID, func(ctx context.Context) error {
+			return sets.Delete(ctx, controller.Name, meta.DeleteOptions{
+				PropagationPolicy: new(meta.DeletePropagationForeground), Preconditions: &meta.Preconditions{UID: &controller.UID},
+			})
+		}, func(ctx context.Context) (types.UID, error) {
+			set, err := sets.Get(ctx, controller.Name, meta.GetOptions{})
+			if err != nil {
+				return "", err
+			}
+			return set.UID, nil
 		}))
 		waitForReplicaSetReplacement(t, admin, ns, deployment.UID, controller.UID)
 		waitForEndpointIdentity(t, executor, admin, placement, ns, 1, old.UID)
