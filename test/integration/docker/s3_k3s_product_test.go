@@ -8,6 +8,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -22,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/jackc/pgx/v5"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -68,19 +71,20 @@ func TestS3ProductKubernetesTransitionAdoption(t *testing.T) {
 		t.Fatalf("replacement connector enrollment returned %d: %s", code, run.output())
 	}
 	f.serveEnrolledConnector(replacement, target, namespace, gatewayNamespace)
-	lab.wait("the new connector has a signed stable Service observation and the previous write permit has expired", 90*time.Second, func() bool {
-		var ready bool
-		lab.query(`SELECT EXISTS (
-SELECT FROM resource_observations obs JOIN agent_progress_checkpoints c ON (c.org_id,c.agent_id,c.active_session_id)
-    =(obs.org_id,obs.agent_id,obs.report_session_id)
-JOIN agent_observation_watermarks wm ON (wm.org_id,wm.agent_id,wm.session_id,wm.heartbeat_sequence)
-    =(c.org_id,c.agent_id,c.active_session_id,c.observation_heartbeat_sequence)
-WHERE obs.agent_id=$1 AND obs.report_counter=0 AND obs.observation->>'resource_id'=$2::uuid::text
-    AND obs.observation->>'revision_id'=$3 AND obs.observation->'conditions' ? 'RESOURCE_CONDITION_SERVING'
-    AND c.observation_lease_until>statement_timestamp() AND wm.resource_id=$2::uuid)
-AND NOT EXISTS (SELECT FROM step_signing_intents WHERE operation_id=$4 AND expires_at>statement_timestamp())`,
-			&ready, replacementID, k3sService, first.revision, held.operation)
-		return ready
+	// The adoption plan and its apply each run the signer's transition review.
+	// Wait for what that review accepts, and report it if the apply fails.
+	defer func() {
+		if t.Failed() {
+			_, state := lab.s3ReviewState(replacementID, first.revision)
+			t.Logf("transition review input at failure: %s", state)
+		}
+	}()
+	lab.wait("the new connector's latest heartbeat covers its signed stable Service report and the previous write permit has expired", 90*time.Second, func() bool {
+		var expired bool
+		lab.query(`SELECT NOT EXISTS (SELECT FROM step_signing_intents WHERE operation_id=$1 AND expires_at>statement_timestamp())`,
+			&expired, held.operation)
+		ready, _ := lab.s3ReviewState(replacementID, first.revision)
+		return expired && ready
 	})
 	lab.assertS3GatewayRevision(first.revision)
 
@@ -327,6 +331,48 @@ WHERE i.operation_id=$1 AND i.step_no=2 AND i.agent_id=$2 AND used.adoption_oper
 		lab.t.Fatal("the first signed connector shift did not use the adopted selector and higher fence")
 	}
 	lab.assertS3GatewayRevision(held.revision)
+}
+
+// s3ReviewState reads what the signer's transition review reads for the
+// connector's Service: the watermark in the current heartbeat and the one
+// stored signed report. The review needs that report to be at or above the
+// watermark, to carry the checkpoint's journal counter and to be serving.
+// The connector can advance the watermark before the worker stores the
+// report it covers, so the stored row alone does not show readiness.
+func (lab *k3sLab) s3ReviewState(agent work.ID, revision string) (bool, string) {
+	lab.t.Helper()
+	var signing, signature []byte
+	var floor, counter int64
+	var leased, current bool
+	err := lab.r2Fixture.admin.QueryRow(lab.ctx, `
+SELECT coalesce(obs.report_signing_bytes,''::bytea),coalesce(obs.report_signature,''::bytea),wm.observation_sequence,c.counter::bigint,
+    c.observation_lease_until>statement_timestamp(),obs.report_session_id IS NOT DISTINCT FROM c.active_session_id
+FROM agent_progress_checkpoints c
+JOIN agent_observation_watermarks wm ON (wm.org_id,wm.agent_id,wm.session_id,wm.heartbeat_sequence)
+    =(c.org_id,c.agent_id,c.active_session_id,c.observation_heartbeat_sequence) AND wm.resource_id=$2::uuid
+LEFT JOIN resource_observations obs ON (obs.org_id,obs.agent_id)=(c.org_id,c.agent_id)
+    AND obs.observation->>'resource_id'=$2::uuid::text
+WHERE c.agent_id=$1`, agent, k3sService).Scan(&signing, &signature, &floor, &counter, &leased, &current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, "the current heartbeat has no watermark for the Service"
+	}
+	check(lab.t, err)
+	if len(signing) == 0 {
+		return false, fmt.Sprintf("no stored report, watermark=%d", floor)
+	}
+	report, err := agentwire.DecodeCommittedObservation(signing, signature)
+	if err != nil {
+		return false, fmt.Sprintf("stored report does not decode: %v", err)
+	}
+	seen, err := agentwire.ParseResourceObservation(report, time.Now())
+	if err != nil {
+		return false, fmt.Sprintf("stored report is not current: %v", err)
+	}
+	serving := agentwire.IsServingResourceObservation(report)
+	state := fmt.Sprintf("lease=%t current-session=%t watermark=%d report=%d journal=%d/%d revision=%s serving=%t age=%s",
+		leased, current, floor, seen.Sequence, seen.Counter, counter, seen.Revision, serving, time.Since(seen.ObservedAt).Round(time.Millisecond))
+	return leased && current && floor > 0 && seen.Sequence >= uint64(floor) && seen.Counter == uint64(counter) &&
+		seen.Revision.String() == revision && serving, state
 }
 
 func (api r4REST) planS3Adoption(incident, resource, target string) server.ChangePlan {
