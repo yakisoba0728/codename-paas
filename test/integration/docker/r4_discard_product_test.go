@@ -92,12 +92,13 @@ func testR4ProductDiscard(t *testing.T, mode r4DiscardCase) {
 	if mode == r4DiscardPolicyChanged {
 		// The retirement carries the generation the node's session is bound
 		// to, past the one the operation was accepted with.
-		var accepted, current, signed int64
-		f.query(`SELECT o.policy_generation, org.policy_generation, i.policy_generation
+		var generations []int64
+		f.query(`SELECT ARRAY[o.policy_generation::bigint, org.policy_generation::bigint, i.policy_generation::bigint]
 FROM codename.operations o JOIN codename.organizations org ON org.id = o.org_id
 JOIN codename.step_signing_intents i ON (i.org_id, i.operation_id) = (o.org_id, o.id)
 JOIN codename.signed_envelopes e ON (e.org_id, e.operation_id, e.step_no, e.sequence_no) = (i.org_id, i.operation_id, i.step_no, i.sequence_no)
-WHERE o.id=$1 AND i.authorized_action='RetireRevision'`, &accepted, &current, &signed, failedDeploy)
+WHERE o.id=$1 AND i.authorized_action='RetireRevision'`, &generations, failedDeploy)
+		accepted, current, signed := generations[0], generations[1], generations[2]
 		if current <= accepted || signed != current {
 			t.Fatalf("the discard must be signed with the session generation %d, accepted %d, signed %d", current, accepted, signed)
 		}
