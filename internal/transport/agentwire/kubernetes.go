@@ -11,7 +11,8 @@ import (
 )
 
 func KubernetesCompatibility(base Compatibility) Compatibility {
-	base.Capabilities = []string{KubernetesInventoryCapability, work.CapabilityRestart, KubernetesGatewayRouteCapability}
+	base.Capabilities = []string{KubernetesInventoryCapability, work.CapabilityRestart, KubernetesGatewayRouteCapability,
+		RouteServingCertificateCapability}
 	return base
 }
 

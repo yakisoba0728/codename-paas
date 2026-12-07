@@ -17,6 +17,8 @@ type ResourceReport struct {
 	DockerServing                      bool
 	// RouteReady marks a route report whose public probe passed.
 	RouteReady bool
+	// Certificate is the leaf the node's route probe verified for the route host (D-014, 2026-12-08).
+	Certificate *ServingCertificate
 }
 
 type RouteTransitionReport struct {

@@ -4,6 +4,7 @@ package docker_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"net"
@@ -63,7 +64,13 @@ func newK3sGatewayProbe(t *testing.T) runtime.DataPlaneProbe {
 			return runtime.PublicProbe{}, err
 		}
 		_ = response.Body.Close()
-		return runtime.PublicProbe{Connectivity: runtime.Connectivity{Reachable: true}, TLSValid: true, StatusCode: response.StatusCode}, nil
+		result := runtime.PublicProbe{Connectivity: runtime.Connectivity{Reachable: true}, TLSValid: true, StatusCode: response.StatusCode}
+		// As the product probe does, report the leaf whose chain and name the handshake verified for the host.
+		if state := response.TLS; state != nil && len(state.VerifiedChains) != 0 && state.ServerName == string(host) {
+			leaf := state.PeerCertificates[0]
+			result.Certificate = &runtime.ServingCertificate{LeafSHA256: sha256.Sum256(leaf.Raw), NotAfter: leaf.NotAfter.UTC(), ServerName: host}
+		}
+		return result, nil
 	})
 	check(t, err)
 	return k3sGatewayProbe{prober}
@@ -108,6 +115,9 @@ WHERE operation_id=$1 AND phase<>'Accepted'`, &receipts, operation)
 		lab.t.Fatalf("the confirmed K route is not Ready at its generation: %+v", view.Status)
 	}
 	lab.assertS3GatewayRevision(revision)
+	leaf := lab.assertCertManagerRoute()
+	lab.t.Logf("E2E-04 K: 제품 라우트 Gateway가 cert-manager 발급 인증서(일련번호 %x, 만료 %s)로 HTTPS·WSS 응답, 승인·Ready CertificateRequest와 Secret이 같은 인증서",
+		leaf.SerialNumber, leaf.NotAfter.Format(time.RFC3339))
 	lab.t.Logf("T-KR1 제품 경로 종단: 계획 201 -> 적용 202 -> 서명 ApplyRoute -> 커넥터 HTTPRoute %s, Gateway Accepted·ResolvedRefs -> Host/SNI 탐침 확인 -> 작업 Succeeded, 라우트 Ready(API %s, 관측 세대 %d)",
 		routes[0].Name, view.Status.Phase, view.Status.ObservedGeneration)
 	return route

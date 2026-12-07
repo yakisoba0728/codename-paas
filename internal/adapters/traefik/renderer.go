@@ -27,6 +27,8 @@ const defaultProbeTimeout = 10 * time.Second
 type ProbeResponse struct {
 	StatusCode int
 	Revision   string
+	// Certificate is the leaf a TLS probe verified for the requested host, if the probe used TLS.
+	Certificate *runtime.ServingCertificate
 }
 
 // Probe requests the approved host on this edge. An ACME edge probe must verify its TLS chain and SNI.
@@ -391,7 +393,11 @@ func (r *Renderer) observe(ctx context.Context, ref runtime.ResourceRef, public 
 		intent := known.intent()
 		observation.Transition = &intent
 	}
-	observation.ReadyAt, err = r.waitForRoute(ctx, known.Hostname, known.Revision)
+	var served *runtime.ServingCertificate
+	observation.ReadyAt, served, err = r.probeRoute(ctx, known.Hostname, known.Revision)
+	if served != nil && served.ServerName == known.Hostname {
+		observation.Certificate = served
+	}
 	if err == nil && public && r.publicProbe != nil {
 		observation.ReadyAt = r.publicReadyAt(ctx, known.Hostname)
 	}
@@ -399,6 +405,12 @@ func (r *Renderer) observe(ctx context.Context, ref runtime.ResourceRef, public 
 }
 
 func (r *Renderer) waitForRoute(ctx context.Context, host runtime.ApprovedHostname, revision string) (time.Time, error) {
+	ready, _, err := r.probeRoute(ctx, host, revision)
+	return ready, err
+}
+
+// probeRoute waits for the route's revision and returns the certificate the passing probe verified.
+func (r *Renderer) probeRoute(ctx context.Context, host runtime.ApprovedHostname, revision string) (time.Time, *runtime.ServingCertificate, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.probeTimeout)
 	defer cancel()
 	ticker := time.NewTicker(25 * time.Millisecond)
@@ -406,14 +418,14 @@ func (r *Renderer) waitForRoute(ctx context.Context, host runtime.ApprovedHostna
 	for ctx.Err() == nil {
 		response, err := r.probe(ctx, host)
 		if err == nil && ctx.Err() == nil && matches(response, revision) {
-			return time.Now().UTC(), nil
+			return time.Now().UTC(), response.Certificate, nil
 		}
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
 		}
 	}
-	return time.Time{}, fmt.Errorf("%w: route probe: %w", ErrRoute, ctx.Err())
+	return time.Time{}, nil, fmt.Errorf("%w: route probe: %w", ErrRoute, ctx.Err())
 }
 
 func matches(response ProbeResponse, revision string) bool {

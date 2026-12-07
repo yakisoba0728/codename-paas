@@ -123,13 +123,15 @@ func (s runtimeSessionConfig) bindRuntimeExecutor(runner *session.Session, confi
 	engine := executor.Executor{Journal: components.Journal, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
 	if _, ok := components.Executor.(executor.EdgeRoutes); ok {
-		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability, workcodec.EdgeRouteBindingCapability)
+		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability, workcodec.EdgeRouteBindingCapability,
+			workcodec.RouteServingCertificateCapability)
 		runner.Actions[work.ActionApplyRoute] = workcodec.EdgeRouteRequirement()
 	}
 	if config.Role == work.RoleClusterConnector {
 		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, work.CapabilityRestart)
 		if config.Kubernetes != nil && kubernetesGatewayRoutes(config.Kubernetes.Routing).Accepts() {
-			runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.KubernetesGatewayRouteCapability)
+			runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.KubernetesGatewayRouteCapability,
+				workcodec.RouteServingCertificateCapability)
 			runner.Actions[work.ActionApplyRoute] = workcodec.KubernetesGatewayRouteRequirement()
 		}
 		configureClusterVerification(runner, config, components.Executor, s.Organization)

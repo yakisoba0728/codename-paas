@@ -293,24 +293,31 @@ func (e *Executor) confirmRoute(ctx context.Context, stamp meta.ObjectMeta, spec
 // routeServing probes host through the stable Service for the revision its
 // selector names.
 func (e *Executor) routeServing(ctx context.Context, backend *core.Service, placement runtime.ID, host runtime.ApprovedHostname) (bool, error) {
+	ready, _, err := e.routeServingCertificate(ctx, backend, placement, host)
+	return ready, err
+}
+
+// routeServingCertificate is routeServing that also returns the leaf the host probe verified.
+func (e *Executor) routeServingCertificate(ctx context.Context, backend *core.Service, placement runtime.ID,
+	host runtime.ApprovedHostname) (bool, *runtime.ServingCertificate, error) {
 	revision, err := work.ParseID(backend.Spec.Selector[revisionKey])
 	if err != nil {
-		return false, ErrBackend
+		return false, nil, ErrBackend
 	}
 	// As activeRevision does, the selected revision decides ownership
 	// whatever stamp a later restart wrote.
 	stamp := e.metadata(runtime.ResourceRef{ID: placement, Generation: math.MaxUint64, Fence: math.MaxUint64})
 	deployment, err := e.revisionDeployment(ctx, stamp, revision)
 	if err != nil || deployment == nil || deployment.Spec.Replicas == nil {
-		return false, err
+		return false, nil, err
 	}
 	// The probe expects the stamp the serving Deployment carries, as Observe does.
 	resource, err := ownedStamp(deployment, &stamp)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	expected := runtime.ExpectedService{Resource: resource, Revision: revision, Path: "/"}
-	return e.serving(ctx, backend, deploymentTarget(deployment, *deployment.Spec.Replicas), host, expected)
+	return e.servingCertificate(ctx, backend, deploymentTarget(deployment, *deployment.Spec.Replicas), host, expected)
 }
 
 // routeResource reads the HTTPRoute a route resource owns. Only a Gateway
@@ -367,13 +374,14 @@ func (e *Executor) observeRouteResource(ctx context.Context, route *gateway.HTTP
 	if err != nil {
 		return err
 	}
-	ready, err := e.routeServing(ctx, backend, placement, host)
+	ready, served, err := e.routeServingCertificate(ctx, backend, placement, host)
 	if err != nil || !ready {
 		return err
 	}
 	observation.Ready = true
 	observation.Conditions = append(observation.Conditions, work.ResourceServing)
 	observation.Edge.ReadyAt = observation.ObservedAt
+	observation.Edge.Certificate = served
 	return nil
 }
 

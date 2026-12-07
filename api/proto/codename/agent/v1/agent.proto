@@ -220,6 +220,16 @@ message ResourceObservation {
   optional uint64 restart_ordinal = 27;
   // 현재 라우트의 전체 구성 증거다. 준비 부분집합은 ready_edge_backends에 남긴다.
   RouteTransitionEvidence route_transition_evidence = 28;
+  // 라우트 탐침이 검증한 서빙 인증서다. 검증한 탐침이 없으면 비운다(D-014 해석 2026-12-08).
+  RouteServingCertificate serving_certificate = 30;
+}
+
+message RouteServingCertificate {
+  // 응답 leaf 인증서 DER의 SHA-256이다.
+  bytes leaf_sha256 = 1;
+  google.protobuf.Timestamp not_after = 2;
+  // 탐침에 쓴 SNI이며 라우트 호스트 이름과 같다.
+  string server_name = 3;
 }
 
 message RouteTransitionEvidence {

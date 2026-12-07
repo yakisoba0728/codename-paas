@@ -83,7 +83,7 @@ func gatewayCompatibility() agentwire.Compatibility {
 		version = agentwire.HeldRetryEdgeVersion
 	}
 	return agentwire.Compatibility{Version: version, MinProtocol: 1, Protocol: 1, JournalSchema: 1,
-		Capabilities: []string{agentwire.EdgeRouteCapability, agentwire.EdgeRouteBindingCapability}}
+		Capabilities: []string{agentwire.EdgeRouteCapability, agentwire.EdgeRouteBindingCapability, agentwire.RouteServingCertificateCapability}}
 }
 
 func NewGatewaySessionDependencies(endpoint cpipc.Endpoint) (GatewayDependencies, error) {

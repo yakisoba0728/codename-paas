@@ -37,7 +37,7 @@ func (q *Queries) AddApprovedRouteGroup(ctx context.Context, arg AddApprovedRout
 
 const applyManualEdgeRoute = `-- name: ApplyManualEdgeRoute :execrows
 UPDATE routes r SET application_id=$1,service_id=$2,port_name=$3::text::dns_label,
-    route_generation=r.route_generation+1,updated_at=statement_timestamp()
+    route_generation=r.route_generation+1,updated_at=statement_timestamp(),certificate_expires_at=NULL
 FROM operations o
 WHERE (r.org_id,r.project_id,r.environment_id,r.id)=(o.org_id,o.project_id,o.environment_id,o.subject_id)
   AND o.org_id=$4 AND o.plan_id=$5 AND o.action='planRouteSet'
@@ -396,7 +396,7 @@ func (q *Queries) RoutePlanTunnel(ctx context.Context, arg RoutePlanTunnelParams
 }
 
 const stageApprovedRouteChange = `-- name: StageApprovedRouteChange :execrows
-UPDATE routes r SET route_generation=route_generation+1,updated_at=statement_timestamp(),
+UPDATE routes r SET route_generation=route_generation+1,updated_at=statement_timestamp(),certificate_expires_at=NULL,
     pending_operation_id=o.id,pending_change=$1,
     pending_exposure_mode=$2,pending_tunnel_id=$3,
     pending_account_id=$4

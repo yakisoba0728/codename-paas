@@ -33,9 +33,8 @@ HELD_MCP = "보류 해소 계획의 비신뢰 출력과 MCP 조회 경계"
 FIRST_OWNER_MFA = "같은 새 설치에서 첫 관리자의 시크릿·백업 목적지 step-up"
 
 ROLE_GATE = {
-    "required": ["E2E-02", "E2E-03", "E2E-05", "E2E-06", "E2E-09", "E2E-10", "E2E-11", "E2E-14", "E2E-23"],
+    "required": ["E2E-02", "E2E-03", "E2E-04", "E2E-05", "E2E-06", "E2E-09", "E2E-10", "E2E-11", "E2E-14", "E2E-23"],
     "evidence_only": {
-        "E2E-04": "제품 여정의 Docker ACME·Kubernetes cert-manager 실제 발급 미연결",
         "E2E-15": "실제 앱 로그 스풀·상한과 중단된 작업 임대 회수 단언 미연결",
         "E2E-29": "실제 1 GiB 참조 VM과 독립 외부 관측기 미연결",
     },
@@ -67,8 +66,8 @@ SCENARIOS = {
                        rest=("planSourceConnect", "receiveGitHubWebhook", "planArtifactSubmit", "listArtifact"),
                        remaining="서명·저장소·SHA 일치, 중복 이벤트의 승인 작업 1건"),
     "E2E-04": role_scenario("e2e-04", "OCI·HTTPS·WebSocket", checks=("docker", "k3s-namespace", "k3s-routes", "routing"),
-                       rest=("planArtifactSubmit", "planRouteSet", "getRoute"), units=(ROLE_GATE["evidence_only"]["E2E-04"],),
-                       remaining="라우트 세대·실제 인증서·HTTPS·WebSocket 응답"),
+                       rest=("planArtifactSubmit", "planRouteSet", "getRoute"),
+                       remaining="라우트 세대·실제 인증서·HTTPS·WebSocket 응답", toggles=("CODENAME_E2E_K3S_ROUTES",)),
     "E2E-05": role_scenario("e2e-05", "Docker 백엔드 장애·복구", checks=("docker", "edge-load"),
                        rest=("planServerAdd", "approveEnrollment", "planPlacementGroupSet", "planAppScale"),
                        remaining="D-034 15초·30초, 결손 표시와 수동 재배치"),

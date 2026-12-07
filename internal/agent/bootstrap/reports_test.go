@@ -17,6 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/egress/probe"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -187,11 +188,12 @@ func TestEdgeWithoutACMEOffersOnlyTunnel(t *testing.T) {
 func TestEdgeRouteProbeReadsSelectedTraefik(t *testing.T) {
 	const host = "app.example.test"
 	listener := netip.MustParseAddrPort("127.0.0.1:8000")
-	request := func(_ context.Context, addr netip.AddrPort, gotHost, header string) (int, string, error) {
+	served := &probe.ServedCertificate{LeafSHA256: [32]byte{1}, NotAfter: time.Unix(2000, 0).UTC(), ServerName: host}
+	request := func(_ context.Context, addr netip.AddrPort, gotHost, header string) (int, string, *probe.ServedCertificate, error) {
 		if addr != listener || gotHost != host || header != "" {
 			t.Fatalf("unexpected probe target: %s %q %q", addr, gotHost, header)
 		}
-		return http.StatusOK, "", nil
+		return http.StatusOK, "", served, nil
 	}
 	for _, revision := range []string{strings.Repeat("a", 64), strings.Repeat("b", 64)} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +208,11 @@ func TestEdgeRouteProbeReadsSelectedTraefik(t *testing.T) {
 		got, err := routeProbe(management, listener, request)(t.Context(), host)
 		if err != nil || got.StatusCode != http.StatusOK || got.Revision != revision {
 			t.Fatalf("management endpoint %s: got %+v, %v; want revision %s", management, got, err, revision)
+		}
+		// The verified leaf of the route probe becomes the route's serving certificate.
+		if got.Certificate == nil || got.Certificate.LeafSHA256 != served.LeafSHA256 || !got.Certificate.NotAfter.Equal(served.NotAfter) ||
+			got.Certificate.ServerName != host {
+			t.Fatalf("route probe certificate = %+v", got.Certificate)
 		}
 	}
 }

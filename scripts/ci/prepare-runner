@@ -25,7 +25,8 @@ prepare_rc_images() {
     local -a images=(postgres busybox docker buildkit registry traefik k3s)
     case "$1" in
         ir6-e2e) images+=(minio netshoot pebble pebble-challtestsrv ubuntu) ;;
-        ir6-e2e-roles) ;;
+        # E2E-04 orders its Docker route certificate from a local Pebble CA.
+        ir6-e2e-roles) images+=(pebble pebble-challtestsrv) ;;
         *) printf '등록되지 않은 RC 이미지 준비 잡입니다. %s\n' "$1" >&2; return 2 ;;
     esac
     prepare_images "${images[@]}"

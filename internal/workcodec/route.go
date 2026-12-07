@@ -16,6 +16,9 @@ const (
 	// KubernetesGatewayRouteCapability is agreed by a cluster connector that
 	// applies signed Gateway profile routes (D-029 supplement).
 	KubernetesGatewayRouteCapability = "kubernetes-gateway-route"
+	// RouteServingCertificateCapability is agreed by both peers before a route
+	// report carries ResourceObservation.serving_certificate (D-014, 2026-12-08).
+	RouteServingCertificateCapability = "route-serving-certificate"
 )
 
 func EdgeRouteRequirement() ActionRequirement {

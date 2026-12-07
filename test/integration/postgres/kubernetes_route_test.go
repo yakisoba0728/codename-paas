@@ -13,6 +13,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -731,6 +732,13 @@ JOIN codename.work_receipts r ON (r.org_id,r.operation_id)=(o.org_id,o.id) WHERE
 // resource under the signed route work, as its report loop sends it.
 func (lab *kubernetesRouteLab) routeReport(t *testing.T, key ed25519.PrivateKey, route work.ID, ready bool) (runtime.ResourceReport, runtime.SignedResourceReport) {
 	t.Helper()
+	return lab.servedRouteReport(t, key, route, ready, time.Now().UTC(), nil)
+}
+
+// servedRouteReport is a route report observed at now whose probe verified served, if set.
+func (lab *kubernetesRouteLab) servedRouteReport(t *testing.T, key ed25519.PrivateKey, route work.ID, ready bool, now time.Time,
+	served *runtime.ServingCertificate) (runtime.ResourceReport, runtime.SignedResourceReport) {
+	t.Helper()
 	var operation work.ID
 	var step, generation int64
 	var digest []byte
@@ -738,10 +746,10 @@ func (lab *kubernetesRouteLab) routeReport(t *testing.T, key ed25519.PrivateKey,
 JOIN codename.signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
 WHERE i.resource_id=$1 AND i.role='cluster-connector' ORDER BY i.issued_at DESC LIMIT 1`, route).Scan(&operation, &step, &generation, &digest))
 	ref := work.ResourceRef{ID: route, Generation: work.Generation(generation), Fence: 1}
-	now := time.Now().UTC()
 	seen := runtime.Observation{Resource: ref, ObservedAt: now, Edge: &runtime.RouteObservation{Resource: ref}}
 	if ready {
 		seen.Ready, seen.Conditions, seen.Edge.ReadyAt = true, []work.ResourceCondition{work.ResourceServing}, now
+		seen.Edge.Certificate = served
 	}
 	report := agentwire.RuntimeObservation(ref, seen, runtime.AppliedResource{Generation: ref.Generation, OperationID: operation,
 		Step: work.StepNumber(step), WorkDigest: work.Digest(digest)})
@@ -815,6 +823,7 @@ func (lab *kubernetesRouteLab) checkObservation(t *testing.T, route work.ID) {
 	if stored() != 1 || probed() != 1 {
 		t.Fatalf("confirmed route probe: stored=%d probed=%d", stored(), probed())
 	}
+	lab.checkServingCertificate(t, route, private, store)
 	// A report under work another role signed has no authority.
 	lab.exec(`UPDATE codename.routes SET last_probe_at=NULL WHERE id=$1`, route)
 	parsed, signed := report(true)
@@ -823,6 +832,53 @@ func (lab *kubernetesRouteLab) checkObservation(t *testing.T, route work.ID) {
 	lab.exec(`UPDATE codename.step_signing_intents SET role='cluster-connector' WHERE resource_id=$1 AND role='edge'`, route)
 	if probed() != 0 {
 		t.Fatal("a route report under another role's work became the last probe")
+	}
+}
+
+// checkServingCertificate is the route expiry rule (D-014, 2026-12-08): only a newer verified probe of the confirmed
+// current generation for the route's own host sets certificate_expires_at, and a renewed leaf replaces it.
+func (lab *kubernetesRouteLab) checkServingCertificate(t *testing.T, route work.ID, key ed25519.PrivateKey,
+	store func(runtime.ResourceReport, runtime.SignedResourceReport)) {
+	t.Helper()
+	var host string
+	require(t, lab.admin.QueryRow(lab.ctx, `SELECT host::text FROM codename.routes WHERE id=$1`, route).Scan(&host))
+	expiry := func() *time.Time {
+		var at *time.Time
+		require(t, lab.admin.QueryRow(lab.ctx, `SELECT certificate_expires_at FROM codename.routes WHERE id=$1`, route).Scan(&at))
+		return at
+	}
+	served := func(name string, days int) *runtime.ServingCertificate {
+		return &runtime.ServingCertificate{LeafSHA256: sha256.Sum256([]byte(name + strconv.Itoa(days))),
+			NotAfter: time.Now().UTC().Truncate(time.Second).AddDate(0, 0, days), ServerName: runtime.ApprovedHostname(name)}
+	}
+	send := func(at time.Time, certificate *runtime.ServingCertificate) {
+		t.Helper()
+		store(lab.servedRouteReport(t, key, route, true, at, certificate))
+	}
+	lab.exec(`UPDATE codename.routes SET certificate_expires_at=NULL WHERE id=$1`, route)
+	send(time.Now().UTC(), served("other.ledger.test", 30))
+	if expiry() != nil {
+		t.Fatal("a leaf for another host name became the route's expiry")
+	}
+	first, at := served(host, 30), time.Now().UTC()
+	send(at, first)
+	if got := expiry(); got == nil || !got.Equal(first.NotAfter) {
+		t.Fatalf("verified route leaf: expiry %v, want %s", got, first.NotAfter)
+	}
+	send(at.Add(-time.Second), served(host, 60))
+	if got := expiry(); got == nil || !got.Equal(first.NotAfter) {
+		t.Fatalf("an older probe replaced the expiry: %v", got)
+	}
+	lab.exec(`UPDATE codename.routes SET observed_generation=route_generation-1 WHERE id=$1`, route)
+	send(time.Now().UTC(), served(host, 90))
+	lab.exec(`UPDATE codename.routes SET observed_generation=route_generation WHERE id=$1`, route)
+	if got := expiry(); got == nil || !got.Equal(first.NotAfter) {
+		t.Fatalf("a probe of an unconfirmed generation replaced the expiry: %v", got)
+	}
+	renewed := served(host, 120)
+	send(time.Now().UTC(), renewed)
+	if got := expiry(); got == nil || !got.Equal(renewed.NotAfter) {
+		t.Fatalf("a renewed leaf did not replace the expiry: %v, want %s", got, renewed.NotAfter)
 	}
 }
 

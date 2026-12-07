@@ -15,6 +15,7 @@ import (
 	"errors"
 	"maps"
 	"math/big"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -104,6 +105,10 @@ func (l *labNetwork) issue(host string) (certificate, key []byte) {
 	template := &x509.Certificate{SerialNumber: serialNumber(l.t), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	// A lab service reached by address, such as the stack's loopback ACME authority, carries the address instead.
+	if address := net.ParseIP(host); address != nil {
+		template.DNSNames, template.IPAddresses = nil, []net.IP{address}
+	}
 	der, err := x509.CreateCertificate(rand.Reader, template, l.ca, &private.PublicKey, l.caKey)
 	require(l.t, err)
 	encoded, err := x509.MarshalPKCS8PrivateKey(private)

@@ -286,6 +286,8 @@ class Suite:
                "CN_E2E_ROLE_EVIDENCE_DIR": str(self.evidence)}
         if name == "e2e-11":
             return self.mixed_roles(env)
+        if name == "e2e-04":
+            return self.issued_routes(env)
         if name in ("e2e-03", "e2e-06"):
             images = locked_images("image")
             unavailable = []
@@ -302,6 +304,22 @@ class Suite:
             env["CODENAME_TEST_BUILDKIT"] = "1"
         return self.go(name, ("TestE2E" + name.removeprefix("e2e-"),), "./test/e2e", tags="deploy,integration",
                        timeout=900, extra_env=env, journey=True)
+
+    def issued_routes(self, env):
+        """E2E-04 issues both runtimes' route certificates on the product path: Docker through the edge's ACME order to
+        the stack's Pebble, Kubernetes through the disposable Gateway profile's cert-manager."""
+        if os.getenv("CODENAME_E2E_K3S_ROUTES") != "1":
+            raise CheckSkipped("K 라우트의 cert-manager 발급에는 CODENAME_E2E_K3S_ROUTES=1이 필요", {})
+        docker = self.go("e2e-04", ("TestE2E04",), "./test/e2e", tags="deploy,integration", timeout=900, extra_env=env,
+                         journey=True)
+        test = "TestK3sProductRollout"
+        log = self.evidence / "e2e-04-k3s.log"
+        k3s_env = dict(self.env, **env, CODENAME_TEST_K3S_PRODUCT="1", R3B_PROFILE_BUDGET="450s", R3B_TEST_RUN=f"^{test}$")
+        code = command(["test/integration/kubernetes/run.sh", "isolated", "gateway"], k3s_env, log, timeout=500)
+        evidence = log.read_text()
+        check(code == 0 and f"--- PASS: {test} (" in evidence and "E2E-04 K: " in evidence
+              and "일회용 k3s 리소스 정리 상태: 0" in evidence, f"격리 k3s cert-manager 라우트 시험 종료 {code} ({log.name})")
+        return {"docker": docker, "kubernetes": {"log": log.name, "tests": [test]}}
 
     def mixed_roles(self, env):
         if os.getenv("CODENAME_E2E_K3S_ROUTES") != "1":
