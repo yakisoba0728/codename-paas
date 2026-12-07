@@ -96,7 +96,7 @@ func testR4ProductDiscard(t *testing.T, mode r4DiscardCase) {
 		f.query(`SELECT o.policy_generation, org.policy_generation, i.policy_generation
 FROM codename.operations o JOIN codename.organizations org ON org.id = o.org_id
 JOIN codename.step_signing_intents i ON (i.org_id, i.operation_id) = (o.org_id, o.id)
-JOIN codename.signed_envelopes e USING (org_id, operation_id, step_no, sequence_no)
+JOIN codename.signed_envelopes e ON (e.org_id, e.operation_id, e.step_no, e.sequence_no) = (i.org_id, i.operation_id, i.step_no, i.sequence_no)
 WHERE o.id=$1 AND i.authorized_action='RetireRevision'`, &accepted, &current, &signed, failedDeploy)
 		if current <= accepted || signed != current {
 			t.Fatalf("the discard must be signed with the session generation %d, accepted %d, signed %d", current, accepted, signed)

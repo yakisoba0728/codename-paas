@@ -37,16 +37,10 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 		if err != nil {
 			return err
 		}
-		if !stepSignable(evidence) {
-			return trust.ErrDenied
-		}
 		agent := tx.Agent(evidence.Agent)
-		node, err := agent.Identity(ctx)
+		node, err := signableNode(ctx, agent, evidence)
 		if err != nil {
 			return err
-		}
-		if !sessionPolicy(evidence, node) {
-			return trust.ErrDenied
 		}
 		if err := s.approveDockerSecrets(ctx, tx, &evidence, node); err != nil {
 			return err
@@ -70,6 +64,19 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 		return trust.ErrDenied
 	}
 	return err
+}
+
+// signableNode reads the node a step addresses once the step may be signed
+// under the authority and policy generation it carries.
+func signableNode(ctx context.Context, agent *postgres.AgentTx, evidence postgres.ManagedStepEvidence) (postgres.AgentIdentityRow, error) {
+	node, err := agent.Identity(ctx)
+	if err != nil {
+		return node, err
+	}
+	if !stepSignable(evidence) || !sessionPolicy(evidence, node) {
+		return node, trust.ErrDenied
+	}
+	return node, nil
 }
 
 func (s workEvidenceStore) approvedEffect(ctx context.Context, tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence,
