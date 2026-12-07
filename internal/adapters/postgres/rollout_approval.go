@@ -75,7 +75,7 @@ func (db *tenantTx) approvedRollout(ctx context.Context, ref model.ScopeRef, app
 	if !row.AppliedReview || !rolloutApplicationMatches(row, app) || !model.OperationPhase(row.Phase).AllowsNewEffect() {
 		return releases.Plan{}, errcode.PLAN003
 	}
-	if err := db.checkRolloutAuthority(ctx, params, row); err != nil {
+	if err := db.checkStageAuthority(ctx, ref, app, params, row); err != nil {
 		return releases.Plan{}, err
 	}
 	if row.Action == string(deploy.RestartAction) {
@@ -136,7 +136,7 @@ func (s *Store) CheckProductRolloutStart(ctx context.Context, scope model.Tenant
 		if !row.AppliedReview || !rolloutApplicationMatches(row, app) {
 			return errcode.PLAN003
 		}
-		err = db.checkRolloutAuthority(ctx, params, row)
+		err = db.checkStageAuthority(ctx, ref, app, params, row)
 		if errors.Is(err, errcode.WORK002) {
 			denied = err
 			return nil
@@ -147,6 +147,33 @@ func (s *Store) CheckProductRolloutStart(ctx context.Context, scope model.Tenant
 		return err
 	}
 	return denied
+}
+
+// checkStageAuthority re-evaluates the authority a rollout stage starts with.
+// A run retiring its failed candidate is a system compensation back to the
+// last healthy state, so a revoked principal, a disabled AI or a changed policy
+// does not hold it (D-012, E2E-09 ruling). Its signature rests on the original
+// approval and the signer's discard evidence.
+func (db *tenantTx) checkStageAuthority(ctx context.Context, ref model.ScopeRef, app work.ID,
+	params sqlgen.LoadScopedHeldDeploymentParams, row sqlgen.LoadScopedHeldDeploymentRow) error {
+	if rolloutHoldReason(row) == "" {
+		return nil
+	}
+	state, err := db.readRolloutSnapshot(ctx, rolloutPosition(ref, app))
+	if err != nil {
+		return err
+	}
+	if discardingRun(state, params.ID.Bytes) {
+		return nil
+	}
+	return db.checkRolloutAuthority(ctx, params, row)
+}
+
+// discardingRun reports that the operation's run is retiring its own failed
+// candidate and waits on nothing else.
+func discardingRun(state releases.State, operation work.ID) bool {
+	run := state.Run
+	return run != nil && run.Plan.OperationID == operation && run.Discarding && run.Status == releases.Pending
 }
 
 func (db *tenantTx) checkRolloutAuthority(ctx context.Context, params sqlgen.LoadScopedHeldDeploymentParams,

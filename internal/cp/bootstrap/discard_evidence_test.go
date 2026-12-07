@@ -340,3 +340,35 @@ func TestDiscardIgnoresStartsThatNeverRan(t *testing.T) {
 		})
 	}
 }
+
+// A revoked principal, a changed policy or an operation that never shifted
+// stops every step except the retirement of the run's own failed candidate,
+// which goes ahead on its original approval and the discard evidence.
+func TestOnlyADiscardIsSignedWithoutCurrentAuthority(t *testing.T) {
+	f := newDiscardFixture(t)
+	discard := f.step
+	drain := f.step
+	drain.Input = f.input(t, restartEvidenceID(0x40), 0, true)
+	prepare := f.step
+	prepare.Stage, prepare.Input = postgres.StagePrepare, f.input(t, f.step.Revision, 0, false)
+	restart := discard
+	restart.Action = "planAppRestart"
+	for _, tc := range []struct {
+		name string
+		step postgres.ManagedStepEvidence
+		want bool
+	}{
+		{"discard", discard, true},
+		{"drain of the previous instance", drain, false},
+		{"prepare", prepare, false},
+		{"restart retirement", restart, false},
+	} {
+		if got := stepSignable(tc.step); got != tc.want {
+			t.Errorf("%s without current authority: signable %t, want %t", tc.name, got, tc.want)
+		}
+		tc.step.CurrentAuthority = true
+		if !stepSignable(tc.step) {
+			t.Errorf("%s with current authority must stay signable", tc.name)
+		}
+	}
+}

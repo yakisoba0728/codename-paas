@@ -37,6 +37,9 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 		if err != nil {
 			return err
 		}
+		if !stepSignable(evidence) {
+			return trust.ErrDenied
+		}
 		agent := tx.Agent(evidence.Agent)
 		node, err := agent.Identity(ctx)
 		if err != nil {

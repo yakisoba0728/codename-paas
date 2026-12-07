@@ -4,6 +4,7 @@ package docker_test
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,6 +18,19 @@ import (
 // The same rollout retires it on the node through the signer before it ends
 // Failed, and the instance that served keeps serving.
 func TestR4ProductDiscardsFailedCandidate(t *testing.T) {
+	testR4ProductDiscard(t, false)
+}
+
+// The retirement of a failed candidate is a system compensation. A principal
+// revoked and a policy changed while the run discards do not hold it, and the
+// operation keeps the failed Verify as its phase until it ends Failed
+// (D-012, E2E-09 ruling R-6 and 「단계 시작 재평가」).
+func TestR4ProductDiscardIgnoresRevokedAuthority(t *testing.T) {
+	testR4ProductDiscard(t, true)
+}
+
+func testR4ProductDiscard(t *testing.T, revoke bool) {
+	t.Helper()
 	// The readiness window runs out two minutes after the candidate starts.
 	testkit.WithLiveTimeout(t, 8*time.Minute)
 	closed := &container.Config{Cmd: []string{"/bin/httpd", "-f", "-p", "8081", "-h", "/data"}}
@@ -38,9 +52,31 @@ func TestR4ProductDiscardsFailedCandidate(t *testing.T) {
 	f.assertR4Serving(engine, appID, placement, servedDeploy, servedRev.String(), first)
 
 	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
+	f.recordR4OperationPhases()
 	failed, candidate := api.deploy(app, intake, key, unready)
 	failedDeploy := work.ID(failed.Metadata.Uid).String()
+	if revoke {
+		f.revokeR4OnDiscard(failedDeploy)
+	}
 	f.waitR4Phase(failedDeploy, "Failed", 4*time.Minute)
+	if phases := f.r4OperationPhases(failedDeploy); slices.Contains(phases, "Drain") || slices.Contains(phases, "Held") ||
+		!slices.Contains(phases, "Verify") {
+		t.Fatalf("the discarding rollout must keep its failed Verify until it ends Failed: %v", phases)
+	}
+	if revoke {
+		var current, accepted int64
+		var revoked bool
+		f.query(`SELECT greatest(org.policy_generation, env.policy_generation)::bigint FROM operations o
+JOIN organizations org ON org.id=o.org_id JOIN environments env ON (env.org_id,env.id)=(o.org_id,o.environment_id) WHERE o.id=$1`,
+			&current, failedDeploy)
+		f.query("SELECT policy_generation::bigint FROM operations WHERE id=$1", &accepted, failedDeploy)
+		f.query(`SELECT s.revoked_at IS NOT NULL FROM operations o JOIN human_sessions s ON s.id=o.authority_ref WHERE o.id=$1`,
+			&revoked, failedDeploy)
+		if current == accepted || !revoked {
+			t.Fatalf("the fixture must revoke the principal and change the policy during the discard: policy %d->%d revoked=%t",
+				accepted, current, revoked)
+		}
+	}
 
 	retired := f.r4Retirements(failedDeploy)
 	if len(retired) != 1 || retired[0] != (r4Retirement{Revision: candidate.String(), Drain: r4DrainSeconds}) {
@@ -57,9 +93,60 @@ func TestR4ProductDiscardsFailedCandidate(t *testing.T) {
 	if active != servedRev.String() || healthy != servedRev.String() {
 		t.Fatalf("the discard moved the placement: active=%s healthy=%s", active, healthy)
 	}
+	if revoke {
+		// The session that approved the rollout is revoked, so the API is not
+		// asked again. waitR4Phase read the terminal phase above.
+		return
+	}
 	var operation server.Operation
 	api.call(http.MethodGet, "/api/v1/operations/"+failedDeploy, nil, "", http.StatusOK, &operation)
 	if operation.Status == nil || operation.Status.Phase != "Failed" {
 		t.Fatalf("the discarded rollout must end Failed: %+v", operation.Status)
 	}
+}
+
+// recordR4OperationPhases keeps every phase an operation passes through, so a
+// test can assert phases that last only for a moment.
+func (f *r2Fixture) recordR4OperationPhases() {
+	f.t.Helper()
+	f.sql(`CREATE TABLE IF NOT EXISTS public.r4_operation_phases (operation_id uuid NOT NULL, phase text NOT NULL,
+    seen_at timestamptz NOT NULL DEFAULT clock_timestamp())`)
+	f.sql(`CREATE OR REPLACE FUNCTION public.r4_record_operation_phase() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public AS $$
+BEGIN
+    INSERT INTO public.r4_operation_phases (operation_id, phase) VALUES (NEW.id, NEW.phase::text);
+    RETURN NEW;
+END $$`)
+	f.sql(`CREATE OR REPLACE TRIGGER r4_record_operation_phase AFTER INSERT OR UPDATE OF phase ON public.operations
+FOR EACH ROW EXECUTE FUNCTION public.r4_record_operation_phase()`)
+}
+
+func (f *r2Fixture) r4OperationPhases(operation string) []string {
+	f.t.Helper()
+	var phases []string
+	f.query(`SELECT coalesce(array_agg(phase ORDER BY seen_at), '{}') FROM public.r4_operation_phases WHERE operation_id=$1`,
+		&phases, operation)
+	return phases
+}
+
+// revokeR4OnDiscard revokes the session that approved the operation and raises
+// the organization's policy generation in the transaction that records the
+// run's discard, before its retirement step starts.
+func (f *r2Fixture) revokeR4OnDiscard(operation string) {
+	f.t.Helper()
+	f.sql(`CREATE OR REPLACE FUNCTION public.r4_revoke_on_discard() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public AS $$
+BEGIN
+    IF NEW.event_type = 'example.codename.release.checkpoint' AND NEW.payload #>> '{Run,Discarding}' = 'true'
+       AND NEW.payload #>> '{Run,Status}' = '1' THEN
+        UPDATE public.organizations org SET policy_generation = org.policy_generation + 1
+        FROM public.operations o WHERE o.id = TG_ARGV[0]::uuid AND org.id = o.org_id
+          AND org.policy_generation <= o.policy_generation;
+        UPDATE public.human_sessions s SET revoked_at = clock_timestamp()
+        FROM public.operations o WHERE o.id = TG_ARGV[0]::uuid AND s.id = o.authority_ref AND s.revoked_at IS NULL;
+    END IF;
+    RETURN NEW;
+END $$`)
+	f.sql(`CREATE OR REPLACE TRIGGER r4_revoke_on_discard AFTER INSERT ON public.domain_events
+FOR EACH ROW EXECUTE FUNCTION public.r4_revoke_on_discard('` + operation + `')`)
 }
