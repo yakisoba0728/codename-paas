@@ -49,6 +49,9 @@ type DockerSecretStage struct {
 	Attempt  uint32
 	Seal     work.Digest
 	Accepted RestartReceipt
+	// Unaccepted means the node journal proved, after the envelope expired,
+	// that it never accepted this delivery.
+	Unaccepted bool
 }
 
 func (store *Store) DockerSecretStages(ctx context.Context, key ports.StepKey, count int) ([]DockerSecretStage, bool, error) {
@@ -96,7 +99,8 @@ SELECT i.item_index,i.step_no,i.attempt,i.delivery_key_id,c.active_session_id,
        accepted.report_signing_bytes,accepted.report_signature,terminal.report_signing_bytes,terminal.report_signature,
        coalesce(terminal.phase,'pending'),coalesce(terminal.result_code,''),
        coalesce(accepted.committed_at > statement_timestamp() - make_interval(secs => $9),false),
-       i.expires_at <= statement_timestamp() - interval '120 seconds'
+       i.expires_at <= statement_timestamp() - interval '120 seconds',
+       coalesce((`+provedUnacceptedIntent+`),false)
 FROM latest i
 LEFT JOIN work_receipts accepted ON (accepted.org_id,accepted.operation_id,accepted.step_no,accepted.sequence_no)
     =(i.org_id,i.operation_id,i.step_no,i.sequence_no) AND accepted.phase='Accepted'
@@ -119,7 +123,7 @@ LEFT JOIN agent_progress_checkpoints c ON (c.org_id,c.agent_id,c.enrollment_gene
 		var stage DockerSecretStage
 		if err := rows.Scan(&index, &physical, &attempt, &seal, &session, &stage.Proof.Input,
 			&stage.Accepted.SigningBytes, &stage.Accepted.Signature, &stage.Proof.SigningBytes, &stage.Proof.Signature,
-			&stage.Phase, &stage.Code, &stage.Fresh, &stage.Expired); err != nil {
+			&stage.Phase, &stage.Code, &stage.Fresh, &stage.Expired, &stage.Unaccepted); err != nil {
 			return nil, databaseError("could not read Docker runtime secret stage", err)
 		}
 		if index < 0 || int(index) >= count || len(seal) != len(stage.Seal) {
@@ -212,4 +216,36 @@ SELECT EXISTS (SELECT FROM operation_steps s
           WHERE (done.org_id,done.operation_id,done.step_no)=(s.org_id,s.operation_id,s.step_no) AND done.phase='Completed'))`,
 		postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step))).Scan(&rejected)
 	return rejected, databaseError("could not check a rejected runtime delivery", err)
+}
+
+// SettleSupersededRuntimeDelivery completes an unfinished runtime delivery
+// step whose effect is confirmed absent: the journal proved it unaccepted, or
+// the caller verified that its receipts belong to an ended session. The next
+// delivery round replaces it, so its missing receipt must not hold the work.
+func (store *Store) SettleSupersededRuntimeDelivery(ctx context.Context, key ports.StepKey, endedSession bool) error {
+	if !isDockerSecretDelivery(key.Step) {
+		return errcode.WORK001
+	}
+	return store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
+		if _, err := store.lockOperation(ctx, q, key); err != nil {
+			return err
+		}
+		return settleSupersededRuntimeDelivery(ctx, tx, key, endedSession)
+	})
+}
+
+func settleSupersededRuntimeDelivery(ctx context.Context, tx pgx.Tx, key ports.StepKey, endedSession bool) error {
+	_, err := tx.Exec(ctx, `
+UPDATE operation_steps s SET completed_at=clock_timestamp(), lease_holder=NULL, lease_expires_at=NULL
+FROM step_signing_intents i JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+WHERE (s.org_id,s.operation_id,s.step_no)=($1,$2,$3) AND s.completed_at IS NULL
+  AND (i.org_id,i.operation_id,i.step_no,i.attempt,i.lease_fence)=(s.org_id,s.operation_id,s.step_no,s.attempt,s.lease_fence)
+  AND i.authorized_action='DeliverSecret' AND i.delivery_purpose IN ('runtime','registry-pull')
+  AND NOT EXISTS (SELECT FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no)=(s.org_id,s.operation_id,s.step_no)
+      AND r.phase IN ('Completed','Rejected'))
+  AND (($4::boolean AND EXISTS (SELECT FROM work_receipts r
+          WHERE (r.org_id,r.operation_id,r.step_no,r.sequence_no)=(i.org_id,i.operation_id,i.step_no,i.sequence_no)))
+       OR (`+provedUnacceptedIntent+`))`,
+		postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)), signedStepNumber(uint32(key.Step)), endedSession)
+	return databaseError("could not settle a superseded runtime delivery", err)
 }
