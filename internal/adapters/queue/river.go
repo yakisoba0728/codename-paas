@@ -25,6 +25,9 @@ const (
 )
 
 type RiverConfig struct {
+	// ClassifyFailure names an unclassified dispatch failure with one of the
+	// closed dispatch_failure labels; the raw error is never logged.
+	ClassifyFailure       func(error) string
 	BackupOnly            bool
 	ProvidersOnly         bool
 	IncludeProviders      bool
@@ -149,7 +152,7 @@ func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) erro
 
 func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
 	workers := river.NewWorkers()
-	river.AddWorker(workers, stepWorker{handle: handler, backup: r.config.BackupHandler, recordExecutorWait: r.config.RecordExecutorWait, logger: r.config.Logger})
+	river.AddWorker(workers, stepWorker{handle: handler, backup: r.config.BackupHandler, recordExecutorWait: r.config.RecordExecutorWait, logger: r.config.Logger, classify: r.config.ClassifyFailure})
 	var periodic []*river.PeriodicJob
 	if r.config.RetainWebhooks != nil {
 		river.AddWorker(workers, periodicWorker[webhookRetention]{run: r.config.RetainWebhooks})
@@ -194,6 +197,7 @@ type stepWorker struct {
 	backup             ports.DispatchHandler
 	recordExecutorWait func(context.Context, ports.DispatchNotice) (time.Duration, error)
 	logger             *slog.Logger
+	classify           func(error) string
 }
 
 func (w stepWorker) Work(ctx context.Context, job *river.Job[stepDelivery]) error {
@@ -215,9 +219,49 @@ func (w stepWorker) Work(ctx context.Context, job *river.Job[stepDelivery]) erro
 	case errors.Is(err, errcode.WORK003), errors.Is(err, errcode.AGENT003), errors.Is(err, errcode.RES001):
 		return river.JobCancel(errcode.Of(err))
 	default:
-		// River stores handler errors in job records. Keep private causes in the caller.
-		return errcode.Of(err)
+		// River stores handler errors in job records. Keep private causes in the
+		// caller; the warning carries only a closed label.
+		code := errcode.Of(err)
+		if code == errcode.PLATFORM001 {
+			attempt := 0
+			if job.JobRow != nil {
+				attempt = job.Attempt
+			}
+			w.log().WarnContext(ctx, "dispatch step failed without a classification", "operation", job.Args.OperationID.String(),
+				"step", job.Args.Step, "attempt", attempt, "dispatch_failure", w.failureLabel(err))
+		}
+		return code
 	}
+}
+
+// dispatchFailures are the closed labels of an unclassified dispatch failure.
+var dispatchFailures = map[string]bool{
+	"store": true, "deadline": true, "canceled": true, "signer-unavailable": true,
+	"signer-denied": true, "codec": true, "other": true,
+}
+
+func (w stepWorker) failureLabel(err error) string {
+	if w.classify != nil {
+		if label := w.classify(err); dispatchFailures[label] {
+			return label
+		}
+		return "other"
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "other"
+	}
+}
+
+func (w stepWorker) log() *slog.Logger {
+	if w.logger != nil {
+		return w.logger
+	}
+	return slog.Default()
 }
 
 func (w stepWorker) deferExecutor(ctx context.Context, args stepDelivery) error {

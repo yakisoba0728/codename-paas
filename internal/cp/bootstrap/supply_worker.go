@@ -42,6 +42,7 @@ func supplyDispatch(store *postgres.Store, principal ports.Principal, effects su
 
 func workerSupplyConfig(config WorkerConfig, deps WorkerDependencies, store *postgres.Store) (queue.RiverConfig, error) {
 	river := queue.RiverConfig{RecordExecutorWait: deps.ReleaseRouteWait.afterExecutorWait(store.RecordExecutorWait), IncludeProviders: deps.ProviderAccounts != nil || deps.Tunnels != nil || deps.Tailnet != nil}
+	river.ClassifyFailure = dispatchFailure
 	if err := configureGitHubSupply(&river, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
 		return river, err
 	}
@@ -81,7 +82,7 @@ func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgre
 		tailnet, dispatch = &value, value.Handle
 	}
 	dispatch = specRouteDispatch(specRouteSource(store), deps.SpecRoutes, deps.ReleaseRouteWait, dispatch)
-	return dispatch, tailnet, nil
+	return cancelledDenial(store.CheckRunningOperation, dispatch), tailnet, nil
 }
 
 func workerRuntimeDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store,
