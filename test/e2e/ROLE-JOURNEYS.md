@@ -19,7 +19,7 @@
 | E2E-11 D/K 혼합 배포 | 역할·세션 | 동일 CP의 한 계획에 D/K 두 배치, 독립 계획 `409 E-RES-002`, 단절 중 같은 CP 다른 앱의 진전 | 통과 |
 | E2E-13 CP 백업·복원 | IR-5 E 새 VM 복구·재신뢰 조립, 참조 VM | 암호화 백업을 새 VM에 복원, RPO·RTO, 키 회전·재신뢰·재승인 | 건너뜀 · 기존 증거 매핑 |
 | E2E-14 서버 해체·폐기 | 역할·세션 | 온라인 60초 내 서명·세션 차단, 승인 범위, 메타데이터와 노드 자원 관측 | 통과 |
-| E2E-15 동시 배포·재연결·로그 | 역할·세션 | 한 조직이 단절된 동안 다른 조직 배포, 취소·임대 회수·재개 및 로그 상한 | 실패 · 재연결 뒤 `E-WORK-001` 재시도, 재실행에서는 경합 계획의 `E-PLAN-003` |
+| E2E-15 동시 배포·재연결·로그 | 역할·세션 | 한 조직이 단절된 동안 다른 조직 배포, 취소·임대 회수·재개 및 로그 상한 | 실패 · 취소 계획 적용의 `E-PLAN-003`은 하네스 경합(N10). 단절 중 시작된 작업의 취소는 `Held(result-unknown)`이고 보류 해제 여정과 로그 스풀 경로가 남음 |
 | E2E-16 제거 보존 | IR-6 D 호스트 제거·재설치 명령 | 적격 설치를 제거·재설치한 실제 호스트의 소유·비소유 인벤토리 대조 | 건너뜀 · 기존 증거 매핑 |
 | E2E-17 로컬 진단 | IR-6 A·D 진단 명령 및 정제된 운영 번들 | 정상 상태와 합성 장애에서 오류 코드·복구 안내·정제 번들 대조 | 건너뜀 · 기존 증거 매핑 |
 | E2E-18 업그레이드·복귀 | IR-6 D 서명된 이전 공개판·후보 및 업그레이드 도구, 참조 VM | 전체 설치의 호환 복귀·재개, QR-08과 §7 불변식, 에이전트 혼합 버전 | 건너뜀 · 기존 증거 매핑 |
@@ -56,7 +56,12 @@ GitHub 웹훅은 로컬 설치 프로필에서 기존 공개 수신 핸들러를
 - E2E-09. `e2e-09-traffic.json`에 전체 14,152개 요청, 롤아웃 30건(최초 배포 1회, 정방향 전환 10회, 안정 리비전 재배포 9회, 롤백 10회)의 준비 증거·이전 리비전 종료 영수증, 롤백 표본 10개를 기록했다. 포트를 열지 않은 후보는 준비 창이 끝난 뒤 같은 실행의 Drain 단계에서 서명된 `RetireRevision`으로 정리되고 `Failed`로 끝났다. 정리 뒤 Docker에는 서빙 리비전의 워크로드 1개만 남았다(판정 `e2e09-failed-candidate-retire` R-1·R-2·R-4). QR-05 롤백 p95는 nearest-rank 21.52초다.
 - E2E-10. 시크릿 없는 같은 앱의 OCI 배포는 완료됐다. `planSecretSet`, `planSecretBind`가 성공한 뒤 새 승인 OCI 릴리스는 `Queued`에서 `E-PLATFORM-001`을 반복했고 에이전트 영수증은 0건이었다. [`deployment_secrets.go`](../../internal/adapters/postgres/deployment_secrets.go#L23)의 바인딩 해석·공급 리비전 고정과 [`product_rollout.go`](../../internal/cp/bootstrap/product_rollout.go#L157)의 내역을 확인할 지점으로 남겼다. 런타임 시크릿 바인딩을 처리하거나, 미지원 조합을 승인 전에 설명 가능한 오류로 반환해야 한다. 삭제·재시작·업그레이드 관측은 이 지점 뒤에 남았다.
 - E2E-11. 첫 격리 클러스터에서 혼합 배포와 독립 계획 거부를 확인했다. 두 번째 격리 클러스터에서 등록·검증한 K 커넥터를 끊고 그 CP의 다른 Docker 앱이 새 digest로 전진하는지 확인했다. 두 실행의 클러스터·CP는 각각 일회용이다.
-- E2E-15. 첫 실행에서 두 조직 배포, `409 E-RES-002` 경합 거부, 단절 조직의 취소와 다른 조직의 진전이 관측됐다. 재연결 뒤 새 배포는 `Queued`에서 `E-WORK-001`을 반복했고 영수증은 0건이었다. 새 세션 ID 판정을 강화한 재실행은 경합 계획에서 `409 E-PLAN-003`으로 일찍 실패했다. [`product_rollout.go`](../../internal/cp/bootstrap/product_rollout.go#L91)와 [`rollout_receipt.go`](../../internal/adapters/postgres/rollout_receipt.go#L34)의 이전 작업 결속·새 작업 순서 및 경합 시점의 세대 변화를 추적해야 두 결과를 구분할 수 있다. 런타임 로그 수집·상한과 만료 임대 회수의 여정 연결도 남았다.
+- E2E-15. 첫 실행에서 두 조직 배포, `409 E-RES-002` 경합 거부, 단절 조직의 취소와 다른 조직의 진전이 관측됐다. 재연결 뒤 새 배포는 `Queued`에서 `E-WORK-001`을 반복했고 영수증은 0건이었다. 새 세션 ID 판정을 강화한 재실행은 `409 E-PLAN-003`으로 일찍 실패했다.
+  - RC 47750364713의 `E-PLAN-003`(N10)은 경합 계획이 아니라 그다음 줄인 취소 계획의 적용에서 났다. 그 실행의 `role_deploy_test.go:281`이 취소 `planApply`이고, 280행 경합 거부는 통과했다.
+  - 원인은 하네스 경합이다. 취소 검토 지문은 대상 작업의 단계와 `started`를 담는다([`reviewCancellation`](../../internal/adapters/postgres/hierarchy_actions.go#L203), [`LockHierarchyCancelTarget`](../../db/queries/hierarchy_actions.sql#L51)). 로컬 진단 실행(2026-12-08 02:21 KST)에서 릴리스 수락 뒤 약 0.5초 만에 worker가 step 0을 attempt 1로 임대했다(만료 약 30초). 계획을 이 전에 만들면 적용 시 지문이 달라 `E-PLAN-003`이 된다. 이는 계약대로의 거부다.
+  - 같은 진단 실행에서 임대 뒤에 취소하자 적용은 됐지만 작업은 `Cancelled`가 아니라 `Held(result-unknown)`으로 끝났다. 단절된 노드에 서명한 봉투의 결과를 확정할 수 없기 때문이며, 정본 02 §Operation 예외와 06 CH-22(D-055 보강)와 같다. 첫 실행의 `Cancelled`는 임대 전에 취소가 들어간 경우다.
+  - 따라서 여정은 취소를 임대·서명 뒤로 고정하고 `Held(result-unknown)`을 기대해야 한다. 재연결로 저널 머리를 기록한 뒤 `resolve-held`의 `skip`(승인 필요)을 거쳐 재개하는 단계도 넣어야 한다. 이 경로가 06의 「회수의 진전」이다. 재연결 뒤 `E-WORK-001`은 이 보류 정산 없이 새 배포를 낸 결과로 보이나, 확인하지 못했다.
+  - 실제 앱 로그 스풀·상한은 제품 경로가 없다. 에이전트 런타임 로그 원천은 세션 구성의 정적 `logSources`와 로컬 소켓 입력뿐이다([`log_sources.go`](../../internal/agent/bootstrap/log_sources.go#L21)). Docker 워크로드 stdout을 스풀로 수집하는 경로가 없어 「실제 앱 로그」 단언에는 제품 구현이나 판정이 필요하다.
 - E2E-29. `init --isolation evaluation` 설치에서 미리 준비한 OCI가 HTTPS 200을 반환했다. Git 트리거가 먼저 작업을 만들었고, 그 작업을 취소한 뒤 수동 계획도 HTTP 201, 적용은 HTTP 202였다. 빌드 작업 수가 1개에서 2개로 늘었고 `RunBuild` 발급은 0건이었다. [`planAppDeploy`](../../internal/cp/rest/releases.go#L27)와 [`AdmitGitHubBuildHead`](../../internal/adapters/postgres/github_lookup.go#L47) 두 진입점이 `evaluation` 빌드를 접수 전에 차단하고 2 GiB 요건을 안내해야 한다. 1 GiB 참조 VM과 독립 외부 관측기는 아직 연결되지 않았다.
 
 ### CI에서 실행할 때
@@ -70,7 +75,7 @@ RC 6의 `ir6-e2e-roles`는 기존 원장을 실행하는 `ir6-e2e`와 병렬로 
 | 여정 | 남은 전제 |
 |---|---|
 | E2E-04 | 제품 여정에서 Docker ACME·Kubernetes cert-manager 실제 발급 |
-| E2E-15 | 실제 앱 로그 스풀·상한과 중단된 작업 임대 회수의 결속 단언 |
+| E2E-15 | 실제 앱 로그 스풀·상한(Docker 워크로드 로그 수집 경로 없음), 임대 뒤 취소의 `Held(result-unknown)`에서 재연결·`skip` 해제·재개까지의 회수 단언 |
 | E2E-29 | 실제 1 GiB 참조 VM과 독립 외부 관측기 |
 
 ### 실행 증거
