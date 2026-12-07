@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# E2E-29 single-host evaluation install, run as root inside the 1 GiB VM by `e2e29-vm install`. It follows the manual
+# procedure of deploy/roles/README.md and deploy/systemd/README.md with the shipped files only: sysusers, tmpfiles and
+# units from the candidate's source tree, the bundled PostgreSQL 18.7 image with its default settings, `codename-server
+# install database`, `codename-server init --isolation evaluation` and the role files the READMEs name. Every step is a
+# short command; what stays resident afterwards is the installation: PostgreSQL, the four roles and Docker Engine.
+#
+#   e2e29-install-guest WORK_DIR INSTALLATION_ID
+#
+# WORK_DIR holds the verified candidate binaries in bin/, the source tree in src/, the pinned goose and the PostgreSQL
+# image archive. The install record goes to WORK_DIR/install.log; nothing in it is a secret.
+set -euo pipefail
+umask 077
+
+work=${1:?work directory}
+installation=${2:?installation id}
+address=127.29.0.1
+origin="https://$address:8443"
+postgres_image="docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
+record() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$work/install.log"; }
+
+[[ $(id -u) == 0 ]] || { echo 'run as root' >&2; exit 1; }
+[[ ! -e /etc/codename ]] || { echo 'an installation exists already' >&2; exit 1; }
+
+record "binaries: install the verified candidate into /usr/local/bin"
+for binary in codename codename-agent codename-server; do
+    install -o root -g root -m 0755 "$work/bin/$binary" "/usr/local/bin/$binary"
+done
+sha256sum /usr/local/bin/codename /usr/local/bin/codename-agent /usr/local/bin/codename-server | tee -a "$work/install.log"
+
+record "accounts and directories: deploy/roles/codename.conf, codename-tmpfiles.conf"
+install -D -m 0644 "$work/src/deploy/roles/codename.conf" /etc/sysusers.d/codename.conf
+systemd-sysusers /etc/sysusers.d/codename.conf
+install -D -m 0644 "$work/src/deploy/roles/codename-tmpfiles.conf" /etc/tmpfiles.d/codename.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/codename.conf
+declare -A uid
+for role in api gateway worker signer; do uid[$role]=$(id -u "codename-$role"); done
+record "role uids: api=${uid[api]} gateway=${uid[gateway]} worker=${uid[worker]} signer=${uid[signer]}"
+
+record "units: deploy/roles/codename-server@.service and its drop-ins, unchanged"
+install -m 0644 "$work/src/deploy/roles/codename-server@.service" /etc/systemd/system/codename-server@.service
+for role in api signer worker; do
+    install -D -m 0644 "$work/src/deploy/roles/codename-server@$role.service.d/sockets.conf" \
+        "/etc/systemd/system/codename-server@$role.service.d/sockets.conf"
+done
+sha256sum /etc/systemd/system/codename-server@.service /etc/systemd/system/codename-server@*.service.d/*.conf >> "$work/install.log"
+
+record "bundled PostgreSQL: $postgres_image with the image's default settings"
+docker image inspect "$postgres_image" >/dev/null 2>&1 || docker load -q -i "$work/postgres.tar"
+password=$(openssl rand -hex 24)
+docker run -d --name codename-postgres --restart unless-stopped -p 127.0.0.1:5432:5432 \
+    -v codename-postgres:/var/lib/postgresql -e POSTGRES_PASSWORD="$password" "$postgres_image" >/dev/null
+for _ in $(seq 60); do
+    docker exec codename-postgres pg_isready -U postgres -q 2>/dev/null && break
+    sleep 1
+done
+docker exec codename-postgres pg_isready -U postgres -q
+docker exec codename-postgres psql -U postgres -Atc 'SHOW server_version; SHOW shared_buffers; SHOW max_connections' \
+    | tr '\n' ' ' | sed 's/^/postgres settings (version shared_buffers max_connections): /' | tee -a "$work/install.log"; echo
+
+record "database: codename-server install database (roles.sql, database-access.sql, new-install-schemas.sql, goose)"
+install -d -m 0755 /etc/codename
+install -d -m 0755 /usr/local/libexec/codename
+install -m 0755 "$work/goose" /usr/local/libexec/codename/goose
+printf 'postgres://postgres:%s@127.0.0.1:5432/postgres?sslmode=disable' "$password" > /etc/codename/database-admin.dsn
+chmod 0400 /etc/codename/database-admin.dsn
+cat > /etc/codename/install-database.json <<JSON
+{"dsn_file":"/etc/codename/database-admin.dsn","directory":"/etc/codename/db","roles":{
+ "api":{"uid":${uid[api]}},"worker":{"uid":${uid[worker]}},"gateway":{"uid":${uid[gateway]}},"signer":{"uid":${uid[signer]}},
+ "recovery":{"uid":0},"backup":{"uid":0},"migrator":{"uid":0}}}
+JSON
+chmod 0400 /etc/codename/install-database.json
+install -d -m 0711 /etc/codename/db
+printed=$(codename-server install database --installation "$installation" --db-logins-file /etc/codename/install-database.json)
+[[ $printed == /etc/codename/db/initial ]] || { echo "install database printed $printed" >&2; exit 1; }
+
+record "trust material: node CA, gateway certificate, work signing key, enrollment token key, management TLS, identity key"
+keys=$(mktemp -d)
+trap 'rm -rf -- "$keys"' EXIT
+raw_seed() { openssl pkey -in "$1" -outform DER | tail -c 32; }
+raw_public() { openssl pkey -in "$1" -pubout -outform DER | tail -c 32; }
+openssl genpkey -algorithm ed25519 -out "$keys/node-ca.key"
+openssl req -x509 -new -key "$keys/node-ca.key" -subj '/CN=Codename node CA' -days 3 -out /etc/codename/ca.pem \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign'
+chmod 0644 /etc/codename/ca.pem
+openssl genpkey -algorithm ed25519 -out "$keys/gateway.key"
+openssl req -new -key "$keys/gateway.key" -subj "/CN=$address" -out "$keys/gateway.csr"
+printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature\n' "$address" > "$keys/gateway.ext"
+openssl x509 -req -in "$keys/gateway.csr" -CA /etc/codename/ca.pem -CAkey "$keys/node-ca.key" -days 1 \
+    -extfile "$keys/gateway.ext" -out /etc/codename/gateway/tls.crt
+openssl pkcs8 -topk8 -nocrypt -in "$keys/gateway.key" -out /etc/codename/gateway/tls.key
+openssl genpkey -algorithm ed25519 -out "$keys/work.key"
+raw_seed "$keys/work.key" > /etc/codename/signer/work.seed
+raw_public "$keys/work.key" > /etc/codename/work.pub
+raw_seed "$keys/node-ca.key" > /etc/codename/signer/node-ca.seed
+openssl rand 32 > /etc/codename/signer/enrollment-token.key
+cp /etc/codename/signer/enrollment-token.key /etc/codename/api/enrollment-token.key
+cp /etc/codename/ca.pem /etc/codename/api/node-ca.pem
+openssl ecparam -name prime256v1 -genkey -noout -out "$keys/api.ec"
+openssl pkcs8 -topk8 -nocrypt -in "$keys/api.ec" -out /etc/codename/api/tls.key
+openssl req -x509 -new -key /etc/codename/api/tls.key -subj "/CN=$address" -days 1 -out /etc/codename/api/tls.crt \
+    -addext "subjectAltName=IP:$address" -addext 'basicConstraints=critical,CA:TRUE' \
+    -addext 'keyUsage=critical,digitalSignature,keyCertSign' -addext 'extendedKeyUsage=serverAuth'
+openssl rand 32 > /etc/codename/api/identity.key
+cp /etc/codename/api/identity.key /etc/codename/identity.key
+
+record "init: codename-server init --access local --isolation evaluation"
+codename-server init --access local --isolation evaluation --installation "$installation" --management-origin "$origin" \
+    --recovery-dsn-file /etc/codename/db/initial/recovery.dsn --identity-key-file /etc/codename/identity.key \
+    --work-key-id work-e2e29 --work-public-key-file /etc/codename/work.pub \
+    --work-key-expires-at "$(date -u -d '+1 day' +%FT%TZ)" | tee -a "$work/install.log"
+record "keys: codename-server init --api-uid --worker-uid"
+install -d -m 0700 /root/codename-recovery
+codename-server init --api-uid "${uid[api]}" --worker-uid "${uid[worker]}" --recovery-kit-file /root/codename-recovery/master.age 2>&1 \
+    | tee -a "$work/install.log"
+
+record "role files: server.json, api/environment, peers.env (deploy/roles/README.md)"
+cat > /etc/codename/peers.env <<ENV
+CODENAME_API_UID=${uid[api]}
+CODENAME_WORKER_UID=${uid[worker]}
+ENV
+chmod 0644 /etc/codename/peers.env
+dsn() { printf '/etc/codename/db/initial/%s.dsn' "$1"; }
+cat > /etc/codename/signer/server.json <<JSON
+{"Installation":"$installation","DatabaseDSNFile":"$(dsn signer)","SigningSeed":"/etc/codename/signer/work.seed",
+ "NodeCAKey":"/etc/codename/signer/node-ca.seed","SigningKeyID":"work-e2e29","NodeCA":"/etc/codename/ca.pem",
+ "EnrollmentTokenKey":"/etc/codename/signer/enrollment-token.key",
+ "EnrollmentLookupSocket":{"Path":"/run/codename/enrollment-lookup/lookup.sock","PeerUID":${uid[api]}},
+ "WorkerSocket":{"Path":"/run/codename/sign/work.sock","PeerUID":${uid[worker]}},
+ "GatewaySocket":{"Path":"/run/codename/session/agent.sock","PeerUID":${uid[gateway]}}}
+JSON
+cat > /etc/codename/worker/server.json <<JSON
+{"Installation":"$installation","DatabaseDSNFile":"$(dsn worker)","WorkerPrincipal":"$(cat /proc/sys/kernel/random/uuid)",
+ "WorkerSocket":{"Path":"/run/codename/sign/work.sock","PeerUID":${uid[signer]}}}
+JSON
+cat > /etc/codename/gateway/server.json <<JSON
+{"Installation":"$installation","DatabaseDSNFile":"$(dsn gateway)","Listen":"$address:7443","EnrollmentListen":"$address:7444",
+ "NodeCA":"/etc/codename/ca.pem","TLSKey":"/etc/codename/gateway/tls.key","TLSCertificate":"/etc/codename/gateway/tls.crt",
+ "GatewaySocket":{"Path":"/run/codename/session/agent.sock","PeerUID":${uid[signer]}}}
+JSON
+cat > /etc/codename/api/environment <<ENV
+CODENAME_INSTALLATION_ID=$installation
+CODENAME_DATABASE_DSN_FILE=$(dsn api)
+CODENAME_IDENTITY_KEY_FILE=/etc/codename/api/identity.key
+CODENAME_MANAGEMENT_ADDRESS=$address:8443
+CODENAME_MANAGEMENT_CERT_FILE=/etc/codename/api/tls.crt
+CODENAME_MANAGEMENT_KEY_FILE=/etc/codename/api/tls.key
+CODENAME_MANAGEMENT_TLS_TERMINATION=local
+CODENAME_BOOTSTRAP_SOCKET=/run/codename/bootstrap/local.sock
+CODENAME_ENROLLMENT_LOOKUP_SOCKET=/run/codename/enrollment-lookup/lookup.sock
+CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID=${uid[signer]}
+CODENAME_ENROLLMENT_URL=https://$address:7444
+CODENAME_ENROLLMENT_TOKEN_KEY_FILE=/etc/codename/api/enrollment-token.key
+CODENAME_ENROLLMENT_CA_FILE=/etc/codename/api/node-ca.pem
+CODENAME_REGISTRY_INSPECTION_WORKER_UID=${uid[worker]}
+ENV
+for role in api gateway worker signer; do
+    chown -R "codename-$role:codename-$role" "/etc/codename/$role"
+    find "/etc/codename/$role" -type f -exec chmod 0400 {} +
+done
+chmod 0640 /etc/codename/gateway/tls.key
+
+record "start: codename-server@signer, worker, gateway, api"
+systemctl daemon-reload
+for role in signer worker gateway api; do
+    systemctl enable --now "codename-server@$role.service"
+done
+for _ in $(seq 60); do
+    [[ -S /run/codename/bootstrap/local.sock ]] && ss -Hltn "( sport = :8443 )" | grep -q "$address" && break
+    sleep 1
+done
+for role in signer worker gateway api; do
+    printf '%s %s\n' "$role" "$(systemctl is-active "codename-server@$role.service")" | tee -a "$work/install.log"
+done
+[[ -S /run/codename/bootstrap/local.sock ]]
+ss -Hltn | grep -E "$address:(8443|7443|7444)" | tee -a "$work/install.log"
+cp /etc/codename/api/tls.crt "$work/management-ca.pem"
+chmod 0644 "$work/management-ca.pem"
+record "install complete"

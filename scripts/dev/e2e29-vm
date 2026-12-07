@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# E2E-29 evaluation 1 GiB VM lab. It boots one disposable 1024 MiB KVM guest without swap and installs the evaluation
+# single-host installation in it from a local signed candidate. The host keeps the harness: the test process, the
+# observer and the lab services. `clean` removes the guest, its overlay, seed and key.
+#
+#   e2e29-vm start                       boot the guest (QEMU user network; SSH and the edge HTTPS port forwarded)
+#   e2e29-vm wait                        wait for SSH and print the guest's memory, swap, vCPU and kernel
+#   e2e29-vm candidate BUNDLE SHA PUB    copy and verify the signed candidate and the install inputs in the guest
+#   e2e29-vm install INSTALLATION_ID     run scripts/dev/e2e29-install-guest in the guest as root
+#   e2e29-vm sample                      one memory sample of the installation's components, as a short SSH command
+#   e2e29-vm ssh CMD... | copy FILE... | tunnel LOCAL:ADDR:PORT | clean
+#
+# Inputs (environment):
+#   E2E29_VM_STATE   run directory, default ${TMPDIR:-/tmp}/cn-e2e29-vm
+#   E2E29_VM_BASE    verified Ubuntu 24.04 amd64 cloud image (read only, used as a qcow2 backing file)
+#   E2E29_VM_QEMU_IMAGE  container image with qemu-system-x86_64; QEMU runs as the caller's UID with only /dev/kvm and
+#                    its group added, so the host needs neither sudo nor a QEMU package. Unset runs qemu-system-x86_64
+#                    directly, which needs /dev/kvm access.
+#   E2E29_VM_SSH_PORT    loopback SSH forward, default 32910
+#   E2E29_VM_HTTPS_PORT  loopback QEMU forward to the guest's edge HTTPS port 443, default 32943
+#   E2E29_DOCKER_TGZ     Docker static release archive (docker-29.10.1.tgz, checked against its pinned SHA-256)
+set -euo pipefail
+umask 077
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+state=${E2E29_VM_STATE:-${TMPDIR:-/tmp}/cn-e2e29-vm}
+port=${E2E29_VM_SSH_PORT:-32910}
+https_port=${E2E29_VM_HTTPS_PORT:-32943}
+name=cn-e2e29-vm
+memory_mib=1024
+guest_work=/var/lib/cn-e2e29
+docker_sha256=061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
+postgres_image="docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
+ssh_options=(-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o GlobalKnownHostsFile=/dev/null
+    -o "UserKnownHostsFile=$state/known_hosts" -o IdentitiesOnly=yes -o User=ubuntu -o ServerAliveInterval=15 -i "$state/ssh")
+guest() { ssh "${ssh_options[@]}" -p "$port" 127.0.0.1 "$@"; }
+
+start() {
+    local base=${E2E29_VM_BASE:?E2E29_VM_BASE must name the Ubuntu 24.04 cloud image}
+    for command in qemu-img cloud-localds ssh-keygen; do
+        command -v "$command" >/dev/null || fail "$command is required"
+    done
+    [[ ! -e "$state" ]] || fail "$state exists; run clean first"
+    [[ -r /dev/kvm ]] || [[ -n ${E2E29_VM_QEMU_IMAGE:-} ]] || fail "KVM access or E2E29_VM_QEMU_IMAGE is required"
+    mkdir -p -- "$state"
+    ssh-keygen -q -t ed25519 -N '' -f "$state/ssh"
+    qemu-img create -q -f qcow2 -F qcow2 -b "$(realpath -- "$base")" "$state/root.qcow2" 24G
+    cat > "$state/user-data" <<CLOUD
+#cloud-config
+hostname: $name
+manage_etc_hosts: true
+ssh_pwauth: false
+ssh_authorized_keys:
+  - $(<"$state/ssh.pub")
+CLOUD
+    printf 'instance-id: %s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$name" > "$state/meta-data"
+    cloud-localds "$state/seed.iso" "$state/user-data" "$state/meta-data"
+    local args=(-name "$name" -machine "q35,accel=kvm" -cpu host -smp 2 -m "$memory_mib" -display none -monitor none
+        -pidfile "$state/qemu.pid" -serial "file:$state/serial.log"
+        -drive "file=$state/root.qcow2,if=virtio,format=qcow2,discard=unmap"
+        -drive "file=$state/seed.iso,format=raw,media=cdrom,readonly=on"
+        -netdev "user,id=nat,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:127.0.0.1:$https_port-:443"
+        -device "virtio-net-pci,netdev=nat")
+    if [[ -n ${E2E29_VM_QEMU_IMAGE:-} ]]; then
+        docker run -d --rm --name "$name" --label codename.lab=e2e29-vm --network host --pid host \
+            --device /dev/kvm --group-add "$(stat -c %g /dev/kvm)" --user "$(id -u):$(id -g)" \
+            --security-opt no-new-privileges -v "$state:$state" -v "$(realpath -- "$base"):$(realpath -- "$base"):ro" \
+            -w "$state" "$E2E29_VM_QEMU_IMAGE" qemu-system-x86_64 "${args[@]}" >/dev/null
+    else
+        qemu-system-x86_64 "${args[@]}" -daemonize
+    fi
+    for _ in {1..50}; do [[ -s "$state/qemu.pid" ]] && break; sleep .2; done
+    [[ -s "$state/qemu.pid" ]] || fail "QEMU did not start"
+}
+
+wait_ready() {
+    local deadline=$((SECONDS + 300))
+    until guest -n true >/dev/null 2>&1; do
+        (( SECONDS < deadline )) || fail "SSH did not come up"
+        sleep 2
+    done
+    guest -n 'cloud-init status --wait >/dev/null; printf "memory_mib=%s\n" '"$memory_mib"';
+        grep -E "^(MemTotal|SwapTotal):" /proc/meminfo; printf "vcpus=%s\nkernel=%s\n" "$(nproc)" "$(uname -r)"'
+}
+
+# candidate copies the signed bundle, verifies it in the guest with the candidate's own verifier and a public key the
+# caller trusts, and stages the install inputs: the source tree at the candidate SHA, the pinned goose, Docker Engine
+# and the bundled PostgreSQL image. Docker Engine is the pinned static release of D-035.
+candidate() {
+    local bundle=${1:?bundle} sha=${2:?sha} trusted=${3:?trusted public key}
+    [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "candidate SHA must be 40 hex digits"
+    local tgz=${E2E29_DOCKER_TGZ:?E2E29_DOCKER_TGZ must name docker-29.10.1.tgz}
+    printf '%s  %s\n' "$docker_sha256" "$tgz" | sha256sum --check --quiet
+    local staging
+    staging=$(mktemp -d "$state/staging.XXXXXX")
+    tar -cf "$staging/candidate.tar" -C "$bundle" .
+    git -C "$source_dir" archive --format=tar --prefix=src/ "$sha" > "$staging/src.tar"
+    cp -- "$(cd "$source_dir" && scripts/ci/install-tool cosign | tail -1)" "$staging/cosign"
+    cp -- "$(cd "$source_dir" && scripts/ci/install-tool goose | tail -1)" "$staging/goose"
+    cp -- "$trusted" "$staging/trusted.pub"
+    git -C "$source_dir" show "$sha:scripts/release/verify-local-candidate.sh" > "$staging/verify"
+    cp -- "$source_dir/scripts/dev/e2e29-install-guest" "$staging/install-guest"
+    cp -- "$tgz" "$staging/docker.tgz"
+    docker image inspect "$postgres_image" >/dev/null 2>&1 || docker pull -q "$postgres_image" >/dev/null
+    docker save "$postgres_image" -o "$staging/postgres.tar"
+    tar -cf "$state/inputs.tar" -C "$staging" .
+    rm -rf -- "$staging"
+    scp -q "${ssh_options[@]}" -P "$port" "$state/inputs.tar" 127.0.0.1:/tmp/cn-e2e29-inputs.tar
+    rm -f -- "$state/inputs.tar"
+    guest "sudo -n bash -se -- $sha" <<'GUEST'
+set -euo pipefail
+umask 077
+work=/var/lib/cn-e2e29
+rm -rf "$work"; install -d -m 0700 "$work" "$work/candidate"
+tar -xf /tmp/cn-e2e29-inputs.tar -C "$work" && rm /tmp/cn-e2e29-inputs.tar
+tar -xf "$work/candidate.tar" -C "$work/candidate" && rm "$work/candidate.tar"
+tar -xf "$work/src.tar" -C "$work" && rm "$work/src.tar"
+chmod 0700 "$work/cosign"
+bash "$work/verify" "$work/candidate" "$1" "$work/cosign" "$work/trusted.pub" 2>&1 | tee "$work/verify.log"
+install -d -m 0755 "$work/bin"
+for binary in codename codename-agent codename-server; do
+    install -m 0755 "$work/candidate/linux-amd64/$binary" "$work/bin/$binary"
+done
+(cd "$work" && sha256sum bin/codename bin/codename-agent bin/codename-server) | tee -a "$work/verify.log"
+awk -F'\t' '$1 == "linux/amd64" && $2 ~ /^codename(-agent|-server)?$/' "$work/candidate/BOM.tsv" | tee -a "$work/verify.log"
+tar -xzf "$work/docker.tgz" --strip-components=1 -C /usr/local/bin && rm "$work/docker.tgz"
+groupadd -f docker
+systemd-run --unit=docker /usr/local/bin/dockerd --group docker >/dev/null
+for _ in $(seq 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+docker info --format 'docker {{.ServerVersion}} cgroup v{{.CgroupVersion}}' | tee -a "$work/verify.log"
+GUEST
+}
+
+install_guest() {
+    local installation=${1:?installation id}
+    guest "sudo -n bash $guest_work/install-guest $guest_work $installation"
+}
+
+# sample reads, in one short command, the resident memory of each component of the installation, the guest's
+# MemAvailable and the kernel's OOM count. Nothing stays running in the guest between samples.
+sample() {
+    guest 'sudo -n bash -s' <<'GUEST'
+rss() { local total=0; for pid in "$@"; do v=$(awk '/^VmRSS:/{print $2}' "/proc/$pid/status" 2>/dev/null); total=$((total + ${v:-0})); done; echo "$total"; }
+roles=0; for role in api gateway worker signer; do
+    pid=$(systemctl show -p MainPID --value "codename-server@$role.service"); r=$(rss $pid); roles=$((roles + r)); printf '"%s_kib":%s,' "$role" "$r"
+done
+printf '"roles_kib":%s,' "$roles"
+printf '"postgres_kib":%s,' "$(rss $(pgrep -x postgres))"
+printf '"agents_kib":%s,' "$(rss $(pgrep -x codename-agent))"
+printf '"dockerd_kib":%s,"containerd_kib":%s,' "$(rss $(pgrep -x dockerd))" "$(rss $(pgrep -x containerd) $(pgrep -f containerd-shim))"
+printf '"traefik_kib":%s,"app_kib":%s,' "$(rss $(pgrep -x traefik))" "$(rss $(pgrep -x responder))"
+printf '"mem_available_kib":%s,' "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)"
+printf '"oom_events":%s,' "$(journalctl -k -b --no-pager | grep -c -E 'Out of memory|oom-kill|invoked oom-killer')"
+printf '"boot_id":"%s"\n' "$(cat /proc/sys/kernel/random/boot_id)"
+GUEST
+}
+
+clean() {
+    if [[ -n ${E2E29_VM_QEMU_IMAGE:-} ]] || docker inspect "$name" >/dev/null 2>&1; then
+        docker rm -f "$name" >/dev/null 2>&1 || true
+    fi
+    if [[ -s "$state/qemu.pid" ]]; then
+        pid=$(<"$state/qemu.pid")
+        if [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == qemu-system-x86* ]]; then kill "$pid" || true; fi
+        for _ in {1..50}; do [[ -e "/proc/$pid" ]] || break; sleep .2; done
+    fi
+    rm -rf -- "$state"
+    if docker ps -a --filter "name=^$name\$" --format '{{.ID}}' | grep -q .; then fail "VM container still present"; fi
+    if pgrep -f -- "-name $name" >/dev/null; then fail "QEMU process still present"; fi
+    printf '{"removed":true}\n'
+}
+
+action=${1:-}
+shift || true
+case "$action" in
+    start) start ;;
+    wait) wait_ready ;;
+    candidate) candidate "$@" ;;
+    install) install_guest "$@" ;;
+    sample) sample ;;
+    ssh) exec ssh "${ssh_options[@]}" -p "$port" 127.0.0.1 "$@" ;;
+    copy) exec scp -q "${ssh_options[@]}" -P "$port" "$@" 127.0.0.1:/tmp/ ;;
+    tunnel) exec ssh -n -N -o ExitOnForwardFailure=yes "${ssh_options[@]}" -p "$port" -L "$1" 127.0.0.1 ;;
+    clean) clean ;;
+    *) fail "usage: e2e29-vm start|wait|candidate|install|sample|ssh|copy|tunnel|clean" ;;
+esac

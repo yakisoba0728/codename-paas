@@ -27,7 +27,7 @@
 | E2E-20 기존 Docker·k3s 공존 | IR-6 D 적격 설치와 호스트 인벤토리 대조, 참조 VM | 기존 워크로드·네트워크·멤버십의 전후 대조, 충돌 시 변경 전 차단 | 건너뜀 · 기존 증거 매핑 |
 | E2E-22 export·import | IR-5 E 자체 export/import 조립 | 서로 다른 지원 PostgreSQL 설치, 승인 경로에 따른 내용·오류 대조 | 건너뜀 · 기존 증거 매핑 |
 | E2E-23 만료 인증서 복귀 | 역할·세션 | 만료 인증서와 종전 노드 ID, 운영자 지문 승인, 구세대·폐기·격리 거부 | 통과 |
-| E2E-29 evaluation 1 GiB | 역할·세션, 참조 VM | 실제 1 GiB VM과 독립 관측기, 사전 준비 OCI HTTPS, 효과 전에 빌드 거부 및 2 GiB 표기 | 실패 · 사전 준비 OCI HTTPS 통과, `evaluation` 랩이 Git 자동·수동 빌드를 접수 |
+| E2E-29 evaluation 1 GiB | 역할·세션, 참조 VM | 실제 1 GiB VM과 독립 관측기, 사전 준비 OCI HTTPS, 효과 전에 빌드 거부 및 2 GiB 표기 | 실패 · 1 GiB VM에서 빌드 거부·외부 관측은 통과, OCI 배포 중 VM 메모리 고갈로 API 시간 초과 |
 
 ## 구현 범위 밖 8개의 기존 증거
 
@@ -58,6 +58,7 @@ GitHub 웹훅은 로컬 설치 프로필에서 기존 공개 수신 핸들러를
 - E2E-11. 첫 격리 클러스터에서 혼합 배포와 독립 계획 거부를 확인했다. 두 번째 격리 클러스터에서 등록·검증한 K 커넥터를 끊고 그 CP의 다른 Docker 앱이 새 digest로 전진하는지 확인했다. 두 실행의 클러스터·CP는 각각 일회용이다.
 - E2E-15. 첫 실행에서 두 조직 배포, `409 E-RES-002` 경합 거부, 단절 조직의 취소와 다른 조직의 진전이 관측됐다. 재연결 뒤 새 배포는 `Queued`에서 `E-WORK-001`을 반복했고 영수증은 0건이었다. 새 세션 ID 판정을 강화한 재실행은 경합 계획에서 `409 E-PLAN-003`으로 일찍 실패했다. [`product_rollout.go`](../../internal/cp/bootstrap/product_rollout.go#L91)와 [`rollout_receipt.go`](../../internal/adapters/postgres/rollout_receipt.go#L34)의 이전 작업 결속·새 작업 순서 및 경합 시점의 세대 변화를 추적해야 두 결과를 구분할 수 있다. 런타임 로그 수집·상한과 만료 임대 회수의 여정 연결도 남았다.
 - E2E-29. `init --isolation evaluation` 설치에서 미리 준비한 OCI가 HTTPS 200을 반환했다. Git 트리거가 먼저 작업을 만들었고, 그 작업을 취소한 뒤 수동 계획도 HTTP 201, 적용은 HTTP 202였다. 빌드 작업 수가 1개에서 2개로 늘었고 `RunBuild` 발급은 0건이었다. [`planAppDeploy`](../../internal/cp/rest/releases.go#L27)와 [`AdmitGitHubBuildHead`](../../internal/adapters/postgres/github_lookup.go#L47) 두 진입점이 `evaluation` 빌드를 접수 전에 차단하고 2 GiB 요건을 안내해야 한다. 1 GiB 참조 VM과 독립 외부 관측기는 아직 연결되지 않았다.
+- E2E-29 1 GiB VM(2026-12-08, 로컬 증거·RC 밖). 제품의 두 진입점은 이제 `evaluation` 빌드를 계획 전에 `422 E-RUN-002`와 2 GiB 안내로 거부한다. [`scripts/dev/e2e29-vm`](../../scripts/dev/e2e29-vm)이 1024 MiB KVM VM(MemTotal 961 MiB, 스왑 0)을 띄우고, 로컬 서명 후보(`fb4af0e8`, VM 안에서 `verify-local-candidate.sh` 검증, BOM 해시 일치)를 `CN_TEST_VM_BINARY_DIR`로 넘겨 VM 안에서 `TestE2E29`를 실행했다. 시험은 `CN_TEST_E2E29_OBSERVER`의 인계 디렉터리에 단언 대상을 쓰고, 호스트의 [`scripts/dev/e2e29-observe`](../../scripts/dev/e2e29-observe)가 자기 SSH 포워드와 픽스처 CA로 같은 요청을 보내 판정을 돌려준다. 빌드 거부는 VM 안 단언과 외부 관측기 모두 통과했고 효과(계획·작업·`RunBuild` 의도)는 0건으로 유지됐다. 사전 준비 OCI 배포는 두 번 모두 실패했다. 1차는 R6 랩의 DinD 이미지 미적재와 API 연결 `EOF`, 2차는 MemAvailable 15 MiB에서 작업 조회 시간 초과였다. 커널 OOM 기록은 두 번 모두 0건이다. 최저 시점의 상주 메모리는 CP 네 역할 합 약 64 MiB, 픽스처 PostgreSQL 약 300 MiB, VM 안 시험 프로세스 117 MiB, DinD 노드 dockerd 3개 약 85 MiB, 랩 레지스트리 53 MiB였다. 하네스가 노드를 DinD로 흉내 내고 시험 프로세스와 랩 레지스트리를 같은 VM에 두므로, 이 실패를 제품 설치의 1 GiB 초과로 판정할 수 없다. 단일 호스트 설치 경로로 VM에 직접 설치하는 드라이버가 있어야 판정할 수 있다.
 
 ### CI에서 실행할 때
 
@@ -71,7 +72,7 @@ RC 6의 `ir6-e2e-roles`는 기존 원장을 실행하는 `ir6-e2e`와 병렬로 
 |---|---|
 | E2E-04 | 제품 여정에서 Docker ACME·Kubernetes cert-manager 실제 발급 |
 | E2E-15 | 실제 앱 로그 스풀·상한과 중단된 작업 임대 회수의 결속 단언 |
-| E2E-29 | 실제 1 GiB 참조 VM과 독립 외부 관측기 |
+| E2E-29 | CI 러너의 1 GiB VM 드라이버. 로컬 절차(`scripts/dev/e2e29-vm`, `scripts/dev/e2e29-observe`)는 하네스 부하로 OCI 배포 단계를 통과하지 못함 |
 
 ### 실행 증거
 

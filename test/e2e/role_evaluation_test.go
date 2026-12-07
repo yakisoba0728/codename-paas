@@ -3,15 +3,20 @@
 package e2e
 
 import (
+	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 )
 
 func TestE2E29(t *testing.T) {
+	observed := map[string]bool{}
 	t.Run("RejectBuildBeforeDispatch", func(t *testing.T) {
 		r := startR6Profile(t, false, "evaluation")
 		assertEvaluationProfile(t, r.fullStack)
@@ -34,6 +39,13 @@ func TestE2E29(t *testing.T) {
 			t.Fatalf("evaluation build was not rejected before planning with the 2 GiB requirement: effects %v -> %v, response %s",
 				before, after, redacted(reply.body))
 		}
+		ca, err := os.ReadFile(filepath.Join(r.dir, "api", "ca.pem"))
+		require(t, err)
+		observed["build"] = observeE2E29(t, "build", map[string]any{"origin": r.origin(), "ca": string(ca), "token": r.owner.session,
+			"path": path + "/releases/plan", "body": input})
+		if again := deploymentCounts(t, r.fullStack, app.String()); observed["build"] && again != before {
+			t.Fatalf("the observer's build request left effects: %v -> %v", before, again)
+		}
 		assertRoleCanaries(t, r.fullStack)
 	})
 	t.Run("DeployPreparedOCI", func(t *testing.T) {
@@ -48,11 +60,54 @@ func TestE2E29(t *testing.T) {
 		if status != http.StatusOK || variant != "evaluation" {
 			t.Fatalf("prepared OCI workload did not serve verified HTTPS: status=%d variant=%q", status, variant)
 		}
+		observed["oci"] = observeE2E29(t, "oci", map[string]any{"public": edge.public, "host": roleRouteHost,
+			"ca": string(pemBlock("CERTIFICATE", r.stack.lab.ca.Raw)), "variant": "evaluation"})
 		assertRoleCanaries(t, r.stack)
 	})
-	if !t.Failed() {
+	if os.Getenv("CN_TEST_E2E29_OBSERVER") != "" && !t.Failed() && (!observed["build"] || !observed["oci"]) {
+		t.Fatalf("the external observer was configured but saw only %v", observed)
+	}
+	if os.Getenv("CN_TEST_E2E29_OBSERVER") == "" && !t.Failed() {
 		t.Skip("여정 전제: 실제 1 GiB 평가 VM과 외부 관측기에서 동일 단언을 수행하는 드라이버 미연결")
 	}
+}
+
+// observeE2E29 hands one assertion to the independent observer outside the evaluation VM. CN_TEST_E2E29_OBSERVER names
+// a directory the observer reads over SSH: the test writes <name>.json and waits for the observer's <name>.verdict.
+// Without the variable the journey runs its in-process assertions only and reports false.
+func observeE2E29(t *testing.T, name string, request map[string]any) bool {
+	t.Helper()
+	dir := os.Getenv("CN_TEST_E2E29_OBSERVER")
+	if dir == "" {
+		return false
+	}
+	data, err := json.Marshal(request)
+	require(t, err)
+	staged := filepath.Join(dir, "."+name+".json")
+	require(t, os.WriteFile(staged, data, 0o600))
+	require(t, os.Rename(staged, filepath.Join(dir, name+".json")))
+	verdictPath := filepath.Join(dir, name+".verdict")
+	t.Cleanup(func() { _ = os.Remove(filepath.Join(dir, name+".json")) })
+	deadline := time.Now().Add(10 * time.Minute)
+	for {
+		data, err = os.ReadFile(verdictPath)
+		if err == nil {
+			break
+		}
+		if !os.IsNotExist(err) || time.Now().After(deadline) {
+			t.Fatalf("no verdict from the external observer for %s: %v", name, err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	var verdict struct {
+		Passed bool   `json:"passed"`
+		Reason string `json:"reason"`
+	}
+	require(t, json.Unmarshal(data, &verdict))
+	if !verdict.Passed {
+		t.Fatalf("the external observer rejected %s: %s", name, verdict.Reason)
+	}
+	return true
 }
 
 func assertEvaluationProfile(t *testing.T, s *fullStack) {
