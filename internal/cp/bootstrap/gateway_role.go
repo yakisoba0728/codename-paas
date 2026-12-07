@@ -154,8 +154,13 @@ func (c gatewaySessionClient) sessionLifecycle(ctx context.Context, peer gateway
 func (c gatewaySessionClient) Checkpoint(ctx context.Context, peer gateway.Peer, hello *agentwire.Hello, version uint32, _ []string) (*agentwire.HelloResult, error) {
 	cp := new(agentwire.HelloResult)
 	req := cpipc.GatewaySessionRequest{Action: "offer", Leaf: peer.Leaf}
-	err := c.exchange(ctx, req, hello, cp)
-	if err != nil || cp.ProtocolVersion != version {
+	// A refusal stays one, and a call without a decision is returned as it
+	// came, so the gateway ends the session as unavailable and the node
+	// connects again, as with the standard gateway's signer calls.
+	if err := c.exchange(ctx, req, hello, cp); err != nil {
+		return nil, err
+	}
+	if cp.ProtocolVersion != version {
 		return nil, agentwire.Denied()
 	}
 	return cp, nil
@@ -171,8 +176,11 @@ func (c gatewaySessionClient) Confirm(ctx context.Context, peer gateway.Peer, cp
 		return 0, err
 	}
 	out, err := c.call(ctx, cpipc.GatewaySessionRequest{Action: "confirm", Leaf: peer.Leaf, Session: ref, Frame: frame, RemoteAddress: peer.RemoteAddress()})
-	if err != nil || agentwire.ObservationMode(out.Mode) == agentwire.UnspecifiedMode {
-		return 0, agentwire.Denied()
+	if err != nil {
+		return 0, err
+	}
+	if agentwire.ObservationMode(out.Mode) == agentwire.UnspecifiedMode {
+		return 0, cpipc.ErrUnavailable
 	}
 	return agentwire.ObservationMode(out.Mode), nil
 }
@@ -197,7 +205,11 @@ func (c gatewaySessionClient) exchange(ctx context.Context, req cpipc.GatewaySes
 	if err != nil {
 		return err
 	}
-	return agentwire.Decode(result.Frame, reply)
+	// An answer the gateway cannot read reached no decision it can act on.
+	if agentwire.Decode(result.Frame, reply) != nil {
+		return cpipc.ErrUnavailable
+	}
+	return nil
 }
 
 func (c gatewaySessionClient) AwaitAck(ctx context.Context, peer gateway.Peer, scope gateway.Scope, sequence uint64) (*agentwire.ReceiptAck, error) {

@@ -749,7 +749,7 @@ func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentw
 	inserted, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	if err := g.Inbox.Insert(inserted, scope, body); err != nil {
-		return agentwire.Unavailable()
+		return inboxEnd(ctx, scope, "receipt", err)
 	}
 	// The worker commits the receipt and the signer signs its ack. The node
 	// waits agentwire.ReceiptAckWait for it before it ends the session, so

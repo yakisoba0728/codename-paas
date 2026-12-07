@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -348,5 +350,59 @@ func TestCheckAfterTheFrameBoundIsUnavailable(t *testing.T) {
 	g := &Gateway{Authority: &scriptedAuthority{}}
 	if err := g.check(ctx, testPeer(), ""); !agentwire.IsUnavailable(err) || endReason(err) != reasonAuthorityUnavailable {
 		t.Fatalf("check past the frame bound ended code=%s reason=%s", agentwire.StreamEndCode(err), endReason(err))
+	}
+}
+
+// leavingWire hands over its frames and then blocks like an open stream until
+// the agent leaves, when the read fails as a reset stream does.
+type leavingWire struct {
+	fixtureWire
+	left   chan struct{}
+	onSend func(agentwire.Message)
+}
+
+func (w *leavingWire) Receive() (agentwire.Message, error) {
+	if len(w.in) != 0 {
+		return w.fixtureWire.Receive()
+	}
+	<-w.left
+	return nil, errors.New("stream reset by the agent")
+}
+
+func (w *leavingWire) Send(message agentwire.Message) error {
+	if w.onSend != nil {
+		w.onSend(message)
+	}
+	return w.fixtureWire.Send(message)
+}
+
+// Low (VM rerun at 508c2ec1): an agent that stops leaves its stream, and the
+// gateway logged that normal stop as "agent session ended by the gateway ...
+// code=permission_denied". Once the agent's request has ended, the relay ends
+// without an error and logs no session end.
+func TestAgentStopLogsNoRefusal(t *testing.T) {
+	logs := captureWarnings(t)
+	peer := testPeer()
+	cert := &x509.Certificate{Raw: []byte("leaf"), NotAfter: peer.ExpiresAt}
+	peer.Fingerprint = sha256.Sum256(cert.Raw)
+	request, leave := context.WithCancel(t.Context())
+	defer leave()
+	wire := &leavingWire{fixtureWire: fixtureWire{in: []agentwire.Message{peer.Identity, &agentwire.JournalProof{}}}, left: make(chan struct{})}
+	var once sync.Once
+	stop := func() { once.Do(func() { close(wire.left) }) }
+	wire.onSend = func(message agentwire.Message) {
+		if _, ok := message.(*agentwire.ProtocolProblem); ok {
+			leave()
+			stop()
+		}
+	}
+	transport := peerTransport{cert: cert, stopRead: func() error { stop(); return nil },
+		response: http.NewResponseController(deadlineRecorder{httptest.NewRecorder()})}
+	g := &Gateway{Authority: &scriptedAuthority{gatewayAuthority: gatewayAuthority{peer: peer}}}
+	if err := g.connect(context.WithValue(request, peerKey{}, transport), wire); err != nil {
+		t.Fatalf("an agent that stopped ended code=%s reason=%s", agentwire.StreamEndCode(err), endReason(err))
+	}
+	if strings.Contains(logs.String(), "agent session ended by the gateway") {
+		t.Fatalf("a normal stop logged a session end: %q", logs.String())
 	}
 }

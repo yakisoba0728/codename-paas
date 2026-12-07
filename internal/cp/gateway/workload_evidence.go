@@ -31,13 +31,15 @@ func signedByPeer(s stream, report *agentwire.Observation) bool {
 	return err == nil
 }
 
-func (g *Gateway) queueReport(ctx context.Context, l live, frame []byte) error {
+// queueReport queues a checked report frame, named by kind, in the receipt
+// inbox for the worker.
+func (g *Gateway) queueReport(ctx context.Context, l live, kind string, frame []byte) error {
 	scope := l.scope()
 	if err := g.check(ctx, l.peer, scope.Session); err != nil {
 		return err
 	}
 	if err := g.Inbox.Insert(ctx, scope, frame); err != nil {
-		return agentwire.Unavailable()
+		return inboxEnd(ctx, scope, kind, err)
 	}
 	return nil
 }
@@ -57,7 +59,7 @@ func (g *Gateway) recordWorkloadEvidence(ctx context.Context, s stream, l live, 
 	if err != nil {
 		return agentwire.Denied()
 	}
-	return g.queueReport(ctx, l, frame)
+	return g.queueReport(ctx, l, "workload-evidence", frame)
 }
 
 // workloadEvidenceInterval admits one ready report per resource within the
