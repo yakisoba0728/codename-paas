@@ -163,9 +163,10 @@ func (db *tenantTx) checkStageAuthority(ctx context.Context, ref model.ScopeRef,
 // retires its own failed candidate. That retirement is a system compensation
 // back to the last healthy state, so a revoked principal or disabled AI writes
 // do not hold it (D-012, E2E-09 ruling); its signature rests on the original
-// approval and the signer's discard evidence. A changed policy still holds it:
-// the node refuses an envelope of an earlier policy generation, and which
-// generation a compensation is signed under has no ruling yet.
+// approval and the signer's discard evidence. A changed policy does not hold
+// it either: the signer signs the retirement with the generation of the node's
+// session (failed-candidate follow-up ruling R-1). A regressed control-plane
+// history and an unknown result still stop it, outside these holds.
 func (db *tenantTx) discardExempt(ctx context.Context, ref model.ScopeRef, app, operation work.ID,
 	row sqlgen.LoadScopedHeldDeploymentRow) (bool, error) {
 	if !discardMaySkipHold(row) {
@@ -176,9 +177,9 @@ func (db *tenantTx) discardExempt(ctx context.Context, ref model.ScopeRef, app, 
 }
 
 // discardMaySkipHold reports a stage-start hold a discarding run goes past:
-// any hold but a changed policy.
+// every authority hold, a changed policy included.
 func discardMaySkipHold(row sqlgen.LoadScopedHeldDeploymentRow) bool {
-	return rolloutHoldReason(row) != "" && row.AcceptedPolicy == row.CurrentPolicy
+	return rolloutHoldReason(row) != ""
 }
 
 // discardingRun reports that the operation's run is retiring its own failed

@@ -19,20 +19,35 @@ import (
 // The same rollout retires it on the node through the signer before it ends
 // Failed, and the instance that served keeps serving.
 func TestR4ProductDiscardsFailedCandidate(t *testing.T) {
-	testR4ProductDiscard(t, false)
+	testR4ProductDiscard(t, r4DiscardPlain)
 }
 
 // The retirement of a failed candidate is a system compensation. A principal
 // revoked while the run discards does not hold it, and the operation keeps the
 // failed Verify as its phase until it ends Failed (D-012, E2E-09 ruling R-6 and
-// 「단계 시작 재평가」). A changed policy is not covered: the node refuses an
-// envelope of an earlier policy generation and the generation of a
-// compensation has no ruling yet.
+// 「단계 시작 재평가」).
 func TestR4ProductDiscardIgnoresRevokedPrincipal(t *testing.T) {
-	testR4ProductDiscard(t, true)
+	testR4ProductDiscard(t, r4DiscardRevoked)
 }
 
-func testR4ProductDiscard(t *testing.T, revoke bool) {
+// A policy changed while the run discards does not hold it either. The signer
+// signs the retirement with the generation of the node's session, the
+// candidate is retired and the operation ends Failed (failed-candidate
+// follow-up ruling R-1).
+func TestR4ProductDiscardSignsWithTheSessionPolicy(t *testing.T) {
+	testR4ProductDiscard(t, r4DiscardPolicyChanged)
+}
+
+type r4DiscardCase int
+
+const (
+	r4DiscardPlain r4DiscardCase = iota
+	r4DiscardRevoked
+	r4DiscardPolicyChanged
+)
+
+func testR4ProductDiscard(t *testing.T, mode r4DiscardCase) {
+	revoke := mode == r4DiscardRevoked
 	t.Helper()
 	// The readiness window runs out two minutes after the candidate starts.
 	testkit.WithLiveTimeout(t, 8*time.Minute)
@@ -58,8 +73,8 @@ func testR4ProductDiscard(t *testing.T, revoke bool) {
 	f.recordR4OperationPhases()
 	failed, candidate := api.deploy(app, intake, key, unready)
 	failedDeploy := work.ID(failed.Metadata.Uid).String()
-	if revoke {
-		f.revokeR4OnDiscard(failedDeploy)
+	if mode != r4DiscardPlain {
+		f.holdR4OnDiscard(failedDeploy, mode)
 	}
 	f.waitR4Phase(failedDeploy, "Failed", 4*time.Minute)
 	if phases := f.r4OperationPhases(failedDeploy); slices.Contains(phases, "Drain") || slices.Contains(phases, "Held") ||
@@ -72,6 +87,19 @@ func testR4ProductDiscard(t *testing.T, revoke bool) {
 			&revoked, failedDeploy)
 		if !revoked {
 			t.Fatal("the fixture must revoke the approving principal during the discard")
+		}
+	}
+	if mode == r4DiscardPolicyChanged {
+		// The retirement carries the generation the node's session is bound
+		// to, past the one the operation was accepted with.
+		var accepted, current, signed int64
+		f.query(`SELECT o.policy_generation, org.policy_generation, i.policy_generation
+FROM codename.operations o JOIN codename.organizations org ON org.id = o.org_id
+JOIN codename.step_signing_intents i ON (i.org_id, i.operation_id) = (o.org_id, o.id)
+JOIN codename.signed_envelopes e USING (org_id, operation_id, step_no, sequence_no)
+WHERE o.id=$1 AND i.authorized_action='RetireRevision'`, &accepted, &current, &signed, failedDeploy)
+		if current <= accepted || signed != current {
+			t.Fatalf("the discard must be signed with the session generation %d, accepted %d, signed %d", current, accepted, signed)
 		}
 	}
 	// The node signed the candidate's failing probe, so the failure is the
@@ -150,17 +178,24 @@ func (f *r2Fixture) r4OperationPhases(operation string) []string {
 	return phases
 }
 
-// revokeR4OnDiscard revokes the session that approved the operation in the
-// transaction that records the run's discard, before its retirement step starts.
-func (f *r2Fixture) revokeR4OnDiscard(operation string) {
+// holdR4OnDiscard revokes the session that approved the operation, or raises
+// the organization's policy generation, in the transaction that records the
+// run's discard, before its retirement step starts.
+func (f *r2Fixture) holdR4OnDiscard(operation string, mode r4DiscardCase) {
 	f.t.Helper()
+	hold := `UPDATE codename.human_sessions s SET revoked_at = clock_timestamp()
+        FROM codename.operations o WHERE o.id = TG_ARGV[0]::uuid AND s.id = o.authority_ref AND s.revoked_at IS NULL;`
+	if mode == r4DiscardPolicyChanged {
+		hold = `UPDATE codename.organizations org SET policy_generation = org.policy_generation + 1
+        FROM codename.operations o WHERE o.id = TG_ARGV[0]::uuid AND org.id = o.org_id
+          AND org.policy_generation = o.policy_generation;`
+	}
 	f.sql(`CREATE OR REPLACE FUNCTION r4_fixture.r4_revoke_on_discard() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog AS $$
 BEGIN
     IF NEW.event_type = 'example.codename.release.checkpoint' AND NEW.payload #>> '{Run,Discarding}' = 'true'
        AND NEW.payload #>> '{Run,Status}' = '1' THEN
-        UPDATE codename.human_sessions s SET revoked_at = clock_timestamp()
-        FROM codename.operations o WHERE o.id = TG_ARGV[0]::uuid AND s.id = o.authority_ref AND s.revoked_at IS NULL;
+        ` + hold + `
     END IF;
     RETURN NEW;
 END $$`)

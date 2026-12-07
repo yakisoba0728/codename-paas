@@ -45,6 +45,9 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 		if err != nil {
 			return err
 		}
+		if !sessionPolicy(evidence, node) {
+			return trust.ErrDenied
+		}
 		if err := s.approveDockerSecrets(ctx, tx, &evidence, node); err != nil {
 			return err
 		}

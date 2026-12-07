@@ -372,3 +372,30 @@ func TestOnlyADiscardIsSignedWithoutCurrentAuthority(t *testing.T) {
 		}
 	}
 }
+
+// After a policy change the discard is still signed, with the generation of the
+// node's session. A step with its current authority keeps the operation's
+// generation, and the SQL holds every other step as policy-changed
+// (failed-candidate follow-up ruling R-1).
+func TestDiscardIsSignedWithTheSessionPolicy(t *testing.T) {
+	f := newDiscardFixture(t)
+	discard := f.step
+	discard.Policy = 3
+	for _, tc := range []struct {
+		name    string
+		session uint64
+		current bool
+		want    bool
+	}{
+		{"discard at the session generation", 3, false, true},
+		{"discard at another generation", 4, false, false},
+		{"discard at an earlier generation", 2, false, false},
+		{"step with its current authority", 4, true, true},
+	} {
+		step := discard
+		step.CurrentAuthority = tc.current
+		if got := stepSignable(step) && sessionPolicy(step, postgres.AgentIdentityRow{Policy: tc.session}); got != tc.want {
+			t.Errorf("%s: signable %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}

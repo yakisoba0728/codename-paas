@@ -124,15 +124,18 @@ const triggerSigningPrincipal = `(o.authority = 'github-trigger' AND p.actor_kin
 // operation that has shifted. Only the retirement of the run's own failed
 // candidate goes ahead without it, on the original approval and the signer's
 // discard evidence (D-012, E2E-09 ruling: a system compensation is not held).
-// The policy generation stays current for every step, because the node
-// refuses an envelope of an earlier generation.
+// The current policy generation is part of that authority. A discard signed
+// without it carries the generation of the node's session instead, which the
+// signer checks against the node (failed-candidate follow-up ruling R-1).
 const currentStepAuthority = `((stage.phase <> 3 OR o.phase IN ('Shift', 'Drain'))
+  AND o.policy_generation = greatest(org.policy_generation, env.policy_generation)
+  AND intent.policy_generation = o.policy_generation
   AND (` + managedSigningPrincipal + ` OR ` + triggerSigningPrincipal + `))`
 
 var managedStepEvidence = `
 SELECT o.project_id, o.environment_id, p.id, o.actor_id, coalesce(h.id, token.id), observed.id, build.id, placement.group_id, application.id, placement.id,
        service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
-       image.repository, backend.number, o.policy_generation::bigint,
+       image.repository, backend.number, intent.policy_generation::bigint,
        intent.resource_generation::bigint, application.generation::bigint, p.actor_kind::text, coalesce(stage.slot, 1)::integer,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
@@ -229,7 +232,8 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_id = o.actor_id
   AND (p.project_id,p.environment_id) = (o.project_id,o.environment_id)
   AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
-  AND a.policy_generation = o.policy_generation AND o.policy_generation = greatest(org.policy_generation, env.policy_generation)
+  AND a.policy_generation = o.policy_generation
+  AND (stage.phase = 3 OR o.policy_generation = greatest(org.policy_generation, env.policy_generation))
   AND (` + approvedSigningPrincipal + ` OR ` + triggerSigningPrincipal + `)
   AND (stage.phase = 3 OR ` + currentStepAuthority + `)
   AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
@@ -262,7 +266,8 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND intent.resource_generation = CASE WHEN stage.phase = 2 THEN shift.route_generation ELSE application.generation::bigint END
   AND intent.resource_fence = fence.fence_token AND fence.resource_generation = intent.resource_generation
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
-  AND intent.trust_generation = o.trust_generation AND intent.policy_generation = o.policy_generation
+  AND intent.trust_generation = o.trust_generation
+  AND (intent.policy_generation = o.policy_generation OR (stage.phase = 3 AND intent.policy_generation > o.policy_generation))
   AND intent.role = CASE WHEN stage.phase = 2 THEN 'edge'::agent_role ELSE 'workload'::agent_role END AND intent.sequence_no = intent.attempt
   AND intent.authorized_action = CASE WHEN stage.pull_delivery OR $7::boolean THEN 'DeliverSecret'
       ELSE CASE stage.phase WHEN 0 THEN 'EnsureRevision' WHEN 2 THEN 'ApplyRoute' WHEN 3 THEN 'RetireRevision' END END

@@ -148,6 +148,9 @@ func (d productReleaseDispatch) submitDocker(ctx context.Context, app rollout.Ap
 		if cmd.Retiring.ID == (work.ID{}) {
 			return d.settle(ctx, app, cmd, key, releases.Succeeded)
 		}
+		if cmd.Discard {
+			return d.issueWith(ctx, app, cmd, key, retiringInstance(cmd), d.store.PrepareDockerDiscardStep)
+		}
 		return d.issue(ctx, app, cmd, key, retiringInstance(cmd))
 	default:
 		return errcode.WORK001
@@ -178,9 +181,14 @@ func approvedCandidate(app rollout.Application, cmd releases.Command, step postg
 
 func (d productReleaseDispatch) issue(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,
 	retired retiredInstance) error {
+	return d.issueWith(ctx, app, cmd, key, retired, d.store.PrepareDockerStep)
+}
+
+func (d productReleaseDispatch) issueWith(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,
+	retired retiredInstance, prepare func(context.Context, ports.StepKey, func(postgres.DockerStep) ([]byte, work.Digest, error)) (ports.LeaseFence, error)) error {
 	scope := app.Scope.Ref()
 	var binding releases.ReceiptBinding
-	fence, err := d.store.PrepareDockerStep(ctx, key, func(step postgres.DockerStep) ([]byte, work.Digest, error) {
+	fence, err := prepare(ctx, key, func(step postgres.DockerStep) ([]byte, work.Digest, error) {
 		if !approvedCandidate(app, cmd, step) {
 			return nil, work.Digest{}, errcode.WORK001
 		}
