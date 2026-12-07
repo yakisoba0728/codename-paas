@@ -13,10 +13,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall" //nolint:depguard // Compare the connection-refused error without invoking system calls.
 	"testing"
 	"time"
 
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
 
@@ -56,13 +56,17 @@ func (p httpsProbe) do(request *http.Request) (*http.Response, error, error) {
 
 func localForwardRefused(request *http.Request, err error) bool {
 	var op *net.OpError
-	return errors.Is(err, syscall.ECONNREFUSED) && errors.As(err, &op) && op.Op == "dial" &&
+	return errors.As(err, &op) && op.Op == "dial" && utilnet.IsConnectionRefused(op) &&
 		op.Addr != nil && op.Addr.String() == request.URL.Host && request.URL.Hostname() == "127.0.0.1"
 }
 
 func forwardGeneration(path string) (int, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- The fixture runner supplies the ready file in its private temp directory.
+	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
+		return 0, fmt.Errorf("open port-forward ready directory: %w", err)
+	}
+	data, err := root.ReadFile(filepath.Base(path))
+	if err := errors.Join(err, root.Close()); err != nil {
 		return 0, fmt.Errorf("read port-forward ready state: %w", err)
 	}
 	generation, _, _ := strings.Cut(string(data), " ")
@@ -76,9 +80,7 @@ func (transport forwardTestTransport) RoundTrip(request *http.Request) (*http.Re
 }
 
 func TestRolloutSampleAfterPortForwardRestart(t *testing.T) {
-	refused := &net.OpError{
-		Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 41043}, Err: syscall.ECONNREFUSED,
-	}
+	endpoint, port, refused := refusedForwardProbe(t)
 	for _, tc := range []struct {
 		name          string
 		firstError    error
@@ -94,15 +96,14 @@ func TestRolloutSampleAfterPortForwardRestart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "forward-ready")
-			check(t, os.WriteFile(state, []byte("0 41043\n"), 0o600))
+			check(t, os.WriteFile(state, []byte("0 "+port+"\n"), 0o600))
 			attempts := 0
-			endpoint := "https://127.0.0.1:41043/"
 			transport := forwardTestTransport(func(request *http.Request) (*http.Response, error) {
 				attempts++
 				checkForwardProbeRequest(t, request, endpoint)
 				if attempts == 1 {
 					if tc.restart {
-						check(t, os.WriteFile(state, []byte("1 41043\n"), 0o600))
+						check(t, os.WriteFile(state, []byte("1 "+port+"\n"), 0o600))
 					}
 					return nil, tc.firstError
 				}
@@ -123,6 +124,27 @@ func TestRolloutSampleAfterPortForwardRestart(t *testing.T) {
 			}
 		})
 	}
+}
+
+func refusedForwardProbe(t *testing.T) (endpoint, port string, refused error) {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	check(t, err)
+	endpoint = "https://" + listener.Addr().String() + "/"
+	check(t, listener.Close())
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+	check(t, err)
+	client := &http.Client{Transport: &http.Transport{}, Timeout: time.Second}
+	defer client.CloseIdleConnections()
+	response, refused := client.Do(request)
+	if refused == nil {
+		_ = response.Body.Close()
+		t.Fatal("the closed loopback listener accepted a connection")
+	}
+	if !localForwardRefused(request, refused) {
+		t.Fatalf("expected a refused loopback dial, got %v", refused)
+	}
+	return endpoint, request.URL.Port(), refused
 }
 
 func checkForwardProbeRequest(t *testing.T, request *http.Request, endpoint string) {
