@@ -55,7 +55,9 @@ func TestPlanApplyAndTerminalState(t *testing.T) {
 	terminal.Store("Failed")
 	failure := invoke(t, options, args...)
 	requireStatus(t, failure, 8)
-	if !strings.Contains(failure.out, "E-WORK-002") || !strings.Contains(failure.out, appID) || writes.Load() != 3 {
+	// R-1 (wave3 residuals): a Failed operation without a problem body has no
+	// code to show; -o json prints the terminal Operation as received.
+	if !jsonEqual(failure.out, operationJSON("Failed")) || strings.Contains(failure.out, "E-WORK-002") || writes.Load() != 3 {
 		t.Errorf("unexpected remote failure: %+v", failure)
 	}
 }
@@ -72,8 +74,8 @@ func TestWaitReturnsRegisteredFailureCode(t *testing.T) {
 		{"E-BUILD-001", "E-BUILD-001", 1},
 		{"E-BUILD-002", "E-BUILD-002", 1},
 		{"E-RUN-002", "E-RUN-002", 1},
-		{"", "E-WORK-002", 8},
-		{"E-UNKNOWN-001", "E-WORK-002", 8},
+		{"", "no code", 8},
+		{"E-UNKNOWN-001", "E-UNKNOWN-001", 8},
 	} {
 		t.Run(tc.want+"_"+tc.code, func(t *testing.T) {
 			options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +99,34 @@ func TestWaitReturnsRegisteredFailureCode(t *testing.T) {
 				t.Fatalf("wait result = %+v", result)
 			}
 		})
+	}
+}
+
+// R-1 (wave3 residuals): the human card of a Failed operation without a
+// problem body shows "no code" in the code's place, the operation, its last
+// step and failure class, and points at operation get. It never claims the
+// result is unknown (E-WORK-002), and the exit stays 8.
+func TestWaitShowsAFailureWithoutCode(t *testing.T) {
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case operationPath + "/stream":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = fmt.Fprintln(w, `{"kind":"end","at":"2026-12-03T00:00:20Z","reason":"complete"}`)
+		case operationPath:
+			respond(w, 200, `{"metadata":{"uid":"`+appID+`"},"status":{"phase":"Failed","step":2,"failureClass":"user_health"}}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}, map[string]string{})
+	result := invoke(t, options, "operation", "wait", appID)
+	requireStatus(t, result, 8)
+	for _, want := range []string{"no code", appID, "codename operation get " + appID, "user_health", "2"} {
+		if !strings.Contains(result.errout, want) {
+			t.Errorf("failure card lacks %q: %+v", want, result)
+		}
+	}
+	if strings.Contains(result.errout, "E-WORK-002") {
+		t.Errorf("a failure without code was shown as a result unknown: %+v", result)
 	}
 }
 
