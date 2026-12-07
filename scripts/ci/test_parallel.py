@@ -38,12 +38,9 @@ class RoleGateTest(unittest.TestCase):
 
     def test_role_gate_uses_required_journeys_and_preserves_other_evidence(self):
         self.assertEqual(self.gate["required"],
-                         ["E2E-02", "E2E-03", "E2E-05", "E2E-06", "E2E-09", "E2E-10", "E2E-11", "E2E-14", "E2E-23"])
-        self.assertEqual(set(self.gate["evidence_only"]), {"E2E-04", "E2E-15", "E2E-29"})
-        self.results.update({
-            "e2e-04": {"status": "skipped", "reason": "인증서 발급 미연결"},
-            "e2e-29": {"status": "failed", "reason": "제품 시험 실패"},
-        })
+                         ["E2E-02", "E2E-03", "E2E-04", "E2E-05", "E2E-06", "E2E-09", "E2E-10", "E2E-11", "E2E-14", "E2E-23"])
+        self.assertEqual(set(self.gate["evidence_only"]), {"E2E-15", "E2E-29"})
+        self.results.update({"e2e-29": {"status": "failed", "reason": "제품 시험 실패"}})
         self.assertEqual(self.main(self.evidence, require_role_pass=True), 0)
         report = json.loads((self.evidence / "e2e-results.json").read_text())
         self.assertEqual(report["role_gate"], self.gate)
@@ -51,7 +48,7 @@ class RoleGateTest(unittest.TestCase):
         for key in self.gate["required"]:
             self.assertEqual(report["scenarios"][key]["status"], "passed", key)
         table = (self.evidence / "scenario-status.tsv").read_text()
-        for key, status in (("E2E-04", "skipped"), ("E2E-15", "partial"), ("E2E-29", "failed")):
+        for key, status in (("E2E-15", "partial"), ("E2E-29", "failed")):
             self.assertEqual(report["scenarios"][key]["status"], status, key)
             self.assertIn(f"{key}\t{status}\t", table)
             self.assertIn(self.gate["evidence_only"][key], self.log.getvalue())
@@ -127,8 +124,9 @@ esac
         log = commands / "calls"
         env = os.environ | {"PATH": f"{commands}{os.pathsep}{os.environ['PATH']}", "CN_TEST_DOCKER_CALLS": str(log)}
         pins = runpy.run_path("scripts/ci/lab_resources.py")["pins"]()
-        roles = ("postgres", "busybox", "docker", "buildkit", "registry", "traefik", "k3s")
-        ledger = (*roles, "minio", "netshoot", "pebble", "pebble-challtestsrv", "ubuntu")
+        base = ("postgres", "busybox", "docker", "buildkit", "registry", "traefik", "k3s")
+        roles = (*base, "pebble", "pebble-challtestsrv")
+        ledger = (*base, "minio", "netshoot", "pebble", "pebble-challtestsrv", "ubuntu")
         for job, images in (("ir6-e2e-roles", roles), ("ir6-e2e", ledger)):
             with self.subTest(job=job):
                 log.unlink(missing_ok=True)

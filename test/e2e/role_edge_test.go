@@ -53,29 +53,41 @@ type roleEdge struct {
 	client             *http.Client
 	public, management string
 	tls                *tls.Config
+	acme               *roleACME
 }
 
 // startRoleEdge starts a real edge agent and Traefik. The only host listeners are on the stack's loopback address.
-func (s *fullStack) startRoleEdge(t *testing.T, ranges []map[string]any) *roleEdge {
+// Without acme, Traefik serves a lab certificate issued before the route exists. With acme, the stack's own Pebble CA
+// issues the route's certificate over HTTP-01 once the product publishes the route.
+func (s *fullStack) startRoleEdge(t *testing.T, ranges []map[string]any, acme bool) *roleEdge {
 	t.Helper()
-	cert, key := s.lab.issue(roleRouteHost)
-	defer clear(key)
 	root := filepath.Join(s.dir, "public-edge")
 	require(t, os.MkdirAll(filepath.Join(root, "dynamic"), 0o755))
-	require(t, os.WriteFile(filepath.Join(root, "tls.crt"), cert, 0o644))
-	require(t, os.WriteFile(filepath.Join(root, "tls.key"), key, 0o600))
-	require(t, os.WriteFile(filepath.Join(root, "dynamic", "tls.yml"), []byte(`tls:
+	r := &roleEdge{management: net.JoinHostPort(s.address.String(), "8081"), public: net.JoinHostPort(s.address.String(), "8444")}
+	args := []string{"--api.insecure=true", "--entrypoints.traefik.address=" + r.management,
+		"--entrypoints.websecure.address=" + r.public, "--providers.file.directory=/routes/dynamic", "--providers.file.watch=true"}
+	mounts := []string{"-v", root + ":/routes:ro"}
+	roots := s.lab.ca
+	if acme {
+		r.acme = s.startRoleACME(t)
+		args = append(args, r.acme.traefikArgs()...)
+		mounts = append(mounts, r.acme.traefikMounts()...)
+	} else {
+		cert, key := s.lab.issue(roleRouteHost)
+		defer clear(key)
+		require(t, os.WriteFile(filepath.Join(root, "tls.crt"), cert, 0o644))
+		require(t, os.WriteFile(filepath.Join(root, "tls.key"), key, 0o600))
+		require(t, os.WriteFile(filepath.Join(root, "dynamic", "tls.yml"), []byte(`tls:
   certificates:
     - certFile: /routes/tls.crt
       keyFile: /routes/tls.key
 `), 0o644))
-	r := &roleEdge{management: net.JoinHostPort(s.address.String(), "8081"), public: net.JoinHostPort(s.address.String(), "8444")}
+	}
 	const role = "public-edge"
 	s.removeOnCleanup(role)
-	s.run("-d", "--name", s.container(role), "--network", "host", "--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges", "--user", fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()),
-		"-v", root+":/routes:ro", pinnedImage(t, "traefik"), "--api.insecure=true", "--entrypoints.traefik.address="+r.management,
-		"--entrypoints.websecure.address="+r.public, "--providers.file.directory=/routes/dynamic", "--providers.file.watch=true")
+	s.run(append(append([]string{"-d", "--name", s.container(role), "--network", "host", "--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges", "--user", fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid())}, mounts...),
+		append([]string{pinnedImage(t, "traefik")}, args...)...)...)
 	management := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	s.wait("the edge management listener", role, func() bool {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+r.management+"/api/version", nil)
@@ -88,16 +100,22 @@ func (s *fullStack) startRoleEdge(t *testing.T, ranges []map[string]any) *roleEd
 		return res.StatusCode == http.StatusOK
 	})
 	caPath := filepath.Join(root, "trusted.pem")
-	require(t, os.WriteFile(caPath, pemBlock("CERTIFICATE", s.lab.ca.Raw), 0o644))
+	pool := x509.NewCertPool()
+	trusted := pemBlock("CERTIFICATE", roots.Raw)
+	probeTimeout := 10
+	if acme {
+		pool, trusted, probeTimeout = r.acme.roots, r.acme.rootPEM, roleACMEProbeSeconds
+	} else {
+		pool.AddCert(roots)
+	}
+	require(t, os.WriteFile(caPath, trusted, 0o644))
 	r.node = s.registerNode(t, "serving-edge", testkit.DinDNode{}, "edge")
 	r.node.startSession(t, map[string]any{
 		"role": "edge", "runtime": "docker", "installationId": s.installation, "targetId": r.node.target,
 		"enrollmentFile": filepath.Join(r.node.dir, "session.json"),
 		"edge": map[string]any{"directory": root, "listener": r.public, "traefikApi": r.management,
-			"entryPoint": "websecure", "acmeResolver": "fixture", "probeTimeoutSeconds": 10, "peerRanges": ranges},
+			"entryPoint": "websecure", "acmeResolver": roleACMEResolver, "probeTimeoutSeconds": probeTimeout, "peerRanges": ranges},
 	}, []string{"SSL_CERT_FILE=" + caPath})
-	pool := x509.NewCertPool()
-	pool.AddCert(s.lab.ca)
 	r.tls = &tls.Config{RootCAs: pool, ServerName: roleRouteHost, MinVersion: tls.VersionTLS12}
 	transport := &http.Transport{TLSClientConfig: r.tls, DisableCompression: true}
 	t.Cleanup(transport.CloseIdleConnections)
@@ -153,6 +171,11 @@ func prepareRoutedApp(t *testing.T, count int) (*deployTenant, *roleEdge, []*sta
 
 func prepareRoutedProfile(t *testing.T, isolation string, count int) (*deployTenant, *roleEdge, []*stackNode, ed25519.PrivateKey) {
 	t.Helper()
+	return prepareRouted(t, isolation, count, false)
+}
+
+func prepareRouted(t *testing.T, isolation string, count int, acme bool) (*deployTenant, *roleEdge, []*stackNode, ed25519.PrivateKey) {
+	t.Helper()
 	s := startStackProfile(t, isolation, prepareRoleEdge)
 	r := prepareDeployTenant(t, s, "e2e/role-routed")
 	key := newRoleDeploy(t, s, r)
@@ -162,7 +185,7 @@ func prepareRoutedProfile(t *testing.T, isolation string, count int) (*deployTen
 		address, _ := s.nodeRouteNetwork(t, daemon)
 		ranges = append(ranges, map[string]any{"address": address, "first": 32768, "last": 65535})
 	}
-	edge := s.startRoleEdge(t, ranges)
+	edge := s.startRoleEdge(t, ranges, acme)
 	nodes := make([]*stackNode, 0, count)
 	servers := make([]string, 0, count)
 	for i, daemon := range daemons[:count] {
@@ -245,20 +268,25 @@ WHERE rt.org_id=$1 AND rt.application_id=$2 AND EXISTS (
 	return route
 }
 
+// TestE2E04 is the Docker half of E2E-04: the released edge Traefik orders the route's certificate from the stack's
+// Pebble CA when the product publishes the route, and the journey verifies HTTPS and WSS against that issuer only. The
+// Kubernetes half runs in the disposable Gateway profile (TestK3sProductRollout, see run.py).
 func TestE2E04(t *testing.T) {
-	r, edge, _, key := prepareRoutedApp(t, 1)
+	r, edge, _, key := prepareRouted(t, "standard", 1, true)
 	digest := r.installRoleImage(t, "route", key)
 	operation := r.releaseImage(t, digest)
 	r.stack.waitProductOperation(t, operation.Metadata.Uid, server.OperationPhaseSucceeded)
-	r.checkRouteGeneration(t, operation.Metadata.Uid)
+	route := r.checkRouteGeneration(t, operation.Metadata.Uid)
 	variant, _, status, err := edge.request(t.Context())
 	require(t, err)
 	if status != http.StatusOK || variant != "route" {
 		t.Fatalf("external HTTPS returned status %d for variant %q", status, variant)
 	}
+	leaf := edge.checkIssued(t)
 	edge.checkWebSocket(t)
 	assertRoleCanaries(t, r.stack)
-	t.Skip("여정 전제: D 에지의 ACME 발급과 K cert-manager 발급 미연결. 사전 발행 랩 TLS의 제품 HTTPS·WebSocket은 관측함")
+	t.Logf("제품 라우트 %s의 서명 ApplyRoute 완료 영수증과 세대 뒤, 에지 Traefik이 Pebble ACME HTTP-01로 발급받은 인증서(일련번호 %x, 만료 %s)로 HTTPS·WSS 응답",
+		route, leaf.SerialNumber, leaf.NotAfter.Format(time.RFC3339))
 }
 
 func (r *roleEdge) checkWebSocket(t *testing.T) {

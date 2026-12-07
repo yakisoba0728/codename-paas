@@ -11,7 +11,7 @@
 | E2E-01 새 VM 설치 | IR-6 D 새 VM 설치 명령·비소유 자원 대조, 참조 VM | 새 VM에서 설치와 로컬 승인, 고유 키와 재실행 전후 인벤토리 및 시간 | 건너뜀 · 기존 증거 매핑 |
 | E2E-02 노드 등록 | 역할·세션 | 대상 결속, 토큰 동시 소비, 지문 승인, mTLS 체크포인트와 인증서 수명 | 통과 |
 | E2E-03 Git·CI 배포 | 역할·세션 | 서명한 웹훅, 승인 저장소·SHA와 실행 digest 결속, 중복 이벤트의 승인 작업 1건 | 통과 |
-| E2E-04 OCI·HTTPS·WebSocket | 역할·세션, D ACME·K cert-manager 실제 발급 | 승인 OCI, 제품 라우트의 세대·검증 TLS 체인·WSS, 양쪽 인증서 발급 | 건너뜀 · Docker 제품 라우트·HTTPS·WSS 통과, 제품 여정의 ACME·cert-manager 발급 연결 대기 |
+| E2E-04 OCI·HTTPS·WebSocket | 역할·세션, D ACME·K cert-manager 실제 발급 | 승인 OCI, 제품 라우트의 세대·검증 TLS 체인·WSS, 양쪽 인증서 발급 | 통과 · Docker 에지의 Pebble ACME 발급과 격리 k3s Gateway의 cert-manager 발급 인증서로 제품 라우트 HTTPS·WSS (2026-12-08) |
 | E2E-05 Docker 장애 복구 | 역할·세션 | 두 실행 호스트 및 별도 에지, D-034 15·30초, 결손과 수동 재배치 | 통과 · 2복제본 배포, 장애 제외 6.29초·안정 응답 6.30초, 결손 표시, 복귀 · 수동 재배치 단언은 v0.8(F-PLC-008, D-012 해석 2026-12-07) |
 | E2E-06 빌더·레지스트리 | 역할·세션 | 전용 빌더, 외부 OCI 레지스트리, 별도 실행 에이전트, GC 보호·응답 유실·재수집 | 실패 · 실제 Git 빌드·전용 빌더 분리 통과, GC 이력 준비용 배포가 `EnsureRevision` 이후 종료 |
 | E2E-09 반복 롤아웃 | 역할·세션 | 20 RPS HTTPS, 실제 준비·드레인, 실패 롤아웃과 롤백, QR-04·05 원시 요청 | 통과 · 20 RPS × 10회 전환 오류 0, 실패 후보 정리 뒤 서빙 워크로드 1개, QR-05 롤백 p95 21.52초(표본 10) |
@@ -50,7 +50,7 @@
 
 GitHub 웹훅은 로컬 설치 프로필에서 기존 공개 수신 핸들러를 루프백에 연결한 시험 피어를 쓴다. 발급·승인과 런타임은 출시 역할이 처리한다. E2E-23은 만료 대기를 줄이기 위해 일회용 랩 CA로 동일한 일련번호의 만료 인증서를 만들어 만료 입력으로 제공한다. 복귀 승인 후 새 인증서 발급과 mTLS 세션은 출시 경로에서 확인한다.
 
-- E2E-04. 기준 RC의 `routing` 점검에 `TestApprovedRouteRiverDinDPebble`과 `TestPebbleHTTP01Provider` 통과가 있다. 격리 k3s 프로필은 `r3b-tls`의 cert-manager 발급까지 관측했다. 이 증거와 이번 Docker 제품 HTTPS·WSS 관측은 발급부터 응답까지 한 출시 여정으로 묶이지 않았다.
+- E2E-04. 두 런타임을 한 시나리오로 판정한다. **Docker**([`TestE2E04`](role_edge_test.go))는 스택 루프백 주소에 Pebble과 챌린지 DNS를 띄우고, 에지 Traefik에 에지 세션이 이름 붙인 ACME 리졸버를 준다. 사전 발행 인증서는 없다. 제품이 릴리스로 라우트를 발행하면 Traefik이 HTTP-01로 첫 인증서를 주문한다. 에지 에이전트의 TLS 탐침은 Pebble 루트만 신뢰한다. 여정은 서명된 `ApplyRoute`의 `Completed` 영수증과 API 세대를 확인한다. 이어 응답 체인이 Pebble 루트로 검증되고 랩 CA로는 검증되지 않는지, Pebble 관리 API가 그 일련번호를 `Valid`로 보고하는지, Traefik ACME 저장소의 같은 호스트 인증서가 응답 인증서와 같은지 본다. 그다음 HTTPS 200과 WSS 에코를 확인한다([발급 단언](role_acme_test.go)). **Kubernetes**는 격리 Gateway 프로필의 [`TestK3sProductRollout`](../integration/docker/k3s_product_test.go)이다. 제품 라우트 계획·적용으로 HTTPRoute를 만든다. 그 Gateway가 응답한 인증서가 cert-manager가 `r3b-tls` Certificate에 써 둔 Secret, 그리고 승인·Ready인 CertificateRequest 1건의 인증서와 같은지 확인한다. 이어 같은 TLS 리스너로 서빙 Pod에 WSS 에코를 확인한다([발급 단언](../integration/docker/k3s_route_certificate_product_test.go)). K 인증서의 Issuer·Certificate는 운영자 몫으로 프로필이 만든다. 제품은 Certificate를 만들지 않고, 커넥터는 리스너가 그 Secret을 참조하는지와 cert-manager API만 검증한다.
 - E2E-05. 비어 있는 Docker 배치는 첫 배포에서 모든 복제본 슬롯을 서로 다른 실행 호스트에 한 번에 예약한다. 슬롯마다 준비·검증·전환·배수 네 단계를 따로 승인·서명하고, 슬롯의 전환은 에지가 마지막으로 완료한 라우트 작업에서 다른 활성 슬롯의 백엔드를 이어받는다. 3회차 실행에서 노드 일시 정지 후 6.29초에 제외, 6.30초에 안정 응답을 관측했다. `Assignment`의 `Ready` 조건은 `EdgeExcluded`와 "edge serves 1 of 2 desired replicas"를 보였고, 살아남은 노드에 슬롯을 다시 채우지 않았다. 복귀 뒤 두 슬롯이 다시 `EdgeServing`이 되었다. 수동 재배치 단언은 v0.8(F-PLC-008, D-012 해석 2026-12-07)이므로 v0.1 판정은 통과다. `ResolveRelocation`·`DockerRelocation`은 제품 표면에 열지 않는다. 1·2회차 실패는 서명자에 열 권한이 없는 `servers.isolation_degraded` 조건 때문이었고 조건을 뺐다.
 - E2E-06. 전용 빌더의 승인 Git digest가 별도 실행 노드에서 확인됐다. 같은 스택에서 등록한 GC 이력용 첫 OCI 릴리스는 `EnsureRevision`의 `Completed` 영수증 뒤 후속 단계 없이 `Failed`로 끝났다. 실패 응답에 `problem`이 없었다. [`product_rollout.go`](../../internal/cp/bootstrap/product_rollout.go#L205)의 준비 증거와 랩 워크로드 설정을 먼저 대조해야 원인을 구분할 수 있다. 삭제·재수집 단언은 도달하지 못했다. 기존 [`TestRegistryGCDeletesOnlyUnprotectedManifest`](../integration/supply/registry_gc_test.go#L29)는 레지스트리와 DB의 수집 경계를 다룬다.
 - E2E-09. `e2e-09-traffic.json`에 전체 14,152개 요청, 롤아웃 30건(최초 배포 1회, 정방향 전환 10회, 안정 리비전 재배포 9회, 롤백 10회)의 준비 증거·이전 리비전 종료 영수증, 롤백 표본 10개를 기록했다. 포트를 열지 않은 후보는 준비 창이 끝난 뒤 같은 실행의 Drain 단계에서 서명된 `RetireRevision`으로 정리되고 `Failed`로 끝났다. 정리 뒤 Docker에는 서빙 리비전의 워크로드 1개만 남았다(판정 `e2e09-failed-candidate-retire` R-1·R-2·R-4). QR-05 롤백 p95는 nearest-rank 21.52초다.
@@ -61,15 +61,14 @@ GitHub 웹훅은 로컬 설치 프로필에서 기존 공개 수신 핸들러를
 
 ### CI에서 실행할 때
 
-RC 6의 `ir6-e2e-roles`는 기존 원장을 실행하는 `ir6-e2e`와 병렬로 실행된다. 전용 빌더의 고정 이미지와 `CODENAME_E2E_K3S_ROUTES=1`로 격리 k3s를 준비한다. 잡 출력은 필수 목록과 증거 수집 대상의 제외 사유를 표시한다. `ci-job-ir6-e2e-roles-<run id>` 아티팩트의 `e2e-results.json`과 `scenario-status.tsv`에 각 여정의 실제 판정이 남는다.
+RC 6의 `ir6-e2e-roles`는 기존 원장을 실행하는 `ir6-e2e`와 병렬로 실행된다. 전용 빌더의 고정 이미지, E2E-04의 `pebble`·`pebble-challtestsrv` 고정 이미지(`scripts/ci/prepare-runner rc-images`), `CODENAME_E2E_K3S_ROUTES=1`의 격리 k3s(cert-manager 포함)를 준비한다. 잡 출력은 필수 목록과 증거 수집 대상의 제외 사유를 표시한다. `ci-job-ir6-e2e-roles-<run id>` 아티팩트의 `e2e-results.json`과 `scenario-status.tsv`에 각 여정의 실제 판정이 남는다.
 
-**잡 통과에 필요한 여정**은 E2E-02·03·05·06·09·10·11·14·23이다. 각각 기존 시나리오 판정에서 `passed`여야 한다. E2E-10은 폐기 뒤 앱을 재시작하고 로컬 서명 후보로 에이전트를 업그레이드한 다음 시크릿이 제거된 리비전과 카나리 비노출을 확인한다. [여정 단언](role_deploy_test.go#L129) · [업그레이드 적용과 새 세션 검증](role_secret_upgrade_test.go#L89)
+**잡 통과에 필요한 여정**은 E2E-02·03·04·05·06·09·10·11·14·23이다. 각각 기존 시나리오 판정에서 `passed`여야 한다. E2E-10은 폐기 뒤 앱을 재시작하고 로컬 서명 후보로 에이전트를 업그레이드한 다음 시크릿이 제거된 리비전과 카나리 비노출을 확인한다. [여정 단언](role_deploy_test.go#L129) · [업그레이드 적용과 새 세션 검증](role_secret_upgrade_test.go#L89)
 
 **증거 수집 여정**도 같은 잡에서 실행한다. 각 시나리오의 `skipped`, `partial`, `failed` 판정은 그대로 기록하며 잡 통과 요건에서 제외한다.
 
 | 여정 | 남은 전제 |
 |---|---|
-| E2E-04 | 제품 여정에서 Docker ACME·Kubernetes cert-manager 실제 발급 |
 | E2E-15 | 실제 앱 로그 스풀·상한과 중단된 작업 임대 회수의 결속 단언 |
 | E2E-29 | 실제 1 GiB 참조 VM과 독립 외부 관측기 |
 
