@@ -17,6 +17,7 @@ import (
 // uplink among the ready backends. Without an edge report of every route, or
 // while a rollout leaves the placement without one active revision, there is
 // no row, so the API never claims serving or exclusion it has not observed.
+// An edge view older than edgeViewValidity no longer counts either.
 const assignmentServingSQL = `
 WITH listed AS (
     SELECT DISTINCT p.org_id,p.id,p.service_id,p.group_id,p.desired_replicas,g.edge_server_id
@@ -55,10 +56,17 @@ WITH listed AS (
     ) edge ON true
     GROUP BY s.assignment,s.id,s.desired_replicas
     HAVING bool_and(edge.observed_at IS NOT NULL)
+       AND bool_and(edge.observed_at >= statement_timestamp() - make_interval(secs => $3))
 )
 SELECT assignment,ready,count(*) FILTER (WHERE ready) OVER (PARTITION BY placement)::integer,
        desired_replicas::integer,observed_at
 FROM seen`
+
+// edgeViewValidity bounds how old an edge's view of a route may be and still
+// back a serving claim. It is the longest validity of a SessionLease (02 §5.2):
+// an edge whose session could have lapsed since its report no longer vouches
+// for what it routes (failed-candidate follow-up ruling R-2).
+const edgeViewValidity = 30 * time.Second
 
 // assignmentServing reads the edge's signed view of the listed routed Docker slots.
 func (db *tenantTx) assignmentServing(ctx context.Context, ids []pgtype.UUID) (map[work.ID]ports.FleetAssignmentServing, error) {
@@ -66,7 +74,7 @@ func (db *tenantTx) assignmentServing(ctx context.Context, ids []pgtype.UUID) (m
 	if len(ids) == 0 {
 		return result, nil
 	}
-	rows, err := db.raw.Query(ctx, assignmentServingSQL, db.org(), ids)
+	rows, err := db.raw.Query(ctx, assignmentServingSQL, db.org(), ids, edgeViewValidity.Seconds())
 	if err != nil {
 		return nil, databaseError("could not read the edge view of assignments", err)
 	}

@@ -88,6 +88,20 @@ SELECT host,$4,org_id,id,'route',1 FROM route`, org, second, route, scope.Instal
 	if state := read(); state == nil || state.Ready || state.ReadyReplicas != 1 || !state.ObservedAt.Equal(observed.Add(2*time.Second)) {
 		t.Fatalf("두 번째 경로가 두 번째 슬롯을 빼면 결손이어야 합니다: %+v", state)
 	}
+	// An edge view older than the longest SessionLease no longer backs a
+	// serving claim, even with every other route fresh (ruling R-2).
+	for _, age := range []struct {
+		seconds int
+		counted bool
+	}{{31, false}, {29, true}} {
+		_, err = admin.Exec(ctx, `UPDATE codename.resource_observations
+SET observed_at = statement_timestamp() - make_interval(secs => $4)
+WHERE (org_id,target_id,observation_seq)=($1,$2,$3)`, org, edge, 3, age.seconds)
+		require(t, err)
+		if state := read(); (state != nil) != age.counted {
+			t.Fatalf("%d초 전 edge 보고서의 서비스 상태 = %+v, 행이 있어야 함=%t", age.seconds, state, age.counted)
+		}
+	}
 	_, err = admin.Exec(ctx, `UPDATE codename.release_placement_states SET active_revision_id=NULL WHERE (org_id,placement_id)=($1,$2)`, org, source.Placement)
 	require(t, err)
 	if state := read(); state != nil {
