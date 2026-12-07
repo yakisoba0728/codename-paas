@@ -229,22 +229,22 @@ func (s *State) advance(command Command) {
 			return
 		}
 		s.updateTarget(command, func(target *TargetState) {
-			retain(target, command.Desired)
+			retain(target, RetainedInstance{Revision: command.Desired, Operation: s.Run.Plan.OperationID}, command.Ordinal)
 			if command.Exclusive && (command.Previous != command.Desired || command.PreviousOrdinal != command.Ordinal) {
-				retain(target, command.Previous)
+				retain(target, RetainedInstance{Revision: command.Previous}, command.PreviousOrdinal)
 				target.Serving = Revision{}
 			}
 		})
 	case Verify, VerifyServing, Restore:
 	case Shift:
 		s.updateTarget(command, func(target *TargetState) {
-			retain(target, target.Serving)
+			retain(target, RetainedInstance{Revision: target.Serving}, target.AppliedOrdinal)
 			target.Serving, target.AppliedOrdinal = command.Desired, command.Ordinal
 		})
 		s.Run.Shifted++
 	case RestoreSelector:
 		s.updateTarget(command, func(target *TargetState) {
-			retain(target, target.Serving)
+			retain(target, RetainedInstance{Revision: target.Serving}, target.AppliedOrdinal)
 			target.Serving = command.Previous
 		})
 		s.Run.Shifted--
@@ -282,8 +282,11 @@ func discardable(command Command, result Result) bool {
 func (s *State) settleDiscard(command Command, effect Effect) {
 	if effect == Succeeded {
 		s.updateTarget(command, func(target *TargetState) {
-			if target.Serving != command.Retiring {
-				target.Retained = slices.DeleteFunc(target.Retained, func(r Revision) bool { return r == command.Retiring })
+			kind := command.Token.Target.Kind
+			if target.Serving != command.Retiring || (kind != work.RuntimeKubernetes && target.AppliedOrdinal != command.retiredOrdinal()) {
+				target.Retained = slices.DeleteFunc(target.Retained, func(r RetainedInstance) bool {
+					return r.Is(kind, command.Retiring, command.retiredOrdinal())
+				})
 			}
 		})
 	}
@@ -294,8 +297,10 @@ func (s *State) finishTarget(command Command) {
 	// Only instances this drain retired or that now serve leave Retained.
 	// Another retained instance keeps its protection until it is retired.
 	s.updateTarget(command, func(target *TargetState) {
-		target.Retained = slices.DeleteFunc(target.Retained, func(r Revision) bool {
-			return r == command.Retiring || r == command.Desired || r == target.Serving
+		kind := command.Token.Target.Kind
+		target.Retained = slices.DeleteFunc(target.Retained, func(r RetainedInstance) bool {
+			return r.Is(kind, command.Retiring, command.retiredOrdinal()) || r.Is(kind, command.Desired, command.Ordinal) ||
+				r.Is(kind, target.Serving, target.AppliedOrdinal)
 		})
 		if len(target.Retained) == 0 {
 			target.Retained = nil
@@ -309,11 +314,15 @@ func (s *State) finishTarget(command Command) {
 	s.completeTarget(command)
 }
 
+// retainFailedCandidate keeps a failed candidate protected until it is
+// retired, marked as this run's candidate. The serving instance an exclusive
+// Prepare stopped is kept too, but it was routed before, so it is never
+// recovered as a candidate.
 func (s *State) retainFailedCandidate(command Command, previousStopped bool) {
 	s.updateTarget(command, func(target *TargetState) {
-		retain(target, command.Desired)
+		retain(target, RetainedInstance{Revision: command.Desired, Operation: s.Run.Plan.OperationID, Candidate: true}, command.Ordinal)
 		if previousStopped {
-			retain(target, target.Serving)
+			retain(target, RetainedInstance{Revision: target.Serving}, target.AppliedOrdinal)
 			target.Serving = Revision{}
 		}
 	})
@@ -340,10 +349,35 @@ func (s *State) updateTarget(command Command, update func(*TargetState)) {
 	s.Placements[command.PlacementID] = placement
 }
 
-func retain(target *TargetState, revision Revision) {
-	if revision.valid() && !slices.Contains(target.Retained, revision) {
-		target.Retained = append(target.Retained, revision)
+// retain keeps an instance at its ordinal. An element already kept for the
+// same instance takes the newer facts: a failed candidate stays one.
+func retain(target *TargetState, instance RetainedInstance, ordinal uint64) {
+	if !instance.valid() {
+		return
 	}
+	instance.RestartOrdinal = &ordinal
+	kind := target.Target.Ref.Kind
+	if i := slices.IndexFunc(target.Retained, func(r RetainedInstance) bool { return r.Is(kind, instance.Revision, ordinal) }); i >= 0 {
+		kept := &target.Retained[i]
+		if kept.RestartOrdinal == nil {
+			kept.RestartOrdinal = instance.RestartOrdinal
+		}
+		if kept.Operation == (work.ID{}) {
+			kept.Operation = instance.Operation
+		}
+		kept.Candidate = kept.Candidate || instance.Candidate
+		return
+	}
+	target.Retained = append(target.Retained, instance)
+}
+
+// retiredOrdinal is the restart ordinal of the instance a Drain or Retire
+// retires: the failed candidate for a discard, the previous instance otherwise.
+func (c Command) retiredOrdinal() uint64 {
+	if c.Discard {
+		return c.Ordinal
+	}
+	return c.PreviousOrdinal
 }
 
 func (s *State) completeTarget(command Command) {

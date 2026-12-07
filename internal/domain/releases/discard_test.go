@@ -51,7 +51,7 @@ func TestFailedCandidateIsDiscardedBeforeTheRunEnds(t *testing.T) {
 	if run.Status != Unsuccessful || run.Progress[0].Phase != Verify || run.Progress[0].Effect != Failed {
 		t.Fatalf("실패 단계 표시 또는 종결 불일치: %+v", run)
 	}
-	if placement.LastHealthy != base || target.Serving != base || slices.Contains(target.Retained, candidate) {
+	if placement.LastHealthy != base || target.Serving != base || keeps(target.Retained, candidate) {
 		t.Fatalf("정리 뒤 배치 상태 불일치: %+v", placement)
 	}
 	if _, more, err := state.Next(run.Plan.OperationID); err != nil || more {
@@ -122,7 +122,7 @@ func TestCompletedPrepareFailureIsDiscarded(t *testing.T) {
 	placement := state.Placements[work.ID{10}]
 	target := placement.Targets[work.ID{20}]
 	if state.Run.Status != Unsuccessful || state.Run.Progress[0].Phase != Prepare || target.Serving != base ||
-		placement.LastHealthy != base || slices.Contains(target.Retained, candidate) {
+		placement.LastHealthy != base || keeps(target.Retained, candidate) {
 		t.Fatalf("정리 뒤 상태 불일치: %+v %+v", state.Run, placement)
 	}
 
@@ -151,7 +151,7 @@ func TestUnsettledDiscardKeepsTheCandidate(t *testing.T) {
 			want = EffectUnknown
 		}
 		target := state.Placements[work.ID{10}].Targets[work.ID{20}]
-		if state.Run.Status != want || !slices.Contains(target.Retained, candidate) || !state.ProtectsDigest(candidate.Digest) {
+		if state.Run.Status != want || !keeps(target.Retained, candidate) || !state.ProtectsDigest(candidate.Digest) {
 			t.Fatalf("정리 %v 뒤 상태 불일치: %+v %+v", effect, state.Run, target)
 		}
 	}
@@ -184,13 +184,17 @@ func TestDrainKeepsUnretiredInstances(t *testing.T) {
 	state := servedState(t, base, 20)
 	placement := state.Placements[work.ID{10}]
 	target := placement.Targets[work.ID{20}]
-	target.Retained = []Revision{stray}
+	target.Retained = []RetainedInstance{{Revision: stray}}
 	placement.Targets[work.ID{20}] = target
 	state.Placements[work.ID{10}] = placement
 	start(t, &state, dockerPlan(2, candidate, 20))
 	complete(t, &state)
 	got := state.Placements[work.ID{10}].Targets[work.ID{20}].Retained
-	if !slices.Equal(got, []Revision{stray}) || !state.ProtectsDigest(stray.Digest) || state.ProtectsDigest(work.Digest{9}) {
+	if len(got) != 1 || got[0].Revision != stray || got[0].RestartOrdinal != nil || !state.ProtectsDigest(stray.Digest) || state.ProtectsDigest(work.Digest{9}) {
 		t.Fatalf("drain이 은퇴하지 않은 인스턴스를 지움: %+v", got)
 	}
+}
+
+func keeps(retained []RetainedInstance, revision Revision) bool {
+	return slices.ContainsFunc(retained, func(r RetainedInstance) bool { return r.Revision == revision })
 }

@@ -277,7 +277,41 @@ func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 	return store.prepareDockerStep(ctx, key, DockerRouteShift{}, input)
 }
 
+// PrepareDockerDiscardStep leases and records the retirement of a failed
+// candidate. Its intent carries the policy generation the node's session is
+// bound to, which the node checks the envelope against. The original approval
+// still bounds the work: a compensation is not held for a changed policy
+// (failed-candidate follow-up ruling R-1).
+func (store *Store) PrepareDockerDiscardStep(ctx context.Context, key ports.StepKey,
+	input func(DockerStep) ([]byte, work.Digest, error)) (ports.LeaseFence, error) {
+	return store.prepareDockerStepWith(ctx, key, DockerRouteShift{}, true, input)
+}
+
 func (store *Store) prepareDockerStep(ctx context.Context, key ports.StepKey, approved DockerRouteShift,
+	input func(DockerStep) ([]byte, work.Digest, error)) (ports.LeaseFence, error) {
+	return store.prepareDockerStepWith(ctx, key, approved, false, input)
+}
+
+// bindDockerStep binds the approved route shift, and gives a discard the
+// organization's current policy generation, the one the node's session is
+// bound to.
+func bindDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, source *DockerStep, approved DockerRouteShift, discard bool) error {
+	if err := source.bindRoute(approved); err != nil || !discard {
+		return err
+	}
+	if source.Stage != StageDrain {
+		return errcode.WORK001
+	}
+	var policy int64
+	if err := tx.QueryRow(ctx, `SELECT policy_generation::bigint FROM organizations WHERE id=$1`,
+		postgresID(key.OrganizationID)).Scan(&policy); err != nil {
+		return databaseError("could not read the session policy generation", err)
+	}
+	source.Policy = max(source.Policy, unsignedCounter(policy))
+	return nil
+}
+
+func (store *Store) prepareDockerStepWith(ctx context.Context, key ports.StepKey, approved DockerRouteShift, discard bool,
 	input func(DockerStep) ([]byte, work.Digest, error)) (ports.LeaseFence, error) {
 	if key.HolderID == (work.ID{}) {
 		return ports.LeaseFence{}, errcode.WORK001
@@ -292,7 +326,7 @@ func (store *Store) prepareDockerStep(ctx context.Context, key ports.StepKey, ap
 		if err != nil {
 			return err
 		}
-		if err := source.bindRoute(approved); err != nil {
+		if err := bindDockerStep(ctx, tx, key, &source, approved, discard); err != nil {
 			return err
 		}
 		raw, digest, err := input(source)

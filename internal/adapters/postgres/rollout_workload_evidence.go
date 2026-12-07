@@ -199,6 +199,38 @@ type CandidateReadiness struct {
 }
 
 func (store *Store) CandidateReadiness(ctx context.Context, prepared ports.StepKey, target, agent ports.ID) (CandidateReadiness, error) {
+	return store.candidateReports(ctx, prepared, target, agent, func(tx pgx.Tx, _ time.Time) ([]ReadinessReport, error) {
+		return readReadinessReports(ctx, tx, postgresID(prepared.OrganizationID),
+			postgresID(ports.ID(prepared.OperationID)), postgresID(target), signedStepNumber(uint32(prepared.Step)))
+	})
+}
+
+// CandidateWindowReports holds every stored report of one prepared candidate
+// observed from its Prepare completion through until, newest first. Unlike
+// CandidateReadiness it is not capped, so a failure is classified on the whole
+// readiness window (E2E-06 ruling R-1).
+func (store *Store) CandidateWindowReports(ctx context.Context, prepared ports.StepKey, target, agent ports.ID,
+	until time.Time) (CandidateReadiness, error) {
+	return store.candidateReports(ctx, prepared, target, agent, func(tx pgx.Tx, preparedAt time.Time) ([]ReadinessReport, error) {
+		rows, err := tx.Query(ctx, `
+SELECT report_signing_bytes, report_signature FROM rollout_workload_evidence
+WHERE org_id=$1 AND operation_id=$2 AND step_no=$3 AND target_id=$4 AND observed_at >= $5 AND observed_at <= $6
+ORDER BY observed_at DESC`, postgresID(prepared.OrganizationID), postgresID(ports.ID(prepared.OperationID)),
+			signedStepNumber(uint32(prepared.Step)), postgresID(target), timestamp(preparedAt), timestamp(until))
+		if err != nil {
+			return nil, databaseError("could not read candidate window reports", err)
+		}
+		reports, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ReadinessReport, error) {
+			var report ReadinessReport
+			err := row.Scan(&report.SigningBytes, &report.Signature)
+			return report, err
+		})
+		return reports, databaseError("could not read candidate window reports", err)
+	})
+}
+
+func (store *Store) candidateReports(ctx context.Context, prepared ports.StepKey, target, agent ports.ID,
+	read func(pgx.Tx, time.Time) ([]ReadinessReport, error)) (CandidateReadiness, error) {
 	var result CandidateReadiness
 	err := store.inWorkerTx(ctx, prepared.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
 		var der, fingerprint []byte
@@ -223,8 +255,7 @@ ORDER BY c.issued_at DESC, c.serial DESC LIMIT 1`, postgresID(prepared.Organizat
 		if result.NodeKey, _, err = certifiedIdentityKey(der, fingerprint); err != nil {
 			return errcode.AGENT003
 		}
-		result.Reports, err = readReadinessReports(ctx, tx, postgresID(prepared.OrganizationID),
-			postgresID(ports.ID(prepared.OperationID)), postgresID(target), signedStepNumber(uint32(prepared.Step)))
+		result.Reports, err = read(tx, result.PreparedAt)
 		return err
 	})
 	return result, err

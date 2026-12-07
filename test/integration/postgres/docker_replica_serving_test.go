@@ -66,6 +66,42 @@ func checkDockerReplicaServingDeficit(t *testing.T, ctx context.Context, admin *
 			t.Fatalf("두 번째 슬롯의 edge 상태 = %+v, 준비=%t, 배치 준비 수=%d", state, observation.ready, observation.count)
 		}
 	}
+	// A second route of the service that the edge has not reported yet must
+	// not drop out of the view: the slot is served only once every route of
+	// the service lists it.
+	second := newFixtureID(t)
+	_, err = admin.Exec(ctx, `WITH route AS (
+    INSERT INTO codename.routes(org_id,project_id,environment_id,application_id,service_id,id,host,port_name,exposure_mode,dns_mode,routing_mode,selected_group_id,name)
+    SELECT org_id,project_id,environment_id,application_id,service_id,$2,'serving-deficit-2.example.test',port_name,exposure_mode,dns_mode,routing_mode,selected_group_id,'serving-deficit-2'
+    FROM codename.routes WHERE (org_id,id)=($1,$3) RETURNING org_id,id,host
+)
+INSERT INTO codename.host_reservations(host,installation_id,org_id,route_id,reservation_kind,reservation_generation)
+SELECT host,$4,org_id,id,'route',1 FROM route`, org, second, route, scope.InstallationID)
+	require(t, err)
+	if state := read(); state != nil {
+		t.Fatalf("edge가 보고하지 않은 경로를 빼고 서비스 상태를 계산했습니다: %+v", state)
+	}
+	report, err := json.Marshal(map[string]any{"resource_id": second, "ready_edge_backends": []string{"10.254.0.11:8080"}})
+	require(t, err)
+	partial := observed.Add(3 * time.Second)
+	storeDockerObservation(t, ctx, admin, org, edge, 3, partial, report)
+	if state := read(); state == nil || state.Ready || state.ReadyReplicas != 1 || !state.ObservedAt.Equal(observed.Add(2*time.Second)) {
+		t.Fatalf("두 번째 경로가 두 번째 슬롯을 빼면 결손이어야 합니다: %+v", state)
+	}
+	// An edge view older than the longest SessionLease no longer backs a
+	// serving claim, even with every other route fresh (ruling R-2).
+	for _, age := range []struct {
+		seconds int
+		counted bool
+	}{{31, false}, {29, true}} {
+		_, err = admin.Exec(ctx, `UPDATE codename.resource_observations
+SET observed_at = statement_timestamp() - make_interval(secs => $4)
+WHERE (org_id,target_id,observation_seq)=($1,$2,$3)`, org, edge, 3, age.seconds)
+		require(t, err)
+		if state := read(); (state != nil) != age.counted {
+			t.Fatalf("%d초 전 edge 보고서의 서비스 상태 = %+v, 행이 있어야 함=%t", age.seconds, state, age.counted)
+		}
+	}
 	_, err = admin.Exec(ctx, `UPDATE codename.release_placement_states SET active_revision_id=NULL WHERE (org_id,placement_id)=($1,$2)`, org, source.Placement)
 	require(t, err)
 	if state := read(); state != nil {

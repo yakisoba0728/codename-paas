@@ -42,6 +42,9 @@ type ManagedStepEvidence struct {
 	Routes                                                                                           uint32
 	Shift                                                                                            DockerRouteShift
 	HasShift                                                                                         bool
+	// CurrentAuthority reports that the principal and operation phase still
+	// allow a new effect. Without it only a discard may be signed.
+	CurrentAuthority bool
 }
 
 type SigningStepTx struct {
@@ -104,10 +107,35 @@ const managedSigningPrincipal = `
            AND token.trust_generation = o.trust_generation AND NOT org.ai_write_disabled)))
 `
 
+// approvedSigningPrincipal is the approval the operation was accepted with.
+// It still holds after the principal is revoked or the policy changes.
+const approvedSigningPrincipal = `
+    (o.authority = 'managed' AND a.authority = 'managed' AND a.authorized_by = a.principal_user_id
+     AND a.plan_digest = p.plan_digest AND p.actor_id = o.actor_id
+     AND ((p.actor_kind = 'human' AND o.actor_id = a.principal_user_id AND a.principal_session_id = o.authority_ref)
+       OR (p.actor_kind = 'ai' AND a.principal_token_id = o.actor_id AND a.principal_token_id = o.authority_ref)))
+`
+
+const triggerSigningPrincipal = `(o.authority = 'github-trigger' AND p.actor_kind = 'trigger' AND a.authorized_by = o.actor_id
+        AND observed.id IS NOT NULL AND (` + approvedGitArtifact + `))`
+
+// currentStepAuthority is the authority a step needs at the time it is signed
+// beyond the current policy: the current principal, and for a Drain step an
+// operation that has shifted. Only the retirement of the run's own failed
+// candidate goes ahead without it, on the original approval and the signer's
+// discard evidence (D-012, E2E-09 ruling: a system compensation is not held).
+// The current policy generation is part of that authority. A discard signed
+// without it carries the generation of the node's session instead, which the
+// signer checks against the node (failed-candidate follow-up ruling R-1).
+const currentStepAuthority = `((stage.phase <> 3 OR o.phase IN ('Shift', 'Drain'))
+  AND o.policy_generation = greatest(org.policy_generation, env.policy_generation)
+  AND intent.policy_generation = o.policy_generation
+  AND (` + managedSigningPrincipal + ` OR ` + triggerSigningPrincipal + `))`
+
 var managedStepEvidence = `
 SELECT o.project_id, o.environment_id, p.id, o.actor_id, coalesce(h.id, token.id), observed.id, build.id, placement.group_id, application.id, placement.id,
        service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
-       image.repository, backend.number, o.policy_generation::bigint,
+       image.repository, backend.number, intent.policy_generation::bigint,
        intent.resource_generation::bigint, application.generation::bigint, p.actor_kind::text, coalesce(stage.slot, 1)::integer,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
@@ -122,7 +150,8 @@ SELECT o.project_id, o.environment_id, p.id, o.actor_id, coalesce(h.id, token.id
            JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
            WHERE (prior.org_id, prior.operation_id, prior.step_no) = (step.org_id, step.operation_id, step.step_no)
              AND prior.attempt < step.attempt
-       ) AS unsigned_predecessors,pull.version_id,pull_version.secret_id,stage.pull_delivery,placement.desired_replicas
+       ) AS unsigned_predecessors,pull.version_id,pull_version.secret_id,stage.pull_delivery,placement.desired_replicas,
+       coalesce(` + currentStepAuthority + `, false)
 FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id, a.authority) = (o.org_id, o.id, o.authority)
@@ -197,17 +226,16 @@ JOIN resource_fences AS fence ON (fence.org_id, fence.target_id, fence.resource_
   = (o.org_id, member.target_id, intent.resource_id)
 LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
-  AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND ((stage.phase = 0 AND o.phase IN ('Queued', 'Prepare', 'Drain')) OR (stage.phase = 2 AND o.phase IN ('Verify', 'Shift')) OR (stage.phase = 3 AND o.phase IN ('Shift', 'Drain')))
+  AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND ((stage.phase = 0 AND o.phase IN ('Queued', 'Prepare', 'Drain')) OR (stage.phase = 2 AND o.phase IN ('Verify', 'Shift')) OR (stage.phase = 3 AND o.phase IN ('Prepare', 'Verify', 'Shift', 'Drain')))
   AND o.cancel_requested_at IS NULL AND step.lease_expires_at > statement_timestamp() AND step.completed_at IS NULL
   AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback','planResolveHeldOperation') AND o.scope_kind = 'environment'
   AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_id = o.actor_id
   AND (p.project_id,p.environment_id) = (o.project_id,o.environment_id)
   AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
-  AND a.policy_generation = o.policy_generation AND o.policy_generation = greatest(org.policy_generation, env.policy_generation)
-  AND (
-` + managedSigningPrincipal + `    OR (o.authority = 'github-trigger' AND p.actor_kind = 'trigger' AND a.authorized_by = o.actor_id AND observed.id IS NOT NULL
-        AND (` + approvedGitArtifact + `))
-  )
+  AND a.policy_generation = o.policy_generation
+  AND (stage.phase = 3 OR o.policy_generation = greatest(org.policy_generation, env.policy_generation))
+  AND (` + approvedSigningPrincipal + ` OR ` + triggerSigningPrincipal + `)
+  AND (stage.phase = 3 OR ` + currentStepAuthority + `)
   AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
   AND (CASE WHEN stage.slot IS NULL THEN placement.desired_replicas = 1
        ELSE coalesce(` + approvedDockerSlot("slot_assignment") + `
@@ -238,7 +266,8 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND intent.resource_generation = CASE WHEN stage.phase = 2 THEN shift.route_generation ELSE application.generation::bigint END
   AND intent.resource_fence = fence.fence_token AND fence.resource_generation = intent.resource_generation
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
-  AND intent.trust_generation = o.trust_generation AND intent.policy_generation = o.policy_generation
+  AND intent.trust_generation = o.trust_generation
+  AND (intent.policy_generation = o.policy_generation OR (stage.phase = 3 AND intent.policy_generation > o.policy_generation))
   AND intent.role = CASE WHEN stage.phase = 2 THEN 'edge'::agent_role ELSE 'workload'::agent_role END AND intent.sequence_no = intent.attempt
   AND intent.authorized_action = CASE WHEN stage.pull_delivery OR $7::boolean THEN 'DeliverSecret'
       ELSE CASE stage.phase WHEN 0 THEN 'EnsureRevision' WHEN 2 THEN 'ApplyRoute' WHEN 3 THEN 'RetireRevision' END END
@@ -300,7 +329,8 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal,
 		&stage, &minReady, &drain, &routes,
 		&e.HasShift, &shift.ID, &shift.Group, &shift.Target, &shift.Agent, &shift.Generation, &shift.Enrollment, &shift.Host, &shift.Profile,
-		&shift.Step, &logicalStep, &e.UnsignedPredecessors, &pullVersion, &pullSecret, &e.PullDelivery, &replicas)
+		&shift.Step, &logicalStep, &e.UnsignedPredecessors, &pullVersion, &pullSecret, &e.PullDelivery, &replicas,
+		&e.CurrentAuthority)
 	if err != nil {
 		return e, err
 	}

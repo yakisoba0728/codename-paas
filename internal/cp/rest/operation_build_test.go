@@ -41,3 +41,20 @@ func TestOperationBuildProblemsUseRecordedCode(t *testing.T) {
 		}
 	}
 }
+
+// A rollout whose candidate missed its readiness deadline on its own unready
+// reports reads as Failed with user_health and no problem body: no stable code
+// established the failure (E2E-06 ruling R-2·R-3).
+func TestOperationUserHealthFailureHasNoProblem(t *testing.T) {
+	id := work.ID{6: 0x40, 8: 0x80, 15: 2}
+	body, err := operationResponse(OperationView{Operation: ports.Operation{ID: model.OperationID(id),
+		Status: model.PhaseChange{Phase: model.OperationFailed}}, Subject: id, SubjectKind: "Operation",
+		FailureClass: model.FailureUserHealth}, model.RequestID(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body.Status == nil || body.Status.Phase != "Failed" || body.Status.FailureClass == nil ||
+		*body.Status.FailureClass != "user_health" || body.Status.Problem != nil {
+		t.Fatalf("user health failure = %+v", body.Status)
+	}
+}

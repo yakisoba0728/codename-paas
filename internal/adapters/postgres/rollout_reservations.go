@@ -90,8 +90,15 @@ func (db *tenantTx) missingDockerPlacements(ctx context.Context, app work.ID, op
 	if !row.ReleaseID.Valid || !model.OperationPhase(row.Phase).AllowsNewEffect() {
 		return nil, nil
 	}
-	if !row.AppliedReview || !rolloutApplicationMatches(row, app) || row.PrincipalRevoked || row.AcceptedPolicy != row.CurrentPolicy ||
-		(row.ActorKind == "ai" && row.AiWriteDisabled) {
+	if !row.AppliedReview || !rolloutApplicationMatches(row, app) {
+		return nil, errcode.PLAN003
+	}
+	if rolloutHoldReason(row) != "" {
+		// A run retiring its failed candidate reserves nothing new.
+		exempt, err := db.discardExempt(ctx, ref, app, work.ID(op), row)
+		if err != nil || exempt {
+			return nil, err
+		}
 		return nil, errcode.PLAN003
 	}
 	rows, err := db.raw.Query(ctx, `

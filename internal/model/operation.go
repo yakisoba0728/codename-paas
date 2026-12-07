@@ -10,6 +10,7 @@ import (
 type OperationPhase string
 
 const (
+	FailureUserHealth          = "user_health"
 	FailureResourceUnavailable = "resource"
 	FailureExecutorUnavailable = "platform_executor_unavailable"
 	FailureProviderUnavailable = "external_provider_unavailable"

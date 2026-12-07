@@ -41,6 +41,34 @@ func (store *Store) SettleRollout(ctx context.Context, scope model.TenantScope, 
 	})
 }
 
+// SettleRolloutFailure settles a failed stage like SettleRollout and records
+// the failure class its evidence established in the same transaction. The
+// class stays through a later discard of the candidate.
+func (store *Store) SettleRolloutFailure(ctx context.Context, scope model.TenantScope, app work.ID, key ports.StepKey,
+	routeShiftIndex uint32, result releases.Result, failureClass string) error {
+	if result.Effect != releases.Failed || failureClass == "" {
+		return errcode.WORK001
+	}
+	return store.updateRollout(ctx, scope, app, func(db *tenantTx, state *releases.State) error {
+		run := state.Run
+		if run == nil || run.Current == nil || run.Current.Token != result.Token {
+			return state.Record(result)
+		}
+		if run.Current.Receipt != nil || run.Current.RouteShiftIndex != routeShiftIndex {
+			return errcode.WORK001
+		}
+		if err := state.Record(result); err != nil {
+			return err
+		}
+		if _, err := db.raw.Exec(ctx, `UPDATE operations SET failure_class=$3
+WHERE org_id=$1 AND id=$2 AND failure_class IS NULL AND finished_at IS NULL`,
+			db.org(), postgresID(work.ID(key.OperationID)), failureClass); err != nil {
+			return databaseError("could not record the rollout failure class", err)
+		}
+		return enqueueNextRollout(ctx, db, state, key)
+	})
+}
+
 func (store *Store) updateRollout(ctx context.Context, scope model.TenantScope, app work.ID,
 	update func(*tenantTx, *releases.State) error) error {
 	if store.role != Worker || scope.Kind() != work.ScopeEnvironment || scope.Subject().Kind() != model.SubjectSystem ||
@@ -213,11 +241,9 @@ func rolloutOperationStatus(run *releases.Run) (model.OperationPhase, string, bo
 	case releases.EffectUnknown:
 		phase, reason = model.OperationHeld, string(model.ReasonResultUnknown)
 	case releases.Pending:
-		switch {
-		case run.Discarding:
-			// The run retires its failed candidate in the target's Drain step.
-			phase = model.OperationDrain
-		case len(run.Results) > 0:
+		// A run that retires its failed candidate keeps the failed stage as its
+		// phase. The retirement shows in the step history, not as a Drain.
+		if len(run.Results) > 0 {
 			phase = operationPhase(run.Results[len(run.Results)-1].Token.Phase)
 		}
 	}

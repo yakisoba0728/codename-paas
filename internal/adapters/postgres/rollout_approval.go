@@ -75,7 +75,7 @@ func (db *tenantTx) approvedRollout(ctx context.Context, ref model.ScopeRef, app
 	if !row.AppliedReview || !rolloutApplicationMatches(row, app) || !model.OperationPhase(row.Phase).AllowsNewEffect() {
 		return releases.Plan{}, errcode.PLAN003
 	}
-	if err := db.checkRolloutAuthority(ctx, params, row); err != nil {
+	if err := db.checkStageAuthority(ctx, ref, app, params, row); err != nil {
 		return releases.Plan{}, err
 	}
 	if row.Action == string(deploy.RestartAction) {
@@ -136,7 +136,7 @@ func (s *Store) CheckProductRolloutStart(ctx context.Context, scope model.Tenant
 		if !row.AppliedReview || !rolloutApplicationMatches(row, app) {
 			return errcode.PLAN003
 		}
-		err = db.checkRolloutAuthority(ctx, params, row)
+		err = db.checkStageAuthority(ctx, ref, app, params, row)
 		if errors.Is(err, errcode.WORK002) {
 			denied = err
 			return nil
@@ -147,6 +147,46 @@ func (s *Store) CheckProductRolloutStart(ctx context.Context, scope model.Tenant
 		return err
 	}
 	return denied
+}
+
+// checkStageAuthority re-evaluates the authority a rollout stage starts with.
+func (db *tenantTx) checkStageAuthority(ctx context.Context, ref model.ScopeRef, app work.ID,
+	params sqlgen.LoadScopedHeldDeploymentParams, row sqlgen.LoadScopedHeldDeploymentRow) error {
+	exempt, err := db.discardExempt(ctx, ref, app, params.ID.Bytes, row)
+	if err != nil || exempt {
+		return err
+	}
+	return db.checkRolloutAuthority(ctx, params, row)
+}
+
+// discardExempt reports that a stage-start hold does not apply because the run
+// retires its own failed candidate. That retirement is a system compensation
+// back to the last healthy state, so a revoked principal or disabled AI writes
+// do not hold it (D-012, E2E-09 ruling); its signature rests on the original
+// approval and the signer's discard evidence. A changed policy does not hold
+// it either: the signer signs the retirement with the generation of the node's
+// session (failed-candidate follow-up ruling R-1). A regressed control-plane
+// history and an unknown result still stop it, outside these holds.
+func (db *tenantTx) discardExempt(ctx context.Context, ref model.ScopeRef, app, operation work.ID,
+	row sqlgen.LoadScopedHeldDeploymentRow) (bool, error) {
+	if !discardMaySkipHold(row) {
+		return false, nil
+	}
+	state, err := db.readRolloutSnapshot(ctx, rolloutPosition(ref, app))
+	return err == nil && discardingRun(state, operation), err
+}
+
+// discardMaySkipHold reports a stage-start hold a discarding run goes past:
+// every authority hold, a changed policy included.
+func discardMaySkipHold(row sqlgen.LoadScopedHeldDeploymentRow) bool {
+	return rolloutHoldReason(row) != ""
+}
+
+// discardingRun reports that the operation's run is retiring its own failed
+// candidate and waits on nothing else.
+func discardingRun(state releases.State, operation work.ID) bool {
+	run := state.Run
+	return run != nil && run.Plan.OperationID == operation && run.Discarding && run.Status == releases.Pending
 }
 
 func (db *tenantTx) checkRolloutAuthority(ctx context.Context, params sqlgen.LoadScopedHeldDeploymentParams,

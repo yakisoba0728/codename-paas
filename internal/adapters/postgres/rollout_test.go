@@ -64,21 +64,20 @@ func TestInitialDockerPlacementReservability(t *testing.T) {
 	}
 }
 
-// The signer issues a Drain step only while the operation is in Shift or
-// Drain, so a run discarding its failed candidate projects Drain, not the
-// Verify that failed.
-func TestDiscardingRunProjectsDrain(t *testing.T) {
-	verify := releases.Result{Token: releases.Token{Phase: releases.Verify}, Effect: releases.Failed}
-	run := &releases.Run{Status: releases.Pending, Results: []releases.Result{verify}}
-	if phase, _, terminal := rolloutOperationStatus(run); phase != model.OperationVerify || terminal {
-		t.Fatalf("pending run after Verify projects %s", phase)
-	}
-	run.Discarding = true
-	if phase, reason, terminal := rolloutOperationStatus(run); phase != model.OperationDrain || reason != "" || terminal {
-		t.Fatalf("discarding run projects %s %q %t", phase, reason, terminal)
-	}
-	run.Status = releases.Unsuccessful
-	if phase, _, terminal := rolloutOperationStatus(run); phase != model.OperationFailed || !terminal {
-		t.Fatalf("settled discard projects %s", phase)
+// A run that retires its failed candidate keeps the stage that failed as the
+// operation phase until the retirement settles, so the operation never reads as
+// a normal drain after a shift (D-012, E2E-09 ruling R-6).
+func TestDiscardingRunKeepsTheFailedStage(t *testing.T) {
+	for _, failed := range []releases.Phase{releases.Verify, releases.Prepare} {
+		result := releases.Result{Token: releases.Token{Phase: failed}, Effect: releases.Failed}
+		run := &releases.Run{Status: releases.Pending, Results: []releases.Result{result}, Discarding: true}
+		want := operationPhase(failed)
+		if phase, reason, terminal := rolloutOperationStatus(run); phase != want || reason != "" || terminal {
+			t.Fatalf("discarding run after %v projects %s %q %t, want %s", failed, phase, reason, terminal, want)
+		}
+		run.Status = releases.Unsuccessful
+		if phase, _, terminal := rolloutOperationStatus(run); phase != model.OperationFailed || !terminal {
+			t.Fatalf("settled discard projects %s", phase)
+		}
 	}
 }

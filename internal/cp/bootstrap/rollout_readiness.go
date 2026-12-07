@@ -61,3 +61,20 @@ func sustainedReadiness(reports []postgres.ReadinessReport, key [32]byte, want r
 	rule := releases.Readiness{Window: window, MaxGap: readinessMaxGap, Fresh: readinessFresh}
 	return uplink, rule.Sustained(seen, now)
 }
+
+// candidateUnhealthy reports that the node signed at least one report showing
+// this very candidate unready. A readiness deadline that passed on such a
+// report is the app's health failure (user_health). Without one the failure
+// stays unclassified (E2E-06 ruling R-1).
+func candidateUnhealthy(reports []postgres.ReadinessReport, key [32]byte, want readyCandidate) bool {
+	for _, stored := range reports {
+		report, err := agentwire.DecodeWorkloadEvidence(stored.SigningBytes, stored.Signature, ed25519.PublicKey(key[:]))
+		if err == nil && !report.Ready && !report.Connector && report.Operation == want.Operation && report.Agent == want.Agent &&
+			report.Resource == want.Resource && report.Revision == want.Revision && report.Step == want.Prepared &&
+			report.WorkDigest == want.WorkDigest && report.ImageDigest == want.ImageDigest && report.Generation == want.Generation &&
+			report.RestartOrdinal == want.RestartOrdinal {
+			return true
+		}
+	}
+	return false
+}

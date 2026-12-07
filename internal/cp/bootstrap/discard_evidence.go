@@ -15,6 +15,23 @@ import (
 // discardTarget reports whether a Drain proposes to retire this operation's
 // own candidate. Such a retirement is a discard and never a normal drain,
 // which refuses the candidate outright.
+// stepSignable reports whether a step may be signed under the authority it
+// carries now. A revoked principal or an operation that never shifted stops
+// every step but the retirement of the run's own failed candidate. That retirement is a system compensation: it goes ahead on the
+// original approval and the discard evidence (D-012, E2E-09 ruling).
+func stepSignable(evidence postgres.ManagedStepEvidence) bool {
+	return evidence.CurrentAuthority || (evidence.Stage == postgres.StageDrain && discardTarget(evidence))
+}
+
+// sessionPolicy checks the generation a step is signed with. A step with its
+// current authority carries the operation's current generation. A discard
+// signed without it carries the generation the node's session is bound to, so
+// a changed policy does not leave the failed candidate behind (failed-candidate
+// follow-up ruling R-1). The original approval still bounds the discard.
+func sessionPolicy(evidence postgres.ManagedStepEvidence, node postgres.AgentIdentityRow) bool {
+	return evidence.CurrentAuthority || evidence.Policy == node.Policy
+}
+
 func discardTarget(evidence postgres.ManagedStepEvidence) bool {
 	proposed, err := proposedRetirement(evidence.Input)
 	return err == nil && evidence.Action != "planAppRestart" &&
