@@ -31,6 +31,48 @@ func (d productReleaseDispatch) prepareRuntimeSecretWindow(ctx context.Context, 
 	if err != nil || len(bindings) == 0 || d.keys == nil || d.keys() == nil {
 		return false, d.settle(ctx, app, cmd, logical, releases.Failed)
 	}
+	return driveRuntimeDeliveries(ctx, time.Now().Add(runtimeDeliveryBurst), runtimeDeliveryPoll, time.Now, waitRuntimeDelivery,
+		func(ctx context.Context) (bool, error) {
+			return d.stageRuntimeSecret(ctx, app, cmd, logical, ensure, source, bindings)
+		})
+}
+
+// Deliveries share the resource fence, so they run one after another. One job
+// run keeps issuing them while receipts arrive; returning to the queue for
+// every delivery would cost a snooze and a poll each and could outlast the
+// freshness window for the largest approved input set.
+const (
+	runtimeDeliveryBurst = 30 * time.Second
+	runtimeDeliveryPoll  = 100 * time.Millisecond
+)
+
+func driveRuntimeDeliveries(ctx context.Context, until time.Time, poll time.Duration, now func() time.Time,
+	wait func(context.Context, time.Duration) error, stage func(context.Context) (bool, error)) (bool, error) {
+	for {
+		ready, err := stage(ctx)
+		var pending stagePending
+		if ready || !errors.As(err, &pending) || !now().Add(poll).Before(until) {
+			return ready, err
+		}
+		if wait(ctx, poll) != nil {
+			return false, err
+		}
+	}
+}
+
+func waitRuntimeDelivery(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (d productReleaseDispatch) stageRuntimeSecret(ctx context.Context, app rollout.Application, cmd releases.Command,
+	logical, ensure ports.StepKey, source postgres.DockerStep, bindings []postgres.DockerSecretBinding) (bool, error) {
 	stages, issued, err := d.store.DockerSecretStages(ctx, ensure, len(bindings))
 	if err != nil || issued {
 		return issued, err
