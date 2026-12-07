@@ -399,7 +399,9 @@ func nodeReceiptCode(code string) pgtype.Text {
 
 func (tx *tenantTx) finishNodeReceipt(ctx context.Context, key ports.StepKey, fence ports.LeaseFence, receipt ports.StepReceipt, cancelling bool) error {
 	if _, delivery, pull := work.DockerPullStep(key.Step); (pull && delivery || isDockerSecretDelivery(key.Step)) && !cancelling {
-		return tx.finishVerifiedStep(ctx, fence, receipt.Result.Outcome != runtime.OutcomeUnknown)
+		// A first Rejected runtime delivery stays open for its single reissue.
+		retry := isDockerSecretDelivery(key.Step) && receipt.Result.Outcome == runtime.OutcomeRejected && fence.Attempt < 2
+		return tx.finishVerifiedStep(ctx, fence, receipt.Result.Outcome != runtime.OutcomeUnknown && !retry)
 	}
 	if !cancelling && key.Step > 1 {
 		buildWork, err := tx.finishBuildReceipt(ctx, key, fence, receipt)

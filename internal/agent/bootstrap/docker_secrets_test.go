@@ -96,3 +96,59 @@ func TestDockerStagesMaximumSecretsAcrossPlaintextWindow(t *testing.T) {
 		t.Fatalf("120초를 넘긴 전달에서 확보한 봉인물 %d개, 기대 %d개", len(got), len(refs))
 	}
 }
+
+// A newer generation of the same resource fences every earlier generation in
+// the node journal, so its staged inputs can never be consumed again.
+func TestDockerSecretStagingDropsSupersededGenerations(t *testing.T) {
+	node := &imagePullRuntime{runtimeSecrets: make(map[runtimeSecretKey]*heldRuntimeSecret)}
+	t.Cleanup(node.clear)
+	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{4}, AgentID: work.ID{5}}
+	scopeFor := func(operation work.ID, resource work.ID, generation work.Generation) runtimeSecretScope {
+		key := work.WorkKey{InstallationID: work.ID{1}, OrganizationID: work.ID{2}, OperationID: operation, TargetID: target.TargetID, Step: 4}
+		return runtimeSecretScope{key: key, agent: target.AgentID, resource: resource, gen: generation,
+			scope: workcodec.BuildScope{Project: work.ID{7}, Environment: work.ID{8}, Trust: 1, Enrollment: 1}}
+	}
+	hold := func(scope runtimeSecretScope, index int, fence work.ResourceFence) error {
+		ref := work.RuntimeSecret{Key: fmt.Sprintf("TOKEN_%03d", index), Version: work.ID{9}}
+		step, ok := work.DockerSecretStep(scope.key.Step, index)
+		if !ok {
+			t.Fatal("승인된 시크릿 개수에 전달 단계를 배정할 수 없습니다")
+		}
+		deliveryKey := scope.key
+		deliveryKey.Step = step
+		sealed, err := runtime.BindVerifiedEnvelope(deliveryKey, target,
+			workcodec.DockerSecretDelivery{Ref: ref, Sealed: []byte("sealed fixture")}, work.Digest{1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return node.holdRuntimeSecret(runtimeSecretKey{scope, ref}, fence, sealed)
+	}
+	abandonedA := scopeFor(work.ID{10}, work.ID{20}, 1)
+	abandonedB := scopeFor(work.ID{11}, work.ID{21}, 1)
+	for i := range work.MaxRuntimeSecrets {
+		if err := hold(abandonedA, i, work.ResourceFence(i+1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := hold(abandonedB, i, work.ResourceFence(i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The same service is deployed again; the abandoned attempt of the other
+	// service keeps its inputs until it is superseded or expires.
+	retry := scopeFor(work.ID{12}, abandonedA.resource, 2)
+	for i := range work.MaxRuntimeSecrets {
+		if err := hold(retry, i, work.ResourceFence(work.MaxRuntimeSecrets+i+1)); err != nil {
+			t.Fatalf("재배포의 전달 %d가 버려진 이전 세대 보관 때문에 거부됐습니다: %v", i, err)
+		}
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	for key := range node.runtimeSecrets {
+		if key.scope.resource == abandonedA.resource && key.scope.gen < retry.gen {
+			t.Fatal("새 세대가 이전 세대의 보관 봉투를 지우지 않았습니다")
+		}
+	}
+	if len(node.runtimeSecrets) != 2*work.MaxRuntimeSecrets {
+		t.Fatalf("보관 봉투 %d개, 기대 %d개", len(node.runtimeSecrets), 2*work.MaxRuntimeSecrets)
+	}
+}

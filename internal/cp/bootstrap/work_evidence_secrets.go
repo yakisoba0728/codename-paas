@@ -86,6 +86,10 @@ func (s workEvidenceStore) approveRuntimeSecretRefresh(ctx context.Context, tx *
 		return err
 	}
 	prior := stages[index]
+	if prior.Step == e.Lease.Key.Step && prior.Phase == "Rejected" && prior.Attempt == 1 {
+		// The signer's attempt rule requires the Rejected receipt itself.
+		return nil
+	}
 	next, ok := work.NextDockerSecretStep(prior.Step)
 	accepted, completed, verified := s.verifiedRuntimeDelivery(e, node, prior, binding)
 	if !ok || next != e.Lease.Key.Step || !verified || prior.Session == (work.ID{}) ||

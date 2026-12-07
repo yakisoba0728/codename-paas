@@ -65,6 +65,7 @@ func (p *imagePullRuntime) openRuntimeSecret(ctx context.Context, envelope runti
 func (p *imagePullRuntime) holdRuntimeSecret(key runtimeSecretKey, fence work.ResourceFence, envelope runtime.VerifiedEnvelope) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.dropSupersededRuntimeSecretsLocked(key.scope)
 	prior := p.runtimeSecrets[key]
 	if prior == nil && len(p.runtimeSecrets) >= 2*work.MaxRuntimeSecrets || prior != nil && prior.fence >= fence {
 		return errcode.RUN002
@@ -140,6 +141,7 @@ func (p *imagePullRuntime) takeRuntimeSecrets(envelope runtime.VerifiedEnvelope,
 			Enrollment: spec.SecretScope.Enrollment}}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.dropSupersededRuntimeSecretsLocked(scope)
 	now := time.Now()
 	for _, ref := range spec.Secrets {
 		entry := p.runtimeSecrets[runtimeSecretKey{scope, ref}]
@@ -156,4 +158,16 @@ func (p *imagePullRuntime) takeRuntimeSecrets(envelope runtime.VerifiedEnvelope,
 		staged = append(staged, entry)
 	}
 	return staged
+}
+
+// dropSupersededRuntimeSecretsLocked discards inputs staged for an earlier
+// generation of the same resource. The journal accepted the newer generation,
+// so an EnsureRevision of an earlier one is fenced and cannot consume them.
+func (p *imagePullRuntime) dropSupersededRuntimeSecretsLocked(current runtimeSecretScope) {
+	for key, entry := range p.runtimeSecrets {
+		if key.scope.agent == current.agent && key.scope.resource == current.resource && key.scope.gen < current.gen {
+			entry.timer.Stop()
+			delete(p.runtimeSecrets, key)
+		}
+	}
 }
