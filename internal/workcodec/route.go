@@ -76,15 +76,8 @@ func DecodeEdgeRoute(input *agentv1.WorkInput, resource work.ResourceRef) (work.
 		route.Remove != (len(route.Backends) == 0) || len(route.Backends) > 32 {
 		return work.EdgeRouteAction{}, ErrWorkDenied
 	}
-	var profile string
-	switch route.Profile {
-	case agentv1.RouteProfile_ROUTE_PROFILE_EDGE:
-		profile = "edge"
-	case agentv1.RouteProfile_ROUTE_PROFILE_TUNNEL:
-		profile = "tunnel"
-	case agentv1.RouteProfile_ROUTE_PROFILE_UNSPECIFIED, agentv1.RouteProfile_ROUTE_PROFILE_GATEWAY, agentv1.RouteProfile_ROUTE_PROFILE_INGRESS:
-		return work.EdgeRouteAction{}, ErrWorkDenied
-	default:
+	profile, ok := edgeRouteProfile(route.Profile)
+	if !ok {
 		return work.EdgeRouteAction{}, ErrWorkDenied
 	}
 	group, err := work.ParseID(route.GroupId)
@@ -93,35 +86,72 @@ func DecodeEdgeRoute(input *agentv1.WorkInput, resource work.ResourceRef) (work.
 		return work.EdgeRouteAction{}, ErrWorkDenied
 	}
 	intent := work.RouteIntent{Resource: resource, Hostname: work.ApprovedHostname(host)}
+	backends, bound, err := edgeRouteBackends(route.Backends)
+	if err != nil {
+		return work.EdgeRouteAction{}, err
+	}
+	intent.Backends = backends
+	if bound {
+		intent.Group = group
+	}
+	expected, ok := expectedTransition(route.ExpectedRouteTransitionDigest, bound)
+	if !ok {
+		return work.EdgeRouteAction{}, ErrWorkDenied
+	}
+	return work.EdgeRouteAction{Intent: intent, Remove: route.Remove, Profile: profile, ExpectedTransition: expected}, nil
+}
+
+// edgeRouteProfile names the node route profile. Only the edge and tunnel
+// profiles are served by an edge node.
+func edgeRouteProfile(profile agentv1.RouteProfile) (string, bool) {
+	switch profile {
+	case agentv1.RouteProfile_ROUTE_PROFILE_EDGE:
+		return "edge", true
+	case agentv1.RouteProfile_ROUTE_PROFILE_TUNNEL:
+		return "tunnel", true
+	case agentv1.RouteProfile_ROUTE_PROFILE_UNSPECIFIED, agentv1.RouteProfile_ROUTE_PROFILE_GATEWAY, agentv1.RouteProfile_ROUTE_PROFILE_INGRESS:
+		return "", false
+	default:
+		return "", false
+	}
+}
+
+// edgeRouteBackends decodes route backends with unique canonical uids. Either
+// every backend carries a transition binding or none does; bound reports which.
+func edgeRouteBackends(backends []*agentv1.BackendEndpoint) ([]work.ApprovedEndpoint, bool, error) {
+	var endpoints []work.ApprovedEndpoint
 	bound := false
-	seen := make(map[string]bool, len(route.Backends))
-	for i, backend := range route.Backends {
+	seen := make(map[string]bool, len(backends))
+	for i, backend := range backends {
 		if !validTransitionID(backend.GetUid()) || seen[backend.GetUid()] {
-			return work.EdgeRouteAction{}, ErrWorkDenied
+			return nil, false, ErrWorkDenied
 		}
 		seen[backend.GetUid()] = true
 		endpoint, err := edgeRouteBackend(backend)
 		if err != nil {
-			return work.EdgeRouteAction{}, err
+			return nil, false, err
 		}
 		hasBinding := endpoint.Binding != (work.RouteBackendBinding{})
 		if i > 0 && bound != hasBinding {
-			return work.EdgeRouteAction{}, ErrWorkDenied
+			return nil, false, ErrWorkDenied
 		}
 		bound = hasBinding
-		intent.Backends = append(intent.Backends, endpoint)
+		endpoints = append(endpoints, endpoint)
 	}
-	if bound {
-		intent.Group = group
-	}
+	return endpoints, bound, nil
+}
+
+// expectedTransition accepts a non-zero transition digest only for a route
+// whose backends are bound; an absent digest yields the zero digest.
+func expectedTransition(digest []byte, bound bool) (work.Digest, bool) {
 	var expected work.Digest
-	if digest := route.ExpectedRouteTransitionDigest; len(digest) != 0 {
-		if !bound || len(digest) != len(expected) || work.Digest(digest) == (work.Digest{}) {
-			return work.EdgeRouteAction{}, ErrWorkDenied
-		}
-		expected = work.Digest(digest)
+	if len(digest) == 0 {
+		return expected, true
 	}
-	return work.EdgeRouteAction{Intent: intent, Remove: route.Remove, Profile: profile, ExpectedTransition: expected}, nil
+	if !bound || len(digest) != len(expected) || work.Digest(digest) == (work.Digest{}) {
+		return work.Digest{}, false
+	}
+	return work.Digest(digest), true
 }
 
 func edgeRouteBackend(backend *agentv1.BackendEndpoint) (work.ApprovedEndpoint, error) {
@@ -133,26 +163,9 @@ func edgeRouteBackend(backend *agentv1.BackendEndpoint) (work.ApprovedEndpoint, 
 	if err != nil || id == (work.ID{}) || ipErr != nil || ip.String() != backend.PrivateAddress || !validate.PrivateBackendIP(ip) {
 		return work.ApprovedEndpoint{}, ErrWorkDenied
 	}
-	var health work.BackendHealth
-	if probe := backend.Health; probe != nil {
-		if probe.Port > 65535 || probe.HttpSuccessMin > 599 || probe.HttpSuccessMax > 599 {
-			return work.ApprovedEndpoint{}, ErrWorkDenied
-		}
-		switch probe.Kind {
-		case agentv1.ProbeKind_PROBE_KIND_HTTP:
-			health.Kind = work.ProbeHTTP
-		case agentv1.ProbeKind_PROBE_KIND_TCP:
-			health.Kind = work.ProbeTCP
-		case agentv1.ProbeKind_PROBE_KIND_UNSPECIFIED:
-			return work.ApprovedEndpoint{}, ErrWorkDenied
-		default:
-			return work.ApprovedEndpoint{}, ErrWorkDenied
-		}
-		health.Path, health.Port = probe.Path, uint16(probe.Port)
-		health.SuccessMin, health.SuccessMax = uint16(probe.HttpSuccessMin), uint16(probe.HttpSuccessMax)
-		health.Timeout = time.Duration(probe.TimeoutMillis) * time.Millisecond
-		health.Interval = time.Duration(probe.IntervalMillis) * time.Millisecond
-		health.Weak = probe.Weak
+	health, ok := edgeRouteHealth(backend.Health)
+	if !ok {
+		return work.ApprovedEndpoint{}, ErrWorkDenied
 	}
 	endpoint := work.ApprovedEndpoint{Host: ip.String(), Port: uint16(backend.Port), Health: health}
 	if backend.RevisionId != "" || backend.PlacementId != "" || backend.WorkloadTargetId != "" {
@@ -165,6 +178,34 @@ func edgeRouteBackend(backend *agentv1.BackendEndpoint) (work.ApprovedEndpoint, 
 		endpoint.Binding = work.RouteBackendBinding{ID: id, Revision: revision, Placement: placement, Target: target}
 	}
 	return endpoint, nil
+}
+
+// edgeRouteHealth decodes an optional HTTP or TCP health probe. A nil probe
+// yields the zero health check.
+func edgeRouteHealth(probe *agentv1.BackendHealth) (work.BackendHealth, bool) {
+	var health work.BackendHealth
+	if probe == nil {
+		return health, true
+	}
+	if probe.Port > 65535 || probe.HttpSuccessMin > 599 || probe.HttpSuccessMax > 599 {
+		return work.BackendHealth{}, false
+	}
+	switch probe.Kind {
+	case agentv1.ProbeKind_PROBE_KIND_HTTP:
+		health.Kind = work.ProbeHTTP
+	case agentv1.ProbeKind_PROBE_KIND_TCP:
+		health.Kind = work.ProbeTCP
+	case agentv1.ProbeKind_PROBE_KIND_UNSPECIFIED:
+		return work.BackendHealth{}, false
+	default:
+		return work.BackendHealth{}, false
+	}
+	health.Path, health.Port = probe.Path, uint16(probe.Port)
+	health.SuccessMin, health.SuccessMax = uint16(probe.HttpSuccessMin), uint16(probe.HttpSuccessMax)
+	health.Timeout = time.Duration(probe.TimeoutMillis) * time.Millisecond
+	health.Interval = time.Duration(probe.IntervalMillis) * time.Millisecond
+	health.Weak = probe.Weak
+	return health, true
 }
 
 func AllowsRouteTransitionInput(envelope *SignedEnvelope, capabilities []string) bool {

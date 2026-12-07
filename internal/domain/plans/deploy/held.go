@@ -53,15 +53,8 @@ func CheckStep(ctx context.Context, tx ports.TenantTx, rows StepRows, fence port
 		op.Scope != tx.Session().Scope().Ref() || (op.Action != Action && op.Action != RestartAction && op.Action != ScaleAction) {
 		return false, errcode.RES001
 	}
-	switch op.Status.Phase {
-	case model.OperationHeld:
-		return false, nil
-	case model.OperationQueued, model.OperationResolve, model.OperationBuild, model.OperationPublish,
-		model.OperationPrepare, model.OperationVerify, model.OperationShift, model.OperationDrain, model.OperationRetryWait:
-	case model.OperationCancelling, model.OperationSucceeded, model.OperationFailed, model.OperationCancelled, model.OperationPartiallyApplied:
-		return false, errcode.PLAN003
-	default:
-		return false, errcode.PLAN003
+	if proceed, err := stepPhaseAllows(op.Status.Phase); !proceed {
+		return false, err
 	}
 	current := Reassess(boundary.Current, boundary.Base, boundary.Desired)
 	if current.Risk == "" || current.EffectDigest == (work.Digest{}) {
@@ -79,6 +72,23 @@ func CheckStep(ctx context.Context, tx ports.TenantTx, rows StepRows, fence port
 		change.Detail = EscalationDetail(boundary.Approved, current)
 	}
 	return false, tx.Operations().SetPhase(ctx, op.ID, fence, change)
+}
+
+// stepPhaseAllows reports whether an operation in phase may run its next
+// effect. A held operation stays held without error; a cancelling or terminal
+// operation is refused.
+func stepPhaseAllows(phase model.OperationPhase) (bool, error) {
+	switch phase {
+	case model.OperationHeld:
+		return false, nil
+	case model.OperationQueued, model.OperationResolve, model.OperationBuild, model.OperationPublish,
+		model.OperationPrepare, model.OperationVerify, model.OperationShift, model.OperationDrain, model.OperationRetryWait:
+		return true, nil
+	case model.OperationCancelling, model.OperationSucceeded, model.OperationFailed, model.OperationCancelled, model.OperationPartiallyApplied:
+		return false, errcode.PLAN003
+	default:
+		return false, errcode.PLAN003
+	}
 }
 
 func Reassess(step Step, base, desired Vector) RatedStep {

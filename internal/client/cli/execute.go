@@ -45,6 +45,21 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 			flags.String(query.flag, "", label)
 		}
 	}
+	s.addRequestInputFlags(cmd, op)
+	if network := networkFlag(op); network != "" {
+		flags.String(network, "", s.t("ui.network-provider"))
+	}
+	if op.Flow == "plan-apply" {
+		flags.Bool("dry-run", false, s.t("ui.generate-a-plan"))
+		s.addConfirmationFlags(cmd)
+	}
+	s.addOperationSpecificFlags(cmd, op.ID)
+}
+
+// addRequestInputFlags registers the flags that supply request input: stdin
+// and file bodies, request keys, the reviewed plan digest and MFA proofs.
+func (s *session) addRequestInputFlags(cmd *cobra.Command, op operation) {
+	flags := cmd.Flags()
 	if op.body || op.ID == "planSecretSet" || sessionCommand(op.ID) {
 		flags.Bool("from-stdin", false, s.t("ui.read-request-input-from-stdin"))
 	}
@@ -64,14 +79,12 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 		flags.Bool("step-up-stdin", false, s.t("ui.read-a-one-time-step-up-proof-from-stdin"))
 		flags.String("step-up-file", "", s.t("ui.read-a-one-time-step-up-proof-from-a-private-file"))
 	}
-	if network := networkFlag(op); network != "" {
-		flags.String(network, "", s.t("ui.network-provider"))
-	}
-	if op.Flow == "plan-apply" {
-		flags.Bool("dry-run", false, s.t("ui.generate-a-plan"))
-		s.addConfirmationFlags(cmd)
-	}
-	switch op.ID {
+}
+
+// addOperationSpecificFlags registers flags that only one operation accepts.
+func (s *session) addOperationSpecificFlags(cmd *cobra.Command, id string) {
+	flags := cmd.Flags()
+	switch id {
 	case "releaseAgentQuarantine":
 		flags.String("incident-id", "", s.message("Required quarantine incident ID", "필수 격리 사건 ID"))
 	case "diffSpec":
@@ -127,13 +140,8 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	}
 	defer clear(input.body)
 	defer clear(input.params)
-	if op.ID == "createToken" && cmd.Flags().Changed("credential-ref") {
-		if cmd.Flags().Changed("credential-file") {
-			return issue(errcode.CLI001, "arguments", "")
-		}
-		if err := s.validateTokenRequest(cmd, input.body); err != nil {
-			return err
-		}
+	if err := s.checkTokenCredentialRef(cmd, op, input.body); err != nil {
+		return err
 	}
 	accept, err := s.accept(op, params)
 	if err != nil {
@@ -153,6 +161,18 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 		return cliConnectionError(err)
 	}
 	return s.runOperation(ctx, cmd, op, api, link, saved, input, guard)
+}
+
+// checkTokenCredentialRef validates createToken when the issued credential is
+// stored in the keyring instead of a credential file.
+func (s *session) checkTokenCredentialRef(cmd *cobra.Command, op operation, body []byte) error {
+	if op.ID != "createToken" || !cmd.Flags().Changed("credential-ref") {
+		return nil
+	}
+	if cmd.Flags().Changed("credential-file") {
+		return issue(errcode.CLI001, "arguments", "")
+	}
+	return s.validateTokenRequest(cmd, body)
 }
 
 func (s *session) runOperation(ctx context.Context, cmd *cobra.Command, op operation, api client.ClientInterface,
@@ -186,27 +206,8 @@ func (s *session) operationConnection(ctx context.Context, cmd *cobra.Command, o
 func (s *session) parameters(cmd *cobra.Command, op operation, scopes map[string]string) (map[string]any, error) {
 	params := map[string]any{"Accept-Language": s.language}
 	for _, query := range op.query {
-		if query.wire == "Codename-Step-Up" {
-			continue
-		}
-		scope := queryScope(query.wire)
-		value := scopes[scope]
-		if cmd.Flags().Changed(query.flag) {
-			value = cmd.Flags().Lookup(query.flag).Value.String()
-		}
-		if query.wire == "If-Match" && !digestPattern.MatchString(value) {
-			return nil, issue(errcode.CLI001, "invalid", "--if-match")
-		}
-		if value == "" && !cmd.Flags().Changed(query.flag) {
-			continue
-		}
-		parsed, err := parseFlag(query, value)
-		if err != nil {
+		if err := queryParameter(cmd, query, scopes, params); err != nil {
 			return nil, err
-		}
-		params[query.wire] = parsed
-		if scope != "" {
-			scopes[scope] = value
 		}
 	}
 	for _, scope := range []string{"org-id", "project-id", "environment-id"} {
@@ -215,6 +216,35 @@ func (s *session) parameters(cmd *cobra.Command, op operation, scopes map[string
 		}
 	}
 	return params, nil
+}
+
+// queryParameter reads one query flag, falling back to the saved scope, and
+// records the parsed value in params. An unset empty value is skipped.
+func queryParameter(cmd *cobra.Command, query queryFlag, scopes map[string]string, params map[string]any) error {
+	if query.wire == "Codename-Step-Up" {
+		return nil
+	}
+	scope := queryScope(query.wire)
+	value := scopes[scope]
+	changed := cmd.Flags().Changed(query.flag)
+	if changed {
+		value = cmd.Flags().Lookup(query.flag).Value.String()
+	}
+	if query.wire == "If-Match" && !digestPattern.MatchString(value) {
+		return issue(errcode.CLI001, "invalid", "--if-match")
+	}
+	if value == "" && !changed {
+		return nil
+	}
+	parsed, err := parseFlag(query, value)
+	if err != nil {
+		return err
+	}
+	params[query.wire] = parsed
+	if scope != "" {
+		scopes[scope] = value
+	}
+	return nil
 }
 
 func queryScope(wire string) string {

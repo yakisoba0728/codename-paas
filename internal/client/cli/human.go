@@ -93,6 +93,13 @@ func (s *session) human(ctx context.Context, cmd *cobra.Command, login bool) err
 	if login {
 		return s.login(ctx, cmd, api, saved, link, account, password, read, guard)
 	}
+	return s.reauthenticateSession(ctx, api, saved, link, password, read, guard)
+}
+
+// reauthenticateSession exchanges the password and a TOTP code for a rotated session
+// and saves it to the selected context.
+func (s *session) reauthenticateSession(ctx context.Context, api client.ClientInterface, saved SavedContext, link Connection,
+	password string, read func(string) (string, error), guard protector) error {
 	totp, err := read(s.message("TOTP code", "TOTP 코드"))
 	if err != nil {
 		return err

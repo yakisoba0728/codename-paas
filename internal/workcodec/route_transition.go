@@ -20,20 +20,12 @@ func RouteTransitionDigest(evidence *RouteTransitionEvidence) (work.Digest, erro
 		evidence.GetRouteGeneration() > math.MaxInt64 || len(backends) < 1 || len(backends) > 32 {
 		return work.Digest{}, ErrWorkDenied
 	}
-	type addressPort struct {
-		address netip.Addr
-		port    uint32
-	}
-	endpoints := make(map[addressPort]struct{}, len(backends))
+	endpoints := make(map[transitionEndpoint]struct{}, len(backends))
 	for _, backend := range backends {
-		ip, err := netip.ParseAddr(backend.GetPrivateAddress())
-		if err != nil || ip.String() != backend.GetPrivateAddress() || !validate.PrivateBackendIP(ip) ||
-			backend.GetPort() == 0 || backend.GetPort() > math.MaxUint16 ||
-			!validTransitionID(backend.GetBackendId()) || !validTransitionID(backend.GetRevisionId()) ||
-			!validTransitionID(backend.GetPlacementId()) || !validTransitionID(backend.GetWorkloadTargetId()) {
+		endpoint, ok := transitionBackend(backend)
+		if !ok {
 			return work.Digest{}, ErrWorkDenied
 		}
-		endpoint := addressPort{address: ip, port: backend.GetPort()}
 		if _, exists := endpoints[endpoint]; exists {
 			return work.Digest{}, ErrWorkDenied
 		}
@@ -44,6 +36,25 @@ func RouteTransitionDigest(evidence *RouteTransitionEvidence) (work.Digest, erro
 		return work.Digest{}, err
 	}
 	return sha256.Sum256(append([]byte("codename.agent.v1/route-transition-evidence/1\x00"), body...)), nil
+}
+
+// transitionEndpoint is the private address and port a backend listens on.
+// Two backends of one route must not share it.
+type transitionEndpoint struct {
+	address netip.Addr
+	port    uint32
+}
+
+// transitionBackend validates one evidence backend and returns its endpoint.
+func transitionBackend(backend *agentv1.RouteTransitionBackend) (transitionEndpoint, bool) {
+	ip, err := netip.ParseAddr(backend.GetPrivateAddress())
+	if err != nil || ip.String() != backend.GetPrivateAddress() || !validate.PrivateBackendIP(ip) ||
+		backend.GetPort() == 0 || backend.GetPort() > math.MaxUint16 ||
+		!validTransitionID(backend.GetBackendId()) || !validTransitionID(backend.GetRevisionId()) ||
+		!validTransitionID(backend.GetPlacementId()) || !validTransitionID(backend.GetWorkloadTargetId()) {
+		return transitionEndpoint{}, false
+	}
+	return transitionEndpoint{address: ip, port: backend.GetPort()}, true
 }
 
 func validTransitionID(value string) bool {

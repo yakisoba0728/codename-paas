@@ -119,10 +119,7 @@ func (s *Stream) WriteNDJSON(ctx context.Context, sink LineSink) error {
 	if limit == 0 {
 		limit = 100
 	}
-	run := streamRun{stream: s, cursor: s.start, through: s.head, heartbeatAt: s.opened.Add(Heartbeat)}
-	if s.request.Follow {
-		run.through = math.MaxUint64
-	}
+	run := s.newRun()
 	for ctx.Err() == nil {
 		line, reason := run.next(readCtx, limit)
 		if ctx.Err() != nil {
@@ -140,14 +137,19 @@ func (s *Stream) WriteNDJSON(ctx context.Context, sink LineSink) error {
 		if err := s.write(ctx, sink, line); err != nil || reason != "" {
 			return err
 		}
-		run.written++
-		if line.Kind != "heartbeat" {
-			run.data++
-			run.lastCursor = line.Cursor
-		}
-		run.heartbeatAt = s.service.clock.Now().Add(Heartbeat)
+		run.wrote(line, s.service.clock.Now())
 	}
 	return ctx.Err()
+}
+
+// newRun starts reading at the request cursor. A follow stream has no upper
+// bound; otherwise it stops at the head seen when the stream opened.
+func (s *Stream) newRun() streamRun {
+	run := streamRun{stream: s, cursor: s.start, through: s.head, heartbeatAt: s.opened.Add(Heartbeat)}
+	if s.request.Follow {
+		run.through = math.MaxUint64
+	}
+	return run
 }
 
 func (s *Stream) write(ctx context.Context, sink LineSink, line record) error {
@@ -174,6 +176,17 @@ type streamRun struct {
 	heartbeatAt time.Time
 	written     int
 	data        int
+}
+
+// wrote counts a written line, remembers the last data cursor and schedules
+// the next heartbeat from now.
+func (r *streamRun) wrote(line record, now time.Time) {
+	r.written++
+	if line.Kind != "heartbeat" {
+		r.data++
+		r.lastCursor = line.Cursor
+	}
+	r.heartbeatAt = now.Add(Heartbeat)
 }
 
 func (r *streamRun) next(ctx context.Context, limit int) (record, string) {

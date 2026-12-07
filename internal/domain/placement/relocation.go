@@ -44,19 +44,9 @@ func ResolveRelocation(request Request, snapshot Snapshot, move Relocation) (Rel
 	if destination.Target.Ref != move.Destination || !eligible(destination) || !fits(destination.Free, request.Demand) {
 		return RelocationPlan{}, errcode.RUN002
 	}
-	seenSlots := make(map[uint32]bool, len(snapshot.Assigned))
-	seenHosts := make(map[work.ID]bool, len(snapshot.Assigned))
-	var previous Slot
-	for _, slot := range snapshot.Assigned {
-		if slot.Number == 0 || slot.Number > request.Replicas || seenSlots[slot.Number] || seenHosts[slot.HostID] ||
-			slot.HostID == (work.ID{}) || slot.Target.Kind != work.RuntimeDocker || slot.Target.TargetID == (work.ID{}) ||
-			slot.Target.AgentID == (work.ID{}) || slot.HostID == destination.Target.NodeID {
-			return RelocationPlan{}, errcode.RES002
-		}
-		seenSlots[slot.Number], seenHosts[slot.HostID] = true, true
-		if slot.Number == move.Slot {
-			previous = slot
-		}
+	previous, ok := relocatedSlot(snapshot.Assigned, request.Replicas, move.Slot, destination.Target.NodeID)
+	if !ok {
+		return RelocationPlan{}, errcode.RES002
 	}
 	if request.PlacementID == (work.ID{}) || snapshot.Generation == 0 || previous.Number == 0 ||
 		previous.Target.TargetID == move.Destination.TargetID {
@@ -71,4 +61,26 @@ func ResolveRelocation(request Request, snapshot Snapshot, move Relocation) (Rel
 		PlacementID:       request.PlacementID, Generation: snapshot.Generation, Previous: previous,
 		Replacement: Slot{Allocated: request.Demand, Number: move.Slot, HostID: destination.Target.NodeID, Target: move.Destination},
 	}, nil
+}
+
+// relocatedSlot validates the assigned Docker slots and returns the one being
+// moved. Slot numbers and hosts must be unique, every slot must name a Docker
+// target and none may already run on the destination host. The returned slot
+// is zero when no assigned slot has the moved number.
+func relocatedSlot(assigned []Slot, replicas, moved uint32, destinationHost work.ID) (Slot, bool) {
+	seenSlots := make(map[uint32]bool, len(assigned))
+	seenHosts := make(map[work.ID]bool, len(assigned))
+	var previous Slot
+	for _, slot := range assigned {
+		if slot.Number == 0 || slot.Number > replicas || seenSlots[slot.Number] || seenHosts[slot.HostID] ||
+			slot.HostID == (work.ID{}) || slot.Target.Kind != work.RuntimeDocker || slot.Target.TargetID == (work.ID{}) ||
+			slot.Target.AgentID == (work.ID{}) || slot.HostID == destinationHost {
+			return Slot{}, false
+		}
+		seenSlots[slot.Number], seenHosts[slot.HostID] = true, true
+		if slot.Number == moved {
+			previous = slot
+		}
+	}
+	return previous, true
 }

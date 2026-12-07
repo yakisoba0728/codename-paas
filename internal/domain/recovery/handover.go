@@ -152,25 +152,9 @@ func readDestinationTrail(ctx context.Context, lookup HandoverLookup, location w
 	if err != nil {
 		return Trail{}, nil, errors.Join(ErrCheckpoint, errDestinationUnavailable, err)
 	}
-	end, err := endpoint.CheckpointEnd(ctx)
-	if errors.Is(err, ports.ErrCheckpointListingIntegrity) {
-		return Trail{}, nil, errors.Join(ErrCheckpoint, err)
-	}
+	end, err := destinationEnd(ctx, endpoint, installation, base, key, readBackup)
 	if err != nil {
-		return Trail{}, nil, errors.Join(ErrCheckpoint, errDestinationUnavailable, err)
-	}
-	if end < base.Sequence {
-		if end == 0 && readBackup == nil {
-			// Nothing to authenticate: an empty location shows neither the chain nor a branch of it.
-			return Trail{}, nil, errors.Join(ErrCheckpoint, errDestinationEmpty)
-		}
-		if err := supplementCheckpointPrefix(ctx, endpoint, installation, end, base, key, readBackup); err != nil {
-			return Trail{}, nil, err
-		}
-		end, err = endpoint.CheckpointEnd(ctx)
-		if err != nil || end < base.Sequence {
-			return Trail{}, nil, errors.Join(ErrCheckpoint, err)
-		}
+		return Trail{}, nil, err
 	}
 	trail := Trail{Final: location, Head: base}
 	verifier, err := destinationVerifier(ctx, endpoint, installation, base, key, readBackup)
@@ -196,6 +180,35 @@ func readDestinationTrail(ctx context.Context, lookup HandoverLookup, location w
 		return Trail{}, nil, err
 	}
 	return trail, endpoint, nil
+}
+
+// destinationEnd reads the last checkpoint sequence at a handover destination.
+// A destination behind base is first supplemented with the authenticated
+// prefix, and the end is read again.
+func destinationEnd(ctx context.Context, endpoint HandoverReplica, installation work.ID,
+	base Head, key ed25519.PublicKey, readBackup CheckpointPage,
+) (uint64, error) {
+	end, err := endpoint.CheckpointEnd(ctx)
+	if errors.Is(err, ports.ErrCheckpointListingIntegrity) {
+		return 0, errors.Join(ErrCheckpoint, err)
+	}
+	if err != nil {
+		return 0, errors.Join(ErrCheckpoint, errDestinationUnavailable, err)
+	}
+	if end < base.Sequence {
+		if end == 0 && readBackup == nil {
+			// Nothing to authenticate: an empty location shows neither the chain nor a branch of it.
+			return 0, errors.Join(ErrCheckpoint, errDestinationEmpty)
+		}
+		if err := supplementCheckpointPrefix(ctx, endpoint, installation, end, base, key, readBackup); err != nil {
+			return 0, err
+		}
+		end, err = endpoint.CheckpointEnd(ctx)
+		if err != nil || end < base.Sequence {
+			return 0, errors.Join(ErrCheckpoint, err)
+		}
+	}
+	return end, nil
 }
 
 func destinationVerifier(ctx context.Context, endpoint HandoverReplica, installation work.ID,
