@@ -23,6 +23,7 @@ const (
 	reasonSuperseded           = "superseded"
 	reasonInboxDenied          = "inbox-denied"
 	reasonInboxUnavailable     = "inbox-unavailable"
+	reasonInboxFrameTooLarge   = "inbox-frame-too-large"
 )
 
 // sessionEnd is the error the gateway ends a session with, labelled by the

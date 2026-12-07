@@ -187,10 +187,18 @@ func (inbox gatewayInbox) Insert(ctx context.Context, scope gateway.Scope, frame
 	}
 	// The node's wire takes larger frames than the inbox holds. Sending the
 	// same frame again cannot succeed, so the inbox refuses it.
-	if len(frame) == 0 || len(frame) > postgres.MaxReceiptFrame {
+	if len(frame) == 0 {
 		return cpipc.ErrDenied
 	}
-	return inbox.store.InsertReceipt(ctx, org, frame)
+	if len(frame) > postgres.MaxReceiptFrame {
+		return gateway.ErrInboxFrameTooLarge
+	}
+	err = inbox.store.InsertReceipt(ctx, org, frame)
+	if errors.Is(err, postgres.ErrTenantScope) {
+		// Another database role or no organization: the CP's configuration.
+		return gateway.ErrInboxConfig
+	}
+	return err
 }
 
 type enrollmentRelay struct{ client *cpipc.EnrollmentClient }
