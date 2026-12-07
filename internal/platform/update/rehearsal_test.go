@@ -237,7 +237,7 @@ func TestUPF09RootChain(t *testing.T) {
 	t.Run("missing-intermediate-generation", func(t *testing.T) {
 		f, repo := accepted(t, Server)
 		ts2 := generate(t)
-		f.lookup["/release/metadata/3.root.json"] = f.buildRoot(t, rootSpec{3, f.roles(f.root, f.target, ts2.key), map[string]int{metadata.ROOT: 2}}, f.root[:2]...)
+		f.lookup["/release/metadata/3.root.json"] = f.buildRoot(t, rootSpec{3, f.roles(f.root, f.target, ts2.key), map[string]int{metadata.ROOT: 1}}, f.root[0])
 		f.publishLinks(t, 2, 2, 2, f.targets(t, 2, f.target[0]), f.snapshot, ts2)
 		if _, err := repo.Open(t.Context()); !errors.Is(err, &metadata.ErrUnsignedMetadata{}) {
 			t.Fatalf("v3 root reached without v2: %v", err)
@@ -248,7 +248,7 @@ func TestUPF09RootChain(t *testing.T) {
 	})
 	t.Run("generation-served-under-wrong-number", func(t *testing.T) {
 		f, repo := accepted(t, Server)
-		f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{3, f.roles(f.root, f.target), map[string]int{metadata.ROOT: 2}}, f.root[:2]...)
+		f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{3, f.roles(f.root, f.target), map[string]int{metadata.ROOT: 1}}, f.root[0])
 		if _, err := repo.Open(t.Context()); !errors.Is(err, &metadata.ErrBadVersionNumber{}) {
 			t.Fatalf("root v3 served as generation 2: %v", err)
 		}
@@ -256,10 +256,10 @@ func TestUPF09RootChain(t *testing.T) {
 	t.Run("third-generation-signed-only-by-first", func(t *testing.T) {
 		f, repo := accepted(t, Server)
 		replacement := generate(t)
-		f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], f.root[2], replacement}, f.target), map[string]int{metadata.ROOT: 2}}, f.root[1], f.root[2], replacement)
+		f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], replacement}, f.target), map[string]int{metadata.ROOT: 1}}, f.root[1])
 		other := generate(t)
-		// The removed device f.root[0] plus one new key, but none of generation 2's quorum.
-		f.lookup["/release/metadata/3.root.json"] = f.buildRoot(t, rootSpec{3, f.roles([]signingKey{f.root[0], other, generate(t)}, f.target), map[string]int{metadata.ROOT: 2}}, f.root[0], other)
+		// The removed device f.root[0] and one new key, but no key of generation 2.
+		f.lookup["/release/metadata/3.root.json"] = f.buildRoot(t, rootSpec{3, f.roles([]signingKey{f.root[0], other}, f.target), map[string]int{metadata.ROOT: 1}}, f.root[0], other)
 		if _, err := repo.Open(t.Context()); !errors.Is(err, &metadata.ErrUnsignedMetadata{}) {
 			t.Fatalf("generation 3 without generation 2 quorum: %v", err)
 		}
@@ -269,38 +269,81 @@ func TestUPF09RootChain(t *testing.T) {
 	})
 }
 
-// D-058: root quorum is 2 of 3. A validly signed rotation must not lower it.
+// D-058 (amended 2026-12-07): a root has at least two keys and a quorum of at
+// least one but below its key count, so one device stays the spare. Every
+// rotation is signed to meet both the old and the new root's quorum, so a
+// rejection can only come from the policy floor.
 func TestUPF09RootPolicy(t *testing.T) {
 	for _, scenario := range []struct {
 		name      string
 		roots     int
+		alias     bool // add a second encoding of the first new root key
 		threshold map[string]int
+		refusal   error // nil: the rotation is accepted
 	}{
-		{"one-key-threshold-one", 1, map[string]int{metadata.ROOT: 1}},
-		{"three-keys-threshold-one", 3, map[string]int{metadata.ROOT: 1}},
-		{"two-keys-threshold-two", 2, map[string]int{metadata.ROOT: 2}},
-		{"timestamp-threshold-zero", 3, map[string]int{metadata.ROOT: 2, metadata.TIMESTAMP: 0}},
-		{"targets-threshold-above-keys", 3, map[string]int{metadata.ROOT: 2, metadata.TARGETS: 4}},
+		{"one-key-threshold-one", 1, false, map[string]int{metadata.ROOT: 1}, ErrPolicy},
+		{"two-keys-threshold-two", 2, false, map[string]int{metadata.ROOT: 2}, ErrPolicy},
+		// go-tuf refuses a root quorum of zero while verifying the new root,
+		// before the policy floor sees it.
+		{"two-keys-threshold-zero", 2, false, map[string]int{metadata.ROOT: 0}, &metadata.ErrValue{}},
+		{"timestamp-threshold-zero", 2, false, map[string]int{metadata.ROOT: 1, metadata.TIMESTAMP: 0}, ErrPolicy},
+		{"targets-threshold-above-keys", 2, false, map[string]int{metadata.ROOT: 1, metadata.TARGETS: 3}, ErrPolicy},
+		{"duplicate-root-key-encoding", 1, true, map[string]int{metadata.ROOT: 1}, ErrPolicy},
+		{"two-keys-threshold-one", 2, false, map[string]int{metadata.ROOT: 1}, nil},
+		{"three-keys-threshold-two", 3, false, map[string]int{metadata.ROOT: 2}, nil},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			f, repo := accepted(t, Server)
 			next := []signingKey{generate(t), generate(t), generate(t)}[:scenario.roots]
-			signers := append([]signingKey{f.root[0], f.root[1]}, next...)
-			f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles(next, f.target), scenario.threshold}, signers...)
-			if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
-				t.Fatalf("rotation outside the D-058 role policy: %v; stored generation=%d", err, storedRootVersion(t, repo))
+			roles := f.roles(next, f.target)
+			if scenario.alias {
+				// Two key IDs for one key material must not pass as a spare device.
+				first := next[0].key
+				roles[metadata.ROOT] = append(roles[metadata.ROOT], &metadata.Key{Type: first.Type, Scheme: first.Scheme,
+					Value: metadata.KeyVal{PublicKey: strings.ToUpper(first.Value.PublicKey)}})
 			}
-			if got := storedRootVersion(t, repo); got != 1 {
-				t.Fatalf("stored root advanced to %d", got)
-			}
+			signers := append([]signingKey{f.root[0]}, next...)
+			f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, roles, scenario.threshold}, signers...)
+			expectRotation(t, repo, scenario.refusal)
 		})
 	}
+}
+
+// expectRotation opens the repository that serves root generation 2. A nil
+// refusal expects the rotation to be stored; otherwise generation 1 stays.
+func expectRotation(t *testing.T, repo Repository, refusal error) {
+	t.Helper()
+	_, err := repo.Open(t.Context())
+	want := int64(1)
+	switch {
+	case refusal == nil && err != nil:
+		t.Fatalf("rotation inside the D-058 root policy: %v", err)
+	case refusal == nil:
+		want = 2
+	case !errors.Is(err, refusal):
+		t.Fatalf("rotation outside the D-058 role policy: %v; stored generation=%d", err, storedRootVersion(t, repo))
+	}
+	if got := storedRootVersion(t, repo); got != want {
+		t.Fatalf("stored root generation %d, want %d", got, want)
+	}
+}
+
+// D-058 accepted risk (amended 2026-12-07): with a root quorum of one, a single
+// stolen root key signs a root inside the policy floor, and the client takes
+// it. This records the risk the user accepted; it is not a defect check.
+// Recovery is manual reinstallation (D-058 amendment 2026-12-07).
+func TestUPF09StolenRootKeyRotationAccepted(t *testing.T) {
+	f, repo := accepted(t, Server)
+	attacker := generate(t)
+	f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[0], attacker}, f.target),
+		map[string]int{metadata.ROOT: 1}}, f.root[0])
+	expectRotation(t, repo, nil)
 }
 
 func TestUPF09KeyReuse(t *testing.T) {
 	t.Run("same-encoding", func(t *testing.T) {
 		f, repo := accepted(t, Server)
-		f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles(f.root, f.target, f.target[0].key), map[string]int{metadata.ROOT: 2}}, f.root[:2]...)
+		f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles(f.root, f.target, f.target[0].key), map[string]int{metadata.ROOT: 1}}, f.root[0])
 		if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
 			t.Fatalf("root reusing the targets key for timestamp: %v", err)
 		}
@@ -309,7 +352,7 @@ func TestUPF09KeyReuse(t *testing.T) {
 		f, repo := accepted(t, Server)
 		alias := &metadata.Key{Type: f.target[0].key.Type, Scheme: f.target[0].key.Scheme,
 			Value: metadata.KeyVal{PublicKey: strings.ToUpper(f.target[0].key.Value.PublicKey)}}
-		f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles(f.root, f.target, alias), map[string]int{metadata.ROOT: 2}}, f.root[:2]...)
+		f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles(f.root, f.target, alias), map[string]int{metadata.ROOT: 1}}, f.root[0])
 		// The timestamp is signed by the offline targets device key under the alias key ID.
 		targets := f.targets(t, 2, f.target[0])
 		snapshot := metadata.Snapshot(f.expiry)
@@ -397,8 +440,12 @@ func TestUPF09ReleaseFloor(t *testing.T) {
 	}
 }
 
-// D-058 key recovery: a floor that only revoked targets keys signed is
-// dropped when the new root removes them, even if keyless also passed.
+// D-058 rotation after a lost key (amended 2026-12-07): device 0 is lost, and
+// the spare's root key alone signs a root that replaces device 0's keys. A
+// floor that only the removed targets key signed is dropped, even if keyless
+// also passed. With a root quorum of one this is not compromise recovery: a
+// stolen device carries its root key too, and that case is manual
+// reinstallation.
 func TestUPF09KeyRecoveryReleasesFloor(t *testing.T) {
 	f, repo := accepted(t, Server)
 	attacker := f
@@ -406,7 +453,7 @@ func TestUPF09KeyRecoveryReleasesFloor(t *testing.T) {
 	attacker.release.MinSafeVersion = attacker.release.Version
 	attacker.publish(t, 2, attacker.targets(t, 2, f.target[0]))
 	if _, err := verifyLatest(t, repo); err != nil {
-		t.Fatalf("poisoned release with stolen targets device and keyless: %v", err)
+		t.Fatalf("poisoned release signed by targets device 0 with keyless: %v", err)
 	}
 	fixed := f
 	fixed.release.Version = "v1.2.0"
@@ -415,8 +462,8 @@ func TestUPF09KeyRecoveryReleasesFloor(t *testing.T) {
 		t.Fatalf("the poisoned floor must hold while device 0 is trusted: %v", err)
 	}
 	replacement, newTarget := generate(t), generate(t)
-	f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], f.root[2], replacement},
-		[]signingKey{f.target[1], f.target[2], newTarget}), map[string]int{metadata.ROOT: 2}}, f.root[1], f.root[2], replacement)
+	f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], replacement},
+		[]signingKey{f.target[1], newTarget}), map[string]int{metadata.ROOT: 1}}, f.root[1])
 	fixed.publish(t, 4, fixed.targets(t, 4, f.target[1]))
 	var notice strings.Builder
 	repo.notice = &notice
@@ -426,7 +473,7 @@ func TestUPF09KeyRecoveryReleasesFloor(t *testing.T) {
 	}
 	if err != nil {
 		floor, _ := os.ReadFile(filepath.Join(repo.policy.StateDir, floorFile))
-		t.Fatalf("legitimate v1.2.0 rejected after the D-058 key recovery: %v; %s", err, floor)
+		t.Fatalf("legitimate v1.2.0 rejected after the D-058 lost-key rotation: %v; %s", err, floor)
 	}
 	if got := storedRootVersion(t, repo); got != 2 || view.floor != nil || view.observed.Root != 2 {
 		t.Fatalf("unexpected recovery state: root %d floor %+v", got, view.floor)
@@ -439,7 +486,7 @@ func TestUPF09KeyRecoveryReleasesFloor(t *testing.T) {
 // R6DRO-009 (A37): while the signed latest regresses, a revert target still
 // meets the minimum safe version of the last fully verified release, within
 // the compatibility window and the prior digest that the caller pins. A D-058
-// key recovery that removes the floor's targets key lowers it again.
+// lost-key rotation that removes the floor's targets key lowers it again.
 func TestUPF09RegressionKeepsMinimumSafeVersion(t *testing.T) {
 	f, repo := accepted(t, Server)
 	prior, oldest := f.release, f.release
@@ -471,22 +518,23 @@ func TestUPF09RegressionKeepsMinimumSafeVersion(t *testing.T) {
 	}
 
 	replacement, newTarget := generate(t), generate(t)
-	f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], f.root[2], replacement},
-		[]signingKey{f.target[1], f.target[2], newTarget}), map[string]int{metadata.ROOT: 2}}, f.root[1], f.root[2], replacement)
+	f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], replacement},
+		[]signingKey{f.target[1], newTarget}), map[string]int{metadata.ROOT: 1}}, f.root[1])
 	f.publish(t, 4, f.describedTargets(t, 4, map[string]Release{"v1.0.0": oldest}, regressed, f.target[1]))
 	var notice strings.Builder
 	repo.notice = &notice
 	view, err = repo.Open(t.Context())
 	if err != nil || view.Regression() != nil || !strings.HasPrefix(notice.String(), "release floor v1.2.0 dropped") {
-		t.Fatalf("key recovery: %v %q", err, notice.String())
+		t.Fatalf("lost-key rotation: %v %q", err, notice.String())
 	}
 	if _, err := view.Digest("v1.0.0"); err != nil {
-		t.Fatalf("revert after the key recovery dropped the floor: %v", err)
+		t.Fatalf("revert after the lost-key rotation dropped the floor: %v", err)
 	}
 }
 
-// A release signed only by a stolen targets device without keyless signing
-// never becomes the floor, so recovery needs no local action.
+// A release signed only by a targets key that a later root removes, without
+// keyless signing, never becomes the floor, so the rotation needs no local
+// action.
 func TestUPF09UnverifiedReleaseLeavesFloor(t *testing.T) {
 	f, repo := accepted(t, Server)
 	calls := 0
@@ -499,14 +547,14 @@ func TestUPF09UnverifiedReleaseLeavesFloor(t *testing.T) {
 		t.Fatal(err)
 	}
 	replacement, newTarget := generate(t), generate(t)
-	f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], f.root[2], replacement},
-		[]signingKey{f.target[1], f.target[2], newTarget}), map[string]int{metadata.ROOT: 2}}, f.root[1], f.root[2], replacement)
+	f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], replacement},
+		[]signingKey{f.target[1], newTarget}), map[string]int{metadata.ROOT: 1}}, f.root[1])
 	fixed := f
 	fixed.release.Version = "v1.2.0"
 	fixed.publish(t, 3, fixed.targets(t, 3, f.target[1]))
 	repo.signature = acceptSignature
 	if _, err := verifyLatest(t, repo); err != nil || calls != 0 {
-		t.Fatalf("legitimate v1.2.0 after key recovery: %v (keyless calls %d)", err, calls)
+		t.Fatalf("legitimate v1.2.0 after the lost-key rotation: %v (keyless calls %d)", err, calls)
 	}
 }
 

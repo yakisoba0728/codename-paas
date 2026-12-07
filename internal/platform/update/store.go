@@ -104,11 +104,15 @@ func requireLink(link *metadata.MetaFiles) error {
 	return nil
 }
 
-// D-058: root metadata is signed by two of three offline devices. A rotation
-// that lowers this policy is a separate operator procedure (reinstallation).
+// D-058 (amended 2026-12-07 by user decision): root keys live on two offline
+// devices, one signature meets the quorum and the other device is the spare.
+// A root needs at least two keys and a quorum of at least one but below its
+// key count, so losing one device never stops rotation. A rotation outside
+// this floor is rejected even when validly signed. The compromise of one key
+// is recovered only by manual reinstallation.
 const (
-	minRootThreshold = 2
-	minRootKeys      = 3
+	minRootThreshold = 1
+	minRootKeys      = 2
 )
 
 // separateRoles gives each key one role. Keys compare by their public key
@@ -128,7 +132,9 @@ func separateRoles(root metadata.RootType) error {
 			assigned[material] = true
 		}
 	}
-	if role := root.Roles[metadata.ROOT]; role.Threshold < minRootThreshold || len(role.KeyIDs) < minRootKeys {
+	// Key IDs count distinct key material here: the loop above already
+	// rejected two IDs for one public key, even inside one role.
+	if role := root.Roles[metadata.ROOT]; role.Threshold < minRootThreshold || len(role.KeyIDs) < minRootKeys || role.Threshold >= len(role.KeyIDs) {
 		return ErrPolicy
 	}
 	return nil

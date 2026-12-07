@@ -32,7 +32,7 @@ func TestFreezeReleaseFixture(t *testing.T) {
 	f := newFixture(t, Server)
 	f.expiry = time.Date(2036, 1, 1, 0, 0, 0, 0, time.UTC)
 	published := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
-	files := map[string][]byte{"root.json": f.rootDoc(t, 1, f.root, f.target, f.root[:2]...)}
+	files := map[string][]byte{"root.json": f.rootDoc(t, 1, f.root, f.target, f.root[0])}
 	var releases []Release
 	for generation, version := range []string{"v1.0.0", "v1.1.0"} {
 		at := published.Add(time.Duration(generation) * 72 * time.Hour)

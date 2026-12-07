@@ -36,7 +36,7 @@ type tufKey struct {
 type labRepository struct {
 	dir                      string
 	expiry                   time.Time
-	roots                    [3]tufKey
+	roots                    [2]tufKey
 	targets, snapshot, stamp tufKey
 	rootDocument             []byte
 }
@@ -83,12 +83,12 @@ func sign[T metadata.Roles](t *testing.T, document *metadata.Metadata[T], key tu
 	return raw
 }
 
-// newLabRepository signs a root of the D-058 shape the product requires (store.go separateRoles): three root keys
-// with a threshold of two, and one separate key per other role.
+// newLabRepository signs a root of the D-058 shape the product requires (store.go separateRoles): two root keys
+// with a threshold of one, the second being the spare, and one separate key per other role.
 func newLabRepository(t *testing.T, dir string) *labRepository {
 	t.Helper()
 	r := &labRepository{dir: dir, expiry: time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second),
-		roots: [3]tufKey{newTUFKey(t), newTUFKey(t), newTUFKey(t)}, targets: newTUFKey(t), snapshot: newTUFKey(t), stamp: newTUFKey(t)}
+		roots: [2]tufKey{newTUFKey(t), newTUFKey(t)}, targets: newTUFKey(t), snapshot: newTUFKey(t), stamp: newTUFKey(t)}
 	doc := metadata.Root(r.expiry)
 	doc.Signed.ConsistentSnapshot = false
 	for role, keys := range map[string][]tufKey{metadata.ROOT: r.roots[:], metadata.TARGETS: {r.targets}, metadata.SNAPSHOT: {r.snapshot}, metadata.TIMESTAMP: {r.stamp}} {
@@ -98,11 +98,8 @@ func newLabRepository(t *testing.T, dir string) *labRepository {
 			}
 		}
 	}
-	doc.Signed.Roles[metadata.ROOT].Threshold = 2
-	if _, err := doc.Sign(r.roots[0].signer); err != nil {
-		t.Fatal(err)
-	}
-	r.rootDocument = sign(t, doc, r.roots[1])
+	doc.Signed.Roles[metadata.ROOT].Threshold = 1
+	r.rootDocument = sign(t, doc, r.roots[0])
 	return r
 }
 

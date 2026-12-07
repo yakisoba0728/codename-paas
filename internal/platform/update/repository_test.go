@@ -88,8 +88,8 @@ func newFixture(t *testing.T, component string) fixture {
 	now := time.Now().UTC()
 	return fixture{
 		lookup: make(fileLookup), expiry: now.Add(time.Hour),
-		root:     []signingKey{generate(t), generate(t), generate(t)},
-		target:   []signingKey{generate(t), generate(t), generate(t)},
+		root:     []signingKey{generate(t), generate(t)},
+		target:   []signingKey{generate(t), generate(t)},
 		snapshot: generate(t), timestamp: generate(t),
 		release: Release{Version: "v1.1.0", MinSafeVersion: "v1.0.0", Channel: "stable", Component: component, OS: runtime.GOOS, Arch: runtime.GOARCH,
 			PublishedAt: now.Add(-72 * time.Hour), ObservedSince: now.Add(-120 * time.Hour), CompatibleUntil: now.Add(24 * time.Hour)},
@@ -101,7 +101,7 @@ func (f fixture) rootDoc(t *testing.T, version int64, root, targets []signingKey
 	doc := metadata.Root(f.expiry)
 	doc.Signed.Version = version
 	doc.Signed.ConsistentSnapshot = false
-	doc.Signed.Roles[metadata.ROOT].Threshold = 2
+	doc.Signed.Roles[metadata.ROOT].Threshold = 1
 	for role, keys := range map[string][]signingKey{
 		metadata.ROOT: root, metadata.TARGETS: targets,
 		metadata.SNAPSHOT: {f.snapshot}, metadata.TIMESTAMP: {f.timestamp},
@@ -157,7 +157,7 @@ func (f fixture) publish(t *testing.T, version int64, targets []byte) {
 
 func (f fixture) repository(t *testing.T, verifier SignatureVerifier) Repository {
 	t.Helper()
-	root := f.rootDoc(t, 1, f.root, f.target, f.root[:2]...)
+	root := f.rootDoc(t, 1, f.root, f.target, f.root[0])
 	dir := privateDir(t)
 	state := filepath.Join(dir, "state")
 	unlock, err := Lock(state)
@@ -178,22 +178,25 @@ func (f fixture) repository(t *testing.T, verifier SignatureVerifier) Repository
 
 func acceptSignature(context.Context, string, string) error { return nil }
 
+// D-058 (amended 2026-12-07): device A is lost, the spare B signs a root that
+// replaces A with the new device C. Old root {A, B} and new root {B, C} both
+// have a quorum of one.
 func TestUPF09RootRotationQuorums(t *testing.T) {
-	for _, scenario := range []string{"lost-key", "old-quorum-only", "new-quorum-only", "one-signature", "removed-targets-key", "keyless-only"} {
+	for _, scenario := range []string{"lost-key", "old-quorum-only", "new-quorum-only", "removed-targets-key", "keyless-only"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newFixture(t, Server)
 			replacement := generate(t)
-			nextRoots := []signingKey{f.root[1], f.root[2], replacement}
-			nextTargets := []signingKey{f.target[1], f.target[2], generate(t)}
-			rootSignatures := f.root[1:]
+			nextRoots := []signingKey{f.root[1], replacement}
+			nextTargets := []signingKey{f.target[1], generate(t)}
+			rootSignatures := f.root[1:2]
 			targetSignatures := nextTargets[:1]
 			switch scenario {
 			case "old-quorum-only":
-				rootSignatures = f.root[:2]
+				// Only the removed key A: meets the old root but not the new one.
+				rootSignatures = f.root[:1]
 			case "new-quorum-only":
-				rootSignatures = []signingKey{f.root[1], replacement}
-			case "one-signature":
-				rootSignatures = f.root[1:2]
+				// Only the new device C: meets the new root but not the old one.
+				rootSignatures = []signingKey{replacement}
 			case "removed-targets-key":
 				targetSignatures = f.target[:1]
 			case "keyless-only":
@@ -314,7 +317,7 @@ func TestMetadataRollbackAndFreeze(t *testing.T) {
 				ts.Signed.Meta["snapshot.json"] = link(2, f.lookup["/release/metadata/snapshot.json"])
 				f.lookup["/release/metadata/timestamp.json"] = signed(t, ts, f.timestamp)
 			case "expired-root":
-				f.lookup["/release/metadata/2.root.json"] = expired.rootDoc(t, 2, f.root, f.target, f.root[:2]...)
+				f.lookup["/release/metadata/2.root.json"] = expired.rootDoc(t, 2, f.root, f.target, f.root[0])
 			case "expired-timestamp":
 				f.publish(t, 3, f.targets(t, 3, f.target[0]))
 				ts := metadata.Timestamp(expired.expiry)
