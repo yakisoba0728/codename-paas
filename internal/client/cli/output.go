@@ -57,37 +57,45 @@ func (s *session) setOutput(saved string) error {
 
 func (s *session) setHelp(root *cobra.Command) {
 	root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
-		out := cmd.OutOrStdout()
-		if cmd == root {
-			_, _ = fmt.Fprintln(out, s.t("help.root-usage"))
-		} else {
-			_, _ = fmt.Fprintln(out, s.t("ui.usage"), cmd.CommandPath()+" [flags]")
-		}
-		if cmd.Long != "" {
-			_, _ = fmt.Fprintln(out, cmd.Long)
-		} else if cmd.Short != "" {
-			_, _ = fmt.Fprintln(out, cmd.Short)
-		}
-		if cmd.HasAvailableSubCommands() {
-			_, _ = fmt.Fprintln(out, s.t("ui.commands"))
-			for _, child := range cmd.Commands() {
-				if child.IsAvailableCommand() {
-					_, _ = fmt.Fprintln(out, "  "+child.Name())
-				}
-			}
-		}
-		if cmd.Example != "" {
-			_, _ = fmt.Fprintln(out, s.t("help.example"))
-			_, _ = fmt.Fprintln(out, cmd.Example)
-		}
-		flags := cmd.Flags()
-		_, _ = fmt.Fprintln(out, s.t("help.options"))
-		flags.VisitAll(func(flag *pflag.Flag) {
-			if !flag.Hidden {
-				s.helpFlag(out, flag)
-			}
-		})
+		s.printHelp(cmd.OutOrStdout(), root, cmd)
 	})
+}
+
+// printHelp writes the usage line, description, subcommands, example and
+// visible flags of cmd in the session language.
+func (s *session) printHelp(out io.Writer, root, cmd *cobra.Command) {
+	if cmd == root {
+		_, _ = fmt.Fprintln(out, s.t("help.root-usage"))
+	} else {
+		_, _ = fmt.Fprintln(out, s.t("ui.usage"), cmd.CommandPath()+" [flags]")
+	}
+	if cmd.Long != "" {
+		_, _ = fmt.Fprintln(out, cmd.Long)
+	} else if cmd.Short != "" {
+		_, _ = fmt.Fprintln(out, cmd.Short)
+	}
+	if cmd.HasAvailableSubCommands() {
+		s.helpCommands(out, cmd)
+	}
+	if cmd.Example != "" {
+		_, _ = fmt.Fprintln(out, s.t("help.example"))
+		_, _ = fmt.Fprintln(out, cmd.Example)
+	}
+	_, _ = fmt.Fprintln(out, s.t("help.options"))
+	cmd.Flags().VisitAll(func(flag *pflag.Flag) {
+		if !flag.Hidden {
+			s.helpFlag(out, flag)
+		}
+	})
+}
+
+func (s *session) helpCommands(out io.Writer, cmd *cobra.Command) {
+	_, _ = fmt.Fprintln(out, s.t("ui.commands"))
+	for _, child := range cmd.Commands() {
+		if child.IsAvailableCommand() {
+			_, _ = fmt.Fprintln(out, "  "+child.Name())
+		}
+	}
 }
 
 func (s *session) helpFlag(out io.Writer, flag *pflag.Flag) {
