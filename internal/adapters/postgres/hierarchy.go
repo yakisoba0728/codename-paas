@@ -1,8 +1,16 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"iter"
+	"maps"
+	"slices"
+	"time"
 
+	"github.com/codename-dev/codename/internal/domain/releases"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -109,11 +117,66 @@ func readHierarchy(ctx context.Context, q *sqlgen.Queries, input ports.Hierarchy
 			return nil, lookupError(err)
 		}
 		for _, row := range rows {
-			result = append(result, ports.HierarchyRecord{ID: row.ID.Bytes, Name: row.Name, Generation: row.Generation,
-				Version: row.Version, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time, Spec: row.Spec, Phase: row.Phase, ObservedGeneration: row.ObservedGeneration})
+			record := ports.HierarchyRecord{ID: row.ID.Bytes, Name: row.Name, Generation: row.Generation,
+				Version: row.Version, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time, Spec: row.Spec, Phase: row.Phase, ObservedGeneration: row.ObservedGeneration}
+			if err := readRetainedCandidates(ctx, q, ref, &record); err != nil {
+				return nil, err
+			}
+			result = append(result, record)
 		}
 	default:
 		return nil, errcode.REQ006
 	}
 	return result, nil
+}
+
+// readRetainedCandidates reads the failed candidates an application's targets
+// still keep from its latest rollout checkpoint (wave3 residual ruling R-4,
+// 02 A.7 RetainedInstances).
+func readRetainedCandidates(ctx context.Context, q *sqlgen.Queries, ref model.ScopeRef, record *ports.HierarchyRecord) error {
+	payload, err := q.ReadRolloutCheckpoint(ctx, rolloutPosition(ref, record.ID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return databaseError("could not read rollout checkpoint", err)
+	}
+	var state releases.State
+	if err := json.Unmarshal(payload, &state); err != nil {
+		return databaseError("could not read rollout checkpoint", err)
+	}
+	record.Retained, record.RetainedAt = retainedCandidates(state)
+	return nil
+}
+
+func retainedCandidates(state releases.State) ([]ports.RetainedInstance, time.Time) {
+	var result []ports.RetainedInstance
+	var at time.Time
+	if state.Run != nil {
+		for _, progress := range state.Run.Progress {
+			if progress.ObservedAt.After(at) {
+				at = progress.ObservedAt
+			}
+		}
+	}
+	for _, placement := range sortedIDs(maps.Keys(state.Placements)) {
+		targets := state.Placements[placement].Targets
+		for _, id := range sortedIDs(maps.Keys(targets)) {
+			for _, kept := range targets[id].Retained {
+				if !kept.Candidate {
+					continue
+				}
+				item := ports.RetainedInstance{Revision: kept.ID, Operation: kept.Operation, HasOrdinal: kept.RestartOrdinal != nil}
+				if item.HasOrdinal {
+					item.Ordinal = *kept.RestartOrdinal
+				}
+				result = append(result, item)
+			}
+		}
+	}
+	return result, at
+}
+
+func sortedIDs(ids iter.Seq[work.ID]) []work.ID {
+	return slices.SortedFunc(ids, func(a, b work.ID) int { return bytes.Compare(a[:], b[:]) })
 }

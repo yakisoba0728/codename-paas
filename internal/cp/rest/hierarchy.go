@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/policy"
@@ -261,9 +263,48 @@ func applicationView(ref model.ScopeRef, row ports.HierarchyRecord) (server.Appl
 		Metadata: server.EnvironmentMetadata{Uid: md.Uid, Org: server.UID(ref.OrganizationID), Project: server.UID(ref.ProjectID),
 			Environment: server.UID(ref.EnvironmentID), Name: md.Name, Generation: md.Generation, ResourceVersion: md.ResourceVersion,
 			CreatedAt: md.CreatedAt, UpdatedAt: md.UpdatedAt},
-		Status: &server.ApplicationStatus{Phase: "Unknown", Conditions: []server.Condition{}}}
+		Status: &server.ApplicationStatus{Phase: "Unknown", Conditions: retainedConditions(row)}}
 	err := json.Unmarshal(row.Spec, &body.Spec)
 	return body, err
+}
+
+// retainedConditionMessage bounds the RetainedInstances message to the
+// Condition schema's 1024 characters.
+const retainedConditionMessage = 1024
+
+// retainedConditions reports the failed candidates the application's targets
+// still keep as one RetainedInstances condition (02 A.7, wave3 residual ruling
+// R-4). Clients branch on the reason; the message lists revision, ordinal and
+// the operation that started each, shortened to 「외 N개」 when long.
+func retainedConditions(row ports.HierarchyRecord) []server.Condition {
+	conditions := []server.Condition{}
+	if len(row.Retained) == 0 {
+		return conditions
+	}
+	at := row.RetainedAt
+	if at.IsZero() {
+		at = row.UpdatedAt
+	}
+	message := ""
+	for i, kept := range row.Retained {
+		ordinal := "unknown"
+		if kept.HasOrdinal {
+			ordinal = strconv.FormatUint(kept.Ordinal, 10)
+		}
+		item := fmt.Sprintf("revision %s ordinal %s operation %s", kept.Revision, ordinal, kept.Operation)
+		if i > 0 {
+			item = "; " + item
+		}
+		rest := fmt.Sprintf(" 외 %d개", len(row.Retained)-i)
+		if utf8.RuneCountInString(message+item)+utf8.RuneCountInString(rest) > retainedConditionMessage && i+1 < len(row.Retained) ||
+			utf8.RuneCountInString(message+item) > retainedConditionMessage {
+			message += rest
+			break
+		}
+		message += item
+	}
+	return append(conditions, server.Condition{Type: "RetainedInstances", Status: "True", Reason: "FailedCandidateRetained",
+		Message: &message, LastTransitionTime: at.UTC()})
 }
 
 func hierarchyItems[T any](scope model.ScopeRef, rows []ports.HierarchyRecord, view func(model.ScopeRef, ports.HierarchyRecord) (T, error)) ([]T, error) {
