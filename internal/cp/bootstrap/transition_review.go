@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -28,6 +30,9 @@ func startTransitionReview(ctx context.Context, endpoint cpipc.Endpoint, store *
 			return ports.TransitionAdoptionEvidence{}, cpipc.ErrDenied
 		}
 		result, err := store.ReviewTransition(ctx, request, verifyTransitionReview)
+		if errors.Is(err, ports.ErrTransitionObservationPending) {
+			return ports.TransitionAdoptionEvidence{}, ports.ErrTransitionObservationPending
+		}
 		if err != nil {
 			return ports.TransitionAdoptionEvidence{}, cpipc.ErrDenied
 		}
@@ -62,6 +67,10 @@ func startTransitionReview(ctx context.Context, endpoint cpipc.Endpoint, store *
 	})
 }
 
+// errTransitionObservationPending still reads as E-RUN-002 to the signing paths
+// that share this review; only the adoption review reports it apart.
+var errTransitionObservationPending = fmt.Errorf("%w: %w", ports.ErrTransitionObservationPending, errcode.RUN002)
+
 func verifyTransitionReview(input postgres.TransitionReview) (ports.TransitionAdoptionEvidence, error) {
 	evidence := input.Evidence
 	now := time.Now().UTC()
@@ -81,7 +90,10 @@ func verifyTransitionReview(input postgres.TransitionReview) (ports.TransitionAd
 	} else if input.Role != "edge" {
 		return ports.TransitionAdoptionEvidence{}, errcode.RUN002
 	}
-	report, seen, digest := latestTransitionReport(input, now)
+	report, seen, digest, pending := latestTransitionReport(input, now)
+	if report == nil && pending {
+		return ports.TransitionAdoptionEvidence{}, errTransitionObservationPending
+	}
 	if report == nil {
 		return ports.TransitionAdoptionEvidence{}, errcode.RUN002
 	}
@@ -127,27 +139,37 @@ func matchesConnectorSelection(report *agentwire.Observation, seen runtime.Resou
 		seen.Route == nil && seen.RouteTransition == nil && agentwire.IsServingResourceObservation(report)
 }
 
-func latestTransitionReport(input postgres.TransitionReview, now time.Time) (*agentwire.Observation, runtime.ResourceReport, work.Digest) {
+// latestTransitionReport selects the newest current-session report at the
+// floor. pending reports that nothing was selected only because every stored
+// report of the current session and key is below the floor or carries another
+// journal counter, or because none is stored yet: the worker stores reports
+// after the signer commits the heartbeat floor that covers them.
+func latestTransitionReport(input postgres.TransitionReview, now time.Time) (*agentwire.Observation, runtime.ResourceReport, work.Digest, bool) {
 	evidence := input.Evidence
 	challenge := work.SessionChallenge(evidence.Session)
 	fingerprint := hex.EncodeToString(input.Node.KeyFingerprint[:])
 	var latest *agentwire.Observation
 	var selected runtime.ResourceReport
 	var digest work.Digest
+	pending := true
 	for _, row := range input.Reports {
 		report, err := agentwire.DecodeCommittedObservation(row.SigningBytes, row.Signature)
 		if err != nil || !ed25519.Verify(input.Node.PublicKey[:], row.SigningBytes, row.Signature) ||
 			report.GetReportProof().GetKeyId() != fingerprint || !bytes.Equal(report.GetReportProof().GetSessionChallenge(), challenge[:]) {
+			pending = false
 			continue
 		}
 		seen, err := agentwire.ParseResourceObservation(report, now)
 		if err != nil || seen.Resource != evidence.Resource || seen.Agent != evidence.Agent || seen.Session != evidence.Session ||
-			seen.Sequence < input.Floor || seen.Counter != evidence.Journal ||
 			(input.Role == connectorRole && uint64(seen.Generation) > evidence.Generation) {
+			pending = false
+			continue
+		}
+		if seen.Sequence < input.Floor || seen.Counter != evidence.Journal {
 			continue
 		}
 		if seen.Sequence == selected.Sequence {
-			return nil, runtime.ResourceReport{}, work.Digest{}
+			return nil, runtime.ResourceReport{}, work.Digest{}, false
 		}
 		if seen.Sequence > selected.Sequence {
 			latest, selected = report, seen
@@ -157,7 +179,7 @@ func latestTransitionReport(input postgres.TransitionReview, now time.Time) (*ag
 			copy(digest[:], hash.Sum(nil))
 		}
 	}
-	return latest, selected, digest
+	return latest, selected, digest, latest == nil && pending
 }
 
 func approvedTransitionRoute(input postgres.TransitionReview, generation uint64) (work.RouteIntent, error) {
@@ -236,7 +258,7 @@ func matchRouteWorkload(proof postgres.RouteBackendReview, endpoint work.Approve
 		return nil, work.Digest{}
 	}
 	uplink := netip.AddrPortFrom(ip, endpoint.Port).String()
-	report, seen, signed := latestTransitionReport(postgres.TransitionReview{Node: proof.Node, Floor: proof.Floor,
+	report, seen, signed, _ := latestTransitionReport(postgres.TransitionReview{Node: proof.Node, Floor: proof.Floor,
 		Reports: proof.Reports, Evidence: ports.TransitionAdoptionEvidence{Agent: proof.Agent, Session: proof.Session,
 			Journal: proof.Journal, TransitionAdoptionRequest: ports.TransitionAdoptionRequest{Resource: proof.Service}}}, now)
 	if !seen.DockerServing {

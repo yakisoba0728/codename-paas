@@ -12,6 +12,9 @@ const (
 	transitionConfirmPath    = "/v1/transitions/confirm"
 	heldRetryAgentPath       = "/v1/transitions/check-retry-agent"
 	kubernetesRouteCheckPath = "/v1/transitions/check-kubernetes-route"
+
+	// transitionObservationPending stays inside this IPC: the API maps it to E-RUN-002.
+	transitionObservationPending = "transition-observation-pending"
 )
 
 func StartTransitionReview(ctx context.Context, endpoint Endpoint, review ports.TransitionAdoptionReviewer,
