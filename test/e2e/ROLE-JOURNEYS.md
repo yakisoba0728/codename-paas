@@ -19,7 +19,7 @@
 | E2E-11 D/K 혼합 배포 | 역할·세션 | 동일 CP의 한 계획에 D/K 두 배치, 독립 계획 `409 E-RES-002`, 단절 중 같은 CP 다른 앱의 진전 | 통과 |
 | E2E-13 CP 백업·복원 | IR-5 E 새 VM 복구·재신뢰 조립, 참조 VM | 암호화 백업을 새 VM에 복원, RPO·RTO, 키 회전·재신뢰·재승인 | 건너뜀 · 기존 증거 매핑 |
 | E2E-14 서버 해체·폐기 | 역할·세션 | 온라인 60초 내 서명·세션 차단, 승인 범위, 메타데이터와 노드 자원 관측 | 통과 |
-| E2E-15 동시 배포·재연결·로그 | 역할·세션 | 한 조직이 단절된 동안 다른 조직 배포, 취소·임대 회수·재개 및 로그 상한 | 실패 · 취소 계획 적용의 `E-PLAN-003`은 하네스 경합(N10). 단절 중 시작된 작업의 취소는 `Held(result-unknown)`이고 보류 해제 여정과 로그 스풀 경로가 남음 |
+| E2E-15 동시 배포·재연결·로그 | 역할·세션 | 한 조직이 단절된 동안 다른 조직 배포, 취소·임대 회수·재개 및 로그 상한 | 건너뜀 · 판정 `e2e15-cancel-logs` 1~7·10단계 통과(임대·서명 뒤 취소 `Held(result-unknown)`, 재연결 저널 머리, 다른 관리자 승인 `skip` 해제, `Cancelled`, 재개 배포 `Succeeded`). 로그 8·9단계는 R-1 미구현 |
 | E2E-16 제거 보존 | IR-6 D 호스트 제거·재설치 명령 | 적격 설치를 제거·재설치한 실제 호스트의 소유·비소유 인벤토리 대조 | 건너뜀 · 기존 증거 매핑 |
 | E2E-17 로컬 진단 | IR-6 A·D 진단 명령 및 정제된 운영 번들 | 정상 상태와 합성 장애에서 오류 코드·복구 안내·정제 번들 대조 | 건너뜀 · 기존 증거 매핑 |
 | E2E-18 업그레이드·복귀 | IR-6 D 서명된 이전 공개판·후보 및 업그레이드 도구, 참조 VM | 전체 설치의 호환 복귀·재개, QR-08과 §7 불변식, 에이전트 혼합 버전 | 건너뜀 · 기존 증거 매핑 |
@@ -60,8 +60,10 @@ GitHub 웹훅은 로컬 설치 프로필에서 기존 공개 수신 핸들러를
   - RC 47750364713의 `E-PLAN-003`(N10)은 경합 계획이 아니라 그다음 줄인 취소 계획의 적용에서 났다. 그 실행의 `role_deploy_test.go:281`이 취소 `planApply`이고, 280행 경합 거부는 통과했다.
   - 원인은 하네스 경합이다. 취소 검토 지문은 대상 작업의 단계와 `started`를 담는다([`reviewCancellation`](../../internal/adapters/postgres/hierarchy_actions.go#L203), [`LockHierarchyCancelTarget`](../../db/queries/hierarchy_actions.sql#L51)). 로컬 진단 실행(2026-12-08 02:21 KST)에서 릴리스 수락 뒤 약 0.5초 만에 worker가 step 0을 attempt 1로 임대했다(만료 약 30초). 계획을 이 전에 만들면 적용 시 지문이 달라 `E-PLAN-003`이 된다. 이는 계약대로의 거부다.
   - 같은 진단 실행에서 임대 뒤에 취소하자 적용은 됐지만 작업은 `Cancelled`가 아니라 `Held(result-unknown)`으로 끝났다. 단절된 노드에 서명한 봉투의 결과를 확정할 수 없기 때문이며, 정본 02 §Operation 예외와 06 CH-22(D-055 보강)와 같다. 첫 실행의 `Cancelled`는 임대 전에 취소가 들어간 경우다.
-  - 따라서 여정은 취소를 임대·서명 뒤로 고정하고 `Held(result-unknown)`을 기대해야 한다. 재연결로 저널 머리를 기록한 뒤 `resolve-held`의 `skip`(승인 필요)을 거쳐 재개하는 단계도 넣어야 한다. 이 경로가 06의 「회수의 진전」이다. 재연결 뒤 `E-WORK-001`은 이 보류 정산 없이 새 배포를 낸 결과로 보이나, 확인하지 못했다.
-  - 실제 앱 로그 스풀·상한은 제품 경로가 없다. 에이전트 런타임 로그 원천은 세션 구성의 정적 `logSources`와 로컬 소켓 입력뿐이다([`log_sources.go`](../../internal/agent/bootstrap/log_sources.go#L21)). Docker 워크로드 stdout을 스풀로 수집하는 경로가 없어 「실제 앱 로그」 단언에는 제품 구현이나 판정이 필요하다.
+  - 판정 `e2e15-cancel-logs`(정본 보강 2026-12-08)에 따라 여정을 바꿨다. 하네스는 대상 작업의 `started`(시도 1 이상의 단계 또는 릴리스 명령 실행)와 서명 봉투를 확인한 뒤 취소를 계획하고, `E-PLAN-003` 재시도 루프는 두지 않는다(R-3). 서명 전에는 dispatch가 `E-PLATFORM-001`로 다시 시도되는 동안 취소가 들어가 바로 `Cancelled`가 되는 갈래가 관측돼, 서명 확인을 조건에 넣었다.
+  - 1~7·10단계(R-4)가 로컬에서 통과했다. 보류 중 새 배포 `409 E-RES-002`, 다시 취소 계획 거부, 다른 조직 배포 `Succeeded`, 재연결 뒤 새 세션과 저널 머리 기록, `Held` 유지, 다른 관리자의 MFA 승인과 작성자의 `approvalRef`·MFA 적용으로 `skip`, 대상 `Cancelled`와 엔진 불변, 같은 앱의 재개 배포 `Succeeded`, 작업 스트림의 `Held`·`Cancelled`다. 재연결 뒤 `E-WORK-001`은 재현되지 않았고 두 작업의 큐 오류에서 0건을 단언한다.
+  - 이 과정에서 제품 결함 하나를 고쳤다. `planResolveHeldOperation`의 201 응답에 `ETag`가 없어 승인·적용의 `If-Match`가 비고 `400 E-REQ-001`이 났다. 다른 계획 생성처럼 [`PlanResponse`](../../internal/cp/rest/release/plans.go#L216)로 만든다.
+  - 8·9단계(실제 앱 로그의 순서와 스풀 상한 `gap`)는 판정 R-1의 Docker 워크로드 로그 수집이 제품에 없어 연결하지 못했다. 시험은 마지막에 그 사유로 건너뛴다.
 - E2E-29. `init --isolation evaluation` 설치에서 미리 준비한 OCI가 HTTPS 200을 반환했다. Git 트리거가 먼저 작업을 만들었고, 그 작업을 취소한 뒤 수동 계획도 HTTP 201, 적용은 HTTP 202였다. 빌드 작업 수가 1개에서 2개로 늘었고 `RunBuild` 발급은 0건이었다. [`planAppDeploy`](../../internal/cp/rest/releases.go#L27)와 [`AdmitGitHubBuildHead`](../../internal/adapters/postgres/github_lookup.go#L47) 두 진입점이 `evaluation` 빌드를 접수 전에 차단하고 2 GiB 요건을 안내해야 한다. 1 GiB 참조 VM과 독립 외부 관측기는 아직 연결되지 않았다.
 
 ### CI에서 실행할 때
@@ -75,7 +77,7 @@ RC 6의 `ir6-e2e-roles`는 기존 원장을 실행하는 `ir6-e2e`와 병렬로 
 | 여정 | 남은 전제 |
 |---|---|
 | E2E-04 | 제품 여정에서 Docker ACME·Kubernetes cert-manager 실제 발급 |
-| E2E-15 | 실제 앱 로그 스풀·상한(Docker 워크로드 로그 수집 경로 없음), 임대 뒤 취소의 `Held(result-unknown)`에서 재연결·`skip` 해제·재개까지의 회수 단언 |
+| E2E-15 | 판정 `e2e15-cancel-logs` R-1·R-2: Docker 워크로드 로그 수집과 그 시험. 연결되면 8·9단계(로그 순서·스풀 상한 `gap`) 단언을 넣고 `t.Skip`을 지운다 |
 | E2E-29 | 실제 1 GiB 참조 VM과 독립 외부 관측기 |
 
 ### 실행 증거

@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -152,9 +153,18 @@ func (f *apiFixture) approveHeldExecution(t *testing.T, ctx context.Context, adm
 	t.Helper()
 	var plan server.ChangePlan
 	operationPath := "/api/v1/operations/" + work.ID(original).String()
-	f.callHeaders(t, false, "POST", operationPath+"/resolve-held/plan", token,
+	created := f.send(ctx, false, "POST", operationPath+"/resolve-held/plan", token,
 		map[string]any{"baseGeneration": 1, "resolution": resolution, "reason": "reviewed held deployment"},
-		map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
+		map[string]string{"Idempotency-Key": rand.Text()})
+	require(t, created.err)
+	if created.status != 201 {
+		t.Fatalf("held resolution plan answered HTTP %d: %s", created.status, created.body)
+	}
+	require(t, json.Unmarshal(created.body, &plan))
+	// Approval and apply bind the plan with If-Match, so the created plan names its ETag like every plan creation.
+	if plan.Status == nil || created.headers.Get("ETag") != applyTag(plan)["If-Match"] {
+		t.Fatalf("held resolution plan ETag %q does not bind its digest", created.headers.Get("ETag"))
+	}
 	if plan.Status == nil || plan.Status.Risk != server.RiskSensitive || plan.Status.Phase != server.ChangePlanStatusPhaseAwaitingApproval {
 		t.Fatalf("held plan did not require sensitive approval: %+v", plan.Status)
 	}
