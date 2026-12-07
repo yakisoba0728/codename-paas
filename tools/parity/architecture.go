@@ -47,21 +47,30 @@ func readArchitectureRows(reader io.Reader) (map[string]architectureOperation, e
 		if tableEnded {
 			return nil, fmt.Errorf("A.9.1 row outside the operation table: %s", line)
 		}
-		row := architectureRow.FindStringSubmatch(line)
-		if row == nil {
-			return nil, fmt.Errorf("unrecognized A.9.1 row: %s", line)
+		if err := addArchitectureRow(rows, line); err != nil {
+			return nil, err
 		}
-		id := row[3]
-		if _, duplicate := rows[id]; duplicate {
-			return nil, fmt.Errorf("%s: duplicate A.9.1 operation", id)
-		}
-		operation, err := parseArchitectureRow(row)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", id, err)
-		}
-		rows[id] = operation
 	}
 	return rows, scanner.Err()
+}
+
+// addArchitectureRow parses one A.9.1 operation table row into rows, refusing
+// an unrecognized row or a duplicate operation ID.
+func addArchitectureRow(rows map[string]architectureOperation, line string) error {
+	row := architectureRow.FindStringSubmatch(line)
+	if row == nil {
+		return fmt.Errorf("unrecognized A.9.1 row: %s", line)
+	}
+	id := row[3]
+	if _, duplicate := rows[id]; duplicate {
+		return fmt.Errorf("%s: duplicate A.9.1 operation", id)
+	}
+	operation, err := parseArchitectureRow(row)
+	if err != nil {
+		return fmt.Errorf("%s: %w", id, err)
+	}
+	rows[id] = operation
+	return nil
 }
 
 func parseArchitectureRow(row []string) (architectureOperation, error) {

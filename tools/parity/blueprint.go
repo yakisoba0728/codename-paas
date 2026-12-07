@@ -96,15 +96,8 @@ func readRemainingContracts(reader io.Reader) (map[string]bool, error) {
 		if line == "" {
 			break
 		}
-		columns := strings.Split(line, "|")
-		if len(columns) != 4 || strings.TrimSpace(columns[2]) == "" {
-			return nil, fmt.Errorf("invalid §5.3 remaining contract row: %s", line)
-		}
-		for _, id := range strings.Split(strings.TrimSpace(columns[1]), "·") {
-			if !featureID.MatchString(id) || features[id] {
-				return nil, fmt.Errorf("invalid or duplicate §5.3 feature ID: %s", id)
-			}
-			features[id] = true
+		if err := addRemainingContract(features, line); err != nil {
+			return nil, err
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -114,4 +107,20 @@ func readRemainingContracts(reader io.Reader) (map[string]bool, error) {
 		return nil, errors.New("empty §5.3 remaining contracts table")
 	}
 	return features, nil
+}
+
+// addRemainingContract records the feature IDs of one §5.3 table row. Each row
+// names its contract location, and every feature ID appears once.
+func addRemainingContract(features map[string]bool, line string) error {
+	columns := strings.Split(line, "|")
+	if len(columns) != 4 || strings.TrimSpace(columns[2]) == "" {
+		return fmt.Errorf("invalid §5.3 remaining contract row: %s", line)
+	}
+	for _, id := range strings.Split(strings.TrimSpace(columns[1]), "·") {
+		if !featureID.MatchString(id) || features[id] {
+			return fmt.Errorf("invalid or duplicate §5.3 feature ID: %s", id)
+		}
+		features[id] = true
+	}
+	return nil
 }
