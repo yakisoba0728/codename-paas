@@ -251,10 +251,47 @@ func (j *journey) upgrade(args ...string) (string, int) {
 	return j.h.run(append([]string{agentBinary, "upgrade"}, args...)...)
 }
 
-func (j *journey) starts(since time.Time) int {
+// mark returns the cursor of the host journal's latest entry, taken before a case's baseline: starts counts the unit's
+// starts the journal recorded after it.
+func (j *journey) mark() string {
 	j.t.Helper()
-	out := j.h.must("journalctl", "-u", agentUnit, "--since", "@"+fmt.Sprint(since.Unix()), "-o", "cat", "--no-pager")
-	return strings.Count(out, "Started "+agentUnit)
+	out := j.h.must("journalctl", "-n", "1", "--show-cursor", "-o", "cat", "--no-pager")
+	for line := range strings.Lines(out) {
+		if cursor, ok := strings.CutPrefix(strings.TrimSpace(line), "-- cursor: "); ok {
+			return cursor
+		}
+	}
+	j.t.Fatalf("journalctl printed no cursor: %q", out)
+	return ""
+}
+
+// starts counts the unit's starts the journal recorded after cursor other than the baseline's own start (reset's
+// systemctl start), which it tells apart by its invocation, not by time: a window of one second before the case,
+// rounded down to the second, counted the baseline's start whenever the baseline and the case ran within it.
+func (j *journey) starts(cursor string, baseline observed) int {
+	j.t.Helper()
+	out := j.h.must("journalctl", "-u", agentUnit, "--after-cursor", cursor, "-o", "json", "--output-fields", "MESSAGE,INVOCATION_ID", "--no-pager")
+	count := 0
+	for line := range strings.Lines(out) {
+		var entry struct {
+			Message    json.RawMessage `json:"MESSAGE"`
+			Invocation string          `json:"INVOCATION_ID"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			j.t.Fatalf("journal entry %q: %v", line, err)
+		}
+		var message string
+		if json.Unmarshal(entry.Message, &message) != nil || !strings.HasPrefix(message, "Started "+agentUnit) {
+			continue
+		}
+		if entry.Invocation == "" {
+			j.t.Fatalf("the journal's start entry %q carries no INVOCATION_ID", message)
+		}
+		if entry.Invocation != baseline.invocation {
+			count++
+		}
+	}
+	return count
 }
 
 func (j *journey) served() []string {
@@ -379,9 +416,14 @@ func TestAgentUpgradeJourney(t *testing.T) {
 func (j *journey) success(t *testing.T) {
 	t.Helper()
 	keyless := j.labKeyless()
+	// The window opens before the baseline, so that it always holds the baseline's own start, which is never one of the
+	// case's starts however soon after it the case runs.
+	cursor := j.mark()
 	before := j.reset(keyless)
+	if count := j.starts(cursor, before); count != 0 {
+		t.Fatalf("T1: %d starts counted before the upgrade ran", count)
+	}
 	j.repo.publish(t, j.entries(nil))
-	started := time.Now().Add(-time.Second)
 	out, code := j.upgrade()
 	after := j.h.observe()
 	if code != 0 {
@@ -393,8 +435,8 @@ func (j *journey) success(t *testing.T) {
 		t.Fatalf("T1: installed %s %s, want N+1 %s 755 root:root", after.binary, after.mode, want)
 	case after.invocation == before.invocation || after.mainPID == before.mainPID || after.restarts != before.restarts:
 		t.Fatalf("T1: unit %+v -> %+v, want one restart by the product and no automatic restart", before, after)
-	case j.starts(started) != 1:
-		t.Fatalf("T1: the unit started %d times, want once", j.starts(started))
+	case j.starts(cursor, before) != 1:
+		t.Fatalf("T1: the unit started %d times, want once", j.starts(cursor, before))
 	case after.exe != want:
 		t.Fatalf("T1: the running process executes %s, want N+1", after.exe)
 	case strings.TrimSpace(after.current) != next || !strings.Contains(after.floor, `"version":"`+next+`"`):
@@ -484,6 +526,7 @@ func (j *journey) rejections(t *testing.T) (int, []observed, []observed) {
 		if tc.keyless != nil {
 			tc.keyless(keyless)
 		}
+		cursor := j.mark()
 		before := j.reset(keyless)
 		list := j.entries(nil)
 		if tc.entries != nil {
@@ -494,10 +537,9 @@ func (j *journey) rejections(t *testing.T) (int, []observed, []observed) {
 		if tc.args != nil {
 			args = tc.args(j)
 		}
-		started := time.Now().Add(-time.Second)
 		out, code := j.upgrade(args...)
 		after := j.h.observe()
-		count := j.starts(started)
+		count := j.starts(cursor, before)
 		starts += count
 		befores, afters = append(befores, before), append(afters, after)
 		// Every case is reported, so that a disabled check shows each case it lets through.
