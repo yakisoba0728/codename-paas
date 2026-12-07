@@ -114,7 +114,7 @@ func startGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 	}
 	service := gateway.Gateway{
 		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Rotation: deps.Rotation, Quarantine: deps.Quarantine, Logs: deps.Logs, LogGrants: deps.LogGrants,
-		Inbox: gatewayInbox{store, config.Installation}, Compatibility: config.Compatibility, Actions: config.Actions,
+		Inbox: GatewayInbox(config.Installation, storeInbox{store}), Compatibility: config.Compatibility, Actions: config.Actions,
 		ClusterActions: config.ClusterActions,
 	}
 	server, err := service.Operations(config.TLS, config.ClientCA)
@@ -171,9 +171,16 @@ func startEnrollmentGateway(ctx context.Context, address string, certificate tls
 	return run, nil
 }
 
+// GatewayInbox is the gateway's receipt inbox: it takes a frame only for the
+// installation it serves and only within the size the inbox holds, then
+// queues it in next. A frame too large to hold is refused with its own reason.
+func GatewayInbox(installation work.ID, next gateway.ReceiptInbox) gateway.ReceiptInbox {
+	return gatewayInbox{installation: installation, next: next}
+}
+
 type gatewayInbox struct {
-	store        *postgres.Store
 	installation work.ID
+	next         gateway.ReceiptInbox
 }
 
 func (inbox gatewayInbox) Insert(ctx context.Context, scope gateway.Scope, frame []byte) error {
@@ -181,8 +188,7 @@ func (inbox gatewayInbox) Insert(ctx context.Context, scope gateway.Scope, frame
 	if err != nil || installation != inbox.installation {
 		return cpipc.ErrDenied
 	}
-	org, err := work.ParseID(scope.Organization)
-	if err != nil {
+	if _, err := work.ParseID(scope.Organization); err != nil {
 		return cpipc.ErrDenied
 	}
 	// The node's wire takes larger frames than the inbox holds. Sending the
@@ -192,6 +198,17 @@ func (inbox gatewayInbox) Insert(ctx context.Context, scope gateway.Scope, frame
 	}
 	if len(frame) > postgres.MaxReceiptFrame {
 		return gateway.ErrInboxFrameTooLarge
+	}
+	return inbox.next.Insert(ctx, scope, frame)
+}
+
+// storeInbox queues a checked frame in the gateway's database.
+type storeInbox struct{ store *postgres.Store }
+
+func (inbox storeInbox) Insert(ctx context.Context, scope gateway.Scope, frame []byte) error {
+	org, err := work.ParseID(scope.Organization)
+	if err != nil {
+		return cpipc.ErrDenied
 	}
 	err = inbox.store.InsertReceipt(ctx, org, frame)
 	if errors.Is(err, postgres.ErrTenantScope) {
