@@ -66,22 +66,29 @@ func BindImagePullDelivery(envelope *SignedEnvelope) (work.VerifiedEnvelope, err
 		return work.VerifiedEnvelope{}, ErrWorkDenied
 	}
 	return bindBuildAction(envelope, func(resource work.ResourceRef, scope BuildScope) (work.TypedAction, error) {
-		input := envelope.GetInput().GetDeliverSecret()
-		material := input.GetSecret()
-		step, image, err := ParsePullDestination(input.GetDestinationRef())
-		secret, secretErr := work.ParseID(input.GetSecretId())
-		version, versionErr := work.ParseID(material.GetVersionId())
-		key, keyOK := signerDigest(input.GetDeliveryKeyId())
-		if err != nil || step == work.StepNumber(envelope.Step) || secretErr != nil || versionErr != nil ||
-			secret == (work.ID{}) || version == (work.ID{}) || !keyOK || key == (work.Digest{}) ||
-			material.GetKey() != RegistryPullPurpose || material.GetPurpose() != RegistryPullPurpose ||
-			material.GetDelivery() != agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE ||
-			len(input.GetSealedValue()) == 0 || len(input.GetSealedValue()) > 128<<10 {
-			return nil, ErrWorkDenied
-		}
-		return ImagePullDelivery{resource: resource, Scope: scope, EnsureStep: step, Image: image, Secret: secret,
-			Version: version, KeyID: key, Sealed: input.GetSealedValue()}, nil
+		return decodeImagePullDelivery(envelope, resource, scope)
 	})
+}
+
+// decodeImagePullDelivery checks a registry pull credential delivery: the
+// destination names another step's image, the IDs and delivery key are set and
+// the sealed value is delivered as a file.
+func decodeImagePullDelivery(envelope *SignedEnvelope, resource work.ResourceRef, scope BuildScope) (work.TypedAction, error) {
+	input := envelope.GetInput().GetDeliverSecret()
+	material := input.GetSecret()
+	step, image, err := ParsePullDestination(input.GetDestinationRef())
+	secret, secretErr := work.ParseID(input.GetSecretId())
+	version, versionErr := work.ParseID(material.GetVersionId())
+	key, keyOK := signerDigest(input.GetDeliveryKeyId())
+	if err != nil || step == work.StepNumber(envelope.Step) || secretErr != nil || versionErr != nil ||
+		secret == (work.ID{}) || version == (work.ID{}) || !keyOK || key == (work.Digest{}) ||
+		material.GetKey() != RegistryPullPurpose || material.GetPurpose() != RegistryPullPurpose ||
+		material.GetDelivery() != agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE ||
+		len(input.GetSealedValue()) == 0 || len(input.GetSealedValue()) > 128<<10 {
+		return nil, ErrWorkDenied
+	}
+	return ImagePullDelivery{resource: resource, Scope: scope, EnsureStep: step, Image: image, Secret: secret,
+		Version: version, KeyID: key, Sealed: input.GetSealedValue()}, nil
 }
 
 func EncodeImagePullDelivery(step work.StepNumber, image work.Digest, in BuildDeliveryInput) ([]byte, error) {
