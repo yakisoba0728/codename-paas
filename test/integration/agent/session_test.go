@@ -48,13 +48,24 @@ func requirements() map[work.ActionKind]workcodec.ActionRequirement {
 
 func newFixture(t *testing.T, version workcodec.Compatibility) fixture {
 	t.Helper()
+	return newFixtureInbox(t, version, nil)
+}
+
+// newFixtureInbox is newFixture whose gateway queues frames in the inbox inbox
+// builds over the control fixture; nil queues them in the fixture directly.
+func newFixtureInbox(t *testing.T, version workcodec.Compatibility, inbox func(*control) gateway.ReceiptInbox) fixture {
+	t.Helper()
 	pki := newPKI(t)
 	c := newControl(t, pki)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); c.worker(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	g := &gateway.Gateway{Authority: c, Inbox: c, Relay: c, Compatibility: version, Actions: requirements()}
+	var queue gateway.ReceiptInbox = c
+	if inbox != nil {
+		queue = inbox(c)
+	}
+	g := &gateway.Gateway{Authority: c, Inbox: queue, Relay: c, Compatibility: version, Actions: requirements()}
 	server, err := g.Operations(pki.server, pki.roots)
 	must(t, err)
 	address := serve(t, server)

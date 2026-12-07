@@ -425,12 +425,20 @@ func (e effect) Resource() runtime.ResourceRef { return e.resource }
 type engine struct {
 	runtime.RuntimeExecutor
 	applied chan uint64
+	// connectors, when set, adds that many connector observations to each
+	// receipt, so a test can make a receipt as large as it needs.
+	connectors int
 }
 
 func (e engine) Apply(_ context.Context, w runtime.VerifiedEnvelope) (runtime.Receipt, error) {
 	resource := w.Action().Resource()
 	e.applied <- uint64(resource.Generation)
-	return runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: resource}, nil
+	receipt := runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: resource}
+	for i := range e.connectors {
+		receipt.TunnelConnectors = append(receipt.TunnelConnectors,
+			runtime.TunnelConnectorObservation{ID: work.ID{byte(i >> 8), byte(i), 1}, Current: true})
+	}
+	return receipt, nil
 }
 
 func must(t *testing.T, err error) {

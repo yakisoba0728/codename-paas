@@ -19,7 +19,7 @@ func TestGatewayInboxRefusesAFrameItCanNeverHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbox := gatewayInbox{store: &postgres.Store{}, installation: installation}
+	inbox := GatewayInbox(installation, storeInbox{&postgres.Store{}})
 	scope := gateway.Scope{Installation: installation.String(), Organization: "00000000-0000-4000-8000-000000000002"}
 	if err := inbox.Insert(t.Context(), scope, []byte{}); !errors.Is(err, cpipc.ErrDenied) {
 		t.Errorf("empty frame: Insert = %v, want the inbox's refusal %v", err, cpipc.ErrDenied)
@@ -37,7 +37,7 @@ func TestGatewayInboxReportsAStoreOfAnotherRoleAsConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbox := gatewayInbox{store: &postgres.Store{}, installation: installation}
+	inbox := GatewayInbox(installation, storeInbox{&postgres.Store{}})
 	scope := gateway.Scope{Installation: installation.String(), Organization: "00000000-0000-4000-8000-000000000002"}
 	if err := inbox.Insert(t.Context(), scope, []byte("frame")); !errors.Is(err, gateway.ErrInboxConfig) || errors.Is(err, cpipc.ErrDenied) {
 		t.Fatalf("Insert into a store of another role = %v, want %v", err, gateway.ErrInboxConfig)
