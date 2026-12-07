@@ -99,6 +99,10 @@ WHERE r.id=$1`},
 	t.Run("ApprovalContinuesOnlyWithLiveTargets", func(t *testing.T) {
 		checkDockerReservationRolloutAuthority(t, ctx, admin, worker, scope, source, op, second, slots, binding.Ref.Version)
 	})
+	// Last: its checkpoint becomes the application's latest.
+	t.Run("RetainedInstances", func(t *testing.T) {
+		checkRetainedInstancesView(t, ctx, admin, dsns, scope.Ref(), source)
+	})
 }
 
 func checkDockerReservationRolloutAuthority(t *testing.T, ctx context.Context, admin *pgx.Conn, worker *postgres.Store,
